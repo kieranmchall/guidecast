@@ -1,0 +1,1 @@
+class Bad { const Bad(this.gutter); final double gutter; }

@@ -1,0 +1,7 @@
+import 'package:flutter/widgets.dart' show BuildContext, Widget, StatelessWidget;
+class Shell extends StatelessWidget {
+  const Shell(this.child,{super.key});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => child;
+}

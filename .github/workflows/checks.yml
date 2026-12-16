@@ -1,0 +1,24 @@
+name: Guidecast checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Flutter SDK
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.3-stable.tar.xz -o flutter.tar.xz
+          echo '2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce  flutter.tar.xz' | sha256sum -c -
+          tar -xJf flutter.tar.xz
+          echo "$PWD/flutter/bin" >> "$GITHUB_PATH"
+      - name: Verify workspace, boundaries, fixtures and widget tests
+        run: ./tool/check.sh

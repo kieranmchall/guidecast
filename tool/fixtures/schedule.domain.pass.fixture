@@ -1,0 +1,1 @@
+final start = DateTime.utc(2026, 12, 24, 18, 30); final end = start.add(const Duration(minutes: 45));

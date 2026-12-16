@@ -1,0 +1,9 @@
+.dart_tool/
+build/
+.flutter-plugins-dependencies
+.pub/
+**/test/failures/
+.idea/
+*.iml
+.DS_Store
+tool/cases_*/

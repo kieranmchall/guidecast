@@ -1,0 +1,91 @@
+import 'package:material_ui/material_ui.dart';
+
+const _none = 0.0;
+const _unit = 4.0;
+const _small = 8.0;
+const _medium = 12.0;
+const _regular = 16.0;
+const _large = 24.0;
+const _section = 32.0;
+const _wide = 48.0;
+const _jumbo = 64.0;
+const _outline = 2.0;
+const _wideLayout = 800.0;
+const _baseFont = 16.0;
+const _videoRatio = 16 / 9;
+
+final scheme = ColorScheme.fromSeed(
+  seedColor: Colors.teal,
+  brightness: Brightness.dark,
+);
+
+/// Material supplies typography and colour roles. Only this layer translates
+/// platform metrics into layout choices.
+class Roles extends ThemeExtension<Roles> {
+  const Roles({required this.tv, this.panelInset = _regular});
+
+  final bool tv;
+  final double panelInset;
+  double get pageMargin => tv ? _wide : _large;
+  double get target => tv ? _jumbo : _wide;
+  double get sectionGap => _section;
+  double get controlGap => _small;
+  double get cardGap => _regular;
+  double get iconGap => _small;
+  double get metadataGap => _unit;
+  double get outline => _outline;
+  double get ringInset => _unit;
+  double get videoRatio => _videoRatio;
+  Radius get corner => const Radius.circular(_medium);
+  Color get focus => scheme.primary;
+  Color get selected => scheme.secondaryContainer;
+  Color get scrim => scheme.scrim;
+  Color get muted => scheme.onSurfaceVariant;
+
+  static Roles of(BuildContext context) =>
+      Theme.of(context).extension<Roles>()!;
+
+  bool stackSections(BuildContext context, double width) =>
+      width <
+      _wideLayout *
+          MediaQuery.textScalerOf(context).scale(_baseFont) /
+          _baseFont;
+
+  EdgeInsets get pageInsets => EdgeInsets.all(pageMargin);
+
+  Duration motion(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+      ? Duration.zero
+      : kThemeAnimationDuration;
+
+  @override
+  Roles copyWith({double? panelInset}) =>
+      Roles(tv: tv, panelInset: panelInset ?? this.panelInset);
+
+  @override
+  Roles lerp(Roles? other, double t) => other ?? this;
+
+  ThemeData theme() {
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(corner),
+    );
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: scheme,
+      extensions: [this],
+      visualDensity: VisualDensity.standard,
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          minimumSize: Size(_none, target),
+          shape: shape,
+        ),
+      ),
+      inputDecorationTheme: InputDecorationThemeData(
+        filled: true,
+        fillColor: scheme.surfaceContainerHigh,
+        border: UnderlineInputBorder(borderRadius: BorderRadius.all(corner)),
+        constraints: BoxConstraints(minHeight: target),
+      ),
+    );
+  }
+}

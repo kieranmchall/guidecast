@@ -1,0 +1,1 @@
+import 'barrel.dart' as ui; const item = ui.Text('Label');
