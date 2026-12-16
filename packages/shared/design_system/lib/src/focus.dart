@@ -16,6 +16,18 @@ class _FocusRingState extends State<FocusRing> {
   bool focused = false;
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // A resize, safe-area change or larger type can move a focused control
+    // without a new traversal event. Reveal its whole ring after layout.
+    MediaQuery.of(context);
+    if (!focused) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && focused) context.findRenderObject()?.showOnScreen();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final roles = Roles.of(context);
     BoxDecoration ring(Color color, double width) => BoxDecoration(

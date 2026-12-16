@@ -28,6 +28,42 @@ void main() {
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    for (final resize in [true, false]) {
+      testWidgets(
+        'focused $platform action remains visible after ${resize ? 'resize' : 'text scaling'}',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = tv
+              ? const Size(1280, 720)
+              : const Size(1024, 768);
+          addTearDown(tester.view.reset);
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          await tester.pumpWidget(GcApp(tv: tv, home: const Gallery()));
+          await tester.pumpAndSettle();
+          for (var i = 0; i < 4; i++) {
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pumpAndSettle();
+          }
+          if (resize) {
+            tester.view.physicalSize = const Size(540, 500);
+          } else {
+            tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+          }
+          await tester.pumpAndSettle();
+          final button = find.byType(GcButton).at(1);
+          final rect = tester.getRect(button);
+          final margin = tv ? 48 : 24;
+          expect(rect.top, greaterThanOrEqualTo(margin));
+          expect(
+            rect.bottom,
+            lessThanOrEqualTo(tester.view.physicalSize.height - margin),
+          );
+          await tester.sendKeyEvent(LogicalKeyboardKey.select);
+          await tester.pumpAndSettle();
+          expect(tester.widget<GcButton>(button).selected, isFalse);
+        },
+      );
+    }
     for (final large in [false, true]) {
       final name = large ? '${platform}_large' : platform;
       testWidgets('gallery $name', (tester) async {
