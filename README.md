@@ -2,13 +2,21 @@
 
 A personal Xtream Codes player for Mac, Windows and Android TV. One provider login, one local playlist and a large-screen interface designed for a remote, keyboard or mouse.
 
-**Planning stage.** The [project plan](PLAN.md) defines the viewing experience, data model, device targets and release checks. The [architecture](ARCHITECTURE.md) sets the module boundaries, repository contracts and MVI flow. The [design system](DESIGN_SYSTEM.md) governs every control, layout and visual value. Implementation has not started.
+**In development.** The [project plan](PLAN.md) defines the viewing experience, data model, device targets and release checks. The [architecture](ARCHITECTURE.md) sets the module boundaries, repository contracts and MVI flow. The [design system](DESIGN_SYSTEM.md) governs every control, layout and visual value.
 
 [Open stories](https://github.com/kieranmchall/guidecast/issues) · [Milestones](https://github.com/kieranmchall/guidecast/milestones)
 
 ## Where to start
 
-Start the workspace and design library in [#32](https://github.com/kieranmchall/guidecast/issues/32). Develop the [replaceable infrastructure](ARCHITECTURE.md#replaceable-infrastructure) alongside it. Sign-in needs networking and the vault. Import needs local storage. Live viewing needs the player and imported channels. After sign-in, navigation and catalogue work can proceed independently. Test the player on older hardware early. The first end-to-end viewing path is sign-in → local channels → programme guide → preview → full screen. The Mac release also needs films, series, personalisation and protection.
+The Dart workspace and shared design library begin with [#32](https://github.com/kieranmchall/guidecast/issues/32). Develop the [replaceable infrastructure](ARCHITECTURE.md#replaceable-infrastructure) alongside it. Sign-in needs networking and the vault. Import needs local storage. Live viewing needs the player and imported channels. After sign-in, navigation and catalogue work can proceed independently. Test the player on older hardware early. The first end-to-end viewing path is sign-in → local channels → programme guide → preview → full screen. The Mac release also needs films, series, personalisation and protection.
+
+## Development
+
+Use Flutter **3.50.3** with its bundled Dart **3.14.3**. Run `./tool/check.sh` from the repository root for the same locked dependency, formatting, analysis, boundary and widget checks as CI. Register each new package in the root workspace list. Commit the shared lockfile. The standalone analyzer checks resolved symbols and package ownership. Fixtures in `tool/fixtures` use the naming convention `case.scope.expected-rule.fixture`. Each must compile and trigger the specified rule or pass without findings.
+
+Start with the [component gallery](examples/gallery/lib/main.dart). It uses synthetic content and never contacts a provider. Import only `package:design_system/design_system.dart` for app UI. The design library uses Flutter's official `material_ui` package internally. The host supplies the video surface as a widget factory without introducing a player dependency here.
+
+Run `flutter test` inside `examples/gallery` to compare the [desktop and TV captures](examples/gallery/test/goldens) with SDK fonts and icons. Review both normal and enlarged text, Tab and arrow traversal, Select, Enter and pointer activation. For intentional visual changes, use the pinned Linux SDK and run `flutter test --update-goldens` there, review the resulting images, then rerun the root checks. CI only compares images. These tests simulate remote input. Native playback, packaging and physical devices require their respective target checks.
 
 ## Story index
 

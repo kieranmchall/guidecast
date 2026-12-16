@@ -1,0 +1,2 @@
+import 'package:design_system/design_system.dart';
+const page = GcPage(title: 'Demo', body: GcForm(children: [GcButton(label: 'Go', onPressed: null)]));

@@ -1,0 +1,1 @@
+import 'package:flutter/widgets.dart'; class Bad { const Bad({this.ink}); final Color? ink; }
