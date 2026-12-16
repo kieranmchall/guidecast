@@ -6,7 +6,7 @@ The design must preserve three properties. The guide can be browsed without a ne
 
 ## Package boundaries
 
-Use a [Dart pub workspace](https://dart.dev/tools/pub/workspaces) with a shared lockfile. Every implemented feature layer gets its own package, manifest, public API and tests. Start with account setup and add packages as their stories enter development. Omit a layer only if it has no responsibilities, such as a Home projection with no data of its own. Never combine implemented layers into a feature monolith.
+Use a [Dart pub workspace](https://dart.dev/tools/pub/workspaces) with a shared lockfile. Every implemented feature layer gets its own package, manifest, public API and tests. Start with the shared design library, then account setup. Add packages as their stories enter development. Omit a layer only if it has no responsibilities, such as a Home projection with no data of its own. Never combine implemented layers into a feature monolith.
 
 ```text
 apps/guidecast/                    Flutter host, routes, native runners, composition root
@@ -28,7 +28,7 @@ packages/
     core_domain/                   typed IDs, shared failures and clock abstractions
     storage/                       SQLite connection, migrations and transaction primitives
     transport/                     HTTP policy, cancellation and redaction
-    design_system/                 focus, controls, themes and accessible components
+    design_system/                 sole public UI library, tokens and Material 3 adapters
 ```
 
 | Package | Allowed dependencies | Responsibilities |
@@ -42,6 +42,12 @@ packages/
 Dependencies point towards contracts. Domain packages never import application, presentation, infrastructure or feature implementations. Expose a narrow public library in each package. Forbid cross-package imports of private src paths, implicit transitive imports and cycles. Enforce the matrix in CI by checking manifests and actual imports and exports, including relative paths. Add a failing-example test for the checker. Keep platform plugins, Flutter, SQL and JSON out of domain and application packages.
 
 Cross-feature behaviour goes through domain contracts. Home observes library and catalogue projections. Search uses local queries restricted by the same visibility policy. No feature imports a sibling Bloc or concrete repository. Put shared IDs in core only when multiple features need them. Keep provider response types inside data packages.
+
+## Design library boundary
+
+The [design system contract](DESIGN_SYSTEM.md) applies to the host and every feature presentation package. All visual references go through the public shared design library. Only that library may build visual Flutter primitives, consume Material 3 or define visual values. Feature packages compose semantic components, supply data and dispatch intents. Flutter access outside the library is limited to approved non-visual plumbing. The library cannot import features, Blocs or application logic.
+
+Establish the workspace, library package, component gallery and CI enforcement in [story #32](https://github.com/kieranmchall/guidecast/issues/32). Implement the first real screen in [story #1](https://github.com/kieranmchall/guidecast/issues/1). Add specialised components to the library in the stories that need them.
 
 ## Ownership and data flow
 
@@ -87,5 +93,6 @@ Use [bloc](https://pub.dev/packages/bloc) for feature stores and [flutter_bloc](
 
 - Add domain and use-case tests with repository fakes and a controlled clock. Run adapter contract tests on realistic fixtures, including migration and rollback where persistence changes.
 - Assert Bloc state and effect sequences, subscribing before actions. Test cancellation, stale completions, failure and retry. Confirm rebuilds cannot duplicate playback or navigation.
+- For UI work, pass the [design system checks](DESIGN_SYSTEM.md#required-checks). Exercise new components in the gallery and review desktop and TV snapshots. Never introduce a screen-local style or bypass the library.
 - Run focused Flutter widget tests for focus, keyboard, pointer and D-pad equivalents. Validate playback and native lifecycle changes on applicable packaged targets using the [release checks](PLAN.md#release-checks).
 - Check formatting, analysis, the package graph and affected tests in CI. Include dependants of changed contracts. Attach redacted evidence to the corresponding story or PR. Document new external dependencies and platform limitations.
