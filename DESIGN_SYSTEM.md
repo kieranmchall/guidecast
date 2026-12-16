@@ -51,7 +51,7 @@ The page owns margins. The form owns gaps. The button owns its minimum target, t
 - Outside the library, allow only non-visual Flutter plumbing from a narrow symbol allowlist, such as Widget, BuildContext, lifecycle, keys, focus handles and Bloc bindings. Do not build raw Material, Cupertino or Flutter layout, text, icon, paint or styling widgets. Do not re-export toolkit widgets through the library.
 - Keep visual numbers and colours out of feature and host code, including local constants, zero insets, inline arithmetic, colour aliases and local extensions. Inside the library, all fixed visual numbers come from named foundations. Components use semantic roles.
 - Keep domain data in its own layer. Pass programme start and end times, progress and artwork references as data. The library computes cell widths, progress geometry and image layout. A playback checkpoint interval belongs to playback policy. An animation duration belongs to the design library. Neither is an inline magic number.
-- Native media adapters provide an unstyled video surface through a typed library slot. All frames, controls, captions styled by the app and overlays follow the same design rules. OS-owned dialogs remain platform managed.
+- The design library owns the typed video slot. The host supplies an unstyled surface from the [player adapter](ARCHITECTURE.md#playback). Keep the library independent of the engine and its plugin types. All frames, controls, captions styled by the app and overlays follow the same design rules. OS-owned dialogs remain platform managed.
 
 ## Required checks
 

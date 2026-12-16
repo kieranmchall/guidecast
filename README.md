@@ -8,7 +8,7 @@ A personal Xtream Codes player for Mac, Windows and Android TV. One provider log
 
 ## Where to start
 
-Begin with the shared design library and its enforcement checks, then build sign-in. After that, run the navigation and catalogue stories alongside one another. Test the player on older hardware early. The first end-to-end viewing path is sign-in → local channels → programme guide → preview → full screen. The Mac release also needs films, series, personalisation and protection.
+Start the workspace and design library in [#32](https://github.com/kieranmchall/guidecast/issues/32). Develop the [replaceable infrastructure](ARCHITECTURE.md#replaceable-infrastructure) alongside it. Sign-in needs networking and the vault. Import needs local storage. Live viewing needs the player and imported channels. After sign-in, navigation and catalogue work can proceed independently. Test the player on older hardware early. The first end-to-end viewing path is sign-in → local channels → programme guide → preview → full screen. The Mac release also needs films, series, personalisation and protection.
 
 ## Story index
 
@@ -19,6 +19,10 @@ The order below is a suggested sequence. Each issue links to its actual prerequi
 Install the personal Mac app and use live TV, movies and series with one local playlist. [View milestone](https://github.com/kieranmchall/guidecast/milestone/1)
 
 - [#32 · Use consistent controls, margins and focus across every screen](https://github.com/kieranmchall/guidecast/issues/32)
+- [#33 · Connect to my provider reliably through a replaceable network client](https://github.com/kieranmchall/guidecast/issues/33)
+- [#35 · Remember my login securely through a replaceable credential vault](https://github.com/kieranmchall/guidecast/issues/35)
+- [#34 · Keep my library intact through refreshes with replaceable local storage](https://github.com/kieranmchall/guidecast/issues/34)
+- [#36 · Keep one playback session across preview and full screen with a replaceable player](https://github.com/kieranmchall/guidecast/issues/36)
 - [#1 · Sign in once with my Xtream Codes account](https://github.com/kieranmchall/guidecast/issues/1)
 - [#2 · Navigate the same large-screen layout with keys, remote or mouse](https://github.com/kieranmchall/guidecast/issues/2)
 - [#3 · Import my channels, movies and series into a local library](https://github.com/kieranmchall/guidecast/issues/3)
