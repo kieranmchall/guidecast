@@ -1,0 +1,39 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'foundations.dart';
+
+/// Paint the ring over the edge so focusing never changes layout. A second,
+/// dark stroke keeps it legible against light buttons and bright video.
+class FocusRing extends StatefulWidget {
+  const FocusRing({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<FocusRing> createState() => _FocusRingState();
+}
+
+class _FocusRingState extends State<FocusRing> {
+  bool focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final roles = Roles.of(context);
+    BoxDecoration ring(Color color, double width) => BoxDecoration(
+      borderRadius: BorderRadius.all(roles.corner),
+      border: focused ? Border.all(color: color, width: width) : null,
+    );
+    return Focus(
+      canRequestFocus: false,
+      onFocusChange: (value) => setState(() => focused = value),
+      child: AnimatedContainer(
+        duration: roles.motion(context),
+        foregroundDecoration: ring(roles.focus, roles.outline),
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: ring(roles.scrim, roles.ringInset),
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
