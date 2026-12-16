@@ -1,0 +1,66 @@
+# Guidecast
+
+A personal Xtream Codes player for Mac, Windows and Android TV. One provider login, one local playlist and a large-screen interface designed for a remote, keyboard or mouse.
+
+**Planning stage.** The [project plan](PLAN.md) defines the viewing experience, data model, device targets and release checks. The [architecture](ARCHITECTURE.md) sets the module boundaries, repository contracts and MVI flow. Implementation has not started.
+
+[Open stories](https://github.com/kieranmchall/guidecast/issues) · [Milestones](https://github.com/kieranmchall/guidecast/milestones)
+
+## Where to start
+
+Begin with sign-in, then run the navigation and catalogue stories alongside one another. Test the player on older hardware early. The first end-to-end viewing path is sign-in → local channels → programme guide → preview → full screen. The Mac release also needs films, series, personalisation and protection.
+
+## Story index
+
+The order below is a suggested sequence. Each issue links to its actual prerequisites. Track progress on the issues.
+
+### 1 · Mac viewing experience
+
+Install the personal Mac app and use live TV, movies and series with one local playlist. [View milestone](https://github.com/kieranmchall/guidecast/milestone/1)
+
+- [#1 · Sign in once with my Xtream Codes account](https://github.com/kieranmchall/guidecast/issues/1)
+- [#2 · Navigate the same large-screen layout with keys, remote or mouse](https://github.com/kieranmchall/guidecast/issues/2)
+- [#3 · Import my channels, movies and series into a local library](https://github.com/kieranmchall/guidecast/issues/3)
+- [#4 · Keep my library current without losing it on a failed refresh](https://github.com/kieranmchall/guidecast/issues/4)
+- [#5 · Watch a channel in a built-in player](https://github.com/kieranmchall/guidecast/issues/5)
+- [#6 · Load the provider TV guide and keep it available offline](https://github.com/kieranmchall/guidecast/issues/6)
+- [#7 · Read a timeline of what is on now and next](https://github.com/kieranmchall/guidecast/issues/7)
+- [#8 · Preview a live channel and expand it without restarting](https://github.com/kieranmchall/guidecast/issues/8)
+- [#9 · Switch quickly between live channels and return to the previous one](https://github.com/kieranmchall/guidecast/issues/9)
+- [#10 · Add a second XMLTV guide without adding a playlist](https://github.com/kieranmchall/guidecast/issues/10)
+- [#11 · Correct the schedule and time offset for a channel](https://github.com/kieranmchall/guidecast/issues/11)
+- [#12 · Browse film posters and play a movie](https://github.com/kieranmchall/guidecast/issues/12)
+- [#13 · Browse series by season and play an episode](https://github.com/kieranmchall/guidecast/issues/13)
+- [#14 · Choose an audio language and subtitles during playback](https://github.com/kieranmchall/guidecast/issues/14)
+- [#15 · Resume unfinished movies and episodes and manage watched status](https://github.com/kieranmchall/guidecast/issues/15)
+- [#16 · Continue to the next episode with a cancellable countdown](https://github.com/kieranmchall/guidecast/issues/16)
+- [#17 · Keep my favourite channels, movies and series together](https://github.com/kieranmchall/guidecast/issues/17)
+- [#18 · Hide and rearrange provider groups](https://github.com/kieranmchall/guidecast/issues/18)
+- [#19 · Lock groups with a private PIN and recover access](https://github.com/kieranmchall/guidecast/issues/19)
+- [#20 · Search channels, programmes, movies and series together](https://github.com/kieranmchall/guidecast/issues/20)
+- [#21 · Open Guidecast on a personal home screen](https://github.com/kieranmchall/guidecast/issues/21)
+- [#22 · Keep protected titles out of every shortcut and preview](https://github.com/kieranmchall/guidecast/issues/22)
+- [#23 · Correct my login or replace the single playlist safely](https://github.com/kieranmchall/guidecast/issues/23)
+- [#24 · Browse a large library smoothly while video plays](https://github.com/kieranmchall/guidecast/issues/24)
+- [#25 · Install and upgrade a private Mac build on Intel and Apple silicon](https://github.com/kieranmchall/guidecast/issues/25)
+
+### 2 · Windows
+
+Bring the same library and controls to Windows with a private installer. [View milestone](https://github.com/kieranmchall/guidecast/milestone/2)
+
+- [#26 · Install Guidecast and keep my library on Windows](https://github.com/kieranmchall/guidecast/issues/26)
+- [#27 · Watch live TV and on-demand titles from my Windows PC](https://github.com/kieranmchall/guidecast/issues/27)
+
+### 3 · Android TV
+
+Use the full experience from a remote on a sideloaded Android TV build. [View milestone](https://github.com/kieranmchall/guidecast/milestone/4)
+
+- [#28 · Sideload and set up Guidecast with my TV remote](https://github.com/kieranmchall/guidecast/issues/28)
+- [#29 · Watch and manage the complete library with a D-pad](https://github.com/kieranmchall/guidecast/issues/29)
+
+### 4 · Later personalisation
+
+Add custom live groups and local channel edits after the three platform releases. [View milestone](https://github.com/kieranmchall/guidecast/milestone/3)
+
+- [#30 · Build my own channel groups](https://github.com/kieranmchall/guidecast/issues/30)
+- [#31 · Rename and reorder channels locally](https://github.com/kieranmchall/guidecast/issues/31)
