@@ -6,6 +6,38 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets(
+    'resizing across the breakpoint retains typed content and focus',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 800);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        GcApp(
+          tv: false,
+          home: GcPage(
+            title: 'Page',
+            body: GcSections(
+              primary: GcTextField(label: 'Name', onChanged: (_) {}),
+              secondary: const GcStatus(message: 'Message'),
+            ),
+          ),
+        ),
+      );
+      final field = find.byType(EditableText);
+      await tester.enterText(field, 'example');
+      for (final width in [600.0, 1200.0]) {
+        tester.view.physicalSize = Size(width, 800);
+        await tester.pumpAndSettle();
+        expect(tester.widget<EditableText>(field).controller.text, 'example');
+        expect(
+          tester.widget<EditableText>(field).focusNode.hasPrimaryFocus,
+          isTrue,
+        );
+      }
+    },
+  );
+
   test('roles match the shared spacing contract', () {
     for (final tv in [false, true]) {
       final roles = Roles(tv: tv);

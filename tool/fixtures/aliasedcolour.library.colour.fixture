@@ -1,0 +1,1 @@
+import 'package:flutter/widgets.dart'; typedef Tint = Color; final ink = Tint(int.parse('4294901760'));

@@ -86,19 +86,18 @@ class GcSections extends StatelessWidget {
     final roles = Roles.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (roles.stackSections(context, constraints.maxWidth)) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: roles.sectionGap,
-            children: [primary, secondary],
-          );
-        }
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        // Retain the same element tree across a resize, including field state.
+        final sections = [primary, secondary];
+        final available = constraints.maxWidth;
+        final width = roles.stackSections(context, available)
+            ? available
+            : (available - roles.sectionGap) / sections.length;
+        return Wrap(
           spacing: roles.sectionGap,
+          runSpacing: roles.sectionGap,
           children: [
-            Expanded(child: primary),
-            Expanded(child: secondary),
+            for (final section in sections)
+              SizedBox(width: width, child: section),
           ],
         );
       },

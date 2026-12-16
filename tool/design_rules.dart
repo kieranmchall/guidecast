@@ -2,6 +2,7 @@ import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:analyzer/dart/element/element.dart';
+import 'package:analyzer/dart/element/type.dart';
 import 'package:path/path.dart' as p;
 
 import 'workspace.dart';
@@ -82,6 +83,11 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     final raw = source.stringValue;
     if (raw == null) return;
     final uri = Uri.parse(raw).normalizePath();
+    if (library &&
+        node is ExportDirective &&
+        uri.pathSegments.last == 'foundations.dart') {
+      fail('private', node, 'Foundations cannot be exported');
+    }
     if (uri.scheme == 'dart') {
       if (!library && uri.path == 'ui') fail('toolkit', node, raw);
       return;
@@ -199,7 +205,25 @@ class DesignRules extends GeneralizingAstVisitor<void> {
         }
       }
     }
-    if (node is NamedType) checkElement(node, node.element);
+    if (node is NamedType) {
+      checkElement(node, node.element);
+      // Resolve aliases before checking constructor calls and tear-offs.
+      if (node.element is TypeAliasElement)
+        checkElement(node, node.type?.element);
+    }
+    if (node is InstanceCreationExpression) {
+      final target = node.staticType?.element;
+      if (target != null &&
+          {
+            'Color',
+            'HSLColor',
+            'HSVColor',
+            'ColorSwatch',
+            'MaterialColor',
+          }.contains(target.name)) {
+        fail('colour', node, 'Construct colours through named scheme roles');
+      }
+    }
     if (node is SimpleIdentifier) checkElement(node, node.element);
     if (node is SimpleStringLiteral && _color.hasMatch(node.value))
       fail('colour', node, 'Hard-coded colour');
@@ -223,15 +247,39 @@ class DesignRules extends GeneralizingAstVisitor<void> {
         isPublicApi(node)) {
       final element = node.declaredFragment?.element;
       final name = node.name?.lexeme ?? '';
-      final type = element?.type.getDisplayString() ?? '';
-      if (_style.hasMatch(name) ||
-          RegExp(
-            r'\b(Color|TextStyle|EdgeInsets\w*|Decoration|BoxConstraints|ButtonStyle|ThemeData|Size|IconData|ShapeBorder|BorderRadius)\b',
-          ).hasMatch(type)) {
+      if (_style.hasMatch(name) || library && !semanticType(element?.type)) {
         fail('override', node, 'Arbitrary styling parameter $name');
       }
     }
     super.visitNode(node);
+  }
+
+  // Accept content, slots, semantic choices and callbacks. Inspect the actual
+  // type so renaming a parameter or using a typedef cannot smuggle in a style.
+  bool semanticType(DartType? type) {
+    if (type is VoidType) return true;
+    if (type is FunctionType) {
+      return semanticType(type.returnType) &&
+          type.formalParameters.every((p) => semanticType(p.type));
+    }
+    if (type is! InterfaceType) return false;
+    final element = type.element;
+    final uri = element.library.uri;
+    if (uri.toString() == 'dart:core') {
+      return {'String', 'bool', 'List'}.contains(element.name) &&
+          type.typeArguments.every(semanticType);
+    }
+    if (uri.scheme == 'package' && uri.pathSegments.first == 'flutter') {
+      return {
+        'Widget',
+        'BuildContext',
+        'Key',
+        'FocusNode',
+      }.contains(element.name);
+    }
+    return element is EnumElement &&
+        element.isPublic &&
+        uri.pathSegments.first == 'design_system';
   }
 
   bool isPublicApi(FormalParameter parameter) {
@@ -246,6 +294,23 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     if (RegExp(r'//[/\s]*ignore(?:_for_file)?\s*:|/\*\s*ignore|//\s*@dart\s*=')
         .hasMatch(result.content)) {
       fail('suppression', result.unit, 'Rule bypass');
+    }
+    if (path == '$design/lib/design_system.dart') {
+      final exports = result.libraryElement.exportNamespace.definedNames2;
+      for (final entry in exports.entries) {
+        final origin = entry.value.library?.uri;
+        if (origin == null ||
+            origin.scheme != 'package' ||
+            origin.pathSegments.first != 'design_system' ||
+            origin.path.endsWith('/foundations.dart') ||
+            !entry.key.startsWith('Gc')) {
+          fail(
+            'export',
+            result.unit,
+            'Internal or toolkit export: ${entry.key}',
+          );
+        }
+      }
     }
     result.unit.accept(this);
   }
