@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_test/flutter_test.dart';
@@ -31,7 +30,8 @@ final class _Player extends SessionPlayer {
     calls.add(source.format.name);
   }
 
-  void reject(PlayerFailure failure) => this.fail(active!, failure);
+  void reject(PlayerFailure failure, {UnsupportedMedia? detail}) =>
+      this.fail(active!, failure, unsupported: detail);
   void play() =>
       publish(PhaseChanged(active!.generation, PlaybackPhase.playing));
 
@@ -75,6 +75,8 @@ void main() {
       'hls',
       'fallback',
       'bothIncompatible',
+      'unknownFormats',
+      'refusalAfterSwitch',
       'refused',
       'authentication',
       'redirectBlocked',
@@ -184,7 +186,10 @@ void main() {
         }
 
         Future<Uint8List?> capture(String stage) async {
-          if (!scenario.startsWith('directClick')) return null;
+          if (!scenario.startsWith('directClick') &&
+              scenario != 'bothIncompatible') {
+            return null;
+          }
           final pending = captureImage(tester.element(find.byType(GcApp)));
           return tester.runAsync(() async {
             final image = await pending;
@@ -205,6 +210,8 @@ void main() {
         final fallback =
             scenario == 'fallback' ||
             scenario == 'bothIncompatible' ||
+            scenario == 'unknownFormats' ||
+            scenario == 'refusalAfterSwitch' ||
             scenario == 'directClickFallback';
         await tap('Live TV');
         await tap('Harbour news');
@@ -220,7 +227,16 @@ void main() {
         }
         final before = [...player.calls];
         if (fallback) {
-          player.reject(PlayerFailure.unsupported);
+          player.reject(
+            PlayerFailure.unsupported,
+            detail: scenario == 'unknownFormats'
+                ? null
+                : const UnsupportedMedia(
+                    StreamFormat.hls,
+                    UnsupportedOperation.open,
+                    UnsupportedCause.masterPlaylist,
+                  ),
+          );
           await tester.pump();
           expect(player.active, isNull);
           expect(player.calls, [...before, 'release']);
@@ -228,18 +244,55 @@ void main() {
           await tester.pumpAndSettle();
           expect(player.calls, [...before, 'release', 'transportStream']);
         }
-        if (scenario == 'bothIncompatible' ||
+        final incompatible =
+            scenario == 'bothIncompatible' || scenario == 'unknownFormats';
+        if (incompatible ||
+            scenario == 'refusalAfterSwitch' ||
             !fallback && !switched && scenario != 'hls') {
           final opened = [...player.calls];
           player.reject(
-            scenario == 'bothIncompatible'
+            incompatible
                 ? PlayerFailure.unsupported
+                : scenario == 'refusalAfterSwitch'
+                ? PlayerFailure.refused
                 : PlayerFailure.values.byName(scenario),
+            detail: scenario == 'bothIncompatible'
+                ? const UnsupportedMedia(
+                    StreamFormat.transportStream,
+                    UnsupportedOperation.open,
+                    UnsupportedCause.mediaType,
+                  )
+                : null,
           );
           await tester.pumpAndSettle();
           await tester.pump(const Duration(seconds: 12));
           expect(player.active, isNull);
           expect(player.calls, [...opened, 'release']);
+          if (scenario == 'bothIncompatible') {
+            expect(find.textContaining('H103'), findsOneWidget);
+            expect(find.textContaining('T102'), findsOneWidget);
+            expect(find.textContaining('playlist'), findsOneWidget);
+            expect(find.textContaining('Try another channel'), findsOneWidget);
+            expect(find.text('Retry'), findsOneWidget);
+            await capture('failure');
+            await tap('Retry');
+            expect(player.calls, [...opened, 'release', 'hls']);
+            player.play();
+            await tester.pumpAndSettle();
+          }
+          if (scenario == 'unknownFormats') {
+            expect(find.textContaining('H100'), findsOneWidget);
+            expect(find.textContaining('T100'), findsOneWidget);
+            expect(find.text('Retry'), findsOneWidget);
+          }
+          if (!incompatible) {
+            expect(find.text('Retry'), findsNothing);
+            if (scenario == 'refusalAfterSwitch') {
+              expect(find.textContaining('Stream refused'), findsOneWidget);
+            }
+          }
+          expect(find.textContaining('H103'), findsNothing);
+          expect(find.textContaining('T102'), findsNothing);
           return;
         }
         final last = player.active!;
@@ -252,6 +305,7 @@ void main() {
         ];
         expect(player.calls, expected);
         expect(overlay, findsNothing);
+        expect(find.textContaining('H103'), findsNothing);
         final label = switched ? 'Coast news' : 'Harbour news';
         final preview = await capture('preview');
         await tap(label);
@@ -273,8 +327,13 @@ void main() {
         expect(session.playback.channelId, switched ? '2' : '1');
         if (switched) {
           final returned = await capture('returned');
-          expect(preview, isNotNull);
-          expect(listEquals(preview, returned), isTrue);
+          expect(returned!.length, preview!.length);
+          // Keep the pixel buffer out of failure messages.
+          expect(
+            Iterable<int>.generate(preview.length)
+                .every((i) => preview[i] == returned[i]),
+            isTrue,
+          );
         }
         expect(player.active, same(last));
         expect(player.calls, expected);
