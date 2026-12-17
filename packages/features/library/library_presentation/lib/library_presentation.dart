@@ -118,7 +118,8 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
   @override
   int get editingIndex => widget.groups.editingIndex;
   @override
-  List<({String id, String label, bool locked})> Function(int, int) get rows {
+  List<({String id, String label, bool locked, bool hidden})> Function(int, int)
+  get rows {
     final read = _bloc.state.page?.managing == true
         ? widget.groups.editable
         : widget.groups.visible;
@@ -129,7 +130,8 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
           for (final group in read(offset, limit))
             (
               id: group.id,
-              label: group.hidden ? '${group.title} · Hidden' : group.title,
+              label: group.title,
+              hidden: group.hidden,
               locked: widget.locked?.call(group.id) ?? false,
             ),
         ];

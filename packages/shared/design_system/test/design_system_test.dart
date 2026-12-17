@@ -6,6 +6,56 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('a replacement action keeps the ring on its focused node', (
+    tester,
+  ) async {
+    final node = FocusNode();
+    addTearDown(node.dispose);
+    Future<void> show(String action) async {
+      await tester.pumpWidget(
+        GcApp(
+          tv: true,
+          home: GcPage(
+            title: 'Groups',
+            body: GcForm(
+              key: ValueKey(action),
+              children: [
+                GcButton(label: action, focusNode: node, onPressed: () {}),
+                GcButton(label: 'Done', onPressed: () {}),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    bool outlined() {
+      final ring = find
+          .descendant(
+            of: find.byType(FocusRing).first,
+            matching: find.byType(AnimatedContainer),
+          )
+          .first;
+      final decoration =
+          tester.widget<AnimatedContainer>(ring).foregroundDecoration!
+              as BoxDecoration;
+      return decoration.border != null;
+    }
+
+    await show('Hide');
+    node.requestFocus();
+    await tester.pumpAndSettle();
+    expect(outlined(), isTrue);
+    await show('Restore');
+    expect(node.hasPrimaryFocus, isTrue);
+    expect(outlined(), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(node.hasFocus, isFalse);
+    expect(outlined(), isFalse);
+  });
+
   testWidgets('locked groups keep their label and announce their lock', (
     tester,
   ) async {

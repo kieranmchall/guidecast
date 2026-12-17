@@ -15,7 +15,7 @@ class _Store implements GroupRepository {
   @override
   List<Group> read(int offset, int limit, {required bool includeHidden}) {
     if (failed) throw GroupFailure.unavailable;
-    return includeHidden ? [(id: 'x', title: 'Sports', hidden: true)] : [];
+    return includeHidden ? [(id: 'x', title: 'Sports' * 50, hidden: true)] : [];
   }
 
   @override
@@ -168,7 +168,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Manage groups'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Sports · Hidden'));
+      expect(find.text('Hidden').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('Sports' * 50));
       await tester.pumpAndSettle();
       expect(find.text('Restore group'), findsOneWidget);
     },

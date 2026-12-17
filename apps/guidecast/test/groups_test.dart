@@ -348,7 +348,8 @@ void main() {
       publish(['Nature', 'Wildlife', 'Drama', 'Travel']);
       await tester.pumpAndSettle();
       await tap('Manage groups');
-      await tap('Travel · Hidden');
+      expect(find.text('Hidden'), findsOneWidget);
+      await tap('Travel');
       await tap('Restore group');
       await tap('Reset provider order');
       await tap('Cancel');
@@ -392,13 +393,14 @@ void main() {
       await tap('Station75');
       await key(LogicalKeyboardKey.arrowRight);
       await key(choose);
-      expect(find.text('Station75 · Hidden'), findsOneWidget);
+      expect(find.text('Hidden'), findsOneWidget);
       await tap('Move up');
       await key(LogicalKeyboardKey.arrowLeft);
       await capture('groups_long');
       await tap('Done');
       await tap('Manage groups');
-      expect(find.text('Station75 · Hidden').hitTestable(), findsOneWidget);
+      expect(find.text('Station75').hitTestable(), findsOneWidget);
+      expect(find.text('Hidden').hitTestable(), findsOneWidget);
       expect(find.text('Restore group'), findsOneWidget);
       await tap('Restore group');
       expect(db.groups(LibraryPage(movie, offset: 73)).first.id, 'Station75');

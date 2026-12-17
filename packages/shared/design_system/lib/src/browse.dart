@@ -1,6 +1,6 @@
 part of 'navigation.dart';
 
-typedef _Group = ({String id, String label, bool locked});
+typedef _Group = ({String id, String label, bool locked, bool hidden});
 typedef _Nav = ({
   String label,
   GcSymbol icon,
@@ -804,6 +804,13 @@ class _EditorState extends State<_GroupEditor> {
                                             .titleMedium,
                                       ),
                                     ),
+                                    if (row.hidden)
+                                      Text(
+                                        'Hidden',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelLarge,
+                                      ),
                                   ],
                                 ),
                               ),

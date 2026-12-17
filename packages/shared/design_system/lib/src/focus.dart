@@ -13,7 +13,32 @@ class FocusRing extends StatefulWidget {
 }
 
 class _FocusRingState extends State<FocusRing> {
+  final _observer = FocusNode(canRequestFocus: false);
   bool focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // A keyed replacement can adopt the primary focus without generating
+    // another focus event. Check the actual subtree once after attachment.
+    if (FocusManager.instance.primaryFocus != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _changed(_observer.hasFocus);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _observer.dispose();
+    super.dispose();
+  }
+
+  void _changed(bool value) {
+    if (focused == value) return;
+    setState(() => focused = value);
+    _reveal();
+  }
 
   @override
   void didChangeDependencies() {
@@ -46,12 +71,9 @@ class _FocusRingState extends State<FocusRing> {
       border: focused ? Border.all(color: color, width: width) : null,
     );
     return Focus(
+      focusNode: _observer,
       canRequestFocus: false,
-      onFocusChange: (value) {
-        setState(() => focused = value);
-        // A modal route may have hidden a resize from its invoking control.
-        _reveal();
-      },
+      onFocusChange: _changed,
       child: AnimatedContainer(
         duration: roles.motion(context),
         foregroundDecoration: ring(roles.focus, roles.outline),

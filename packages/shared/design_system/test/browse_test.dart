@@ -28,7 +28,7 @@ class _Feed implements GcGroupFeed, GcListingFeed {
     expect(limit, lessThanOrEqualTo(48));
     return [
       for (var i = start; i < start + limit && i < 100; i++)
-        (id: 'g$i', label: 'Group $i', locked: false),
+        (id: 'g$i', label: 'Group $i', locked: false, hidden: false),
     ];
   };
 }
