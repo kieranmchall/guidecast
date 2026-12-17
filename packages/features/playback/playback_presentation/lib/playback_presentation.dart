@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, FocusNode, State, StatefulWidget, Widget, WidgetsBinding;
+    show BuildContext, FocusNode, State, StatefulWidget, Widget;
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder, BlocConsumer;
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
@@ -216,7 +216,8 @@ class _BrowserState extends State<LiveBrowser> {
             // A lifecycle stop can precede the modal's first subscription.
             // Check the session on the initial frame as well as later updates.
             if (!mounted || session.status == LiveStatus.idle) {
-              WidgetsBinding.instance.addPostFrameCallback((_) => close());
+              // Defer navigation until the synchronous build has completed.
+              scheduleMicrotask(close);
               return const GcStatus(message: 'Playback stopped.');
             }
             final status = state.status;
