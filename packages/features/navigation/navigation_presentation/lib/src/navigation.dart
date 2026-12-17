@@ -152,10 +152,10 @@ class _NavigationState extends State<GuidecastNavigation> {
                   body: switch (state.section) {
                     Section.home => _home(),
                     Section.settings => _settings(state),
-                    Section.live => _empty(Section.live),
-                    Section.movies => _empty(Section.movies),
-                    Section.series => _empty(Section.series),
-                    Section.search => _empty(state.section),
+                    Section.live => _status('No channels in your library yet.'),
+                    Section.movies => _status('No movies in your library yet.'),
+                    Section.series => _status('No series in your library yet.'),
+                    Section.search => _status('Search isn’t available yet.'),
                   },
                 ),
         ),
@@ -226,16 +226,9 @@ class _NavigationState extends State<GuidecastNavigation> {
     onPressed: _back,
   );
 
-  Widget _empty(Section section) => GcForm(
+  Widget _status(String message) => GcForm(
     children: [
-      GcStatus(
-        message: switch (section) {
-          Section.live => 'No channels in your library yet.',
-          Section.movies => 'No movies in your library yet.',
-          Section.series => 'No series in your library yet.',
-          _ => 'Your library is empty. Search will be available when you have titles.',
-        },
-      ),
+      GcStatus(message: message),
       _return(),
     ],
   );
