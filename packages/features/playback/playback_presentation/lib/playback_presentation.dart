@@ -137,7 +137,11 @@ Future<void> showOnDemand(
 typedef _LiveState = ({LiveStatus status, PlaybackInformation? information});
 
 bool _terminal(LiveStatus status) => switch (status) {
-  LiveStatus.failed || LiveStatus.rejected || LiveStatus.blocked => true,
+  LiveStatus.failed ||
+  LiveStatus.rejected ||
+  LiveStatus.blocked ||
+  LiveStatus.redirectBlocked ||
+  LiveStatus.providerLimit => true,
   _ => false,
 };
 
@@ -231,7 +235,12 @@ class _BrowserState extends State<LiveBrowser> {
                 LiveStatus.reconnecting => 'Reconnecting…',
                 LiveStatus.rejected =>
                   'Login rejected. Check your provider account.',
-                LiveStatus.blocked => 'Stream refused. Check the connection limit or server settings.',
+                LiveStatus.redirectBlocked =>
+                  'Guidecast blocked a stream redirect for your safety.',
+                LiveStatus.providerLimit =>
+                  'The streaming server is limiting requests. Try again later.',
+                LiveStatus.blocked =>
+                  'Stream refused. Check your server settings.',
                 LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
               },
               terminal: _terminal(status),

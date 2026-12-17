@@ -109,6 +109,8 @@ enum LiveEvent {
   incompatible,
   rejected,
   blocked,
+  redirectBlocked,
+  providerLimit,
   failed,
 }
 

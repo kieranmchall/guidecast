@@ -91,7 +91,12 @@ final class _Engine extends SessionPlayer {
     final playback = _currentPlayback = _Playback(
       this,
       tune,
-      _MediaInput(_policy, source, useEnvironmentProxy: _useEnvironmentProxy),
+      _MediaInput(
+        _policy,
+        source,
+        kind: tune.kind,
+        useEnvironmentProxy: _useEnvironmentProxy,
+      ),
     );
     unawaited(playback.start());
   }
@@ -173,7 +178,9 @@ final class _Playback {
     }
     engine.fail(
       tune,
-      error is PlayerFailure
+      error == PlayerFailure.refused
+          ? input.refusalFailure
+          : error is PlayerFailure
           ? error
           : error is TlsException
           ? PlayerFailure.refused

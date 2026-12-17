@@ -37,6 +37,8 @@ enum LiveStatus {
   reconnecting,
   rejected,
   blocked,
+  redirectBlocked,
+  providerLimit,
   failed,
 }
 
@@ -101,6 +103,10 @@ final class PlaybackSession {
           }
         case LiveEvent.rejected:
           _finish(LiveStatus.rejected);
+        case LiveEvent.redirectBlocked:
+          _finish(LiveStatus.redirectBlocked);
+        case LiveEvent.providerLimit:
+          _finish(LiveStatus.providerLimit);
         case LiveEvent.blocked:
           _finish(LiveStatus.blocked);
         case LiveEvent.failed:
