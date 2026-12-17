@@ -589,6 +589,11 @@ class GcCollection extends StatelessWidget {
       return CustomScrollView(
         primary: false,
         key: PageStorageKey((section, group)),
+        // Avoid both platform bounce and the stretch painted over a clamped
+        // viewport when a trackpad fling continues after the final row.
+        physics: const ClampingScrollPhysics(),
+        scrollBehavior: ScrollConfiguration.of(context)
+            .copyWith(overscroll: false),
         slivers: [
           if (header != null) SliverToBoxAdapter(child: header),
           SliverLayoutBuilder(
@@ -668,26 +673,39 @@ class GcCollection extends StatelessWidget {
                       ),
                     ),
                   );
-                  if (favourite == null) return tile;
+                  // Use the full feed count, not the mounted window. Every
+                  // card on the last row is an edge, even in a partial row.
+                  final lastRow =
+                      index ~/ columns ==
+                      (posters.count - browse.step) ~/ columns;
                   // Adjacent posters stay the arrow targets. Only expose the
                   // active tile's secondary control to keyboard traversal.
                   return Focus(
                     canRequestFocus: false,
-                    onKeyEvent: _posterAction,
+                    onKeyEvent: (pair, event) {
+                      if (lastRow &&
+                          event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                        return KeyEventResult.handled;
+                      }
+                      return favourite == null
+                          ? KeyEventResult.ignored
+                          : _posterAction(pair, event);
+                    },
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
                         tile,
-                        PositionedDirectional(
-                          top: roles.controlGap,
-                          end: roles.controlGap,
-                          child: Builder(
-                            builder: (context) => ExcludeFocusTraversal(
-                              excluding: !Focus.of(context).hasFocus,
-                              child: favourite!(entry.id, entry.label),
+                        if (favourite != null)
+                          PositionedDirectional(
+                            top: roles.controlGap,
+                            end: roles.controlGap,
+                            child: Builder(
+                              builder: (context) => ExcludeFocusTraversal(
+                                excluding: !Focus.of(context).hasFocus,
+                                child: favourite!(entry.id, entry.label),
+                              ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                   );

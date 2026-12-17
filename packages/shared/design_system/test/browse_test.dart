@@ -39,7 +39,7 @@ class _Feed implements GcGroupFeed, GcListingFeed {
 class _Posters extends _Feed implements GcPosterFeed {
   int loads = 0;
   @override
-  int get count => 2;
+  int count = 2;
   @override
   get poster => (int index, Future<void> released) async {
     if (index != 0) return null;
@@ -51,6 +51,47 @@ class _Posters extends _Feed implements GcPosterFeed {
 }
 
 void main() {
+  testWidgets('Down leaves the old boundary when more posters arrive', (
+    tester,
+  ) async {
+    final feed = _Posters();
+    final collection = find.byType(GcCollection);
+    await tester.pumpWidget(
+      GcApp(
+        home: Scaffold(
+          body: GcCollection(
+            section: GcSymbol.movies,
+            feed: feed,
+            footer: GcButton(label: 'Other action', onPressed: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final first = Focus.of(tester.element(find.text('Item 0')));
+    first.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(first.hasPrimaryFocus, isTrue);
+
+    feed.count = 20;
+    tester.element(collection).markNeedsBuild();
+    await tester.pumpAndSettle();
+    expect(first.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(first.hasPrimaryFocus, isFalse);
+    final columns =
+        tester.widget<SliverGrid>(find.byType(SliverGrid)).gridDelegate
+            as SliverGridDelegateWithFixedCrossAxisCount;
+    expect(
+      Focus.of(tester.element(find.text('Item ${columns.crossAxisCount}')))
+          .hasPrimaryFocus,
+      isTrue,
+    );
+  });
+
   for (final tv in [false, true]) {
     testWidgets(
       'arrows reach each poster star and Select never opens details tv=$tv',
