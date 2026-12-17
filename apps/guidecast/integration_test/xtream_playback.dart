@@ -110,7 +110,14 @@ Future<String> _smoke(ProviderLogin login) async {
     final items = catalogue.read(Shelf.live, 0, 1).items;
     if (items.isEmpty) return 'not run (empty)';
     final diagnostics = MpvDiagnostics();
-    player = createMpvPlayer(policy, silent: true, diagnostics: diagnostics);
+    player = createMpvPlayer(
+      policy,
+      silent: true,
+      diagnostics: diagnostics,
+      // Inherit the trusted Cloud route used for metadata. Never attempt a
+      // direct fallback when the managed proxy denies a request.
+      useEnvironmentProxy: true,
+    );
     transport = XtreamLive(player, vault, policy, db);
     // One direct stream with no fallback, reconnect, second tune or capture.
     final observation = Completer<String>();

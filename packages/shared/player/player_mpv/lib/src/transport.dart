@@ -10,14 +10,16 @@ typedef _Page = ({
   Duration refresh,
 });
 
-/// A per-tune, non-Dio media transport. No environment proxies, cookies,
-/// automatic redirects, certificate overrides or forwarded provider headers.
+/// A per-tune, non-Dio media transport. No cookies, automatic redirects,
+/// certificate overrides or forwarded provider headers.
 final class _MediaInput {
-  _MediaInput(this.policy, this._source) {
+  _MediaInput(this.policy, this._source, {required bool useEnvironmentProxy}) {
     _client = HttpClient()
-      ..findProxy = ((_) => 'DIRECT')
       ..autoUncompress = false
       ..connectionTimeout = _timeout;
+    // Only the trusted Cloud smoke opts into Dart's managed environment
+    // routing. The app keeps its direct-only media policy.
+    if (!useEnvironmentProxy) _client.findProxy = (_) => 'DIRECT';
   }
 
   final OriginPolicy policy;
