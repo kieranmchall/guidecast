@@ -9,17 +9,17 @@ import 'package:playback_domain/playback_domain.dart';
 
 enum _Control { play, reveal, hide, toggle, rewind, forward }
 
-typedef _View = ({MovieProgress progress, bool visible});
+typedef _View = ({OnDemandProgress progress, bool visible});
 const _opening = (
-  phase: MoviePhase.loading,
+  phase: OnDemandPhase.loading,
   position: Duration.zero,
   seek: false,
 );
 
-final class _MoviePlayer extends Bloc<Object, _View> {
-  _MoviePlayer(this.watch, this.item, this.allowed)
+final class _OnDemandPlayer extends Bloc<Object, _View> {
+  _OnDemandPlayer(this.watch, this.item, this.allowed)
     : super((progress: _opening, visible: false)) {
-    on<MovieProgress>((progress, emit) {
+    on<OnDemandProgress>((progress, emit) {
       emit((progress: progress, visible: state.visible));
     });
     on<_Control>((event, emit) {
@@ -46,7 +46,7 @@ final class _MoviePlayer extends Bloc<Object, _View> {
         watch.stop();
         emit((
           progress: (
-            phase: MoviePhase.failed,
+            phase: OnDemandPhase.failed,
             position: Duration.zero,
             seek: false,
           ),
@@ -55,10 +55,10 @@ final class _MoviePlayer extends Bloc<Object, _View> {
       }
     });
   }
-  final WatchMovie watch;
-  final MovieTarget item;
+  final WatchOnDemand watch;
+  final OnDemandTarget item;
   final bool Function() allowed;
-  StreamSubscription<MovieProgress>? _subscription;
+  StreamSubscription<OnDemandProgress>? _subscription;
   @override
   Future<void> close() async {
     _subscription?.cancel();
@@ -67,37 +67,39 @@ final class _MoviePlayer extends Bloc<Object, _View> {
   }
 }
 
-Future<void> showMovie(
+Future<void> showOnDemand(
   BuildContext context,
-  WatchMovie watch,
-  MovieTarget item,
+  WatchOnDemand watch,
+  OnDemandTarget item,
   GcVideoSurface surface,
   bool Function() allowed,
 ) async {
-  final player = _MoviePlayer(watch, item, allowed);
+  final player = _OnDemandPlayer(watch, item, allowed);
   final picture = FocusNode();
   final primary = FocusNode();
   try {
     player.add(_Control.play);
     await GcTheatre.open(
       context,
-      (close) => BlocBuilder<_MoviePlayer, _View>(
+      (close) => BlocBuilder<_OnDemandPlayer, _View>(
         bloc: player,
         builder: (_, view) {
           final progress = view.progress;
           final phase = progress.phase;
+          final kind = item.episode == null ? 'movie' : 'episode';
           final message = switch (phase) {
-            MoviePhase.loading => 'Opening movie…',
-            MoviePhase.buffering => 'Buffering…',
-            MoviePhase.failed => 'Couldn’t play this movie.',
-            MoviePhase.denied => 'Playback unavailable.',
-            MoviePhase.ended => 'Movie ended.',
+            OnDemandPhase.loading => 'Opening $kind…',
+            OnDemandPhase.buffering => 'Buffering…',
+            OnDemandPhase.failed => 'Couldn’t play this $kind.',
+            OnDemandPhase.denied => 'Playback unavailable.',
+            OnDemandPhase.ended =>
+              item.episode == null ? 'Movie ended.' : 'Episode ended.',
             _ => null,
           };
           final terminal =
-              phase == MoviePhase.failed ||
-              phase == MoviePhase.denied ||
-              phase == MoviePhase.ended;
+              phase == OnDemandPhase.failed ||
+              phase == OnDemandPhase.denied ||
+              phase == OnDemandPhase.ended;
           void back() {
             if (view.visible && !terminal) {
               player.add(_Control.hide);
@@ -124,10 +126,10 @@ Future<void> showMovie(
                   ? GcTransportBar(
                       message: message,
                       actions: [
-                        if (phase == MoviePhase.failed ||
-                            phase == MoviePhase.ended)
+                        if (phase == OnDemandPhase.failed ||
+                            phase == OnDemandPhase.ended)
                           GcButton(
-                            label: phase == MoviePhase.failed
+                            label: phase == OnDemandPhase.failed
                                 ? 'Retry'
                                 : 'Replay',
                             autofocus: true,
@@ -135,7 +137,7 @@ Future<void> showMovie(
                           ),
                         if (view.visible && !terminal && message == null) ...[
                           GcButton(
-                            label: phase == MoviePhase.paused
+                            label: phase == OnDemandPhase.paused
                                 ? 'Resume'
                                 : 'Pause',
                             focusNode: primary,
@@ -166,7 +168,8 @@ Future<void> showMovie(
       ),
     );
   } finally {
-    await player.close();
+    // Stop synchronously and restore the opener independently of Bloc cleanup.
+    unawaited(player.close());
     picture.dispose();
     primary.dispose();
   }

@@ -54,10 +54,14 @@ class _SeriesView extends StatefulWidget {
   const _SeriesView({
     super.key,
     required this.item,
+    required this.supports,
+    required this.play,
     required this.info,
     required this.refresh,
   });
   final Listing item;
+  final bool Function(Episode) supports;
+  final Future<void> Function(Episode) play;
   final _Info info;
   final void Function() refresh;
   @override
@@ -67,10 +71,24 @@ class _SeriesView extends StatefulWidget {
 class _SeriesViewState extends State<_SeriesView> {
   final _bloc = _SeriesBloc();
   final _return = FocusNode();
+  final _play = FocusNode();
+  bool _playing = false;
+  Future<void> _open(Episode episode) async {
+    if (_playing || _bloc.state.episode != episode) return;
+    _playing = true;
+    try {
+      await widget.play(episode);
+      if (mounted && _bloc.state.episode == episode) _back();
+    } finally {
+      _playing = false;
+    }
+  }
+
   @override
   void dispose() {
     _bloc.close();
     _return.dispose();
+    _play.dispose();
     super.dispose();
   }
 
@@ -148,7 +166,9 @@ class _SeriesViewState extends State<_SeriesView> {
                           label: _episodeLabel(e),
                           choose: () {
                             _bloc.add(_ChooseEpisode(e));
-                            GcFocus.afterLayout(_return);
+                            GcFocus.afterLayout(
+                              widget.supports(e) ? _play : _return,
+                            );
                           },
                         ),
                     ],
@@ -156,6 +176,12 @@ class _SeriesViewState extends State<_SeriesView> {
                 else ...[
                   GcStatus(message: _episodeLabel(episode)),
                   GcStatus(message: episode.summary ?? 'No summary available.'),
+                  if (widget.supports(episode))
+                    GcButton(
+                      label: 'Play episode',
+                      focusNode: _play,
+                      onPressed: () => _open(episode),
+                    ),
                 ],
                 GcButton(
                   label: episode == null

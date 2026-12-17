@@ -2,10 +2,10 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:test/test.dart';
 
-class _Session implements MovieSession {
+class _Session implements OnDemandSession {
   final actions = <Object>[];
   @override
-  Stream<MovieProgress> play(MovieTarget item, bool Function() allowed) =>
+  Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) =>
       const Stream.empty();
   @override
   void pause(bool value) => actions.add(value);
@@ -18,15 +18,19 @@ class _Session implements MovieSession {
 void main() {
   test('pause follows observed state and jumps respect capability and clamp at zero', () {
     final session = _Session();
-    final use = WatchMovie(session);
+    final use = WatchOnDemand(session);
     const position = Duration(seconds: 4);
-    const playing = (phase: MoviePhase.playing, position: position, seek: true);
+    const playing = (
+      phase: OnDemandPhase.playing,
+      position: position,
+      seek: true,
+    );
     use.toggle(playing);
-    use.toggle((phase: MoviePhase.paused, position: position, seek: true));
+    use.toggle((phase: OnDemandPhase.paused, position: position, seek: true));
     use.jump(playing, false);
     use.jump(playing, true);
     use.jump((
-      phase: MoviePhase.playing,
+      phase: OnDemandPhase.playing,
       position: position,
       seek: false,
     ), true);
