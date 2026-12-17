@@ -5,12 +5,98 @@ import 'package:test/test.dart';
 
 final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
+  final _protected = <LibraryKey>{};
+  final _unlocked = <LibraryKey>{};
+  PinAttempts _attempts = (failures: 0, retryAfter: null);
+  bool _resetPending = false;
+  @override
+  bool get resetPending {
+    _check();
+    return _resetPending;
+  }
+
+  @override
+  void markResetPending() {
+    _check();
+    _resetPending = true;
+  }
+
+  @override
+  PinAttempts get pinAttempts {
+    _check();
+    return _attempts;
+  }
+
+  @override
+  void recordAttempts(PinAttempts attempts) {
+    _check();
+    _attempts = attempts;
+  }
+
+  @override
+  bool get hasProtection {
+    _check();
+    return _protected.isNotEmpty;
+  }
+
+  @override
+  GroupAccess groupAccess(LibraryKey key) {
+    _check();
+    if (!_protected.contains(key)) return GroupAccess.normal;
+    return _unlocked.contains(key) ? GroupAccess.unlocked : GroupAccess.locked;
+  }
+
+  @override
+  void setProtected(LibraryKey key, {required bool enabled}) {
+    _check();
+    _unlocked.remove(key);
+    if (enabled) {
+      _protected.add(key);
+    } else {
+      _protected.remove(key);
+    }
+    _events.add(DatabaseChange.groups);
+  }
+
+  @override
+  void unlockGroup(LibraryKey key) {
+    _check();
+    if (!_protected.contains(key)) throw DatabaseFailure.invalid;
+    if (_unlocked.add(key)) _events.add(DatabaseChange.groups);
+  }
+
+  @override
+  void relockGroups([LibraryKey? only]) {
+    _check();
+    if (only == null) {
+      _unlocked.clear();
+    } else {
+      _unlocked.remove(only);
+    }
+    _events.add(DatabaseChange.groups);
+  }
+
+  bool _allowed(LibraryKind kind, ListingRow row) =>
+      !_resetPending &&
+      row.groups.every(
+        (id) => groupAccess(LibraryKey(kind, id)) != GroupAccess.locked,
+      );
+  @override
+  bool canAccessListing(LibraryKey key) {
+    _check();
+    return _rows[key.kind]?.any(
+          (row) => row.id == key.id && _allowed(key.kind, row),
+        ) ??
+        false;
+  }
+
   GuideLoad? _guide;
   final _schedules = <GuideSource, List<GuideEntry>>{};
   final _times = <GuideSource, DateTime>{};
   @override
   String? guideIdFor(String liveId) {
     _check();
+    if (!canAccessListing(LibraryKey(LibraryKind.live, liveId))) return null;
     final rows = _rows[LibraryKind.live] ?? const <ListingRow>[];
     final id = rows.where((row) => row.id == liveId).firstOrNull?.guideId;
     return id != null && rows.where((row) => row.guideId == id).length == 1
@@ -49,6 +135,12 @@ final class MemoryDatabase implements LocalDatabase {
   @override
   List<GuideInterval> programmes(GuideWindow window) {
     _check();
+    if (_resetPending ||
+        (_rows[LibraryKind.live] ?? const <ListingRow>[]).any(
+          (row) =>
+              row.guideId == window.channel && !_allowed(LibraryKind.live, row),
+        ))
+      return const [];
     final entries = _schedules[window.source] ?? const <GuideEntry>[];
     if (entries
             .whereType<GuideStation>()
@@ -174,6 +266,7 @@ final class MemoryDatabase implements LocalDatabase {
     _check();
     final kind = page.kind;
     return (_rows[kind] ?? const <ListingRow>[]).where((row) {
+      if (!_allowed(kind, row)) return false;
       if (page.group case final String id) {
         return row.groups.contains(id) &&
             (page.includeHidden || !_hidden.contains(LibraryKey(kind, id)));
@@ -207,6 +300,7 @@ final class MemoryDatabase implements LocalDatabase {
         (_rows[LibraryKind.live] ?? const <ListingRow>[])
             .where(
               (row) =>
+                  _allowed(LibraryKind.live, row) &&
                   (row.numericId ?? 0) > (page.after?.value ?? 0) &&
                   (page.group == null ||
                       (page.group!.value == 0 && row.groups.isEmpty) ||
@@ -288,6 +382,10 @@ final class MemoryDatabase implements LocalDatabase {
     _check();
     _guide?.rollback();
     _pending?.rollback();
+    _protected.clear();
+    _unlocked.clear();
+    _attempts = (failures: 0, retryAfter: null);
+    _resetPending = false;
     _schedules.clear();
     _times.clear();
     _rows.clear();
@@ -412,6 +510,87 @@ void databaseContract(LocalDatabase Function() open) {
     db.resetGroups(kind);
     expect(db.visibleCount(kind), 4);
   });
+
+  for (final kind in LibraryKind.values) {
+    test(
+      'every locked membership blocks ${kind.name} before paging, even with hidden and refreshed groups',
+      () {
+        final a = LibraryKey(kind, '1'), b = LibraryKey(kind, '2');
+        final item = LibraryKey(kind, '41');
+        void publish(String name) {
+          db.beginSection(kind)
+            ..stage([
+              GroupRow('1', name),
+              GroupRow('2', 'Regional'),
+              ListingRow('41', 'Shared', groups: ['1', '2'], guideId: 'guide'),
+              ListingRow('42', 'First', groups: ['1']),
+              ListingRow('43', 'Unrestricted'),
+            ])
+            ..commit();
+        }
+
+        publish('First');
+        final now = DateTime.utc(2027);
+        final end = now.add(const Duration(hours: 1));
+        final window = GuideWindow(GuideSource.provider, 'guide', now, end);
+        db.beginGuide(GuideSource.provider)
+          ..stage([
+            GuideStation('guide'),
+            GuideInterval('guide', now, end, 'Report'),
+          ])
+          ..commit(now);
+        db.save(item, enabled: true);
+        db.setProtected(a, enabled: true);
+        db.setProtected(b, enabled: true);
+        expect(db.groups(LibraryPage(kind)).length, 2);
+        expect(db.listings(LibraryPage(kind, limit: 1)).single.id, '43');
+        expect(db.visibleCount(kind), 1);
+        expect(db.canAccessListing(item), isFalse);
+        expect(
+          db.listings(LibraryPage(kind, includeHidden: true, group: '2')),
+          isEmpty,
+        );
+        if (kind == LibraryKind.live) {
+          expect(db.guideIdFor('41'), isNull);
+          expect(db.programmes(window), isEmpty);
+          expect(
+            db.channels(ChannelPage(limit: 1)).single.channel.id.value,
+            43,
+          );
+        }
+        db.unlockGroup(a);
+        expect(db.visibleCount(kind), 2);
+        expect(db.visibleCount(kind, group: '1'), 1);
+        expect(db.canAccessListing(item), isFalse);
+        db.changeGroup(b, GroupChange.hide);
+        db.resetGroups(kind);
+        publish('Renamed');
+        expect(db.groupAccess(b), GroupAccess.locked);
+        expect(db.canAccessListing(item), isFalse);
+        db.unlockGroup(b);
+        expect(db.canAccessListing(item), isTrue);
+        expect(db.isSaved(item), isTrue);
+        if (kind == LibraryKind.live) {
+          expect(db.guideIdFor('41'), 'guide');
+          expect(db.programmes(window).single.title, 'Report');
+        }
+        db.relockGroups(a);
+        expect(db.groupAccess(b), GroupAccess.unlocked);
+        expect(db.canAccessListing(item), isFalse);
+        db.setProtected(a, enabled: false);
+        expect(db.canAccessListing(item), isTrue);
+        db.relockGroups();
+        expect(db.canAccessListing(item), isFalse);
+        db.markResetPending();
+        expect(db.visibleCount(kind), 0);
+        db.reset();
+        expect(db.hasProtection, isFalse);
+        expect(db.resetPending, isFalse);
+        expect(db.pinAttempts.failures, 0);
+        expect(db.count(kind), isNull);
+      },
+    );
+  }
 
   test('only unambiguous exact provider guide IDs can be assigned', () {
     db.beginSection(LibraryKind.live)

@@ -1,0 +1,78 @@
+import 'dart:convert';
+import 'dart:isolate';
+import 'dart:math';
+
+import 'package:database_core/database_core.dart';
+import 'package:protection_domain/protection_domain.dart';
+import 'package:vault_core/vault_core.dart';
+
+import 'src/derive.dart';
+
+/// Only the salted verifier goes to the platform vault. Neither the long-lived
+/// database nor the UI receives verifier material.
+final class SecureProtection implements ProtectionStore {
+  SecureProtection(this._db, this._vault);
+  final LocalDatabase _db;
+  final CredentialVault _vault;
+  static const _rounds = 600000;
+  LibraryKey _key(GroupId group) =>
+      LibraryKey(LibraryKind.values.byName(group.family.name), group.id);
+
+  @override
+  Access access(GroupId group) => switch (_db.groupAccess(_key(group))) {
+    GroupAccess.normal => Access.unprotected,
+    GroupAccess.locked => Access.locked,
+    GroupAccess.unlocked => Access.unlocked,
+  };
+  @override
+  bool accessible(GroupId item) => _db.canAccessListing(_key(item));
+  @override
+  void protect(GroupId group, {required bool enabled}) =>
+      _db.setProtected(_key(group), enabled: enabled);
+  @override
+  void grant(GroupId group) => _db.unlockGroup(_key(group));
+  @override
+  void relock() => _db.relockGroups();
+  @override
+  Attempts get attempts => _db.pinAttempts;
+  @override
+  void record(Attempts attempts) => _db.recordAttempts(attempts);
+  @override
+  Future<bool> configured() async {
+    try {
+      await _vault.read(VaultKey.verifier);
+      return true;
+    } on VaultFailure catch (failure) {
+      if (failure == VaultFailure.missing && !_db.hasProtection) return false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<bool> matches(String pin) async {
+    final verifier = await _vault.read(VaultKey.verifier);
+    if (verifier.iterations != _rounds) throw VaultFailure.invalid;
+    final salt = base64Decode(verifier.salt);
+    final expected = base64Decode(verifier.digest);
+    final actual = await _derive(pin, salt);
+    if (expected.length != actual.length) throw VaultFailure.invalid;
+    var difference = 0;
+    for (var i = 0; i < expected.length; i++) {
+      difference |= expected[i] ^ actual[i];
+    }
+    return difference == 0;
+  }
+
+  @override
+  Future<void> replace(String pin) async {
+    final random = Random.secure();
+    final salt = List.generate(16, (_) => random.nextInt(256));
+    final digest = await _derive(pin, salt);
+    await _vault.replace(
+      PinVerifier(base64Encode(salt), base64Encode(digest), _rounds),
+    );
+  }
+
+  static Future<List<int>> _derive(String pin, List<int> salt) =>
+      Isolate.run(() => derive(pin, salt, _rounds));
+}

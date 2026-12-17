@@ -1,0 +1,140 @@
+import 'dart:async';
+
+import 'package:protection_domain/protection_domain.dart';
+
+/// The view never owns an unlock. Check the current membership again before
+/// resolving any shortcut or handing an item to a player.
+final class ManageProtection {
+  ManageProtection(this._store, {required this.stop, this.now = DateTime.now});
+  final ProtectionStore _store;
+  final DateTime Function() now;
+  final void Function() stop;
+  static const timeout = Duration(minutes: 5);
+  int _generation = 0;
+  bool _closed = false;
+  DateTime? _away;
+  Timer? _expiry;
+  Future<Decision>? _pending;
+  Future<Decision>? get pending => _pending;
+  Future<bool> configured() => _store.configured();
+
+  Access access(GroupId group) {
+    if (_closed) return Access.locked;
+    try {
+      return _store.access(group);
+    } catch (_) {
+      return Access.locked;
+    }
+  }
+
+  bool mayOpen(GroupId item, Iterable<GroupId> memberships) {
+    try {
+      return !_closed &&
+          _away == null &&
+          allOpen(memberships.map(access)) &&
+          _store.accessible(item);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Decision> submit(
+    Challenge request, {
+    String current = '',
+    String next = '',
+    String confirmation = '',
+  }) {
+    if (_pending != null || _closed || _away != null)
+      return Future.value(Decision.cancelled);
+    return _pending = _submit(request, current, next, confirmation, _generation)
+        .whenComplete(() {
+          _pending = null;
+        });
+  }
+
+  Future<Decision> _submit(
+    Challenge request,
+    String current,
+    String next,
+    String confirmation,
+    int generation,
+  ) async {
+    bool expired() => _closed || generation != _generation;
+    try {
+      final action = request.action;
+      if (action == Action.setPin || action == Action.changePin) {
+        if (!validPin(next)) return Decision.invalid;
+        if (next != confirmation) return Decision.mismatch;
+      } else if (request.group == null) {
+        return Decision.invalid;
+      }
+      if (action == Action.setPin) {
+        if (await configured()) return Decision.unavailable;
+      } else {
+        if (!validPin(current)) return Decision.invalid;
+        final attempts = _store.attempts;
+        if (attempts.retryAfter?.isAfter(now()) ?? false)
+          return Decision.throttled;
+        final valid = await _store.matches(current);
+        if (expired()) return Decision.cancelled;
+        if (!valid) {
+          final updated = failedAttempt(attempts.failures, now());
+          _store.record(updated);
+          return updated.retryAfter == null
+              ? Decision.incorrect
+              : Decision.throttled;
+        }
+      }
+      if (expired()) return Decision.cancelled;
+      _store.record((failures: 0, retryAfter: null));
+      switch (action) {
+        case Action.setPin:
+        case Action.changePin:
+          await _store.replace(next);
+          if (!_closed) relock();
+        case Action.protect:
+        case Action.remove:
+          stop();
+          _store.protect(request.group!, enabled: action == Action.protect);
+        case Action.unlock:
+          _store.grant(request.group!);
+      }
+      return Decision.accepted;
+    } catch (_) {
+      return Decision.unavailable;
+    }
+  }
+
+  void relock() {
+    _generation++;
+    try {
+      _store.relock();
+    } finally {
+      stop();
+    }
+  }
+
+  void background(void Function() expire) {
+    if (_closed || _away != null) return;
+    _generation++;
+    _away = now().toUtc();
+    _expiry = Timer(timeout, expire);
+  }
+
+  /// A suspended application can miss timer delivery.
+  bool resume() {
+    _expiry?.cancel();
+    final start = _away;
+    _away = null;
+    if (start == null) return false;
+    final elapsed = now().toUtc().difference(start);
+    return elapsed.isNegative || elapsed >= timeout;
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _expiry?.cancel();
+    relock();
+  }
+}

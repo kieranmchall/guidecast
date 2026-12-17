@@ -1,0 +1,51 @@
+enum Family { live, movies, series }
+
+typedef GroupId = ({Family family, String id});
+
+enum Access { unprotected, locked, unlocked }
+
+enum Action { setPin, changePin, protect, remove, unlock }
+
+typedef Challenge = ({Action action, GroupId? group});
+
+enum Decision {
+  accepted,
+  invalid,
+  mismatch,
+  incorrect,
+  throttled,
+  unavailable,
+  cancelled,
+}
+
+typedef Attempts = ({int failures, DateTime? retryAfter});
+
+abstract interface class ProtectionStore {
+  Access access(GroupId group);
+  bool accessible(GroupId item);
+  void protect(GroupId group, {required bool enabled});
+  void grant(GroupId group);
+  void relock();
+  Attempts get attempts;
+  void record(Attempts attempts);
+  Future<bool> configured();
+  Future<bool> matches(String pin);
+  Future<void> replace(String pin);
+}
+
+bool validPin(String value) =>
+    value.length == 4 && RegExp(r'^[0-9]{4}$').hasMatch(value);
+
+Attempts failedAttempt(int previous, DateTime now) {
+  final count = previous + 1;
+  final delay = count < 3
+      ? null
+      : Duration(seconds: 30 << (count - 3).clamp(0, 5));
+  return (
+    failures: count,
+    retryAfter: delay == null ? null : now.toUtc().add(delay),
+  );
+}
+
+bool allOpen(Iterable<Access> memberships) =>
+    !memberships.contains(Access.locked);

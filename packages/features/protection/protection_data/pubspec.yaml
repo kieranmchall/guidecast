@@ -1,0 +1,15 @@
+name: protection_data
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  protection_domain: any
+  database_core: any
+  vault_core: any
+  crypto: ^3.0.8
+dev_dependencies:
+  test: ^1.32.0
+  database_testing: any
+  vault_testing: any
+  protection_application: any

@@ -11,6 +11,10 @@ enum DatabaseFailure implements Exception {
   migration,
 }
 
+enum GroupAccess { normal, locked, unlocked }
+
+typedef PinAttempts = ({int failures, DateTime? retryAfter});
+
 enum DatabaseChange { catalogue, groups, favourites, guide, reset }
 
 final class ChannelId {
@@ -131,6 +135,18 @@ final class CatalogueTransaction {
 /// One app-private database for the current installation. Changes are
 /// non-replaying invalidations. Re-read a bounded page after each commit.
 abstract interface class LocalDatabase {
+  /// Protection is independent of group order and hidden status. Grants
+  /// expire with this handle and must never be persisted or shared.
+  GroupAccess groupAccess(LibraryKey key);
+  bool get hasProtection;
+  void setProtected(LibraryKey key, {required bool enabled});
+  void unlockGroup(LibraryKey key);
+  void relockGroups([LibraryKey? only]);
+  bool canAccessListing(LibraryKey key);
+  PinAttempts get pinAttempts;
+  void recordAttempts(PinAttempts attempts);
+  bool get resetPending;
+  void markResetPending();
   String? guideIdFor(String liveId);
   GuideLoad beginGuide(GuideSource source);
   BatchLoad<GuideEntry> beginGuideLoad(GuideSource source);
