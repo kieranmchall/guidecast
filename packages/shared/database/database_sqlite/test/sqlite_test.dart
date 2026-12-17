@@ -75,6 +75,29 @@ void main() {
     },
   );
 
+  test(
+    'immediate reopen after cancelling the writer preserves the last snapshot',
+    () async {
+      const kind = LibraryKind.live;
+      var db = open();
+      db.beginSection(kind)
+        ..stage([ListingRow('9', 'Saved')])
+        ..commit();
+      for (var attempt = 0; attempt < 10; attempt++) {
+        final pending = db.beginLoad(kind);
+        final work = pending.add([ListingRow('3', 'Unexpected')]);
+        pending.rollback();
+        await expectLater(work, throwsA(DatabaseFailure.finished));
+        final staged = db.beginLoad(kind);
+        await staged.add([ListingRow('4', 'Temporary')]);
+        db.close();
+        await expectLater(staged.finish(), throwsA(DatabaseFailure.finished));
+        db = open();
+        expect(db.listings(LibraryPage(kind)).single.title, 'Saved');
+      }
+    },
+  );
+
   void prior({required int group}) {
     final fixture = sqlite3.open(path);
     fixture.execute(

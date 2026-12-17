@@ -22,6 +22,9 @@ _SqliteStore _connect(String path, {required bool writer}) {
     ),
   );
   try {
+    // A cancelled writer can still be closing its WAL handle when the
+    // session immediately reopens. Allow that transient lock to drain.
+    db.execute('PRAGMA busy_timeout = 1000');
     db.execute('PRAGMA secure_delete = ON');
     db.execute('PRAGMA temp_store = MEMORY');
     if (!writer) {
