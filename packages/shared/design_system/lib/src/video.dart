@@ -43,6 +43,11 @@ class _SlotState extends State<GcVideoSlot> {
   // Reparent the same video subtree, including its focused action.
   final _frameKey = GlobalKey();
 
+  Object? _activate(Intent intent) {
+    widget.onPressed();
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final fullScreen = widget.fullScreen;
@@ -64,11 +69,22 @@ class _SlotState extends State<GcVideoSlot> {
               label: widget.label,
               button: true,
               child: FocusRing(
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: InkWell(
-                    focusNode: widget.focusNode,
-                    autofocus: widget.focusNode != null,
+                // Keep activation independent from paint. An InkWell would
+                // draw focus, hover and press ink across the actual picture.
+                child: FocusableActionDetector(
+                  focusNode: widget.focusNode,
+                  autofocus: widget.focusNode != null,
+                  mouseCursor: SystemMouseCursors.click,
+                  actions: {
+                    ActivateIntent: CallbackAction<ActivateIntent>(
+                      onInvoke: _activate,
+                    ),
+                    ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
+                      onInvoke: _activate,
+                    ),
+                  },
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
                     onTap: widget.onPressed,
                   ),
                 ),
