@@ -116,10 +116,3 @@ abstract interface class LiveTransport {
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format);
   void stop();
 }
-
-typedef LiveChoice = ({String id, String label});
-
-abstract interface class LiveDirectory {
-  Stream<void> get changes;
-  List<LiveChoice> read(String? group, int offset, int limit);
-}
