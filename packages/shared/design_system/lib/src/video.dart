@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'focus.dart';
 import 'foundations.dart';
+import 'layout.dart';
 
 /// Supplied by the host. The engine owns only the pixels, never the controls.
 typedef GcVideoSurface = Widget Function(BuildContext context);
@@ -69,9 +70,19 @@ class _SlotState extends State<GcVideoSlot> {
         ],
       ),
     );
-    return fullScreen
-        ? frame
-        : AspectRatio(aspectRatio: roles.videoRatio, child: frame);
+    if (fullScreen) return frame;
+    final viewport = context.dependOnInheritedWidgetOfExactType<PageViewport>();
+    final preview = AspectRatio(aspectRatio: roles.videoRatio, child: frame);
+    if (viewport == null) return preview;
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: roles.previewLimit(viewport.extent),
+        ),
+        child: preview,
+      ),
+    );
   }
 }
 

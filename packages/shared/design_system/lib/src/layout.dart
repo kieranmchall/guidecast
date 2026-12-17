@@ -30,6 +30,16 @@ class GcApp extends StatelessWidget {
   }
 }
 
+/// The scroll view gives its children unbounded height. Preserve its actual
+/// visible extent so a focused preview can always fit inside the safe area.
+class PageViewport extends InheritedWidget {
+  const PageViewport._({required this.extent, required super.child});
+  final double extent;
+
+  @override
+  bool updateShouldNotify(PageViewport oldWidget) => extent != oldWidget.extent;
+}
+
 class GcPage extends StatelessWidget {
   const GcPage({
     super.key,
@@ -48,25 +58,28 @@ class GcPage extends StatelessWidget {
     return Scaffold(
       body: SafeArea(
         minimum: roles.pageInsets,
-        child: SizedBox.expand(
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(title, style: text.headlineLarge),
-                ),
-                if (description case final description?) ...[
-                  SizedBox(height: roles.metadataGap),
-                  Text(
-                    description,
-                    style: text.bodyLarge?.copyWith(color: roles.muted),
+        child: LayoutBuilder(
+          builder: (context, constraints) => PageViewport._(
+            extent: constraints.maxHeight,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(title, style: text.headlineLarge),
                   ),
+                  if (description case final description?) ...[
+                    SizedBox(height: roles.metadataGap),
+                    Text(
+                      description,
+                      style: text.bodyLarge?.copyWith(color: roles.muted),
+                    ),
+                  ],
+                  SizedBox(height: roles.sectionGap),
+                  body,
                 ],
-                SizedBox(height: roles.sectionGap),
-                body,
-              ],
+              ),
             ),
           ),
         ),

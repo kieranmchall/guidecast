@@ -91,6 +91,14 @@ void main() {
           await tester.pump();
           expect(actions, positions.length + 1);
           expect(find.byType(GcVideoPicture), findsOneWidget);
+          final bounds = tester.getRect(find.byType(GcVideoPicture));
+          final margin = full ? 0 : (tv ? 48 : 24);
+          expect(bounds.top, greaterThanOrEqualTo(margin));
+          expect(
+            bounds.bottom,
+            lessThanOrEqualTo(tester.view.physicalSize.height - margin),
+          );
+          if (full) expect(bounds.size, tester.view.physicalSize);
           positions.add(events.whereType<PositionChanged>().last.position);
           final shot = captureImage(tester.element(find.byType(GcApp)));
           await tester.runAsync(() async {
