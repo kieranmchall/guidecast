@@ -53,6 +53,7 @@ class PlaybackOverlay extends StatefulWidget {
     required this.exit,
     required this.controls,
     this.message,
+    this.terminal = false,
     this.submenu,
     this.closeSubmenu,
   }) : assert(submenu == null || closeSubmenu != null);
@@ -60,6 +61,7 @@ class PlaybackOverlay extends StatefulWidget {
   final void Function() exit;
   final List<Widget> Function(FocusNode primary) controls;
   final String? message;
+  final bool terminal;
   final Widget? submenu;
   final void Function()? closeSubmenu;
   @override
@@ -85,7 +87,7 @@ class _OverlayState extends State<PlaybackOverlay> {
     }
     if (widget.message != oldWidget.message) {
       if (widget.message != null) _bloc.add(_OverlayIntent.dismiss);
-      GcFocus.afterLayout(widget.message == null ? _picture : _primary);
+      GcFocus.afterLayout(widget.terminal ? _primary : _picture);
     }
   }
 
@@ -100,7 +102,7 @@ class _OverlayState extends State<PlaybackOverlay> {
   void _back() {
     if (widget.submenu != null) {
       widget.closeSubmenu!();
-    } else if (_bloc.state) {
+    } else if (_bloc.state && !widget.terminal) {
       _bloc.add(_OverlayIntent.dismiss);
     } else {
       widget.exit();
@@ -111,38 +113,45 @@ class _OverlayState extends State<PlaybackOverlay> {
   Widget build(BuildContext context) => BlocConsumer<_OverlayBloc, bool>(
     bloc: _bloc,
     listener: (_, visible) =>
-        GcFocus.afterLayout(visible ? _primary : _picture),
-    builder: (_, visible) => GcBack(
-      onBack: _back,
-      child: GcPlaybackInput(
-        activity: (held) =>
-            _bloc.add(held ? _OverlayIntent.hold : _OverlayIntent.release),
-        child: GcVideoSlot(
-          surface: widget.surface,
-          label: 'Show playback controls',
-          fullScreen: true,
-          focusNode: _picture,
-          controlFocus: visible && widget.message == null,
-          onPressed: () {
-            if (widget.message == null) _bloc.add(_OverlayIntent.reveal);
-          },
-          controls:
-              widget.submenu ??
-              (visible || widget.message != null
-                  ? GcTransportBar(
-                      message: widget.message,
-                      actions: [
-                        ...widget.controls(_primary),
-                        GcButton(
-                          label: 'Exit playback',
-                          kind: GcButtonKind.secondary,
-                          onPressed: widget.exit,
-                        ),
-                      ],
-                    )
-                  : null),
+        GcFocus.afterLayout(visible || widget.terminal ? _primary : _picture),
+    builder: (_, visible) {
+      final actions = widget.controls(_primary);
+      return GcBack(
+        onBack: _back,
+        child: GcPlaybackInput(
+          activity: (held) =>
+              _bloc.add(held ? _OverlayIntent.hold : _OverlayIntent.release),
+          child: GcVideoSlot(
+            surface: widget.surface,
+            label: 'Show playback controls',
+            fullScreen: true,
+            focusNode: _picture,
+            controlFocus:
+                widget.terminal || (visible && widget.message == null),
+            onPressed: () {
+              if (widget.message == null) _bloc.add(_OverlayIntent.reveal);
+            },
+            controls:
+                widget.submenu ??
+                (visible || widget.message != null
+                    ? GcTransportBar(
+                        message: widget.message,
+                        actions: [
+                          ...actions,
+                          GcButton(
+                            label: 'Exit playback',
+                            focusNode: widget.terminal && actions.isEmpty
+                                ? _primary
+                                : null,
+                            kind: GcButtonKind.secondary,
+                            onPressed: widget.exit,
+                          ),
+                        ],
+                      )
+                    : null),
+          ),
         ),
-      ),
-    ),
+      );
+    },
   );
 }

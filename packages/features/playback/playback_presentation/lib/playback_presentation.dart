@@ -91,6 +91,10 @@ Future<void> showOnDemand(
             surface: surface,
             exit: close,
             message: message,
+            terminal:
+                phase == OnDemandPhase.failed ||
+                phase == OnDemandPhase.ended ||
+                phase == OnDemandPhase.denied,
             controls: (primary) => [
               if (phase == OnDemandPhase.failed || phase == OnDemandPhase.ended)
                 GcButton(

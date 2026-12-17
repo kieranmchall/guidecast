@@ -479,9 +479,19 @@ void main() {
         expect(find.text('Pause'), findsOneWidget);
         player.interrupt(PlayerFailure.decode);
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Retry'));
+        expect(focused('Retry'), isTrue);
+        await tester.sendKeyEvent(choose);
         await tester.pumpAndSettle();
         expect(player.commands, ['open', 'stop', 'open']);
+        await tester.sendKeyEvent(choose);
+        await tester.pumpAndSettle();
+        expect(focused('Pause'), isTrue);
+        player.finish();
+        await tester.pumpAndSettle();
+        expect(focused('Replay'), isTrue);
+        await tester.sendKeyEvent(choose);
+        await tester.pumpAndSettle();
+        expect(player.commands, ['open', 'stop', 'open', 'stop', 'open']);
         if (tv) {
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.hidden,
@@ -547,7 +557,14 @@ void main() {
         }
         await tester.pumpAndSettle();
         expect(find.text('Movie 440'), findsNothing);
-        expect(player.commands, ['open', 'stop', 'open', 'stop']);
+        expect(player.commands, [
+          'open',
+          'stop',
+          'open',
+          'stop',
+          'open',
+          'stop',
+        ]);
         expect(find.text('This movie is no longer available.'), findsOneWidget);
         expect(find.textContaining('An expedition'), findsNothing);
         expect(seriesRequests, 4);
