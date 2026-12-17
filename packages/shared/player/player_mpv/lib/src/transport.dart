@@ -21,6 +21,47 @@ final class _MediaInput {
   }
 
   final OriginPolicy policy;
+  String? _mediaOrigin;
+  HttpClient? _mediaClient;
+
+  bool _delegated(Uri uri) =>
+      _mediaOrigin != null &&
+      uri.hasAuthority &&
+      uri.origin == _mediaOrigin &&
+      policy.isMediaCandidate(source.uri, uri) &&
+      source.permitsHandoff?.call(uri) == true;
+
+  Uri _redirect(Uri from, String location, bool root) {
+    if (location.isEmpty ||
+        location.contains(RegExp(r'[\x00-\x20\x7f\\%?#@]')) ||
+        location.startsWith('//') ||
+        location.contains(RegExp(r'(^|/)\.{1,2}(/|$)'))) {
+      throw PlayerFailure.refused;
+    }
+    final next = from.resolve(location);
+    if (policy.allowsForwarding(source.uri, from)) {
+      if (policy.allowsForwarding(from, next)) return next;
+      if (root &&
+          _mediaOrigin == null &&
+          policy.isMediaCandidate(source.uri, next) &&
+          source.permitsHandoff?.call(next) == true) {
+        _mediaOrigin = next.origin;
+        _mediaClient = HttpClient()
+          ..findProxy = ((_) => 'DIRECT')
+          ..autoUncompress = false
+          ..connectionTimeout = _timeout
+          ..connectionFactory = (uri, proxy, port) {
+            if (_closed || proxy != null || !_delegated(uri))
+              throw PlayerFailure.refused;
+            return connectMedia(uri, () => !_closed);
+          };
+      }
+      if (!root) throw PlayerFailure.refused;
+    }
+    if (_delegated(next)) return next;
+    throw PlayerFailure.refused;
+  }
+
   MediaSource? _source;
   MediaSource get source => _source ?? (throw PlayerFailure.cancelled);
   Completer<void>? _refresh;
@@ -33,6 +74,7 @@ final class _MediaInput {
     _closed = true;
     _source = null;
     _refresh?.complete();
+    _mediaClient?.close(force: true);
     _client.close(force: true);
     unawaited(_iterator?.cancel().catchError((Object _) {}));
     _iterator = null;
@@ -45,20 +87,27 @@ final class _MediaInput {
     var uri = start;
     for (var hop = 0; hop <= 5; hop++) {
       if (_closed) throw PlayerFailure.cancelled;
-      if (!policy.allowsForwarding(source.uri, uri))
-        throw PlayerFailure.refused;
-      final request = await _client.getUrl(uri).timeout(_timeout);
+      final client = policy.allowsForwarding(source.uri, uri)
+          ? _client
+          : _delegated(uri)
+          ? _mediaClient!
+          : throw PlayerFailure.refused;
+      final request = await client.getUrl(uri).timeout(_timeout);
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       if (offset > 0)
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
       final response = await request.close().timeout(_timeout);
       if ([301, 302, 303, 307, 308].contains(response.statusCode)) {
-        final location = response.headers.value(HttpHeaders.locationHeader);
+        final locations = response.headers[HttpHeaders.locationHeader];
         await response.listen(null).cancel();
-        if (location == null) throw PlayerFailure.refused;
+        if (locations == null ||
+            locations.length != 1 ||
+            hop == 5 ||
+            response.headers[HttpHeaders.retryAfterHeader] != null)
+          throw PlayerFailure.refused;
         try {
-          uri = policy.redirect(uri, location);
+          uri = _redirect(uri, locations.single, start == source.uri);
         } catch (_) {
           throw PlayerFailure.refused;
         }

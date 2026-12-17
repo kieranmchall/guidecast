@@ -9,6 +9,8 @@ import 'package:ffi/ffi.dart';
 import 'package:network_core/network_core.dart';
 import 'package:player_core/player_core.dart';
 
+import 'destination.dart';
+
 part 'native.dart';
 part 'transport.dart';
 
