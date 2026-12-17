@@ -225,7 +225,9 @@ final class MemoryDatabase implements LocalDatabase {
       final row = rows[id];
       if (row == null) continue;
       final hidden = _hidden.contains(LibraryKey(kind, id));
-      if (!hidden || includeHidden)
+      if (!hidden ||
+          includeHidden ||
+          groupAccess(LibraryKey(kind, id)) == GroupAccess.locked)
         yield GroupRow(id, row.title, hidden: hidden);
     }
   }
@@ -577,6 +579,15 @@ void databaseContract(LocalDatabase Function() open) {
         expect(db.visibleCount(kind, group: '1'), 1);
         expect(db.canAccessListing(item), isFalse);
         db.changeGroup(b, GroupChange.hide);
+        // A lock outranks the saved hidden preference until unlocked.
+        expect(db.groups(LibraryPage(kind)).last.id, b.id);
+        expect(db.groupIndex(b, includeHidden: false), 1);
+        expect(db.listings(LibraryPage(kind, group: b.id)), isEmpty);
+        db.unlockGroup(b);
+        expect(db.groupIndex(b, includeHidden: false), isNull);
+        expect(db.groups(LibraryPage(kind)).single.id, a.id);
+        db.relockGroups(b);
+        expect(db.groupIndex(b, includeHidden: false), 1);
         db.resetGroups(kind);
         publish('Renamed');
         expect(db.groupAccess(b), GroupAccess.locked);

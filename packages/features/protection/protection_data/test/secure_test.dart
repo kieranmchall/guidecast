@@ -21,13 +21,15 @@ void main() {
     final vault = FakeVaultStore().open(VaultAccount.generate());
     final store = SecureProtection(db, vault);
     expect(await store.configured(), isFalse);
-    await store.replace('0321');
+    expect(await store.replace('0321', current: () => true), isTrue);
     final first = await vault.read(VaultKey.verifier);
     expect(first.iterations, 600000);
     expect(first.toString(), isNot(contains('0321')));
     expect(await store.matches('0321'), isTrue);
     expect(await store.matches('1234'), isFalse);
-    await store.replace('0321');
+    expect(await store.replace('0321', current: () => false), isFalse);
+    expect((await vault.read(VaultKey.verifier)).digest, first.digest);
+    expect(await store.replace('0321', current: () => true), isTrue);
     final second = await vault.read(VaultKey.verifier);
     expect(second.salt, isNot(first.salt));
     expect(second.digest, isNot(first.digest));

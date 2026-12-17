@@ -90,7 +90,8 @@ final class ManageProtection {
       switch (action) {
         case Action.setPin:
         case Action.changePin:
-          await _store.replace(next);
+          if (!await _store.replace(next, current: () => !expired()))
+            return Decision.cancelled;
           if (!_closed) relock();
         case Action.protect:
         case Action.remove:

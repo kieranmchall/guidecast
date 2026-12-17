@@ -39,9 +39,15 @@ class Store implements ProtectionStore {
   @override
   Future<bool> matches(String pin) =>
       delayed?.future ?? Future.value(pin == synthetic);
+  final deriving = Completer<void>();
+  Completer<void>? ready;
   @override
-  Future<void> replace(String pin) async {
+  Future<bool> replace(String pin, {required bool Function() current}) async {
+    if (!deriving.isCompleted) deriving.complete();
+    await ready?.future;
+    if (!current()) return false;
     synthetic = pin;
+    return true;
   }
 }
 
@@ -61,6 +67,21 @@ void main() {
     policy = session();
   });
   tearDown(() => policy.close());
+  test('backgrounding while deriving a replacement preserves the existing verifier', () async {
+    store.synthetic = '1234';
+    final ready = store.ready = Completer<void>();
+    final result = policy.submit(
+      change,
+      current: '1234',
+      next: '5678',
+      confirmation: '5678',
+    );
+    await store.deriving.future;
+    policy.background(policy.relock);
+    ready.complete();
+    expect(await result, Decision.cancelled);
+    expect(store.synthetic, '1234');
+  });
   test(
     'setup, change, removal and unlock all enforce their challenges',
     () async {

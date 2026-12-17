@@ -757,7 +757,10 @@ final class _SqliteStore implements LocalDatabase {
 
   static const _joinedGroups = '''
     FROM provider_groups g LEFT JOIN group_preferences p ON p.kind=g.kind AND p.id=g.id
-    WHERE g.kind=? AND (? OR COALESCE(p.hidden,0)=0)''';
+    WHERE g.kind=? AND (? OR COALESCE(p.hidden,0)=0 OR EXISTS (
+      SELECT 1 FROM protected_groups pg LEFT JOIN session_unlocks u
+      ON u.kind=pg.kind AND u.id=pg.id
+      WHERE pg.kind=g.kind AND pg.id=g.id AND u.id IS NULL))''';
 
   @override
   List<GroupRow> groups(LibraryPage page) {

@@ -30,7 +30,10 @@ abstract interface class ProtectionStore {
   void record(Attempts attempts);
   Future<bool> configured();
   Future<bool> matches(String pin);
-  Future<void> replace(String pin);
+
+  /// Recheck authority after derivation, immediately before dispatch to
+  /// secure storage. A dispatched write reports its actual result.
+  Future<bool> replace(String pin, {required bool Function() current});
 }
 
 bool validPin(String value) =>

@@ -64,13 +64,15 @@ final class SecureProtection implements ProtectionStore {
   }
 
   @override
-  Future<void> replace(String pin) async {
+  Future<bool> replace(String pin, {required bool Function() current}) async {
     final random = Random.secure();
     final salt = List.generate(16, (_) => random.nextInt(256));
     final digest = await _derive(pin, salt);
+    if (!current()) return false;
     await _vault.replace(
       PinVerifier(base64Encode(salt), base64Encode(digest), _rounds),
     );
+    return true;
   }
 
   static Future<List<int>> _derive(String pin, List<int> salt) =>
