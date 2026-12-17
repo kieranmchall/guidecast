@@ -24,6 +24,34 @@ void main() {
     return;
   }
 
+  if (Platform.environment['GITHUB_ACTIONS'] == 'true') {
+    test('disposable A, A, B upgrade and access boundaries', () async {
+      final dir = await Directory.systemTemp.createTemp('vault-upgrade-');
+      addTearDown(() => dir.delete(recursive: true));
+      final executable = '${dir.path}/upgrade';
+      final compiler = await Process.run('clang', [
+        '-fobjc-arc',
+        '-framework',
+        'Foundation',
+        '-framework',
+        'Security',
+        'test/upgrade.m',
+        '-o',
+        executable,
+      ]);
+      expect(compiler.exitCode, 0, reason: 'Could not build upgrade harness');
+      final run = await Process.run(executable, []);
+      final category = RegExp(
+        r'vault regression at (login-item|private-open|private-unlock|private-item|setup)',
+      ).firstMatch(run.stderr as String)?.group(1);
+      expect(
+        run.exitCode,
+        0,
+        reason: category ?? 'Vault upgrade harness failed',
+      );
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  }
+
   group('macOS Keychain', () => vaultContract(createCredentialVault));
 
   test('isolated Keychain persists across processes and is excluded from backup', () async {
