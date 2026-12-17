@@ -5,7 +5,6 @@ import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:playback_application/playback_application.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
 typedef _Frame = ({Uint8List rgba, int columns, int rows});
@@ -129,7 +128,7 @@ void main() {
         await verify();
         await tester.tap(find.byType(GcVideoSlot));
         await verify(visible: true);
-        await tester.pump(playbackInactivity);
+        await tester.pump(GcVideoSlot.inactivity);
         await verify();
       },
     );
