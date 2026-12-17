@@ -35,6 +35,9 @@ void main() {
       hits++;
       final response = request.response;
       try {
+        if (env.containsKey('http_proxy')) {
+          expect(request.requestedUri.origin == env['XTREAM_BASE_URL'], isTrue);
+        }
         if (request.uri.path == '/player_api.php') {
           final action = request.uri.queryParameters['action'];
           if (mode == 'connect' && action == 'get_live_streams') {
@@ -79,6 +82,12 @@ void main() {
           if (mode == 'timeout' || mode == 'transport') {
             response.statusCode = mode == 'timeout' ? 408 : 503;
             response.write('fixture-body');
+          } else if (mode == 'external') {
+            response.statusCode = 302;
+            response.headers.set(
+              HttpHeaders.locationHeader,
+              'http://127.0.0.1:2/fixture-body',
+            );
           } else if (mode == 'unavailable') {
             response.statusCode = 404;
           } else if (mode == 'redirect302' || mode == 'redirect307') {
@@ -234,6 +243,52 @@ void main() {
     expect(fixture.exitCode, 0);
   }
 
+  // The loopback server acts as the proxy. Nothing listens at the
+  // synthetic origin, so a direct connection cannot pass either check.
+  void useProxy() {
+    env['http_proxy'] = env['XTREAM_BASE_URL']!;
+    env['XTREAM_BASE_URL'] = 'http://127.0.0.1:1';
+  }
+
+  test('trusted routing reaches metadata and a single media stream', () async {
+    useProxy();
+    await generateStream(6);
+    await verify(await launch(), 0, 'passed');
+    expect(hits, 4);
+    expect(streams, 1);
+  });
+  test('a proxy cannot redirect playback to a different origin', () async {
+    useProxy();
+    mode = 'external';
+    await verify(await launch(), 77, 'not run (refused)');
+    expect(hits, 4);
+    expect(streams, 1);
+  });
+  test('a managed refusal never falls back to the reachable origin', () async {
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => origin.close(force: true));
+    var direct = 0;
+    origin.listen((request) {
+      direct++;
+      request.response.statusCode = 403;
+      unawaited(request.response.close());
+    });
+    useProxy();
+    env['XTREAM_BASE_URL'] = 'http://127.0.0.1:${origin.port}';
+    mode = 'restricted';
+    await verify(await launch(), 77, 'not run (refused)');
+    expect(hits, 4);
+    expect(streams, 1);
+    expect(direct, 0);
+  });
+  test('the managed bypass list applies to both clients', () async {
+    env['http_proxy'] = 'http://127.0.0.1:1';
+    env['no_proxy'] = '127.0.0.1';
+    mode = 'limit';
+    await verify(await launch(), 77, 'not run (refused)');
+    expect(hits, 4);
+    expect(streams, 1);
+  });
   test('a short feed ending before the target is not a pass', () async {
     await generateStream(1);
     await verify(await launch(), 1, 'failed (ended)');

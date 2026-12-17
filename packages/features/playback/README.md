@@ -28,6 +28,12 @@ runtime. Use HTTPS whenever available. An explicit HTTP base grants consent
 only for its origin and exposes credentials in transit. Never enable tracing,
 record media or forward native diagnostics.
 
+Run this command only with trusted network settings. Like the metadata
+client, the smoke player honours the managed Cloud proxy and bypass list.
+A proxy can read the full request for a plaintext HTTP origin. Never supply
+an untrusted proxy. TLS checks and the origin policy apply on every hop.
+The app continues to use direct media connections by default.
+
 All private playback checks must share the exclusive lock in the same private
 home directory and must never run concurrently across machines. The smoke
 command requires a reported idle account. It fetches live metadata into

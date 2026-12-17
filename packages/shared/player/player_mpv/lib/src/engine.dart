@@ -27,7 +27,8 @@ PlayerEngine createMpvPlayer(
   OriginPolicy policy, {
   bool silent = false,
   MpvDiagnostics? diagnostics,
-}) => _Engine(policy, silent, diagnostics);
+  bool useEnvironmentProxy = false,
+}) => _Engine(policy, silent, diagnostics, useEnvironmentProxy);
 
 typedef Frame = ({Uint8List rgba, int columns, int rows});
 
@@ -48,7 +49,13 @@ const _chunk = 65536;
 const _poll = Duration(milliseconds: 8);
 
 final class _Engine extends SessionPlayer {
-  _Engine(this._policy, this._silent, this._diagnostics);
+  _Engine(
+    this._policy,
+    this._silent,
+    this._diagnostics,
+    this._useEnvironmentProxy,
+  );
+  final bool _useEnvironmentProxy;
   final MpvDiagnostics? _diagnostics;
   final OriginPolicy _policy;
   final bool _silent;
@@ -63,7 +70,7 @@ final class _Engine extends SessionPlayer {
     final playback = _currentPlayback = _Playback(
       this,
       tune,
-      _MediaInput(_policy, source),
+      _MediaInput(_policy, source, useEnvironmentProxy: _useEnvironmentProxy),
     );
     unawaited(playback.start());
   }
