@@ -7,12 +7,13 @@ enum Boundary { none, loginItem, privateOpen, privateUnlock, privateItem };
 static enum Boundary target, last;
 static OSStatus injected;
 static BOOL unsafeUI;
+static Boolean loginUI;
 static const char *fixture;
 static OSStatus step(enum Boundary op) {
     last = op;
     Boolean enabled = true;
-    if (op != loginItem &&
-        (SecKeychainGetUserInteractionAllowed(&enabled) != errSecSuccess || enabled)) {
+    if (SecKeychainGetUserInteractionAllowed(&enabled) != errSecSuccess ||
+        enabled != (op == loginItem ? loginUI : false)) {
         unsafeUI = YES;
         return errSecInteractionNotAllowed;
     }
@@ -70,6 +71,7 @@ static BOOL attempt(const char *account, const char *slot, int action, int expec
     UInt32 length = sizeof(value);
     Boolean before, after;
     if (SecKeychainGetUserInteractionAllowed(&before)) return NO;
+    loginUI = before;
     int result = guidecast_vault(account, action, slot, &value, &length, sizeof(value));
     if (SecKeychainGetUserInteractionAllowed(&after) || before != after || unsafeUI ||
         result != expected || (target && last != target) ||

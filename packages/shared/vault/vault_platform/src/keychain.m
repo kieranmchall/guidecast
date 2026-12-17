@@ -70,6 +70,14 @@ static int silencePrivateStore(BOOL *restore) {
     return ok;
 }
 
+static int restoreInteraction(BOOL *restore) {
+    if (!*restore) return ok;
+    if (SecKeychainSetUserInteractionAllowed(true) != errSecSuccess)
+        return inaccessible;
+    *restore = NO;
+    return ok;
+}
+
 // Never create a new key for an existing store. An absent or inaccessible
 // unlock key is a recovery condition, not an empty account.
 static int openStore(NSURL *path, SecKeychainRef login, const char *account,
@@ -183,6 +191,8 @@ static int perform(NSString *account, int action, const char *slot,
                 result = classify(SecKeychainOpen(path.fileSystemRepresentation, &chain));
             if (result == ok) result = classify(SecKeychainDelete(chain));
         }
+        // Login-item deletion may require ordinary user authorisation.
+        if (result == ok) result = restoreInteraction(restore);
         if (result == ok) result = classify(removeItem(login, service, identifier));
         if (result == ok && ![files removeItemAtURL:marker error:nil])
             result = cleanupRequired;
@@ -214,7 +224,7 @@ int guidecast_vault(const char *account, int action, const char *slot,
         } @catch (NSException *exception) {
             result = failed;
         } @finally {
-            if (restore && SecKeychainSetUserInteractionAllowed(true) != errSecSuccess)
+            if (restoreInteraction(&restore) != ok)
                 result = inaccessible;
             pthread_mutex_unlock(&lock);
         }
