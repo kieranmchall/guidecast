@@ -8,6 +8,76 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets(
+    'hover follows the visible cell through rebuilds without choosing',
+    (tester) async {
+      final node = FocusNode();
+      addTearDown(node.dispose);
+      final start = DateTime(2026);
+      final end = start.add(const Duration(hours: 1));
+      void unexpected() => fail('Hover must not select, move, or tune');
+      Future<void> render(String? synopsis) async {
+        await tester.pumpWidget(
+          GcApp(
+            home: GcPage(
+              title: 'Guide',
+              body: GcTimeline(
+                start: start,
+                end: end,
+                now: start,
+                focusNode: node,
+                description: 'Current selection',
+                activate: unexpected,
+                earlier: unexpected,
+                later: unexpected,
+                up: null,
+                down: null,
+                canMoveEarlier: () => false,
+                rows: [
+                  for (final name in ['First', if (synopsis != null) 'Second'])
+                    GcTimeRow(
+                      label: name,
+                      cells: [
+                        GcTimeCell(
+                          key: ValueKey(name),
+                          from: start,
+                          until: end,
+                          title: '$name show',
+                          selected: name == 'First',
+                          unscheduled: false,
+                          description: '$name details',
+                          synopsis: synopsis,
+                          choose: unexpected,
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await render('Original');
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      await mouse.moveTo(tester.getCenter(find.text('Second show')));
+      await tester.pumpAndSettle();
+      expect(find.text('Second details'), findsOneWidget);
+      expect(find.text('Original'), findsOneWidget);
+      await render('Updated');
+      expect(find.text('Second details'), findsOneWidget);
+      expect(find.text('Updated'), findsOneWidget);
+      expect(find.text('Original'), findsNothing);
+      await render(null);
+      expect(find.text('Current selection'), findsOneWidget);
+      expect(find.text('Second details'), findsNothing);
+      expect(find.text('Updated'), findsNothing);
+      await mouse.removePointer();
+    },
+  );
+
   for (final tv in [false, true]) {
     testWidgets('time proportions, wheel, select and focus (tv=$tv)', (
       tester,

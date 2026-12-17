@@ -33,6 +33,40 @@ void main() {
     session = PlaybackSession(transport);
     addTearDown(session.dispose);
   });
+  test('only the current, allowed preview can expand', () {
+    fakeAsync((time) {
+      var allowed = true;
+      final action = SelectProgramme(session, (id) => allowed && id == '1');
+      final opened = <String>[];
+      void select(String id, String label) => opened.add('$id $label');
+      void Function()? preview() => action.preview(select);
+      action.activate('2', 'Locked', select);
+      expect(opened, isEmpty);
+      expect(SelectProgramme.expands(session, '1'), isFalse);
+      session.tune(LiveChannel('1', label: 'First'));
+      expect(SelectProgramme.expands(session, '1'), isTrue);
+      expect(SelectProgramme.expands(session, '2'), isFalse);
+      expect(preview(), isNull);
+      transport.attempts.single.add(LiveEvent.playing);
+      time.flushMicrotasks();
+      final first = preview()!;
+      first();
+      expect(opened, ['1 First']);
+      allowed = false;
+      first();
+      allowed = true;
+      session.stop();
+      first();
+      // A replacement can even reuse the same channel identity.
+      session.tune(channel);
+      transport.attempts.last.add(LiveEvent.playing);
+      time.flushMicrotasks();
+      first();
+      expect(opened, ['1 First']);
+      expect(transport.calls, hasLength(2));
+    });
+  });
+
   test(
     'a stall can recover without a second stream or exhaust two retries',
     () {

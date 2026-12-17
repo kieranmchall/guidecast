@@ -198,7 +198,7 @@ class _BrowserState extends State<LiveBrowser> {
   void _select(String id, String label) {
     if (_presenting || !mounted) return;
     final session = widget.session;
-    if (session.channelId == id && session.status != LiveStatus.idle) {
+    if (SelectProgramme.expands(session, id)) {
       unawaited(_expand());
     } else {
       session.tune(LiveChannel(id, label: label));
