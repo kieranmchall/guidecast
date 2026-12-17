@@ -65,17 +65,17 @@ final class OriginPolicy {
   /// Shape only. Media transport must also check the active tune, credentials,
   /// and connect directly to a validated public address. Normal grants persist
   /// only for the original provider. HTTP never follows an HTTPS request.
-  /// Only an interactive live stream may delegate anonymous media from
+  /// Only an interactive stream may delegate anonymous media from
   /// an explicitly approved HTTP provider to an HTTP playback endpoint.
   /// This check never adds the endpoint to the set of consented origins.
   bool isMediaCandidate(
     Uri source,
     Uri target, {
-    bool interactiveLive = false,
+    bool interactivePlayback = false,
   }) =>
       allows(source) &&
       (allows(target) ||
-          (interactiveLive &&
+          (interactivePlayback &&
               source.scheme == 'http' &&
               target.scheme == 'http' &&
               _valid(target))) &&
