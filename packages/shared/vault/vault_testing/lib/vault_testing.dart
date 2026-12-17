@@ -17,6 +17,7 @@ final class _FakeVault implements CredentialVault {
   final FakeVaultStore store;
   final String id;
   bool _closed = false;
+  int _generation = 0;
 
   void _check() {
     if (_closed) throw VaultFailure.closed;
@@ -27,9 +28,10 @@ final class _FakeVault implements CredentialVault {
   @override
   Future<T> read<T extends VaultSecret>(VaultKey<T> key) async {
     _check();
+    final generation = _generation;
     final value = store._accounts[id]?[key];
     await Future<void>.value();
-    if (_closed) throw VaultFailure.closed;
+    if (_closed || generation != _generation) throw VaultFailure.closed;
     if (value == null) throw VaultFailure.missing;
     return value as T;
   }
@@ -49,6 +51,7 @@ final class _FakeVault implements CredentialVault {
   @override
   Future<void> clear() async {
     if (_closed) throw VaultFailure.closed;
+    _generation++;
     store._pending.add(id);
     if (store.failure != null) throw VaultFailure.cleanupRequired;
     store._accounts.remove(id);
@@ -167,6 +170,18 @@ void vaultContract(CredentialVault Function(VaultAccount) open) {
       );
     },
   );
+
+  test('reset invalidates pending reads before disposal', () async {
+    await vault.replace(guide);
+    final pending = vault.read(VaultKey.guide);
+    final reset = vault.clear();
+    await expectLater(pending, throwsA(VaultFailure.closed));
+    await reset;
+    await expectLater(
+      vault.read(VaultKey.guide),
+      throwsA(VaultFailure.missing),
+    );
+  });
 
   test('a pending read cannot expose credentials after close', () async {
     await vault.replace(guide);
