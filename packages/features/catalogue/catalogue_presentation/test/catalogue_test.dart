@@ -14,6 +14,8 @@ class _Repository implements CatalogueRepository {
   final totals = <Shelf, int>{Shelf.live: 13};
   final runs = <Shelf>[];
   bool closed = false;
+  bool fault = false;
+  int failures = 0;
   @override
   void cancel() {
     closed = true;
@@ -25,6 +27,10 @@ class _Repository implements CatalogueRepository {
   Stream<void> get changes => events.stream;
   @override
   ListingPage read(Shelf shelf, int offset, int limit, {String? group}) {
+    if (fault && offset > 0) {
+      failures++;
+      throw ImportFailure.storage;
+    }
     final total = totals[shelf];
     return ListingPage(
       shelf,
@@ -129,6 +135,22 @@ void main() {
       expect(back.hasFocus, isTrue);
       await tester.drag(find.byType(GcCollection), const Offset(0, 600));
       await tester.pumpAndSettle();
+      expect(find.text('Listing 1'), findsOneWidget);
+      repo.fault = true;
+      repo.totals[Shelf.live] = 64;
+      repo.events.add(null);
+      await tester.pumpAndSettle();
+      if (repo.failures == 0) {
+        await tester.drag(find.byType(GcCollection), const Offset(0, -650));
+        await tester.pumpAndSettle();
+      }
+      expect(repo.failures, 1);
+      expect(find.text('Retry Live TV'), findsOneWidget);
+      final imports = repo.runs.length;
+      repo.fault = false;
+      await tester.tap(find.text('Retry Live TV'));
+      await tester.pumpAndSettle();
+      expect(repo.runs, hasLength(imports));
       expect(find.text('Listing 1'), findsOneWidget);
       repo.totals[Shelf.live] = 2;
       repo.events.add(null);

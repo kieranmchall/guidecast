@@ -6,12 +6,13 @@ import 'package:material_ui/material_ui.dart';
 
 class _Feed implements GcGroupFeed, GcListingFeed {
   int activations = 0;
+  String prefix = "i";
   @override
   int get count => 500;
   @override
   get itemAt =>
       (int i) => (
-        id: 'i$i',
+        id: '$prefix$i',
         label: 'Item $i',
         detail: null,
         activate: () {
@@ -86,6 +87,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(feed.activations, 0);
       await mouse.removePointer();
+      final pending = await tester.startGesture(
+        tester.getCenter(find.text('Item 5')),
+      );
+      feed.prefix = 'changed';
+      tester.element(find.byType(GcCollection)).markNeedsBuild();
+      await tester.pump();
+      await pending.up();
+      await tester.pumpAndSettle();
+      expect(feed.activations, 0);
       await tester.tap(find.text('Item 5'));
       await tester.pumpAndSettle();
       for (var i = 0; i < 23; i++) {

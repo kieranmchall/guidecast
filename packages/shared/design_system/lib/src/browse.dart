@@ -368,6 +368,8 @@ class _ChoiceState extends State<_Choice> {
     selected: widget.selected,
     child: FocusRing(
       child: InkWell(
+        // A release after replacement must not choose the new occupant.
+        key: ValueKey(widget.identity),
         focusNode: node,
         onTap: () {
           node.requestFocus();

@@ -51,6 +51,13 @@ void main() {
         db.beginGuide(GuideSource.provider)
           ..stage([
             GuideStation('a'),
+            GuideStation('b'),
+            GuideInterval(
+              'b',
+              saved,
+              saved.add(const Duration(hours: 1)),
+              'Deep window news',
+            ),
             GuideInterval(
               'a',
               saved,
@@ -83,7 +90,11 @@ void main() {
                       ? "Movie"
                       : "Show"} $i',
                   groups: [i.isEven ? 'g1' : 'g2'],
-                  guideId: i == 2 ? 'a' : null,
+                  guideId: i == 2
+                      ? 'a'
+                      : i == 440
+                      ? 'b'
+                      : null,
                 ),
             ]);
           }
@@ -167,6 +178,8 @@ void main() {
                 .first,
           );
           await tester.pumpAndSettle();
+          if (label == 'Live TV')
+            expect(find.textContaining('Deep window news'), findsOneWidget);
           await tester.tap(find.text('$name 440'));
           await tester.pumpAndSettle();
           expect(find.text('Playback unavailable'), findsOneWidget);

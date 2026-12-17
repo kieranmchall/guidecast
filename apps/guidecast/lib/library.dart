@@ -353,6 +353,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
               allowed: allowed,
               back: back,
               details: details,
+              localDetail: _guide!.localDetail,
               footer: footer,
             ),
           ),

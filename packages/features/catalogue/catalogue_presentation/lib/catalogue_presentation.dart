@@ -25,6 +25,11 @@ final class SelectGroup extends CatalogueIntent {
 
 final class _Changed extends CatalogueIntent {}
 
+final class _LocalFailure extends CatalogueIntent {
+  _LocalFailure(this.page);
+  final ListingPage page;
+}
+
 final class _Progress extends CatalogueIntent {
   _Progress(this.progress);
   final ImportProgress progress;
@@ -55,11 +60,13 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   StreamSubscription<void>? _changes;
   StreamSubscription<ImportProgress>? _work;
 
+  final _unreadable = <Shelf>{};
   final _windows = <(Shelf, String?, int), ListingPage>{};
 
   String? selectedGroup(Shelf shelf) => _groups[shelf];
   Listing? listing(ListingPage page, int index) {
-    if (index < page.offset ||
+    if (_unreadable.contains(page.shelf) ||
+        index < page.offset ||
         index >= (page.total ?? page.items.length) ||
         page.items.isEmpty)
       return null;
@@ -74,6 +81,7 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
         return null;
       return window.items[index - offset];
     } on ImportFailure {
+      if (_unreadable.add(page.shelf)) _send(_LocalFailure(page));
       return null;
     }
   }
@@ -86,12 +94,18 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   }
 
   SectionView _read(Shelf shelf) {
+    final recovering = _unreadable.remove(shelf);
     _windows.removeWhere((key, _) => key.$1 == shelf);
     final old = state[shelf];
     try {
       final next = _import.first(shelf, _groups[shelf]);
-      return (page: next, failure: old?.failure, staged: old?.staged);
+      return (
+        page: next,
+        failure: recovering ? null : old?.failure,
+        staged: old?.staged,
+      );
     } on ImportFailure catch (error) {
+      _unreadable.add(shelf);
       // A failed re-read may follow a restriction change.
       return (page: null, failure: error, staged: null);
     }
@@ -121,6 +135,15 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
         for (final shelf in Shelf.values) {
           next[shelf] = _read(shelf);
         }
+      case _LocalFailure(:final page):
+        if (state[page.shelf]?.page != page) return;
+        next[page.shelf] = (
+          page: null,
+          failure: ImportFailure.storage,
+          staged: null,
+        );
+      case RetrySection(:final shelf) when _unreadable.contains(shelf):
+        next[shelf] = _read(shelf);
       case RetrySection(:final shelf):
         if (state[shelf]?.failure == null) return;
         next[shelf] = (page: state[shelf]?.page, failure: null, staged: null);
@@ -235,6 +258,7 @@ class CatalogueList extends StatelessWidget {
     required this.back,
     this.allowed,
     this.details = const {},
+    this.localDetail,
     this.footer,
   });
   final CatalogueBloc bloc;
@@ -242,6 +266,7 @@ class CatalogueList extends StatelessWidget {
   final FocusNode back;
   final bool Function(Listing)? allowed;
   final Map<String, String> details;
+  final String? Function(String)? localDetail;
   final Widget? footer;
 
   @override
@@ -272,7 +297,7 @@ class CatalogueList extends StatelessWidget {
                     ImportFailure.blocked =>
                       'Unsafe connection blocked. Check the server address.',
                     ImportFailure.storage =>
-                      'Could not save the library. Check available storage.',
+                      'Library storage unavailable. Check available storage.',
                     ImportFailure.unexpectedEmpty => 'The provider returned an empty update. Your saved listings are unchanged.',
                     ImportFailure.malformed =>
                       'The provider returned an invalid listing.',
@@ -313,7 +338,10 @@ class CatalogueList extends StatelessWidget {
             return (
               id: item.id.providerId,
               label: item.title,
-              detail: details[item.id.providerId] ?? item.subtitle,
+              detail:
+                  details[item.id.providerId] ??
+                  localDetail?.call(item.id.providerId) ??
+                  item.subtitle,
               activate: () {
                 if (bloc.state[shelf]?.page != page || !accessible(item))
                   return;
