@@ -86,14 +86,22 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             }),
           ),
       };
+      final movies = XtreamMovies(
+        session.database,
+        session.network,
+        session.vault,
+        session.origins,
+      );
       final repository = XtreamCatalogue(
         session.database,
         session.network,
         session.vault,
+        movies: movies,
         now: widget.now,
       );
       final catalogue = _bloc = CatalogueBloc(
         RefreshCatalogue(ImportCatalogue(repository), now: widget.now),
+        movies: BrowseMovies(movies),
       );
       _guide = GuideBloc(
         RefreshGuide(

@@ -247,10 +247,7 @@ void main() {
         final opener = FocusManager.instance.primaryFocus!;
         await capture('list');
         await press(choose);
-        expect(
-          find.textContaining('Playback requires a connection'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('Couldn’t update details'), findsOneWidget);
         await capture('offline');
         await press(choose);
         expect(FocusManager.instance.primaryFocus, same(opener));

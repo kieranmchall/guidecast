@@ -136,7 +136,7 @@ void _validateLegacyRows(Database db) {
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 7 || version < 0) throw DatabaseFailure.migration;
+    if (version > 8 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -206,6 +206,12 @@ void _migrate(Database db) {
         'CREATE TABLE IF NOT EXISTS pin_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER NOT NULL DEFAULT 0,retry_us INTEGER,reset_pending INTEGER NOT NULL DEFAULT 0)',
       );
       db.userVersion = 7;
+    }
+    if (version < 8) {
+      db.execute(
+        'CREATE TABLE IF NOT EXISTS movie_extras(id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT, duration TEXT, year TEXT, rating TEXT)',
+      );
+      db.userVersion = 8;
     }
     db.select(
       'SELECT g.kind,g.id,s.failures,s.retry_us,s.reset_pending FROM protected_groups g,pin_state s LIMIT 0',
@@ -378,6 +384,54 @@ final class _SqliteStore implements LocalDatabase {
         'SELECT 1 FROM channels c WHERE c.kind=? AND c.id=? AND $_allowed',
         [key.kind.name, key.id],
       ).isNotEmpty,
+    );
+  }
+
+  @override
+  bool visibleMovie(String id, String title) {
+    _check();
+    final filter = _filter(LibraryPage(LibraryKind.movies));
+    return _storage(
+      () => _db.select(
+        "SELECT 1 FROM channels c WHERE c.kind='movies' AND c.id=? AND c.title=? AND ($filter)",
+        [id, title],
+      ).isNotEmpty,
+    );
+  }
+
+  @override
+  MovieExtras? movieExtras(String id, String title) {
+    if (!visibleMovie(id, title)) return null;
+    final row = _storage(
+      () => _db.select('SELECT * FROM movie_extras WHERE id=? AND title=?', [
+        id,
+        title,
+      ]).firstOrNull,
+    );
+    if (row == null) return null;
+    return MovieExtras(
+      summary: row['summary'] as String?,
+      duration: row['duration'] as String?,
+      year: row['year'] as String?,
+      rating: row['rating'] as String?,
+    );
+  }
+
+  @override
+  void cacheMovie(String id, String title, MovieExtras extras) {
+    if (!visibleMovie(id, title)) throw DatabaseFailure.invalid;
+    _storage(
+      () => _db.execute(
+        'INSERT OR REPLACE INTO movie_extras(id,title,summary,duration,year,rating) VALUES (?,?,?,?,?,?)',
+        [
+          id,
+          title,
+          extras.summary,
+          extras.duration,
+          extras.year,
+          extras.rating,
+        ],
+      ),
     );
   }
 
@@ -714,6 +768,11 @@ final class _SqliteStore implements LocalDatabase {
             [kind.name],
           );
         }
+        if (kind == LibraryKind.movies) {
+          _db.execute(
+            "DELETE FROM movie_extras WHERE NOT EXISTS (SELECT 1 FROM channels c WHERE c.kind='movies' AND c.id=movie_extras.id AND c.title=movie_extras.title)",
+          );
+        }
         if (_custom(kind)) _appendGroups(kind);
         _db.execute(
           'INSERT OR REPLACE INTO published(kind,total,success_ms) SELECT ?,COUNT(*),? FROM incoming_channels',
@@ -996,6 +1055,7 @@ final class _SqliteStore implements LocalDatabase {
           'guide_stations',
           'guide_entries',
           'guide_sources',
+          'movie_extras',
         ]) {
           _db.execute('DELETE FROM $table');
         }

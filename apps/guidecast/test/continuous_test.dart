@@ -182,7 +182,13 @@ void main() {
             expect(find.textContaining('Deep window news'), findsOneWidget);
           await tester.tap(find.text('$name 440'));
           await tester.pumpAndSettle();
-          expect(find.text('Playback unavailable'), findsOneWidget);
+          if (label == 'Movies') {
+            expect(find.text('Refresh details'), findsOneWidget);
+            expect(find.text('Play'), findsNothing);
+            await capture('movie_details');
+          } else {
+            expect(find.text('Playback unavailable'), findsOneWidget);
+          }
           await tester.tap(find.text('Close'));
           await tester.pumpAndSettle();
           expect(find.text('$name 440'), findsOneWidget);
@@ -220,17 +226,17 @@ void main() {
         }
 
         expect(focused('Movie 440'), isTrue);
-        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
         await tester.pumpAndSettle();
-        expect(focused('Movie 442'), isTrue);
+        expect(focused('Movie 438'), isTrue);
         await tester.sendKeyEvent(
           tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
         );
         await tester.pumpAndSettle();
-        expect(find.text('Playback unavailable'), findsOneWidget);
+        expect(find.text('Refresh details'), findsOneWidget);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(focused('Movie 442'), isTrue);
+        expect(focused('Movie 438'), isTrue);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(focused('All visible'), isTrue);
@@ -260,11 +266,17 @@ void main() {
         tester.view.physicalSize = const Size(360, 640);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+        await tester.ensureVisible(find.text('Movie 440'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Movie 440'));
+        await tester.pumpAndSettle();
+        expect(find.text('Refresh details'), findsOneWidget);
         db.setProtected(LibraryKey(LibraryKind.movies, 'g1'), enabled: true);
         await tester.pumpAndSettle();
         expect(find.text('Movie 440'), findsNothing);
         expect(player.commands.where((c) => c == 'open'), isEmpty);
-        expect(network.requests, 0);
+        expect(find.text('This movie is no longer available.'), findsOneWidget);
+        expect(network.requests, 3);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       },
     );

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 enum Shelf { live, movies, series }
 
 enum ImportFailure implements Exception {
@@ -17,6 +19,8 @@ final class Listing {
   const Listing(
     this.id,
     this.title, {
+    this.summary,
+    this.format,
     this.year,
     this.rating,
     this.groups = const [],
@@ -24,7 +28,7 @@ final class Listing {
   final ListingId id;
   final String title;
   final List<String> groups;
-  final String? year, rating;
+  final String? summary, format, year, rating;
   String? get subtitle {
     final parts = [
       if (year != null) year,
@@ -71,4 +75,19 @@ abstract interface class CatalogueRepository {
   ListingPage read(Shelf shelf, int offset, int limit, {String? group});
   Stream<int> importSection(Shelf shelf);
   void cancel();
+}
+
+typedef MovieDetails = ({
+  String? summary,
+  String? year,
+  String? duration,
+  String? rating,
+});
+
+abstract interface class MovieRepository {
+  bool visible(Listing movie);
+  MovieDetails? cached(Listing movie);
+  Future<MovieDetails> refresh(Listing movie);
+  Future<Uint8List?> poster(Listing movie);
+  void dispose();
 }

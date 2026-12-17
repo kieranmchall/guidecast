@@ -20,6 +20,10 @@ typedef _Entry = ({
   VoidCallback activate,
 });
 
+abstract interface class GcPosterFeed implements GcListingFeed {
+  Future<Uint8List?> Function(int) get poster;
+}
+
 abstract interface class GcListingFeed {
   int get count;
   _Entry? Function(int index) get itemAt;
@@ -402,6 +406,96 @@ class GcCollection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final roles = Roles.of(context);
+    if (feed case final GcPosterFeed posters) {
+      return CustomScrollView(
+        primary: false,
+        key: PageStorageKey((section, group)),
+        slivers: [
+          if (header != null) SliverToBoxAdapter(child: header),
+          SliverLayoutBuilder(
+            builder: (context, box) {
+              final columns =
+                  (box.crossAxisExtent / (browse.posterWidth + roles.cardGap))
+                      .round()
+                      .clamp(browse.minPosters, browse.maxPosters);
+              final width =
+                  (box.crossAxisExtent -
+                      (columns - browse.step) * roles.cardGap) /
+                  columns;
+              return SliverGrid.builder(
+                itemCount: posters.count,
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  mainAxisSpacing: roles.cardGap,
+                  crossAxisSpacing: roles.cardGap,
+                  mainAxisExtent:
+                      width / browse.posterRatio +
+                      MediaQuery.textScalerOf(context)
+                          .scale(browse.posterCaption),
+                ),
+                itemBuilder: (context, index) {
+                  final entry = posters.itemAt(index);
+                  if (entry == null) return const SizedBox.shrink();
+                  return _Choice(
+                    identity: (group: false, id: entry.id),
+                    selected: false,
+                    press: entry.activate,
+                    builder: (focused) => Container(
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        color: focused ? cinema.active : cinema.groups,
+                        border: Border.all(
+                          color: focused ? cinema.highlight : cinema.groups,
+                          width: roles.outline,
+                        ),
+                        borderRadius: BorderRadius.all(roles.corner),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: _Poster(
+                              key: ValueKey((posters, entry.id)),
+                              load: () => posters.poster(index),
+                            ),
+                          ),
+                          Padding(
+                            padding: EdgeInsets.all(roles.controlGap),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  entry.label,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleMedium,
+                                  maxLines: browse.labelLines,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                if (entry.detail case final detail?)
+                                  Text(
+                                    detail,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                    maxLines: browse.step,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+          if (footer != null) SliverToBoxAdapter(child: footer),
+        ],
+      );
+    }
     return ListView.builder(
       primary: false,
       key: PageStorageKey((section, group)),
@@ -450,6 +544,51 @@ class GcCollection extends StatelessWidget {
               ],
             ),
           ),
+        );
+      },
+    );
+  }
+}
+
+class _Poster extends StatefulWidget {
+  const _Poster({super.key, required this.load});
+  final Future<Uint8List?> Function() load;
+  @override
+  State<_Poster> createState() => _PosterState();
+}
+
+class _PosterState extends State<_Poster> {
+  late final image = widget.load();
+  @override
+  Widget build(BuildContext context) {
+    final r = Roles.of(context);
+    Widget fallback() => DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [cinema.active, cinema.nav],
+        ),
+      ),
+      child: Center(
+        child: Icon(
+          Icons.movie_outlined,
+          size: r.brandExtent,
+          color: cinema.muted,
+        ),
+      ),
+    );
+    return FutureBuilder<Uint8List?>(
+      future: image,
+      builder: (_, snapshot) {
+        final bytes = snapshot.data;
+        if (bytes == null || bytes.isEmpty) return fallback();
+        return Image.memory(
+          bytes,
+          cacheWidth: browse.posterPixels,
+          fit: BoxFit.cover,
+          excludeFromSemantics: true,
+          errorBuilder: (_, _, _) => fallback(),
         );
       },
     );

@@ -257,3 +257,25 @@ abstract final class GcConfirmation {
       ) ??
       false;
 }
+
+abstract final class GcDetails {
+  static Future<void> open(BuildContext context, Widget content) =>
+      showDialog<void>(
+        context: context,
+        builder: (context) => Dialog(
+          constraints: BoxConstraints(maxWidth: Roles.of(context).dialogLimit),
+          child: SingleChildScrollView(
+            child: GcForm(
+              children: [
+                content,
+                GcButton(
+                  label: 'Close',
+                  autofocus: true,
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+}

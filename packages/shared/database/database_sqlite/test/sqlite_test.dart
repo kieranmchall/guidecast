@@ -23,6 +23,25 @@ void main() {
   }
 
   group('file-backed SQLite', () => databaseContract(open));
+  test('v7 library upgrades in place and reopens movie details offline', () {
+    final old = open();
+    old.beginSection(LibraryKind.movies)
+      ..stage([ListingRow('1', 'Cached film')])
+      ..commit();
+    old.close();
+    final fixture = sqlite3.open(path)
+      ..execute('DROP TABLE movie_extras')
+      ..userVersion = 7;
+    fixture.close();
+    final upgraded = open();
+    upgraded.cacheMovie(
+      '1',
+      'Cached film',
+      MovieExtras(duration: '76 minutes'),
+    );
+    upgraded.close();
+    expect(open().movieExtras('1', 'Cached film')?.duration, '76 minutes');
+  });
 
   ChannelRecord row(int id) =>
       ChannelRecord(ChannelId(id), ChannelGroupId(1), 'Station $id');
@@ -335,11 +354,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 8;
+    final fixture = sqlite3.open(path)..userVersion = 9;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 8);
+    expect(original.userVersion, 9);
     original.close();
   });
 

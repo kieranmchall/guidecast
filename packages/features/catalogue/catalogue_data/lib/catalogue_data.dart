@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:database_core/database_core.dart';
@@ -7,6 +8,8 @@ import 'package:network_core/network_core.dart';
 import 'package:vault_core/vault_core.dart';
 
 import 'src/xtream.dart';
+
+part 'src/movies.dart';
 
 LibraryKind _kind(Shelf shelf) => switch (shelf) {
   Shelf.live => LibraryKind.live,
@@ -43,8 +46,10 @@ final class XtreamCatalogue implements CatalogueRepository {
     this._database,
     this._network,
     this._vault, {
+    this.movies,
     DateTime Function() now = DateTime.now,
   }) : _now = now;
+  final XtreamMovies? movies;
   final DateTime Function() _now;
   final LocalDatabase _database;
   final NetworkClient _network;
@@ -67,6 +72,7 @@ final class XtreamCatalogue implements CatalogueRepository {
       final rows = _database.listings(
         LibraryPage(kind, offset: start, limit: limit, group: group),
       );
+      if (shelf == Shelf.movies) movies?.remember(rows);
       return ListingPage(
         shelf,
         start,
@@ -76,6 +82,8 @@ final class XtreamCatalogue implements CatalogueRepository {
             (shelf: shelf, providerId: row.id),
             row.title,
             groups: row.groups,
+            summary: row.summary,
+            format: row.format,
             year: row.year,
             rating: row.rating,
           ),
