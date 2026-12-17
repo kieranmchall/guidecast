@@ -1,11 +1,11 @@
 import 'dart:async';
 
 import 'package:bloc/bloc.dart';
-import 'package:playback_domain/playback_domain.dart';
-import 'package:playback_application/playback_application.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart' show BuildContext, FocusNode;
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder;
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_domain/playback_domain.dart';
 
 enum _Control { play, reveal, hide, toggle, rewind, forward }
 

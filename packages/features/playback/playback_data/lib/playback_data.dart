@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:database_core/database_core.dart';
 import 'package:network_core/network_core.dart';
-import 'package:player_core/player_core.dart';
 import 'package:playback_domain/playback_domain.dart';
+import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
 /// One app-scoped session. Subscription lifetime and generation both have to
@@ -44,7 +44,7 @@ final class XtreamMovieSession implements MovieSession {
       if (phase == MoviePhase.ended ||
           phase == MoviePhase.failed ||
           phase == MoviePhase.denied) {
-        stop();
+        _release();
       }
     }
 
@@ -143,6 +143,15 @@ final class XtreamMovieSession implements MovieSession {
   void seek(Duration position) => _engine.seek(position);
   @override
   void stop() {
+    _output?.add((
+      phase: MoviePhase.denied,
+      position: Duration.zero,
+      seek: false,
+    ));
+    _release();
+  }
+
+  void _release() {
     if (_output == null) return;
     _output?.close();
     _output = null;

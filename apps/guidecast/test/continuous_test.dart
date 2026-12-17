@@ -421,6 +421,7 @@ void main() {
         expect(find.textContaining('Couldn’t update details'), findsOneWidget);
         await tester.tap(find.text('Play'));
         await tester.pumpAndSettle();
+        expect(find.text('Play'), findsNothing);
         expect(find.byType(GcVideoSlot), findsOneWidget);
         expect(find.text('Playback unavailable.'), findsNothing);
         expect(player.commands, ['open']);
@@ -430,10 +431,11 @@ void main() {
         await tester.sendKeyEvent(choose);
         await tester.pumpAndSettle();
         expect(find.text('Pause'), findsOneWidget);
+        expect(focused('Pause'), isTrue);
         expect(find.text('Resume'), findsNothing);
         expect(player.commands, ['open']);
         await capture('movie_controls');
-        await tester.tap(find.text('Pause'));
+        await tester.sendKeyEvent(choose);
         await tester.pumpAndSettle();
         expect(find.text('Resume'), findsOneWidget);
         await tester.tap(find.text('Forward 10 seconds'));

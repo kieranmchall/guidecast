@@ -494,7 +494,7 @@ class CatalogueList extends StatelessWidget {
             );
           } finally {
             bloc._openDetails = null;
-            await info.close();
+            unawaited(info.close());
           }
           if (requested &&
               context.mounted &&

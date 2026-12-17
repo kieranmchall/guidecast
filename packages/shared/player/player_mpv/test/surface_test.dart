@@ -68,6 +68,30 @@ void main() {
               label: 'Channel preview',
               onPressed: () => actions++,
               fullScreen: full,
+              controls: full
+                  ? GcTransportBar(
+                      actions: [
+                        GcButton(
+                          label: 'Pause',
+                          onPressed: () => player.pause(true),
+                        ),
+                        GcButton(
+                          label: 'Back 10 seconds',
+                          onPressed: () => player.seek(Duration.zero),
+                        ),
+                        GcButton(
+                          label: 'Forward 10 seconds',
+                          onPressed: () =>
+                              player.seek(const Duration(seconds: 10)),
+                        ),
+                        GcButton(
+                          label: 'Exit playback',
+                          kind: GcButtonKind.secondary,
+                          onPressed: player.stop,
+                        ),
+                      ],
+                    )
+                  : null,
             );
             await tester.pumpWidget(
               GcApp(

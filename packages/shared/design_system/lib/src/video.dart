@@ -207,7 +207,7 @@ class GcTransportBar extends StatelessWidget {
           runSpacing: roles.controlGap,
           children: [
             if (message case final value?) GcStatus(message: value),
-            ...actions,
+            for (final action in actions) IntrinsicWidth(child: action),
           ],
         ),
       ),
