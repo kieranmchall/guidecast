@@ -73,6 +73,7 @@ final class ExtraGuide implements ExtraGuideRepository {
       final echoes = SecretEchoCheck({
         uri.host,
         ...uri.pathSegments.where((value) => value.isNotEmpty),
+        ...uri.queryParametersAll.keys,
         for (final list in uri.queryParametersAll.values) ...list,
       });
       tx = _db.beginGuideLoad(_source);

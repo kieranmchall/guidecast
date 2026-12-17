@@ -48,13 +48,15 @@ final class ExtraGuideBloc extends Bloc<ExtraIntent, ExtraState> {
   final ManageExtraGuide _guide;
   final void Function() _changed;
   bool _closed = false;
+  Future<void>? _pending;
+  Future<void>? get pending => _pending;
   void _handle(ExtraIntent event, Emitter<ExtraState> emit) {
     if (_closed) return;
     switch (event) {
       case ChangeExtra():
         if (state.busy) return;
         emit((saved: state.saved, busy: true, completed: null, error: null));
-        unawaited(_run(event));
+        _pending = _run(event);
       case _Finished():
         emit((
           saved: event.saved,

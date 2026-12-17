@@ -14,7 +14,8 @@ import 'package:vault_testing/vault_testing.dart';
 void main() {
   final now = DateTime.utc(2026);
   final end = now.add(const Duration(hours: 1));
-  const url = 'https://guide.invalid/synthetic-key/list.xml?token=test-value';
+  const url =
+      'https://guide.invalid/synthetic-key/list.xml?token=test-value&private-marker';
   const replacement = 'https://guide.invalid/new.xml';
   String feed(String title) =>
       '<tv><channel id="a"/><channel id="b"/>'
@@ -154,7 +155,13 @@ void main() {
       await expectLater(extra.replace(address), throwsA(GuideFailure.invalid));
     }
     expect(network.requests, 0);
-    for (final value in ['synthetic-key', 'test%2Dvalue', 'guide.invalid']) {
+    for (final value in [
+      'synthetic-key',
+      'test%2Dvalue',
+      'guide.invalid',
+      'private-marker',
+      'private%2Dmarker',
+    ]) {
       body = feed(value);
       await extra.replace(url);
       expect(repository.read('2', now, end).single.title, 'Programme');

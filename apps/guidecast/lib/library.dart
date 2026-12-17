@@ -126,7 +126,15 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     _extra?.close();
     _guide?.close();
     _bloc?.close();
-    _session?.close();
+    // A native vault write may complete after cancellation. Keep both
+    // stores open until the repository finishes or restores the old URL.
+    final session = _session;
+    final pending = _extra?.pending;
+    if (pending == null) {
+      session?.close();
+    } else {
+      pending.whenComplete(() => session?.close());
+    }
     super.dispose();
   }
 
