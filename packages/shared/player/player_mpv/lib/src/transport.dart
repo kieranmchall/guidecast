@@ -33,14 +33,35 @@ final class _MediaInput {
       policy.isMediaCandidate(source.uri, uri) &&
       source.permitsHandoff?.call(uri) == true;
 
+  MediaRefusal refusal = MediaRefusal.localPolicy;
+  Never _refuse(MediaRefusal reason) {
+    refusal = reason;
+    throw PlayerFailure.refused;
+  }
+
   Uri _redirect(Uri from, String location, bool root) {
-    if (location.isEmpty ||
-        location.contains(RegExp(r'[\x00-\x20\x7f\\%?#@]')) ||
+    if (location.trim().isEmpty) _refuse(MediaRefusal.emptyRedirect);
+    refusal = MediaRefusal.invalidRedirect;
+    if (location.contains(RegExp(r'%(?![0-9a-fA-F]{2})')) ||
+        location.contains(r'\') ||
+        location.contains(RegExp(r'[\x00-\x20\x7f]'))) {
+      throw PlayerFailure.refused;
+    }
+    final next = from.resolve(location);
+    if (!next.hasAuthority ||
+        next.host.isEmpty ||
+        !{'http', 'https'}.contains(next.scheme) ||
+        next.port < 1 ||
+        next.port > 65535)
+      throw PlayerFailure.refused;
+    refusal = from.origin == next.origin
+        ? MediaRefusal.sameOriginPolicy
+        : MediaRefusal.crossOrigin;
+    if (location.contains(RegExp(r'[%?#@]')) ||
         location.startsWith('//') ||
         location.contains(RegExp(r'(^|/)\.{1,2}(/|$)'))) {
       throw PlayerFailure.refused;
     }
-    final next = from.resolve(location);
     if (policy.allowsForwarding(source.uri, from)) {
       if (policy.allowsForwarding(from, next)) return next;
       if (root &&
@@ -90,6 +111,7 @@ final class _MediaInput {
     var uri = start;
     for (var hop = 0; hop <= 5; hop++) {
       if (_closed) throw PlayerFailure.cancelled;
+      refusal = MediaRefusal.localPolicy;
       final client = policy.allowsForwarding(source.uri, uri)
           ? _client
           : _delegated(uri)
@@ -107,19 +129,19 @@ final class _MediaInput {
       final status = response.statusCode;
       if (status == 401 || status == 403) throw PlayerFailure.authentication;
       // Explicit backoff takes precedence over a redirect or format fallback.
-      if (status == 509 ||
-          (status >= 300 &&
-              response.headers[HttpHeaders.retryAfterHeader] != null)) {
-        throw PlayerFailure.refused;
+      if (status >= 300 &&
+          response.headers[HttpHeaders.retryAfterHeader] != null) {
+        _refuse(MediaRefusal.backoff);
+      }
+      if (status == 429 || status == 509) {
+        _refuse(MediaRefusal.rateLimit);
       }
       if ([301, 302, 303, 307, 308].contains(status)) {
         final locations = response.headers[HttpHeaders.locationHeader];
         await response.listen(null).cancel();
-        if (locations == null ||
-            locations.length != 1 ||
-            hop == 5 ||
-            response.headers[HttpHeaders.retryAfterHeader] != null)
-          throw PlayerFailure.refused;
+        if (locations == null) _refuse(MediaRefusal.missingRedirect);
+        if (locations.length != 1) _refuse(MediaRefusal.invalidRedirect);
+        if (hop == 5) _refuse(MediaRefusal.redirectLimit);
         try {
           uri = _redirect(uri, locations.single, start == source.uri);
         } catch (_) {
@@ -141,7 +163,7 @@ final class _MediaInput {
         throw PlayerFailure.transport;
       }
       if (status >= 400 && status < 500 && status != 408) {
-        throw PlayerFailure.refused;
+        _refuse(MediaRefusal.restricted);
       }
       if (response.statusCode != (offset > 0 ? 206 : 200))
         throw PlayerFailure.transport;

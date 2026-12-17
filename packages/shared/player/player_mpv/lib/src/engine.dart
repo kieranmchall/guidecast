@@ -17,8 +17,25 @@ part 'transport.dart';
 /// Only fixed categories may leave the transport, never response data.
 enum MediaStage { connection, headers, response, stream }
 
+/// Fixed reasons only. No origin, credentials, HTTP values or exception text.
+enum MediaRefusal {
+  localPolicy,
+  tls,
+  missingRedirect,
+  emptyRedirect,
+  invalidRedirect,
+  crossOrigin,
+  sameOriginPolicy,
+  redirectLimit,
+  backoff,
+  rateLimit,
+  restricted,
+}
+
 /// Optional per-engine observation for the trusted single-tune smoke check.
 final class MpvDiagnostics {
+  MediaRefusal? _refusal;
+  MediaRefusal? get refusal => _refusal;
   MediaStage? _failureStage;
   MediaStage? get failureStage => _failureStage;
 }
@@ -66,7 +83,11 @@ final class _Engine extends SessionPlayer {
   @override
   void load(Tune tune, MediaSource source) {
     _diagnostics?._failureStage = null;
-    if (!_policy.allows(source.uri)) throw PlayerFailure.refused;
+    _diagnostics?._refusal = null;
+    if (!_policy.allows(source.uri)) {
+      _diagnostics?._refusal = MediaRefusal.localPolicy;
+      throw PlayerFailure.refused;
+    }
     final playback = _currentPlayback = _Playback(
       this,
       tune,
@@ -145,11 +166,16 @@ final class _Playback {
   void _failure(Object error) {
     if (!tune.active) return;
     engine._diagnostics?._failureStage = input.stage;
+    if (error is TlsException || error == PlayerFailure.refused) {
+      engine._diagnostics?._refusal = error is TlsException
+          ? MediaRefusal.tls
+          : input.refusal;
+    }
     engine.fail(
       tune,
       error is PlayerFailure
           ? error
-          : error is HandshakeException
+          : error is TlsException
           ? PlayerFailure.refused
           : PlayerFailure.transport,
     );

@@ -59,3 +59,10 @@ information, a copied login, a query, an unsolicited playlist host or any
 further change of origin. Relative HLS segments stay on the manifest origin.
 Metadata, artwork and the unattended command keep
 their existing policy. The unattended command cannot delegate media.
+
+The unattended smoke reports fixed refusal reasons for local policy, TLS,
+missing, empty or invalid redirects, changed origins, same-origin policy,
+redirect limits, explicit backoff, rate limits and restricted responses.
+A permitted same-origin redirect continues the same tune. The unattended
+command never approves a new destination. Exit 77 is a skip. Stop on
+refusal and keep all diagnostic reproduction on synthetic loopback fixtures.

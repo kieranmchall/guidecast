@@ -61,6 +61,22 @@ void main() {
             _ => throw StateError('Unexpected metadata request'),
           });
         } else {
+          if (mode == 'hops' && request.uri.path.startsWith('/hop-')) {
+            expect(request.uri.path == '/hop-${hits - 4}', isTrue);
+            expect(request.uri.hasQuery, isFalse);
+            response.statusCode = 302;
+            response.headers.set(
+              HttpHeaders.locationHeader,
+              '/hop-${hits - 3}',
+            );
+            await response.close();
+            return;
+          }
+          if (request.uri.path == '/approved' && mode == 'same') {
+            response.statusCode = 429;
+            await response.close();
+            return;
+          }
           streams++;
           expect(
             request.uri.path == '/live/example-user/example-secret/7.ts',
@@ -82,6 +98,26 @@ void main() {
           if (mode == 'timeout' || mode == 'transport') {
             response.statusCode = mode == 'timeout' ? 408 : 503;
             response.write('fixture-body');
+          } else if (mode == 'hops') {
+            response.statusCode = 302;
+            response.headers.set(HttpHeaders.locationHeader, '/hop-1');
+          } else if (mode == 'capacity') {
+            response.statusCode = 509;
+          } else if (const [
+            'missing',
+            'empty',
+            'invalid',
+            'policy',
+            'same',
+          ].contains(mode)) {
+            response.statusCode = 302;
+            if (mode != 'missing')
+              response.headers.set(HttpHeaders.locationHeader, switch (mode) {
+                'empty' => '',
+                'invalid' => '/fixture-body%zz',
+                'policy' => '/fixture-body#blocked',
+                _ => '/approved',
+              });
           } else if (mode == 'external') {
             response.statusCode = 302;
             response.headers.set(
@@ -194,17 +230,33 @@ void main() {
       expect(streams, 1);
     });
   }
-  for (final scenario in [
-    'busyStream',
-    'restricted',
-    'redirect302',
-    'redirect307',
-  ]) {
-    test('a refused stream stops after one request for $scenario', () async {
-      mode = scenario;
-      await verify(await launch(), 77, 'not run (refused)');
-      expect(streams, 1);
-    });
+  for (final entry in {
+    'busyStream': 'backoff',
+    'restricted': 'restricted',
+    'redirect302': 'backoff',
+    'redirect307': 'backoff',
+    'capacity': 'rate limit',
+    'missing': 'missing redirect',
+    'empty': 'empty redirect',
+    'invalid': 'invalid redirect',
+    'policy': 'same-origin redirect policy',
+    'external': 'cross-origin redirect',
+    'same': 'rate limit',
+    'hops': 'redirect limit',
+  }.entries) {
+    test(
+      'a refusal ends one tune with a fixed category for ${entry.key}',
+      () async {
+        mode = entry.key;
+        await verify(await launch(), 77, 'not run (refused ${entry.value})');
+        expect(streams, 1);
+        expect(hits, switch (mode) {
+          'same' => 5,
+          'hops' => 9,
+          _ => 4,
+        });
+      },
+    );
   }
   test('exclusive lock spans connection, signal and release', () async {
     mode = 'hold';
@@ -216,7 +268,7 @@ void main() {
     first.kill(ProcessSignal.sigterm);
     await verify(first, 1, 'cancelled');
     mode = 'limit';
-    await verify(await launch(), 77, 'not run (refused)');
+    await verify(await launch(), 77, 'not run (refused rate limit)');
     expect(hits, 8);
     expect(streams, 2);
   });
@@ -260,7 +312,7 @@ void main() {
   test('a proxy cannot redirect playback to a different origin', () async {
     useProxy();
     mode = 'external';
-    await verify(await launch(), 77, 'not run (refused)');
+    await verify(await launch(), 77, 'not run (refused cross-origin redirect)');
     expect(hits, 4);
     expect(streams, 1);
   });
@@ -276,7 +328,7 @@ void main() {
     useProxy();
     env['XTREAM_BASE_URL'] = 'http://127.0.0.1:${origin.port}';
     mode = 'restricted';
-    await verify(await launch(), 77, 'not run (refused)');
+    await verify(await launch(), 77, 'not run (refused restricted)');
     expect(hits, 4);
     expect(streams, 1);
     expect(direct, 0);
@@ -285,7 +337,7 @@ void main() {
     env['http_proxy'] = 'http://127.0.0.1:1';
     env['no_proxy'] = '127.0.0.1';
     mode = 'limit';
-    await verify(await launch(), 77, 'not run (refused)');
+    await verify(await launch(), 77, 'not run (refused rate limit)');
     expect(hits, 4);
     expect(streams, 1);
   });

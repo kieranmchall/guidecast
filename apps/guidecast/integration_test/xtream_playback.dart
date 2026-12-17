@@ -143,7 +143,20 @@ Future<String> _smoke(ProviderLogin login) async {
             case LiveEvent.playing || LiveEvent.buffering:
               break;
             case LiveEvent.blocked:
-              finish('not run (refused)');
+              final reason = switch (diagnostics.refusal) {
+                MediaRefusal.tls => 'TLS',
+                MediaRefusal.missingRedirect => 'missing redirect',
+                MediaRefusal.emptyRedirect => 'empty redirect',
+                MediaRefusal.invalidRedirect => 'invalid redirect',
+                MediaRefusal.crossOrigin => 'cross-origin redirect',
+                MediaRefusal.sameOriginPolicy => 'same-origin redirect policy',
+                MediaRefusal.redirectLimit => 'redirect limit',
+                MediaRefusal.backoff => 'backoff',
+                MediaRefusal.rateLimit => 'rate limit',
+                MediaRefusal.restricted => 'restricted',
+                MediaRefusal.localPolicy || null => 'local policy',
+              };
+              finish('not run (refused $reason)');
             case LiveEvent.rejected:
               finish('failed (rejected)');
             case LiveEvent.interrupted:

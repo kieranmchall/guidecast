@@ -1,1 +1,2 @@
-export 'src/engine.dart' show createMpvPlayer, MediaStage, MpvDiagnostics;
+export 'src/engine.dart'
+    show createMpvPlayer, MediaStage, MediaRefusal, MpvDiagnostics;
