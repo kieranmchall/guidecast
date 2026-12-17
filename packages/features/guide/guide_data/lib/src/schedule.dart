@@ -18,7 +18,8 @@ final class LocalSchedule implements ScheduleSource {
   final _references = <String, String>{};
   final _loading = <String, NetworkCall>{};
   final _cache = <String, Uint8List?>{};
-  int _generation = 0;
+  final _pending = <String, Completer<NetworkRequest?>>{};
+  bool _reading = false;
   static const _maxBytes = 256 * 1024;
   @override
   Stream<void> get changes => _db.changes
@@ -44,8 +45,16 @@ final class LocalSchedule implements ScheduleSource {
           limit: limit,
         ),
       );
-      final ids = rows.map((row) => row.id).toSet();
+      final current = {for (final row in rows) row.id: row.artwork};
+      // A catalogue refresh can replace or remove an image without
+      // changing the channel ID. Cancel before exposing the new window.
+      final ids = _references.keys
+          .where((id) => current[id] == _references[id])
+          .toSet();
       _references.removeWhere((id, _) => !ids.contains(id));
+      for (final id in _pending.keys.toList()) {
+        if (!ids.contains(id)) _discard(id);
+      }
       _cache.removeWhere((id, _) => !ids.contains(id));
       for (final id in _loading.keys.toList()) {
         if (!ids.contains(id)) _loading.remove(id)?.cancel();
@@ -74,27 +83,75 @@ final class LocalSchedule implements ScheduleSource {
     }
   }
 
+  void _discard(String id) {
+    final pending = _pending.remove(id);
+    if (pending != null && !pending.isCompleted) pending.complete(null);
+  }
+
+  NetworkRequest? _request(String id, ProviderCredentials login) {
+    final reference = _references[id];
+    if (reference == null || login.containsCredential(reference)) return null;
+    final base = Uri.parse(login.server);
+    final target = base.resolve(reference);
+    if (login.containsCredential(target.toString())) return null;
+    return _policy.artwork(base, target);
+  }
+
+  // Native vault calls are serial. Snapshot only the current window, then
+  // coalesce all movement during a read into the next batch. Never retain
+  // account values or let a new request use a read that predates it.
+  Future<void> _resolveLogos() async {
+    _reading = true;
+    try {
+      while (true) {
+        final waiting = _pending.entries
+            .where((e) => !e.value.isCompleted)
+            .toList();
+        if (waiting.isEmpty) return;
+        ProviderCredentials? login;
+        try {
+          login = await _vault.read(VaultKey.login);
+        } catch (_) {
+          // A missing or inaccessible login leaves the fallback in place.
+        }
+        for (final entry in waiting) {
+          if (_pending[entry.key] != entry.value) continue;
+          NetworkRequest? request;
+          try {
+            if (login != null) request = _request(entry.key, login);
+          } catch (_) {
+            // One malformed reference cannot break the rest of the batch.
+          }
+          entry.value.complete(request);
+        }
+      }
+    } finally {
+      _reading = false;
+    }
+  }
+
   @override
   Future<Uint8List?> logo(String id) async {
     bool allowed() => _db.canAccessListing(LibraryKey(LibraryKind.live, id));
     if (!allowed()) return null;
     final reference = _references[id];
     if (reference == null || _cache.containsKey(id)) return _cache[id];
-    final generation = _generation;
+    // Reserve the row before reading the vault. Leaving and re-entering
+    // the same window can restore an identical reference in the meantime.
+    _discard(id);
+    final token = _pending[id] = Completer<NetworkRequest?>();
+    _loading.remove(id)?.cancel();
     NetworkCall? call;
     Uint8List? image;
     try {
-      final login = await _vault.read(VaultKey.login);
-      if (generation != _generation ||
+      if (!_reading) unawaited(_resolveLogos());
+      final request = await token.future;
+      if (request == null ||
+          _pending[id] != token ||
           _references[id] != reference ||
-          !allowed() ||
-          login.containsCredential(reference))
+          !allowed())
         return null;
-      final base = Uri.parse(login.server);
-      final target = base.resolve(reference);
-      if (!_policy.allowsForwarding(base, target)) return null;
-      _loading.remove(id)?.cancel();
-      call = _loading[id] = _network.send(NetworkRequest(target));
+      call = _loading[id] = _network.send(request);
       final response = await call.response;
       if (response.status != 200) return null;
       final bytes = BytesBuilder(copy: false);
@@ -103,8 +160,9 @@ final class LocalSchedule implements ScheduleSource {
         bytes.add(part);
       }
       if (bytes.isNotEmpty &&
-          generation == _generation &&
+          _pending[id] == token &&
           _loading[id] == call &&
+          _references[id] == reference &&
           allowed()) {
         image = bytes.takeBytes();
         return image;
@@ -112,6 +170,7 @@ final class LocalSchedule implements ScheduleSource {
     } catch (_) {
       // No diagnostics for untrusted image payloads.
     } finally {
+      if (_pending[id] == token) _pending.remove(id);
       if (call != null && _loading[id] == call) {
         _loading.remove(id);
         _cache[id] = image;
@@ -123,7 +182,9 @@ final class LocalSchedule implements ScheduleSource {
 
   @override
   void cancelLogos() {
-    _generation++;
+    for (final id in _pending.keys.toList()) {
+      _discard(id);
+    }
     for (final call in _loading.values) {
       call.cancel();
     }

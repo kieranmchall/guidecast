@@ -189,11 +189,13 @@ class _TimeState extends State<GcTimeline> {
       );
       final bytes = row.logo;
       if (bytes == null) return fallback;
-      return Image.memory(
-        bytes,
-        width: roles.brandExtent,
-        height: roles.brandExtent,
-        cacheWidth: roles.logoPixels,
+      return Image(
+        image: ResizeImage(
+          MemoryImage(bytes),
+          width: roles.logoPixels,
+          height: roles.logoPixels,
+          policy: ResizeImagePolicy.fit,
+        ),
         fit: BoxFit.contain,
         excludeFromSemantics: true,
         errorBuilder: (_, _, _) => fallback,
@@ -344,9 +346,10 @@ class _TimeState extends State<GcTimeline> {
                                 child: Row(
                                   spacing: roles.iconGap,
                                   children: [
-                                    if (lane >=
-                                        roles.brandExtent + roles.artExtent)
-                                      logo(row),
+                                    SizedBox.square(
+                                      dimension: roles.symbolExtent,
+                                      child: logo(row),
+                                    ),
                                     Expanded(
                                       child: Text(
                                         row.label,
