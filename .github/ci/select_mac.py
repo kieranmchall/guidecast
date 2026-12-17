@@ -107,13 +107,21 @@ def plan(base, head):
         # Catch native code moving into an otherwise cross-platform source.
         # Inspect both added and removed lines without invoking textconv.
         ordinary = [path for path in paths if path.endswith(".dart") and not suites(path)[0]]
-        if ordinary:
+        for production in (False, True):
+            group = [path for path in ordinary if ("/lib/" in path) == production]
+            if not group:
+                continue
             delta = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-                        "-U0", ancestor, head, "--", *ordinary).decode()
-            if re.search(r"^Binary files |^[+-].*(?:dart:ffi|package:ffi/|DynamicLibrary|"
-                         r"MethodChannel|EventChannel|@Native\b|Platform\.isMacOS|TargetPlatform\.macOS|"
-                         r"package:(?:vault_platform|player_mpv)/)", delta, re.M):
+                        "-U0", ancestor, head, "--", *group).decode()
+            if re.search(r"^Binary files |^(?:old|new(?: file)?|deleted file) mode 1[26]0000|"
+                         r"^[+-].*(?:dart:ffi|package:ffi/|DynamicLibrary|MethodChannel|"
+                         r"EventChannel|@Native\b|\bisMacOS\b|\boperatingSystem(?:Version)?\b|"
+                         r"\bmacOS\b|package:(?:vault_platform|player_mpv)/)", delta, re.M | re.I):
                 return ALL, {"native dependency outside a known adapter"}
+            # Host tests deliberately exercise temporary SQLite on Linux.
+            # A production adapter dependency outside normal wiring is ambiguous.
+            if production and re.search(r"^[+-].*package:(?:database_sqlite|sqlite3)/", delta, re.M):
+                return ALL, {"native database dependency outside normal wiring"}
         return selected, reasons
     except (ValueError, OSError, subprocess.CalledProcessError):
         return ALL, {"ambiguous base, unavailable history or invalid path"}

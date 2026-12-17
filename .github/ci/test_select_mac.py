@@ -96,10 +96,21 @@ class Selection(unittest.TestCase):
             self.assertEqual(plan("a" * 40, "b" * 40)[0], ALL)
 
     @patch("select_mac.git")
-    def test_new_platform_import_forces_full_checks(self, git):
-        path = b"packages/features/library/library_domain/lib/library_domain.dart\0"
-        git.side_effect = [b"false", b"b" * 40, path, b"+import 'dart:ffi';"]
-        self.assertEqual(plan("a" * 40, "c" * 40)[0], ALL)
+    def test_native_boundaries_outside_adapters(self, git):
+        lib = b"apps/guidecast/lib/library.dart\0"
+        test = b"apps/guidecast/test/guide_logo_test.dart\0"
+        sqlite = b"+import 'package:database_sqlite/database_sqlite.dart';"
+        for path, delta, expected in [
+            (lib, b"+import 'dart:ffi';", ALL),
+            (lib, sqlite, ALL),
+            (lib, b"-import 'package:sqlite3/sqlite3.dart';", ALL),
+            (lib, b"+if (Platform.operatingSystem == 'macos')", ALL),
+            (test, b"-if (Platform.isMacOS)", ALL),
+            (test, sqlite, set()),
+        ]:
+            with self.subTest(path=path, delta=delta):
+                git.side_effect = [b"false", b"b" * 40, path, delta]
+                self.assertEqual(plan("a" * 40, "c" * 40)[0], expected)
 
 
 if __name__ == "__main__":
