@@ -43,6 +43,9 @@ abstract interface class CredentialVault {
   /// Invalidate access before deleting. Retry on cleanupRequired, including
   /// at startup, before exposing the account again.
   Future<void> clear();
+
+  /// Reject new calls and stale reads. Dispatched mutations report their
+  /// actual outcomes and accepted resets finish even after close.
   void close();
 }
 

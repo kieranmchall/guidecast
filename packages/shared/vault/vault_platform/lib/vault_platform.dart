@@ -119,6 +119,9 @@ final class _Vault implements CredentialVault {
   _Vault(this._account);
   final VaultAccount _account;
   bool _closed = false;
+  int _generation = 0;
+  bool _cleanupRequired = false;
+
   // Serialize native calls across session handovers in the host isolate.
   static Future<void> _tail = Future.value();
 
@@ -127,16 +130,31 @@ final class _Vault implements CredentialVault {
     String slot = '',
     VaultSecret? value,
   ]) {
+    if (_closed) return Future.error(VaultFailure.closed);
+    final clearing = action == _Action.clear;
+    if (clearing) _generation++;
+    final generation = _generation;
     final operation = _tail.then((_) async {
-      if (_closed) throw VaultFailure.closed;
+      // Reset outranks queued work and survives scope disposal. Once a native
+      // mutation starts its result is authoritative, even if the scope closes.
+      if (!clearing) {
+        if (_closed || generation != _generation) throw VaultFailure.closed;
+        if (_cleanupRequired) throw VaultFailure.cleanupRequired;
+      }
       try {
-        return await _dispatch(_account.id, action, slot, value);
+        final result = await _dispatch(_account.id, action, slot, value);
+        if (clearing) _cleanupRequired = false;
+        if (action == _Action.read && (_closed || generation != _generation)) {
+          throw VaultFailure.closed;
+        }
+        return result;
       } catch (error) {
-        if (action == _Action.clear) throw VaultFailure.cleanupRequired;
+        if (clearing) {
+          _cleanupRequired = true;
+          throw VaultFailure.cleanupRequired;
+        }
         if (error is VaultFailure) rethrow;
         throw VaultFailure.failed;
-      } finally {
-        if (_closed) throw VaultFailure.closed;
       }
     });
     _tail = operation.then<void>((_) {}, onError: (Object _) {});

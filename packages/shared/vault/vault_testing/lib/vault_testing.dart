@@ -28,6 +28,8 @@ final class _FakeVault implements CredentialVault {
   Future<T> read<T extends VaultSecret>(VaultKey<T> key) async {
     _check();
     final value = store._accounts[id]?[key];
+    await Future<void>.value();
+    if (_closed) throw VaultFailure.closed;
     if (value == null) throw VaultFailure.missing;
     return value as T;
   }
@@ -144,6 +146,33 @@ void vaultContract(CredentialVault Function(VaultAccount) open) {
     await other.read(VaultKey.guide);
     await vault.replace(guide);
     await vault.read(VaultKey.guide);
+  });
+
+  test(
+    'close preserves a dispatched write and completes an accepted reset',
+    () async {
+      await vault.replace(login('first'));
+      final write = vault.replace(login('second'));
+      await Future<void>.value();
+      vault.close();
+      await write;
+      final fresh = scope(account);
+      expect((await fresh.read(VaultKey.login)).password == 'second', isTrue);
+      final reset = fresh.clear();
+      fresh.close();
+      await reset;
+      await expectLater(
+        scope(account).read(VaultKey.login),
+        throwsA(VaultFailure.missing),
+      );
+    },
+  );
+
+  test('a pending read cannot expose credentials after close', () async {
+    await vault.replace(guide);
+    final read = vault.read(VaultKey.guide);
+    vault.close();
+    await expectLater(read, throwsA(VaultFailure.closed));
   });
 
   test('closed scopes cannot read, mutate or reset', () async {

@@ -17,8 +17,9 @@ void main() {
         vault.replace(GuideAddress('https://guide.invalid')),
         throwsA(VaultFailure.inaccessible),
       );
-      await expectLater(vault.clear(), throwsA(VaultFailure.cleanupRequired));
+      final reset = vault.clear();
       vault.close();
+      await expectLater(reset, throwsA(VaultFailure.cleanupRequired));
     });
     return;
   }
