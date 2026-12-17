@@ -95,6 +95,8 @@ class _OverlayState extends State<PlaybackOverlay> {
   void initState() {
     super.initState();
     _announce();
+    // A refusal can arrive before the modal's first frame.
+    if (widget.terminal) GcFocus.afterLayout(_primary);
     if (widget.submenu != null) _bloc.menu(true);
   }
 
@@ -175,9 +177,7 @@ class _OverlayState extends State<PlaybackOverlay> {
                           ...actions,
                           GcButton(
                             label: 'Exit playback',
-                            focusNode: widget.terminal && actions.isEmpty
-                                ? _primary
-                                : null,
+                            focusNode: actions.isEmpty ? _primary : null,
                             kind: GcButtonKind.secondary,
                             onPressed: widget.exit,
                           ),

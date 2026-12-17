@@ -292,6 +292,12 @@ final class MemoryDatabase implements LocalDatabase {
   }
 
   @override
+  bool containsListing(LibraryKey key) {
+    _check();
+    return _visible(LibraryPage(key.kind)).any((item) => item.id == key.id);
+  }
+
+  @override
   bool isSaved(LibraryKey key) {
     _check();
     return _favourites.contains(key);
@@ -697,6 +703,32 @@ void databaseContract(LocalDatabase Function() open) {
     addTearDown(subscription.cancel);
   });
 
+  test('membership filtering precedes paging and retains all groups', () {
+    const live = LibraryKind.live;
+    db.beginSection(live)
+      ..stage([
+        GroupRow('news', 'News'),
+        GroupRow('regional', 'Regional'),
+        ListingRow('first', 'One'),
+        ListingRow('next', 'Two', groups: ['news']),
+        ListingRow('last', 'Three', groups: ['news', 'regional']),
+      ])
+      ..commit();
+    final result = db.listings(
+      LibraryPage(live, group: 'news', offset: 1, limit: 1),
+    );
+    expect(db.containsListing(LibraryKey(live, 'last')), isTrue);
+    expect(db.containsListing(LibraryKey(LibraryKind.movies, 'last')), isFalse);
+    expect(result.single.id, 'last');
+    expect(result.single.groups, ['news', 'regional']);
+    expect(db.listings(LibraryPage(live, group: 'other')), isEmpty);
+    db.changeGroup(LibraryKey(live, 'news'), GroupChange.hide);
+    expect(db.containsListing(LibraryKey(live, 'next')), isFalse);
+    expect(db.containsListing(LibraryKey(live, 'last')), isTrue);
+    db.changeGroup(LibraryKey(live, 'regional'), GroupChange.hide);
+    expect(db.containsListing(LibraryKey(live, 'last')), isFalse);
+  });
+
   test(
     'typed group ranks survive shuffle, dormancy, append and reset',
     () async {
@@ -808,6 +840,7 @@ void databaseContract(LocalDatabase Function() open) {
         expect(db.groups(LibraryPage(kind)).length, 2);
         expect(db.listings(LibraryPage(kind, limit: 1)).single.id, '43');
         expect(db.visibleCount(kind), 1);
+        expect(db.containsListing(item), isFalse);
         expect(db.canAccessListing(item), isFalse);
         expect(
           db.listings(LibraryPage(kind, includeHidden: true, group: '2')),
@@ -840,6 +873,7 @@ void databaseContract(LocalDatabase Function() open) {
         expect(db.groupAccess(b), GroupAccess.locked);
         expect(db.canAccessListing(item), isFalse);
         db.unlockGroup(b);
+        expect(db.containsListing(item), isTrue);
         expect(db.canAccessListing(item), isTrue);
         expect(db.isSaved(item), isTrue);
         if (kind == LibraryKind.live) {

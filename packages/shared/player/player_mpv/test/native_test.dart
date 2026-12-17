@@ -122,7 +122,12 @@ void main() {
           expect(error, isA<TlsException>());
         },
       );
-      final player = create();
+      final diagnostic = MpvDiagnostics();
+      final player = createMpvPlayer(
+        fixtures.policy,
+        silent: true,
+        diagnostics: diagnostic,
+      );
       addTearDown(player.dispose);
       await expectLater(
         player.open(
@@ -134,6 +139,19 @@ void main() {
         ),
         throwsA(PlayerFailure.refused),
       );
+      expect(diagnostic.refusal, MediaRefusal.tls);
+      expect(count, 0);
+      await expectLater(
+        player.open(
+          MediaKind.live,
+          (_) async => MediaSource(
+            Uri.http('127.0.0.1:${server.port}', '/private'),
+            StreamFormat.transportStream,
+          ),
+        ),
+        throwsA(PlayerFailure.refused),
+      );
+      expect(diagnostic.refusal, MediaRefusal.localPolicy);
       expect(count, 0);
     },
   );

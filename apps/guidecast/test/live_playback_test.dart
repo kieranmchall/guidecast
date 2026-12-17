@@ -1,0 +1,394 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:database_core/database_core.dart';
+import 'package:database_testing/database_testing.dart';
+import 'package:network_core/network_core.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_data/playback_data.dart';
+import 'package:playback_domain/playback_domain.dart';
+import 'package:player_core/player_core.dart';
+import 'package:player_mpv/player_mpv.dart';
+import 'package:player_testing/player_testing.dart';
+import 'package:test/test.dart';
+import 'package:vault_core/vault_core.dart';
+import 'package:vault_testing/vault_testing.dart';
+
+/// Pin the simulated public destination to the loopback fixture. Reject
+/// every other outbound connection, even if the transport regresses.
+final class _FixtureOnly extends IOOverrides {
+  _FixtureOnly(this.origin, this.media);
+  final Uri origin, media;
+  int pinned = 0;
+  @override
+  Future<ConnectionTask<Socket>> socketStartConnect(
+    dynamic address,
+    int port, {
+    dynamic sourceAddress,
+    int sourcePort = 0,
+  }) {
+    if (address is InternetAddress &&
+        address.address == media.host &&
+        port == media.port) {
+      pinned++;
+    } else if (address.toString() != origin.host || port != origin.port) {
+      throw StateError('Unpinned destination');
+    }
+    return super.socketStartConnect(InternetAddress.loopbackIPv4, port);
+  }
+}
+
+Uri _destination(int port) => Uri(
+  scheme: 'http',
+  host: InternetAddress.fromRawAddress(Uint8List.fromList([93, 184, 216, 34]))
+      .address,
+  port: port,
+  path: '/ticket',
+);
+
+void main() {
+  late Directory directory;
+  late HttpServer server;
+  late Uri base;
+  late OriginPolicy policy;
+  late CredentialVault vault;
+  late MemoryDatabase db;
+  late List<String> requests;
+  String? redirect;
+  late int? rejection;
+  late int? firstSegmentError;
+  late String? incompatible;
+
+  setUpAll(() async {
+    directory = await Directory.systemTemp.createTemp('guidecast-live-');
+    addTearDown(() => directory.delete(recursive: true));
+    final fixture = await Process.run('ffmpeg', [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=384x216:rate=25:duration=6',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=6',
+      '-c:v',
+      'mpeg2video',
+      '-c:a',
+      'mp2',
+      '-f',
+      'mpegts',
+      'stream.ts',
+    ], workingDirectory: directory.path);
+    expect(fixture.exitCode, 0);
+  });
+
+  setUp(() async {
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    base = Uri.http('127.0.0.1:${server.port}', '');
+    policy = OriginPolicy(consentedHttp: [base]);
+    db = MemoryDatabase();
+    addTearDown(db.close);
+    db.beginSection(LibraryKind.live)
+      ..stage([
+        for (final id in ['1', '2', '3', '7', '8'])
+          ListingRow(id, 'Channel $id'),
+      ])
+      ..commit();
+    vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials(base.toString(), 'test', 'synthetic'),
+    );
+    requests = [];
+    redirect = null;
+    rejection = null;
+    firstSegmentError = null;
+    incompatible = null;
+    server.listen((request) async {
+      final response = request.response;
+      try {
+        final path = request.uri.path;
+        requests.add(path);
+        if (redirect != null) {
+          response.statusCode = 302;
+          response.headers.set('location', redirect!);
+        } else if (rejection case final code? when path.endsWith('.m3u8')) {
+          response.statusCode = code;
+        } else if (path.endsWith('.m3u8')) {
+          response.write(
+            incompatible ?? '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/stream.ts\n#EXT-X-ENDLIST\n',
+          );
+        } else if (firstSegmentError case final status?) {
+          firstSegmentError = null;
+          response.statusCode = status;
+        } else {
+          await response.addStream(
+            File('${directory.path}/stream.ts').openRead(),
+          );
+        }
+        await response.close();
+      } on IOException {
+        // The session may have stopped while a fixture was being sent.
+      }
+    });
+  });
+
+  PlaybackSession create(PlayerEngine engine) {
+    addTearDown(engine.dispose);
+    final session = PlaybackSession(XtreamLive(engine, vault, policy, db));
+    addTearDown(session.dispose);
+    return session;
+  }
+
+  Future<LiveStatus> start(PlaybackSession session, String id) {
+    final result = session.states.firstWhere(
+      (status) =>
+          status != LiveStatus.loading && status != LiveStatus.reconnecting,
+    );
+    session.tune(LiveChannel(id));
+    return result.timeout(const Duration(seconds: 15));
+  }
+
+  for (final format in LiveFormat.values) {
+    test(
+      'automatic handoff allows only clean delegated ${format.name} media',
+      () async {
+        final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => other.close(force: true));
+        final target = _destination(other.port);
+        redirect = target.toString();
+        final hits = <String>[];
+        other.listen((request) async {
+          hits.add(request.uri.path);
+          expect(request.headers['authorization'], isNull);
+          expect(request.headers['cookie'], isNull);
+          expect(request.headers['referer'], isNull);
+          final res = request.response;
+          try {
+            if (format == LiveFormat.hls && request.uri.path == '/ticket') {
+              res.write(
+                '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\npart.ts\n#EXT-X-ENDLIST\n',
+              );
+            } else {
+              await res.addStream(
+                File('${directory.path}/stream.ts').openRead(),
+              );
+            }
+            await res.close();
+          } on IOException {
+            /* stopped tune */
+          }
+        });
+        final explicit = OriginPolicy(consentedHttp: [base, target]);
+        final only = _FixtureOnly(base, target);
+        await IOOverrides.runWithIOOverrides(() async {
+          final engine = createMpvPlayer(explicit, silent: true);
+          addTearDown(engine.dispose);
+          final live = XtreamLive(
+            engine,
+            vault,
+            explicit,
+            db,
+            interactive: true,
+          );
+          addTearDown(live.stop);
+          for (final id in ['1', '2']) {
+            expect(
+              await live
+                  .start(LiveChannel(id), format)
+                  .firstWhere((e) => e != LiveEvent.buffering),
+              LiveEvent.playing,
+            );
+            live.stop();
+          }
+        }, only);
+        expect(only.pinned, greaterThanOrEqualTo(2));
+        expect(hits, [
+          for (final _ in ['1', '2']) ...[
+            '/ticket',
+            if (format == LiveFormat.hls) '/part.ts',
+          ],
+        ]);
+        expect(policy.allows(target), isFalse);
+      },
+    );
+  }
+  test(
+    'denial, copied login, queries and onward redirects fail closed',
+    () async {
+      final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => other.close(force: true));
+      final third = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => third.close(force: true));
+      final target = _destination(other.port);
+      int hits = 0, leaks = 0;
+      other.listen((req) {
+        hits++;
+        req.response.statusCode = 302;
+        req.response.headers.set(
+          'location',
+          'http://127.0.0.1:${third.port}/next',
+        );
+        req.response.close();
+      });
+      third.listen((req) {
+        leaks++;
+        req.response.close();
+      });
+      final explicit = OriginPolicy(consentedHttp: [base, target]);
+      final only = _FixtureOnly(base, target);
+      await IOOverrides.runWithIOOverrides(() async {
+        final player = createMpvPlayer(explicit, silent: true);
+        addTearDown(player.dispose);
+        final session = PlaybackSession(
+          XtreamLive(player, vault, explicit, db, interactive: true),
+        );
+        addTearDown(session.dispose);
+        for (final suffix in [
+          '/test',
+          '/synthetic',
+          '/%2573ynthetic',
+          '?token=x',
+          '#fragment',
+        ]) {
+          redirect = '$target$suffix';
+          expect(await start(session, '1'), LiveStatus.blocked);
+        }
+        expect(only.pinned, 0);
+        redirect = target.toString();
+        final unattended = create(createMpvPlayer(explicit, silent: true));
+        expect(await start(unattended, '1'), LiveStatus.blocked);
+        expect(hits, 0);
+        expect(await start(session, '1'), LiveStatus.blocked);
+      }, only);
+      expect(only.pinned, 1);
+      expect(hits, 1);
+      expect(leaks, 0);
+    },
+  );
+
+  for (final segment in ['ftp://example.invalid/part.ts', '/%FF.ts']) {
+    test('invalid delegated HLS segment $segment stops the tune', () async {
+      final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => other.close(force: true));
+      final target = _destination(other.port);
+      redirect = target.toString();
+      final hits = <String>[];
+      other.listen((request) {
+        hits.add(request.uri.path);
+        request.response.write(
+          '#EXTM3U\n#EXTINF:6,\npart.ts\n#EXTINF:6,\n$segment\n#EXT-X-ENDLIST\n',
+        );
+        request.response.close();
+      });
+      final explicit = OriginPolicy(consentedHttp: [base, target]);
+      final only = _FixtureOnly(base, target);
+      await IOOverrides.runWithIOOverrides(() async {
+        final player = createMpvPlayer(explicit, silent: true);
+        addTearDown(player.dispose);
+        final session = PlaybackSession(
+          XtreamLive(player, vault, explicit, db, interactive: true),
+        );
+        addTearDown(session.dispose);
+        expect(await start(session, '1'), LiveStatus.blocked);
+      }, only);
+      expect(only.pinned, 1);
+      expect(requests, hasLength(1));
+      expect(hits, ['/ticket']);
+    });
+  }
+
+  for (final native in [false, true]) {
+    test('switch releases the previous channel, native=$native', () async {
+      final engine = native
+          ? createMpvPlayer(policy, silent: true)
+          : ScriptedPlayer();
+      final session = create(engine);
+      final starts = <int>[];
+      final events = engine.events
+          .where(
+            (event) =>
+                event is PhaseChanged && event.phase == PlaybackPhase.opening,
+          )
+          .listen((event) => starts.add(event.generation));
+      addTearDown(events.cancel);
+      expect(await start(session, '1'), LiveStatus.playing);
+      session.tune(LiveChannel('2'));
+      expect(await start(session, '3'), LiveStatus.playing);
+      session.stop();
+      await Future<void>.delayed(Duration.zero);
+      expect(starts, [1, 2, 3]);
+      expect(session.status, LiveStatus.idle);
+      if (native) {
+        expect(requests, [
+          '/live/test/synthetic/1.m3u8',
+          '/stream.ts',
+          '/live/test/synthetic/3.m3u8',
+          '/stream.ts',
+        ]);
+      }
+    });
+  }
+  test('incompatible HLS falls back once to direct MPEG-TS', () async {
+    incompatible = '#EXTM3U\n#EXT-X-TARGETDURATION:invalid\n';
+    final session = create(createMpvPlayer(policy, silent: true));
+    expect(await start(session, '7'), LiveStatus.playing);
+    expect(requests, [
+      '/live/test/synthetic/7.m3u8',
+      '/live/test/synthetic/7.ts',
+    ]);
+  });
+  test(
+    'an expired segment refreshes the playlist without a format change',
+    () async {
+      firstSegmentError = 404;
+      final session = create(createMpvPlayer(policy, silent: true));
+      expect(await start(session, '1'), LiveStatus.playing);
+      expect(requests, [
+        '/live/test/synthetic/1.m3u8',
+        '/stream.ts',
+        '/live/test/synthetic/1.m3u8',
+        '/stream.ts',
+      ]);
+    },
+  );
+  test('a removed channel cannot reopen after backoff', () async {
+    final engine = ScriptedPlayer();
+    final session = create(engine);
+    expect(await start(session, '1'), LiveStatus.playing);
+    final retry = session.states.firstWhere(
+      (s) => s == LiveStatus.reconnecting,
+    );
+    engine.interrupt(PlayerFailure.transport);
+    await retry;
+    db.beginSection(LibraryKind.live).commit();
+    expect(await session.states.first, LiveStatus.blocked);
+    expect(engine.commands, ['open', 'stop']);
+  });
+  for (final code in [404, 415]) {
+    test('missing HLS endpoint $code permits one TS fallback', () async {
+      rejection = code;
+      final session = create(createMpvPlayer(policy, silent: true));
+      expect(await start(session, '8'), LiveStatus.playing);
+      expect(requests, [
+        '/live/test/synthetic/8.m3u8',
+        '/live/test/synthetic/8.ts',
+      ]);
+    });
+  }
+  for (final code in [400, 401, 403, 410, 423, 429, 451, 509]) {
+    test('native refusal $code stops without fallback', () async {
+      rejection = code;
+      final session = create(createMpvPlayer(policy, silent: true));
+      expect(
+        await start(session, '1'),
+        code == 401 || code == 403 ? LiveStatus.rejected : LiveStatus.blocked,
+      );
+      expect(requests, hasLength(1));
+    });
+  }
+}

@@ -14,8 +14,38 @@ import 'destination.dart';
 part 'native.dart';
 part 'transport.dart';
 
-PlayerEngine createMpvPlayer(OriginPolicy policy, {bool silent = false}) =>
-    _Engine(policy, silent);
+/// Only fixed categories may leave the transport, never response data.
+enum MediaStage { connection, headers, response, stream }
+
+/// Fixed reasons only. No origin, credentials, HTTP values or exception text.
+enum MediaRefusal {
+  localPolicy,
+  tls,
+  missingRedirect,
+  emptyRedirect,
+  invalidRedirect,
+  crossOrigin,
+  sameOriginPolicy,
+  redirectLimit,
+  backoff,
+  rateLimit,
+  restricted,
+}
+
+/// Optional per-engine observation for the trusted single-tune smoke check.
+final class MpvDiagnostics {
+  MediaRefusal? _refusal;
+  MediaRefusal? get refusal => _refusal;
+  MediaStage? _failureStage;
+  MediaStage? get failureStage => _failureStage;
+}
+
+PlayerEngine createMpvPlayer(
+  OriginPolicy policy, {
+  bool silent = false,
+  MpvDiagnostics? diagnostics,
+  bool useEnvironmentProxy = false,
+}) => _Engine(policy, silent, diagnostics, useEnvironmentProxy);
 
 typedef Frame = ({Uint8List rgba, int columns, int rows});
 
@@ -36,7 +66,14 @@ const _chunk = 65536;
 const _poll = Duration(milliseconds: 8);
 
 final class _Engine extends SessionPlayer {
-  _Engine(this._policy, this._silent);
+  _Engine(
+    this._policy,
+    this._silent,
+    this._diagnostics,
+    this._useEnvironmentProxy,
+  );
+  final bool _useEnvironmentProxy;
+  final MpvDiagnostics? _diagnostics;
   final OriginPolicy _policy;
   final bool _silent;
   final _frames = StreamController<Frame?>.broadcast();
@@ -45,11 +82,16 @@ final class _Engine extends SessionPlayer {
 
   @override
   void load(Tune tune, MediaSource source) {
-    if (!_policy.allows(source.uri)) throw PlayerFailure.refused;
+    _diagnostics?._failureStage = null;
+    _diagnostics?._refusal = null;
+    if (!_policy.allows(source.uri)) {
+      _diagnostics?._refusal = MediaRefusal.localPolicy;
+      throw PlayerFailure.refused;
+    }
     final playback = _currentPlayback = _Playback(
       this,
       tune,
-      _MediaInput(_policy, source),
+      _MediaInput(_policy, source, useEnvironmentProxy: _useEnvironmentProxy),
     );
     unawaited(playback.start());
   }
@@ -122,15 +164,21 @@ final class _Playback {
   }
 
   void _failure(Object error) {
-    if (tune.active)
-      engine.fail(
-        tune,
-        error is PlayerFailure
-            ? error
-            : error is HandshakeException
-            ? PlayerFailure.refused
-            : PlayerFailure.transport,
-      );
+    if (!tune.active) return;
+    engine._diagnostics?._failureStage = input.stage;
+    if (error is TlsException || error == PlayerFailure.refused) {
+      engine._diagnostics?._refusal = error is TlsException
+          ? MediaRefusal.tls
+          : input.refusal;
+    }
+    engine.fail(
+      tune,
+      error is PlayerFailure
+          ? error
+          : error is TlsException
+          ? PlayerFailure.refused
+          : PlayerFailure.transport,
+    );
   }
 
   Future<void> _pump() async {

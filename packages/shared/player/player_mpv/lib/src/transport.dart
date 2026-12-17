@@ -10,14 +10,16 @@ typedef _Page = ({
   Duration refresh,
 });
 
-/// A per-tune, non-Dio media transport. No environment proxies, cookies,
-/// automatic redirects, certificate overrides or forwarded provider headers.
+/// A per-tune, non-Dio media transport. No cookies, automatic redirects,
+/// certificate overrides or forwarded provider headers.
 final class _MediaInput {
-  _MediaInput(this.policy, this._source) {
+  _MediaInput(this.policy, this._source, {required bool useEnvironmentProxy}) {
     _client = HttpClient()
-      ..findProxy = ((_) => 'DIRECT')
       ..autoUncompress = false
       ..connectionTimeout = _timeout;
+    // Only the trusted Cloud smoke opts into Dart's managed environment
+    // routing. The app keeps its direct-only media policy.
+    if (!useEnvironmentProxy) _client.findProxy = (_) => 'DIRECT';
   }
 
   final OriginPolicy policy;
@@ -31,14 +33,35 @@ final class _MediaInput {
       policy.isMediaCandidate(source.uri, uri) &&
       source.permitsHandoff?.call(uri) == true;
 
+  MediaRefusal refusal = MediaRefusal.localPolicy;
+  Never _refuse(MediaRefusal reason) {
+    refusal = reason;
+    throw PlayerFailure.refused;
+  }
+
   Uri _redirect(Uri from, String location, bool root) {
-    if (location.isEmpty ||
-        location.contains(RegExp(r'[\x00-\x20\x7f\\%?#@]')) ||
+    if (location.trim().isEmpty) _refuse(MediaRefusal.emptyRedirect);
+    refusal = MediaRefusal.invalidRedirect;
+    if (location.contains(RegExp(r'%(?![0-9a-fA-F]{2})')) ||
+        location.contains(r'\') ||
+        location.contains(RegExp(r'[\x00-\x20\x7f]'))) {
+      throw PlayerFailure.refused;
+    }
+    final next = from.resolve(location);
+    if (!next.hasAuthority ||
+        next.host.isEmpty ||
+        !{'http', 'https'}.contains(next.scheme) ||
+        next.port < 1 ||
+        next.port > 65535)
+      throw PlayerFailure.refused;
+    refusal = from.origin == next.origin
+        ? MediaRefusal.sameOriginPolicy
+        : MediaRefusal.crossOrigin;
+    if (location.contains(RegExp(r'[%?#@]')) ||
         location.startsWith('//') ||
         location.contains(RegExp(r'(^|/)\.{1,2}(/|$)'))) {
       throw PlayerFailure.refused;
     }
-    final next = from.resolve(location);
     if (policy.allowsForwarding(source.uri, from)) {
       if (policy.allowsForwarding(from, next)) return next;
       if (root &&
@@ -67,6 +90,7 @@ final class _MediaInput {
   Completer<void>? _refresh;
   late final HttpClient _client;
   bool _closed = false;
+  MediaStage stage = MediaStage.connection;
   int length = -1;
   StreamIterator<List<int>>? _iterator;
 
@@ -87,25 +111,37 @@ final class _MediaInput {
     var uri = start;
     for (var hop = 0; hop <= 5; hop++) {
       if (_closed) throw PlayerFailure.cancelled;
+      refusal = MediaRefusal.localPolicy;
       final client = policy.allowsForwarding(source.uri, uri)
           ? _client
           : _delegated(uri)
           ? _mediaClient!
           : throw PlayerFailure.refused;
+      stage = MediaStage.connection;
       final request = await client.getUrl(uri).timeout(_timeout);
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       if (offset > 0)
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
+      stage = MediaStage.headers;
       final response = await request.close().timeout(_timeout);
-      if ([301, 302, 303, 307, 308].contains(response.statusCode)) {
+      stage = MediaStage.response;
+      final status = response.statusCode;
+      if (status == 401 || status == 403) throw PlayerFailure.authentication;
+      // Explicit backoff takes precedence over a redirect or format fallback.
+      if (status >= 300 &&
+          response.headers[HttpHeaders.retryAfterHeader] != null) {
+        _refuse(MediaRefusal.backoff);
+      }
+      if (status == 429 || status == 509) {
+        _refuse(MediaRefusal.rateLimit);
+      }
+      if ([301, 302, 303, 307, 308].contains(status)) {
         final locations = response.headers[HttpHeaders.locationHeader];
         await response.listen(null).cancel();
-        if (locations == null ||
-            locations.length != 1 ||
-            hop == 5 ||
-            response.headers[HttpHeaders.retryAfterHeader] != null)
-          throw PlayerFailure.refused;
+        if (locations == null) _refuse(MediaRefusal.missingRedirect);
+        if (locations.length != 1) _refuse(MediaRefusal.invalidRedirect);
+        if (hop == 5) _refuse(MediaRefusal.redirectLimit);
         try {
           uri = _redirect(uri, locations.single, start == source.uri);
         } catch (_) {
@@ -113,8 +149,21 @@ final class _MediaInput {
         }
         continue;
       }
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        throw PlayerFailure.authentication;
+      if (start == source.uri &&
+          (source.format == StreamFormat.hls ||
+              source.format == StreamFormat.transportStream) &&
+          (status == 404 || status == 415)) {
+        throw PlayerFailure.unsupported;
+      }
+      // A segment can age out of a live playlist before the reader gets it.
+      // Reopen the playlist under the session's bounded retry budget.
+      if (source.format == StreamFormat.hls &&
+          start != source.uri &&
+          status == 404) {
+        throw PlayerFailure.transport;
+      }
+      if (status >= 400 && status < 500 && status != 408) {
+        _refuse(MediaRefusal.restricted);
       }
       if (response.statusCode != (offset > 0 ? 206 : 200))
         throw PlayerFailure.transport;
@@ -122,6 +171,7 @@ final class _MediaInput {
           response.headers.value(HttpHeaders.contentRangeHeader) !=
               'bytes $offset-${length - 1}/$length')
         throw PlayerFailure.transport;
+      stage = MediaStage.stream;
       return (uri: uri, response: response);
     }
     throw PlayerFailure.refused;
@@ -167,7 +217,15 @@ final class _MediaInput {
         throw PlayerFailure.unsupported;
       bytes.add(chunk);
     }
-    final lines = const LineSplitter().convert(utf8.decode(bytes.takeBytes()));
+    try {
+      return _parsePlaylist(reply.uri, bytes.takeBytes());
+    } on FormatException {
+      throw PlayerFailure.unsupported;
+    }
+  }
+
+  _Page _parsePlaylist(Uri uri, List<int> bytes) {
+    final lines = const LineSplitter().convert(utf8.decode(bytes));
     if (lines.isEmpty || lines.first != '#EXTM3U')
       throw PlayerFailure.unsupported;
     final segments = <Uri>[];
@@ -191,10 +249,24 @@ final class _MediaInput {
       } else if (line.startsWith('#') || !pending || end) {
         throw PlayerFailure.unsupported;
       } else {
-        final segment = reply.uri.resolve(line);
-        if (!policy.allowsForwarding(source.uri, segment))
+        // A rejected target is terminal, including URI and handoff validation
+        // failures. Never let those become a format fallback or reconnect.
+        try {
+          final segment = uri.resolve(line);
+          if (!{'http', 'https'}.contains(segment.scheme) ||
+              !segment.hasAuthority ||
+              segment.host.isEmpty ||
+              segment.origin != uri.origin ||
+              (!policy.allowsForwarding(source.uri, segment) &&
+                  !_delegated(segment))) {
+            throw PlayerFailure.refused;
+          }
+          segments.add(segment);
+        } on PlayerFailure {
+          rethrow;
+        } catch (_) {
           throw PlayerFailure.refused;
-        segments.add(segment);
+        }
         pending = false;
       }
     }

@@ -1,0 +1,71 @@
+# Live playback
+
+Choose Live TV, a group and a current programme. The first activation
+starts a preview in the guide. Activate the same channel again to expand
+it, even while connecting. Moving focus leaves the current tune alone.
+In full screen, tap, Enter or Select reveals the controls. Back dismisses
+the overlay, then returns to the same guide row with playback continuing.
+Back in the guide stops the preview. Leaving Live TV also stops playback.
+Every tune rechecks visibility, including retries after catalogue refresh.
+Relocking or backgrounding stops playback. An unavailable or incompatible
+HLS manifest permits one direct MPEG-TS fallback. Up to two retries share the same
+budget, including fallback. A buffering event gets five seconds to recover.
+A refusal or authentication error ends the attempt immediately. Account
+settings displays the local account status. Credential changes belong to #23.
+
+## Verification
+
+Run `./tool/check.sh` with the pinned SDK and the [native playback test
+dependencies](../../shared/player/README.md). The suite uses generated
+fixtures and checks the standalone smoke command with a loopback server.
+Review the [simulated desktop and TV captures](playback_presentation/test/goldens)
+for player and retry focus and the [host captures](../../../apps/guidecast/test/goldens)
+for the selected group and focused live channel. The fixture renderer and silent sink cannot
+verify speaker output or an installed Mac application.
+
+Keep provider checks paused while the Cloud refusal remains unresolved.
+Use only the synthetic loopback scenarios for diagnostics. Once there is
+new actionable evidence and the exact revision has been validated, run `build/playback/bundle/bin/xtream_playback` separately from metadata
+validation. Run only in the single trusted job with the dedicated account.
+Supply only `XTREAM_BASE_URL`, `XTREAM_USERNAME` and `XTREAM_PASSWORD` at
+runtime. Use HTTPS whenever available. An explicit HTTP base grants consent
+only for its origin and exposes credentials in transit. Never enable tracing,
+record media or forward native diagnostics.
+
+Run this command only with trusted network settings. Like the metadata
+client, the smoke player honours the managed Cloud proxy and bypass list.
+A proxy can read the full request for a plaintext HTTP origin. Never supply
+an untrusted proxy. TLS checks and the origin policy apply on every hop.
+The app continues to use direct media connections by default.
+
+All private playback checks must share the exclusive lock in the same private
+home directory and must never run concurrently across machines. The smoke
+command requires a reported idle account. It fetches live metadata into
+memory, selects the first live channel and attempts one direct stream without
+retry. It stops after observing playback progress or a 20 second timeout,
+on cancellation and on failure. An unavailable live endpoint returns a
+format failure. A client refusal or explicit server backoff stops the
+attempt. The smoke check distinguishes failure to connect (`connection`),
+failure while awaiting headers (`headers`), an unexpected HTTP response
+such as a server error without backoff (`response`), interrupted media
+transfer (`stream`) and early end of playback (`ended`). These labels
+describe where playback stopped. They do not identify the cause or change
+app retry behaviour. A skip (exit 77) is not a pass. Record only the
+revision and redacted outcome.
+
+### Playback on a separate media host
+
+Interactive live, movie and episode playback can follow a provider-issued
+media path on a checked public host for the active tune. HTTP still requires
+explicit sign-in consent for that origin. The player pins the checked address
+and sends no login, cookies or provider headers. Reject a downgrade, user
+information, a copied login, a query, an unsolicited playlist host or any
+further change of origin. Relative HLS segments stay on the manifest origin.
+Metadata, artwork and the unattended command keep their existing policy. The unattended command cannot delegate media.
+
+The unattended smoke reports fixed refusal reasons for local policy, TLS,
+missing, empty or invalid redirects, changed origins, same-origin policy,
+redirect limits, explicit backoff, rate limits and restricted responses.
+A permitted same-origin redirect continues the same tune. The unattended
+command never approves a new destination. Exit 77 is a skip. Stop on
+refusal and keep all diagnostic reproduction on synthetic loopback fixtures.

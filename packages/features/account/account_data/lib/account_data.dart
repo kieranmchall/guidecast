@@ -23,6 +23,8 @@ final class XtreamAccounts implements AccountRepository {
   /// Normal app sign-in does not depend on the optional connection field.
   bool? get connectionInUse => _connectionInUse;
   bool? _connectionInUse;
+  bool get reportedConnections => _reportedConnections;
+  bool _reportedConnections = false;
   OriginPolicy get activePolicy => _active ?? (throw SignInFailure.storage);
 
   OriginPolicy _policy(ProviderLogin login) => OriginPolicy(
@@ -80,7 +82,7 @@ final class XtreamAccounts implements AccountRepository {
           'password': login.password,
         },
       );
-      final bool? inUse;
+      final (bool?, bool) activity;
       final call = client.send(NetworkRequest(target));
       try {
         final reply = await call.response;
@@ -93,7 +95,7 @@ final class XtreamAccounts implements AccountRepository {
             throw SignInFailure.malformed;
           body.add(bytes);
         }
-        inUse = _validate(body.takeBytes());
+        activity = _validate(body.takeBytes());
       } finally {
         call.cancel();
       }
@@ -111,7 +113,8 @@ final class XtreamAccounts implements AccountRepository {
         );
         _active = policy;
         _library = library;
-        _connectionInUse = inUse;
+        _connectionInUse = activity.$1;
+        _reportedConnections = activity.$2;
       } catch (_) {
         throw SignInFailure.storage;
       } finally {
@@ -142,7 +145,7 @@ final class XtreamAccounts implements AccountRepository {
 
   static const _accountLimit = 1024 * 1024;
 
-  bool? _validate(List<int> bytes) {
+  (bool?, bool) _validate(List<int> bytes) {
     try {
       final response = jsonDecode(utf8.decode(bytes));
       if (response is! Map || response['user_info'] is! Map)
@@ -169,12 +172,12 @@ final class XtreamAccounts implements AccountRepository {
           throw SignInFailure.expired;
         }
       }
-      if (!info.containsKey('active_cons')) return false;
+      if (!info.containsKey('active_cons')) return (false, false);
       final count = num.tryParse(info['active_cons'].toString());
       if (count == null || !count.isFinite || count < 0 || count % 1 != 0) {
-        return null;
+        return (null, true);
       }
-      return count > 0;
+      return (count > 0, true);
     } on SignInFailure {
       rethrow;
     } catch (_) {

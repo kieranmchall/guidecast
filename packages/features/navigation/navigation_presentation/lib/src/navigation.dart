@@ -42,7 +42,8 @@ class GuidecastNavigation extends StatefulWidget {
   final Widget? status;
   final bool Function()? leaveGuide;
   final Widget? extraGuide, protection, challenge;
-  final Widget Function(FocusNode)? live, movies, series;
+  final Widget Function(FocusNode, void Function())? live;
+  final Widget Function(FocusNode)? movies, series;
   @override
   State<GuidecastNavigation> createState() => _NavigationState();
 }
@@ -51,7 +52,8 @@ class _NavigationState extends State<GuidecastNavigation> {
   final _bloc = NavigationBloc();
   final _memories = {for (final s in Section.values) s: GcBrowseMemory()};
   Widget Function(FocusNode)? _browser(Section s) => switch (s) {
-    Section.live => widget.live,
+    Section.live =>
+      widget.live == null ? null : (back) => widget.live!(back, _openAccount),
     Section.movies => widget.movies,
     Section.series => widget.series,
     _ => null,
@@ -87,6 +89,13 @@ class _NavigationState extends State<GuidecastNavigation> {
     if (oldWidget.challenge != null && widget.challenge == null) {
       GcFocus.afterLayout(_focus[Anchor.back]!);
     }
+  }
+
+  bool _showAccount = false;
+  void _openAccount() {
+    if (!mounted) return;
+    _showAccount = true;
+    _bloc.add(const OpenSection(Section.settings));
   }
 
   void _back() {
@@ -257,6 +266,13 @@ class _NavigationState extends State<GuidecastNavigation> {
           kind: GcButtonKind.secondary,
           onPressed: _confirmReset,
         ),
+        if (_showAccount)
+          const GcPanel(
+            title: 'Provider account',
+            child: GcStatus(
+              message: 'One login is saved on this device. Check your subscription and connection limit with your provider.',
+            ),
+          ),
         if (widget.extraGuide case final extra?) extra,
         if (widget.protection case final settings?) settings,
         _return(),

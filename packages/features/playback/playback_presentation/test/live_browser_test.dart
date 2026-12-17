@@ -1,0 +1,238 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:design_system/design_system.dart';
+import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
+import 'package:flutter/widgets.dart' show FocusNode, Size;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_presentation/playback_presentation.dart';
+
+final class _Feed implements LiveTransport {
+  @override
+  PlaybackInformation? get information => null;
+  final calls = <String>[];
+  late StreamController<LiveEvent> current;
+  bool active = false;
+  @override
+  Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
+    expect(active, isFalse);
+    calls.add(channel.id);
+    active = true;
+    current = StreamController<LiveEvent>();
+    return current.stream;
+  }
+
+  @override
+  void stop() {
+    if (active) current.close();
+    active = false;
+  }
+}
+
+Future<ByteData> font(String name) async {
+  final file = File(
+    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/$name',
+  );
+  return ByteData.sublistView(await file.readAsBytes());
+}
+
+void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    await (FontLoader('Roboto')
+          ..addFont(font('Roboto-Regular.ttf'))
+          ..addFont(font('Roboto-Medium.ttf')))
+        .load();
+    await (FontLoader(
+      'MaterialIcons',
+    )..addFont(font('MaterialIcons-Regular.otf'))).load();
+  });
+
+  for (final tv in [false, true]) {
+    final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform stop before the first full-screen frame restores the guide',
+      (tester) async {
+        final feed = _Feed();
+        final session = PlaybackSession(feed);
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Live TV',
+              body: LiveBrowser(
+                session: session,
+                surface: (_) => const GcStatus(message: 'Test signal'),
+                channels: (play, preview) => GcButton(
+                  label: 'Harbour TV',
+                  onPressed: () => play('41', 'Harbour TV'),
+                ),
+                openSettings: () => fail('Unexpected account route'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Harbour TV'));
+        await tester.pumpAndSettle();
+        expect(feed.active, isTrue);
+        await tester.tap(find.text('Harbour TV'));
+        session.stop();
+        await tester.pumpAndSettle();
+        expect(find.byType(PlaybackOverlay), findsNothing);
+        expect(find.text('Playback stopped.'), findsNothing);
+        expect(find.text('Harbour TV').hitTestable(), findsOneWidget);
+        expect(feed.calls, ['41']);
+        expect(feed.active, isFalse);
+      },
+    );
+    testWidgets(
+      '$platform initial refusal focuses the only exit without traversal',
+      (tester) async {
+        var exits = 0;
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: PlaybackOverlay(
+              terminal: true,
+              message: 'Stream refused.',
+              surface: (_) => const GcStatus(message: 'No picture'),
+              controls: (_) => [],
+              exit: () => exits++,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Exit playback'), findsOneWidget);
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
+        await tester.pumpAndSettle();
+        expect(exits, 1);
+      },
+    );
+    testWidgets(
+      '$platform channel, tune, stall, retry, back and account recovery',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final back = FocusNode();
+        addTearDown(back.dispose);
+        final feed = _Feed();
+        final session = PlaybackSession(feed);
+        addTearDown(session.dispose);
+        var settings = false;
+        final choose = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        Future<void> key(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> capture(String name) async {
+          if (Platform.isLinux) {
+            await expectLater(
+              find.byType(GcApp),
+              matchesGoldenFile('goldens/${platform}_$name.png'),
+            );
+          }
+        }
+
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcBack(
+              onBack: session.stop,
+              child: GcPage(
+                title: 'Live TV',
+                body: LiveBrowser(
+                  session: session,
+                  surface: (_) => const GcStatus(message: 'Test signal'),
+                  channels: (play, preview) => GcSectionsList(
+                    children: [
+                      GcButton(
+                        label: 'Back',
+                        focusNode: back,
+                        autofocus: true,
+                        onPressed: () {},
+                      ),
+                      GcButton(
+                        label: 'Harbour TV',
+                        onPressed: () => play('41', 'Harbour TV'),
+                      ),
+                      if (preview != null)
+                        GcVideoSlot(
+                          surface: preview,
+                          label: 'Live preview',
+                          onPressed: () => play('41', 'Harbour TV'),
+                        ),
+                    ],
+                  ),
+                  openSettings: () => settings = true,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await key(LogicalKeyboardKey.arrowDown);
+        await capture('group');
+        expect(feed.calls, isEmpty);
+        await key(choose);
+        expect(feed.calls, ['41']);
+        expect(find.text('Connecting to channel…'), findsOneWidget);
+        expect(find.text('Exit playback'), findsNothing);
+        await key(choose);
+        expect(feed.calls, ['41']);
+        expect(find.text('Connecting to channel…'), findsOneWidget);
+        expect(find.text('Exit playback'), findsOneWidget);
+        feed.current.add(LiveEvent.playing);
+        await tester.pumpAndSettle();
+        expect(find.text('Test signal'), findsOneWidget);
+        expect(find.text('Connecting to channel…'), findsNothing);
+        await key(choose);
+        expect(find.text('Exit playback'), findsOneWidget);
+        await key(LogicalKeyboardKey.escape);
+        expect(feed.active, isTrue);
+        expect(find.text('Exit playback'), findsNothing);
+        await capture('playing');
+        feed.current.add(LiveEvent.buffering);
+        await tester.pumpAndSettle();
+        expect(find.text('Reconnecting…'), findsOneWidget);
+        feed.current.add(LiveEvent.failed);
+        await tester.pumpAndSettle();
+        await capture('retry');
+        await key(choose);
+        expect(feed.calls, ['41', '41']);
+        await key(LogicalKeyboardKey.escape);
+        expect(feed.active, isTrue);
+        expect(feed.calls, ['41', '41']);
+        expect(find.text('Connecting to channel…'), findsOneWidget);
+        feed.current.add(LiveEvent.playing);
+        await tester.pumpAndSettle();
+        expect(find.text('Test signal'), findsOneWidget);
+        expect(find.text('Harbour TV'), findsOneWidget);
+        await key(LogicalKeyboardKey.escape);
+        expect(feed.active, isFalse);
+        await tester.tap(find.text('Harbour TV'));
+        await tester.pumpAndSettle();
+        feed.current.add(LiveEvent.rejected);
+        await tester.pumpAndSettle();
+        expect(find.text('Retry'), findsNothing);
+        await tester.tap(find.text('Account settings'));
+        await tester.pumpAndSettle();
+        expect(settings, isTrue);
+        expect(feed.active, isFalse);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      },
+    );
+  }
+}

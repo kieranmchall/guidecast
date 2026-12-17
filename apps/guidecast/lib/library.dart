@@ -98,7 +98,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       _protection = ProtectionBloc(
         ManageProtection(
           SecureProtection(session.database, session.vault),
-          stop: session.player.stop,
+          stop: () {
+            session.playback.stop();
+            session.player.stop();
+          },
           now: widget.now,
         ),
       );
@@ -187,6 +190,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   void _relock() {
     if (!mounted || _resetting) return;
+    _session?.playback.stop();
     _watch?.stop();
     _bloc?.concealDetails();
     setState(() {
@@ -242,6 +246,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     _window?.dispose();
     _extra?.close();
     _guide?.close();
+    _session?.playback.stop();
     _watch?.stop();
     _bloc?.close();
     _draining = Future.wait<void>([
@@ -264,6 +269,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       if (state == AppLifecycleState.hidden ||
           state == AppLifecycleState.paused ||
           state == AppLifecycleState.detached) {
+        _session?.playback.stop();
         _watch?.stop();
         _protection!.dismissInput();
         _protection!.policy.background(_relock);
@@ -380,21 +386,6 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     );
     bool available(String id) =>
         protection.policy.mayOpen(key(Shelf.live, id), const []);
-    void tune(String id, String label) {
-      if (!available(id)) return;
-      final play = widget.onTune;
-      if (play == null) {
-        GcConfirmation.ask(
-          context,
-          title: 'Playback unavailable',
-          message: 'Playback is not connected to the guide yet. You can still browse saved listings.',
-          cancel: 'Close',
-        );
-      } else {
-        play(id, label);
-      }
-    }
-
     OnDemandTarget target(Listing item) =>
         OnDemandTarget(item.id.providerId, item.title, format: item.format);
     OnDemandTarget episodeTarget(Listing show, Episode episode) =>
@@ -447,28 +438,47 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         ),
         status: LibraryProgress(bloc: bloc),
         extraGuide: ExtraGuideSettings(bloc: _extra!),
-        leaveGuide: _navigation.back,
-        live: (back) => groups(
-          Shelf.live,
-          back,
-          GuideListings(
-            bloc: _guide!,
-            builder: (notice) => GcGuideViewport(
-              status: CatalogueList(
-                bloc: bloc,
-                shelf: Shelf.live,
-                allowed: allowed,
-                back: back,
-                statusOnly: true,
-              ),
-              child: ScheduleBrowser(
-                preview: widget.livePreview,
-                navigation: _navigation,
-                window: _window!,
-                corrections: _corrections,
-                onTune: tune,
-                allowed: available,
-                notice: notice,
+        leaveGuide: () {
+          if (_navigation.back()) return true;
+          final playback = _session!.playback;
+          if (playback.status == LiveStatus.idle) return false;
+          playback.stop();
+          return true;
+        },
+        live: (back, settings) => LiveBrowser(
+          session: _session!.playback,
+          surface: _video!,
+          openSettings: settings,
+          channels: (play, preview) => groups(
+            Shelf.live,
+            back,
+            GuideListings(
+              bloc: _guide!,
+              builder: (notice) => GcGuideViewport(
+                status: CatalogueList(
+                  bloc: bloc,
+                  shelf: Shelf.live,
+                  allowed: allowed,
+                  back: back,
+                  statusOnly: true,
+                ),
+                child: ScheduleBrowser(
+                  preview: widget.livePreview ?? preview,
+                  navigation: _navigation,
+                  window: _window!,
+                  corrections: _corrections,
+                  onTune: (id, label) {
+                    if (!available(id)) return;
+                    final onTune = widget.onTune;
+                    if (onTune != null) {
+                      onTune(id, label);
+                    } else {
+                      play(id, label);
+                    }
+                  },
+                  allowed: available,
+                  notice: notice,
+                ),
               ),
             ),
           ),

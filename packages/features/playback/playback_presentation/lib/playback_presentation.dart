@@ -133,3 +133,156 @@ Future<void> showOnDemand(
     unawaited(player.close());
   }
 }
+
+typedef _LiveState = ({LiveStatus status, PlaybackInformation? information});
+
+bool _terminal(LiveStatus status) => switch (status) {
+  LiveStatus.failed || LiveStatus.rejected || LiveStatus.blocked => true,
+  _ => false,
+};
+
+final class _LiveBloc extends Cubit<_LiveState> {
+  _LiveBloc(this.session)
+    : super((status: session.status, information: session.information)) {
+    _states = session.states.listen((status) {
+      if (status == session.status && !isClosed) {
+        emit((status: status, information: session.information));
+      }
+    });
+  }
+
+  final PlaybackSession session;
+  late final StreamSubscription<LiveStatus> _states;
+
+  @override
+  Future<void> close() async {
+    final states = _states.cancel();
+    session.stop();
+    await Future.wait([states, super.close()]);
+  }
+}
+
+/// The guide owns the tune. The modal only borrows its video surface.
+class LiveBrowser extends StatefulWidget {
+  const LiveBrowser({
+    super.key,
+    required this.session,
+    required this.surface,
+    required this.channels,
+    required this.openSettings,
+  });
+  final PlaybackSession session;
+  final GcVideoSurface surface;
+  final Widget Function(void Function(String, String), GcVideoSurface?)
+  channels;
+  final void Function() openSettings;
+
+  @override
+  State<LiveBrowser> createState() => _BrowserState();
+}
+
+class _BrowserState extends State<LiveBrowser> {
+  late final _bloc = _LiveBloc(widget.session);
+  bool _presenting = false;
+
+  @override
+  void dispose() {
+    unawaited(_bloc.close());
+    super.dispose();
+  }
+
+  void _select(String id, String label) {
+    if (_presenting || !mounted) return;
+    final session = widget.session;
+    if (session.channelId == id && session.status != LiveStatus.idle) {
+      unawaited(_expand());
+    } else {
+      session.tune(LiveChannel(id, label: label));
+    }
+  }
+
+  Future<void> _expand() async {
+    if (_presenting || !mounted || widget.session.status == LiveStatus.idle)
+      return;
+    setState(() => _presenting = true);
+    var settings = false;
+    final session = widget.session;
+    try {
+      await GcTheatre.open(
+        context,
+        (close) => BlocBuilder<_LiveBloc, _LiveState>(
+          bloc: _bloc,
+          builder: (_, state) {
+            // A lifecycle stop can precede the modal's first subscription.
+            // Check the session on the initial frame as well as later updates.
+            if (!mounted || session.status == LiveStatus.idle) {
+              // Defer navigation until the synchronous build has completed.
+              scheduleMicrotask(close);
+              return const GcStatus(message: 'Playback stopped.');
+            }
+            final status = state.status;
+            return PlaybackOverlay(
+              information: state.information,
+              surface: widget.surface,
+              exit: close,
+              message: switch (status) {
+                LiveStatus.loading => 'Connecting to channel…',
+                LiveStatus.playing || LiveStatus.idle => null,
+                LiveStatus.reconnecting => 'Reconnecting…',
+                LiveStatus.rejected =>
+                  'Login rejected. Check your provider account.',
+                LiveStatus.blocked => 'Stream refused. Check the connection limit or server settings.',
+                LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
+              },
+              terminal: _terminal(status),
+              controls: (primary) => [
+                if (status == LiveStatus.failed)
+                  GcButton(
+                    label: 'Retry',
+                    focusNode: primary,
+                    onPressed: session.retry,
+                  ),
+                if (status == LiveStatus.rejected)
+                  GcButton(
+                    label: 'Account settings',
+                    focusNode: primary,
+                    onPressed: () {
+                      settings = true;
+                      close();
+                    },
+                  ),
+              ],
+            );
+          },
+        ),
+      );
+    } finally {
+      if (_terminal(session.status)) session.stop();
+      if (mounted) setState(() => _presenting = false);
+    }
+    if (settings && mounted) widget.openSettings();
+  }
+
+  @override
+  Widget build(BuildContext context) => BlocConsumer<_LiveBloc, _LiveState>(
+    bloc: _bloc,
+    listener: (_, state) {
+      if (_terminal(state.status)) unawaited(_expand());
+    },
+    builder: (_, state) => widget.channels(
+      _select,
+      _presenting
+          ? null
+          : switch (state.status) {
+              LiveStatus.playing => widget.surface,
+              LiveStatus.loading => (_) => const GcStatus(
+                message: 'Connecting to channel…',
+              ),
+              LiveStatus.reconnecting => (_) => const GcStatus(
+                message: 'Reconnecting…',
+              ),
+              _ => null,
+            },
+    ),
+  );
+}

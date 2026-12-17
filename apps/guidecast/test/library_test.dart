@@ -2,16 +2,20 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:database_core/database_core.dart';
+import 'package:database_sqlite/database_sqlite.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart'
     show AppLifecycleState, FocusManager, Size;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guidecast/account.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
+import 'package:guidecast/main.dart' show GuidecastRoot;
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
@@ -34,6 +38,91 @@ void main() {
     )..addFont(font('MaterialIcons-Regular.otf'))).load();
   });
 
+  testWidgets(
+    'offline startup reopens the saved SQLite library before any tune',
+    (tester) async {
+      final home = Directory.systemTemp.createTempSync('guidecast_reopen_');
+      addTearDown(() => home.deleteSync(recursive: true));
+      final store = FakeVaultStore();
+      final network = FakeNetworkTransport(
+        (_, _) => throw NetworkFailure.offline,
+      );
+      NetworkClient connect(OriginPolicy policy) =>
+          ScopedNetworkClient(network, policy, NetworkLimits(maxRetries: 0));
+      final seed = AccountHost(home, openVault: store.open, connect: connect);
+      final library = VaultAccount.generate();
+      final vault = store.open(seed.account);
+      await vault.replace(
+        ProviderCredentials(
+          'https://provider.invalid',
+          'synthetic',
+          'synthetic',
+          library: library,
+        ),
+      );
+      vault.close();
+      seed.close();
+      final now = DateTime.utc(2026, 12, 5, 19, 30);
+      String path(String id) => '${home.path}/$id.sqlite';
+      final db = openLocalDatabase(path(library.id));
+      for (final kind in LibraryKind.values) {
+        db.beginSection(kind)
+          ..stage([ListingRow('42', 'Saved channel', guideId: 'saved')])
+          ..commit(success: now);
+      }
+      db.beginGuide(GuideSource.provider)
+        ..stage([
+          GuideStation('saved'),
+          GuideInterval(
+            'saved',
+            now,
+            now.add(const Duration(hours: 1)),
+            'Saved programme',
+          ),
+        ])
+        ..commit(now);
+      db.close();
+
+      final host = AccountHost(home, openVault: store.open, connect: connect);
+      final player = ScriptedPlayer();
+      await tester.pumpWidget(
+        GcApp(
+          home: GuidecastRoot(
+            signIn: host.signIn,
+            onClose: host.close,
+            now: () => now,
+            openSession: () => GuidecastSession(
+              host.activePolicy,
+              account: host.account,
+              databasePath: path(host.libraryId),
+              createPlayer: (_) => player,
+              openVault: store.open,
+              connect: connect,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(host.account.id, seed.account.id);
+      expect(host.libraryId, library.id);
+      expect(find.text('Explore'), findsOneWidget);
+      await tester.tap(find.text('Live TV').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Saved channel'), findsOneWidget);
+      expect(find.textContaining('Saved programme'), findsWidgets);
+      expect(player.commands, isEmpty);
+      expect(network.requests, 0);
+      await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      final reopened = openLocalDatabase(path(library.id));
+      addTearDown(reopened.close);
+      expect(
+        reopened.containsListing(LibraryKey(LibraryKind.live, '42')),
+        isTrue,
+      );
+      expect(reopened.resetPending, isFalse);
+    },
+  );
+
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
@@ -47,6 +136,7 @@ void main() {
         final saved = DateTime.utc(2026, 12, 5, 19, 30);
         var now = saved;
         final db = MemoryDatabase();
+        final player = ScriptedPlayer();
         db.beginGuide(GuideSource.provider)
           ..stage([
             GuideStation('a'),
@@ -97,12 +187,14 @@ void main() {
           GcApp(
             tv: tv,
             home: SignedInLibrary(
+              video: (_) => const GcStatus(message: 'Synthetic picture'),
               now: () => now,
               openSession: () => GuidecastSession(
                 OriginPolicy(),
                 account: account,
                 databasePath: 'unused',
                 openDatabase: (_) => db,
+                createPlayer: (_) => player,
                 openVault: vault.open,
                 connect: (policy) => ScopedNetworkClient(
                   network,
@@ -171,11 +263,10 @@ void main() {
         await tester.pumpAndSettle();
         await key(LogicalKeyboardKey.home);
         await key(choose);
-        expect(
-          find.textContaining('Playback is not connected'),
-          findsOneWidget,
-        );
-        await key(choose);
+        expect(find.text('Synthetic picture'), findsOneWidget);
+        expect(player.commands, ['open']);
+        await key(LogicalKeyboardKey.escape);
+        expect(player.commands, ['open', 'stop']);
         expect(
           tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode.hasFocus,
           isTrue,

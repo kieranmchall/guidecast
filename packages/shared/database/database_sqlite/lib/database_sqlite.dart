@@ -1226,6 +1226,17 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
+  bool containsListing(LibraryKey key) {
+    _check();
+    return _storage(
+      () => _db.select(
+        'SELECT 1 FROM channels c WHERE c.kind=? AND c.id=? AND $_visible AND $_allowed',
+        [key.kind.name, key.id],
+      ).isNotEmpty,
+    );
+  }
+
+  @override
   bool isSaved(LibraryKey key) {
     _check();
     return _storage(
