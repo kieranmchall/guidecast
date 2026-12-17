@@ -195,7 +195,7 @@ void main() {
         await tap('Remove from favourites');
         expect(savedIn(kind), isFalse);
         await tap('Add to favourites');
-        await tap('Close');
+        await key(LogicalKeyboardKey.escape);
         expect(
           find.byTooltip('Remove from favourites · $title'),
           findsOneWidget,
@@ -221,7 +221,7 @@ void main() {
       expect(find.text('River renamed'), findsOneWidget);
       await tap('River renamed');
       await tap('Remove from favourites');
-      await tap('Close');
+      await key(LogicalKeyboardKey.escape);
       expect(focused('All visible'), isTrue);
       expect(savedIn(LibraryKind.movies), isFalse);
       expect(savedIn(LibraryKind.live), isTrue);

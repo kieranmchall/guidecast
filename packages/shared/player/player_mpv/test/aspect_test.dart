@@ -8,7 +8,8 @@ import 'package:flutter/widgets.dart' show FocusNode, GlobalKey, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
-import 'package:player_mpv/src/engine.dart' show Frame, framesFor;
+import 'package:player_mpv/src/engine.dart'
+    show Frame, FrameSequence, framesFor;
 import 'package:player_mpv/surface.dart';
 
 import 'fixtures.dart';
@@ -165,6 +166,24 @@ bool _hasCaption(Uint8List rgba) {
 
 void main() {
   _Binding();
+  test('redraws wait for the first fresh frame of each tune', () {
+    for (var tune = 0; tune < 2; tune++) {
+      final pictures = FrameSequence();
+      // Successful draws with known dimensions, while the first picture
+      // is delayed. Neither resize nor caption updates can end the wait.
+      expect(pictures.present(fresh: false), isFalse);
+      expect(pictures.present(fresh: false), isFalse);
+      expect(pictures.decoded, 0);
+      expect(pictures.present(fresh: true), isTrue);
+      expect(pictures.decoded, 1);
+      // Paused resize and repeat are visible without claiming a decode.
+      expect(pictures.present(fresh: false), isTrue);
+      expect(pictures.present(fresh: false), isTrue);
+      expect(pictures.decoded, 1);
+      expect(pictures.present(fresh: true), isTrue);
+      expect(pictures.decoded, 2);
+    }
+  });
   final fixtures = Fixtures();
   setUpAll(() async {
     await fixtures.start();
@@ -199,14 +218,23 @@ void main() {
               ? const Size(1280, 720)
               : const Size(1920, 720);
           addTearDown(tester.view.reset);
-          final player = createMpvPlayer(fixtures.policy, silent: true);
+          final diagnostics = MpvDiagnostics();
+          final player = createMpvPlayer(
+            fixtures.policy,
+            silent: true,
+            diagnostics: diagnostics,
+          );
           addTearDown(player.dispose);
           final events = <PlayerEvent>[];
           final changes = player.events.listen(events.add);
           addTearDown(changes.cancel);
           Frame? last;
+          var premature = false;
           final frames = await tester.runAsync(
-            () async => framesFor(player).listen((f) => last = f),
+            () async => framesFor(player).listen((f) {
+              if (f != null && diagnostics.decodedFrames == 0) premature = true;
+              last = f;
+            }),
           );
           addTearDown(frames!.cancel);
           final source = fixtures.source('/card-$name.mkv', StreamFormat.mkv);
@@ -488,10 +516,14 @@ void main() {
           expect(await pausedBottom(false), initialBottom);
           expect(await pausedBottom(true), inExclusiveRange(0, initialBottom!));
           expect(await pausedBottom(false), initialBottom);
+          final decoded = diagnostics.decodedFrames;
+          expect(decoded, greaterThan(0));
           await show(GcPictureShape.cinema);
           await waitFor(
             () => (last!.columns / last!.rows - 2.39).abs() < 0.005,
           );
+          expect(premature, isFalse);
+          expect(diagnostics.decodedFrames, decoded);
           expect(events.whereType<PositionChanged>().last.position, position);
           expect(
             events.whereType<PhaseChanged>().last.phase,

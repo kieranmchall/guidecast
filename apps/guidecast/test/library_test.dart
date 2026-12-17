@@ -369,8 +369,26 @@ void main() {
         await capture('list');
         await press(choose);
         expect(find.textContaining('Couldn’t update details'), findsOneWidget);
+        expect(find.text('Close'), findsNothing);
+        expect(find.text('Refresh details'), findsNothing);
+        expect(find.text('Play'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byWidget(
+              FocusManager.instance.primaryFocus!.context!.widget,
+            ),
+            matching: find.text('Retry details'),
+          ),
+          findsOneWidget,
+        );
         await capture('offline');
-        await press(choose);
+        if (tv) {
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        } else {
+          await press(LogicalKeyboardKey.escape);
+        }
+        expect(find.text('Retry details'), findsNothing);
         expect(FocusManager.instance.primaryFocus, same(opener));
         await tester.tap(find.byTooltip('Live TV'));
         await tester.pumpAndSettle();

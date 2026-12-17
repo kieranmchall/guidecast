@@ -476,6 +476,8 @@ class CatalogueList extends StatelessWidget {
                         refresh: () => info.add(_TitleAction.refresh),
                       );
                     }
+                    final playable =
+                        play != null && canPlay?.call(item) == true;
                     final d = state.details;
                     final rating = d?.rating ?? item.rating;
                     final facts = [
@@ -495,9 +497,10 @@ class CatalogueList extends StatelessWidget {
                                 'No synopsis available.',
                           ),
                           if (save != null) save,
-                          if (play != null && canPlay?.call(item) == true)
+                          if (playable)
                             GcButton(
                               label: 'Play',
+                              autofocus: true,
                               onPressed: () {
                                 if (requested ||
                                     info.revoked ||
@@ -513,13 +516,13 @@ class CatalogueList extends StatelessWidget {
                               message: 'Loading movie details…',
                               kind: GcStatusKind.loading,
                             )
-                          else ...[
-                            if (state.failed)
-                              const GcStatus(
-                                message: 'Couldn’t update details. Showing saved information.',
-                              ),
+                          else if (state.failed) ...[
+                            const GcStatus(
+                              message: 'Couldn’t update details. Showing saved information.',
+                            ),
                             GcButton(
-                              label: 'Refresh details',
+                              label: 'Retry details',
+                              autofocus: !playable,
                               kind: GcButtonKind.secondary,
                               onPressed: () => info.add(_TitleAction.refresh),
                             ),

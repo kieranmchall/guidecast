@@ -12,6 +12,7 @@
 
 #define API __attribute__((visibility("default")))
 #define CAPACITY (512 * 1024)
+#define SEEK_REPLY 1u
 
 typedef struct {
     mpv_handle *mpv;
@@ -19,7 +20,7 @@ typedef struct {
     atomic_bool redraw;
     pthread_mutex_t lock;
     pthread_cond_t ready;
-    int closed, eof, opened;
+    int closed, eof, opened, fresh_frame;
     int64_t length, offset;
     size_t start, count;
     uint8_t bytes[CAPACITY];
@@ -170,6 +171,10 @@ error:
 API int gc_event(Player *p) {
     while (1) {
         mpv_event *event = mpv_wait_event(p->mpv, 0);
+        // Queueing a seek does not prove that the player accepted it.
+        if (event->event_id == MPV_EVENT_COMMAND_REPLY &&
+            event->reply_userdata == SEEK_REPLY)
+            return event->error < 0 ? -2 : 4;
         if (event->error < 0) return -1;
         switch (event->event_id) {
         case MPV_EVENT_NONE: return 0;
@@ -242,6 +247,7 @@ API int64_t gc_status(Player *p, int key) {
     case 9: return number(p, "width");
     case 10: return number(p, "height");
     case 11: return video_codec(p);
+    case 12: return p->fresh_frame;
     default: return -1;
     }
 }
@@ -264,7 +270,7 @@ API int gc_command(Player *p, int op, int64_t value) {
     if (op == 1) {
         snprintf(arg, sizeof(arg), "%.3f", value / 1000.0);
         const char *cmd[] = {"seek", arg, "absolute+exact", NULL};
-        return mpv_command_async(p->mpv, 0, cmd);
+        return mpv_command_async(p->mpv, SEEK_REPLY, cmd);
     }
     snprintf(arg, sizeof(arg), "%lld", (long long)value);
     if (op == 4) return mpv_set_property_string(p->mpv, "sub-pos", arg);
@@ -276,6 +282,11 @@ API int gc_draw(Player *p, int w, int h, uint8_t *pixels, int resized) {
     int pending = atomic_exchange(&p->redraw, 0);
     if (!pending && !resized) return 0;
     if (!(mpv_render_context_update(p->render) & MPV_RENDER_UPDATE_FRAME) && !resized) return 0;
+    mpv_render_frame_info frame = {0};
+    mpv_render_param info = {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &frame};
+    p->fresh_frame = mpv_render_context_get_info(p->render, info) >= 0 &&
+        (frame.flags & MPV_RENDER_FRAME_INFO_PRESENT) &&
+        !(frame.flags & (MPV_RENDER_FRAME_INFO_REDRAW | MPV_RENDER_FRAME_INFO_REPEAT));
     size_t stride = (size_t)w * 4;
     int size[] = {w, h}, block = 0;
     mpv_render_param params[] = {

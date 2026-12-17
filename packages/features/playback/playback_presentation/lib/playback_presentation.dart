@@ -85,7 +85,13 @@ Future<void> showOnDemand(
             OnDemandPhase.loading => 'Opening $kind…',
             OnDemandPhase.buffering => 'Buffering…',
             OnDemandPhase.failed => 'Couldn’t play this $kind.',
-            OnDemandPhase.denied => 'Playback unavailable.',
+            OnDemandPhase.denied => 'Access to this $kind is restricted.',
+            OnDemandPhase.redirectBlocked =>
+              'Playback blocked by security policy.',
+            OnDemandPhase.rejected => 'Provider login rejected.',
+            OnDemandPhase.refused => 'Server refused playback.',
+            OnDemandPhase.cancelled => 'Playback stopped.',
+            OnDemandPhase.unsupported => 'Unsupported video format.',
             OnDemandPhase.ended =>
               item.episode == null ? 'Movie ended.' : 'Episode ended.',
             _ => null,
@@ -97,10 +103,7 @@ Future<void> showOnDemand(
             message: message,
             information: progress.information,
             announceEveryTune: false,
-            terminal:
-                phase == OnDemandPhase.failed ||
-                phase == OnDemandPhase.ended ||
-                phase == OnDemandPhase.denied,
+            terminal: phase.terminal,
             controls: (primary) => [
               if (phase == OnDemandPhase.failed || phase == OnDemandPhase.ended)
                 GcButton(
