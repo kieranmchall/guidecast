@@ -15,7 +15,9 @@ status=$(git status --porcelain)
 mkdir -p build
 cat >build/private_playback.dart <<DART
 import '../apps/guidecast/integration_test/private_playback.dart';
-Future<void> main(List<String> args) => verifyPlayback(args, '$head');
+
+Future<void> main(List<String> args) =>
+    verifyPlayback(args, '$head');
 DART
 dart build cli --target=build/private_playback.dart --root-package=guidecast \
   --output=build/private --verbosity=error
