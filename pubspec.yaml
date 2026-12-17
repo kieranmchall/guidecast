@@ -30,6 +30,10 @@ workspace:
   - packages/features/guide/guide_data
   - packages/features/guide/guide_domain
   - packages/features/guide/guide_presentation
+  - packages/features/library/library_domain
+  - packages/features/library/library_application
+  - packages/features/library/library_data
+  - packages/features/library/library_presentation
   - apps/guidecast
 dev_dependencies:
   analyzer: ^14.0.0

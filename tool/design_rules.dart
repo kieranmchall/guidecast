@@ -131,6 +131,11 @@ class DesignRules extends GeneralizingAstVisitor<void> {
               node.toSource() == "import 'dart:io' show gzip;")) {
         fail('guide-layer', node, raw);
       }
+      if (!test &&
+          package.path.startsWith('$libraryRoot/') &&
+          !{'core', 'async', 'collection'}.contains(uri.path)) {
+        fail('library-layer', node, raw);
+      }
       if (uri.path == 'ffi') {
         if (!nativeAdapters.contains(package.path)) fail('vendor', node, raw);
         if (node is ExportDirective) fail('vendor-api', node, raw);

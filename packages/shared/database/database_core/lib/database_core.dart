@@ -11,7 +11,7 @@ enum DatabaseFailure implements Exception {
   migration,
 }
 
-enum DatabaseChange { catalogue, favourites, guide, reset }
+enum DatabaseChange { catalogue, groups, favourites, guide, reset }
 
 final class ChannelId {
   ChannelId(this.value) {
@@ -152,10 +152,16 @@ abstract interface class LocalDatabase {
   void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);
   List<GroupRow> groups(LibraryPage page);
+  int? visibleCount(LibraryKind kind, {String? group});
+  int? groupIndex(LibraryKey key, {required bool includeHidden});
+  void changeGroup(LibraryKey key, GroupChange change);
+  void resetGroups(LibraryKind kind);
   void setFavourite(ChannelId id, {required bool enabled});
   void reset();
   void close();
 }
+
+enum GroupChange { up, down, hide, restore }
 
 enum LibraryKind { live, movies, series }
 
@@ -175,12 +181,20 @@ final class LibraryKey {
 }
 
 final class LibraryPage {
-  LibraryPage(this.kind, {this.offset = 0, this.limit = ChannelPage.maximum}) {
+  LibraryPage(
+    this.kind, {
+    this.offset = 0,
+    this.limit = ChannelPage.maximum,
+    this.includeHidden = false,
+    this.group,
+  }) {
     if (offset < 0 || limit <= 0 || limit > ChannelPage.maximum)
       throw DatabaseFailure.invalid;
   }
   final LibraryKind kind;
   final int offset, limit;
+  final String? group;
+  final bool includeHidden;
 }
 
 sealed class LibraryRow {
@@ -201,7 +215,8 @@ sealed class LibraryRow {
 }
 
 final class GroupRow extends LibraryRow {
-  GroupRow(super.id, super.title);
+  GroupRow(super.id, super.title, {this.hidden = false});
+  final bool hidden;
 }
 
 final class ListingRow extends LibraryRow {

@@ -21,6 +21,10 @@ dependencies:
   guide_domain: any
   guide_data: any
   guide_presentation: any
+  library_domain: any
+  library_application: any
+  library_data: any
+  library_presentation: any
   player_core: any
   player_mpv: any
   navigation_presentation: any

@@ -28,6 +28,41 @@ void main() {
       ChannelRecord(ChannelId(id), ChannelGroupId(1), 'Station $id');
   final first = ChannelPage(limit: 1);
 
+  test('v5 upgrades preserve provider order, custom order and hidden flags survive relaunch', () async {
+    const kind = LibraryKind.live;
+    final first = open();
+    first.beginSection(kind)
+      ..stage([GroupRow('1', 'First'), GroupRow('2', 'Second')])
+      ..commit();
+    first.close();
+    final legacy = sqlite3.open(path)
+      ..execute('DROP TABLE group_preferences')
+      ..userVersion = 5;
+    legacy.close();
+    final upgraded = open();
+    upgraded.changeGroup(LibraryKey(kind, '1'), GroupChange.down);
+    upgraded.changeGroup(LibraryKey(kind, '2'), GroupChange.hide);
+    upgraded.close();
+    final db = open();
+    final refresh = db.beginLoad(kind);
+    await refresh.add([
+      GroupRow('3', 'Third'),
+      GroupRow('1', 'First'),
+      GroupRow('2', 'Second'),
+    ]);
+    await refresh.finish();
+    db.close();
+    final again = open();
+    expect(again.groups(LibraryPage(kind)).map((r) => r.id), ['1', '3']);
+    expect(
+      again.groups(LibraryPage(kind, includeHidden: true)).first.hidden,
+      isTrue,
+    );
+    again.changeGroup(LibraryKey(kind, '2'), GroupChange.restore);
+    expect(again.groups(LibraryPage(kind)).map((r) => r.id), ['2', '1', '3']);
+    again.resetGroups(kind);
+    expect(again.groups(LibraryPage(kind)).map((r) => r.id), ['3', '1', '2']);
+  });
   test('guide snapshot and UTC freshness survive an offline restart', () {
     const source = GuideSource.provider;
     final time = DateTime.utc(2026);
@@ -142,6 +177,7 @@ void main() {
       );
       legacy.execute('INSERT INTO favourites VALUES(3)');
       for (final table in [
+        'group_preferences',
         'guide_sources',
         'guide_stations',
         'guide_entries',
@@ -266,11 +302,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 6;
+    final fixture = sqlite3.open(path)..userVersion = 7;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 6);
+    expect(original.userVersion, 7);
     original.close();
   });
 

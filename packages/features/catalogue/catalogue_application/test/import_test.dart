@@ -11,7 +11,7 @@ class _Repository implements CatalogueRepository {
   @override
   Stream<void> get changes => const Stream.empty();
   @override
-  ListingPage read(Shelf shelf, int offset, int limit) {
+  ListingPage read(Shelf shelf, int offset, int limit, {String? group}) {
     final total = totals[shelf];
     return ListingPage(
       shelf,

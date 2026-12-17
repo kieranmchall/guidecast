@@ -34,12 +34,17 @@ final class ListingPage {
     this.total,
     Iterable<Listing> values, {
     this.lastSuccess,
-  }) : items = List.unmodifiable(values);
+    int? savedTotal,
+  }) : savedTotal = savedTotal ?? total,
+       items = List.unmodifiable(values);
   final Shelf shelf;
   final int offset;
 
   /// A missing snapshot differs from a successful empty publication.
   final int? total;
+
+  /// Full published section size, independent of the current filter.
+  final int? savedTotal;
   final DateTime? lastSuccess;
   String get updated {
     final date = lastSuccess?.toUtc();
@@ -56,7 +61,7 @@ final class ListingPage {
 
 abstract interface class CatalogueRepository {
   Stream<void> get changes;
-  ListingPage read(Shelf shelf, int offset, int limit);
+  ListingPage read(Shelf shelf, int offset, int limit, {String? group});
   Stream<int> importSection(Shelf shelf);
   void cancel();
 }
