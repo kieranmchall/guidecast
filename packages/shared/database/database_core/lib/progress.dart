@@ -103,7 +103,14 @@ final class ProgressStore {
   }
 
   void recheckAccess() {
-    final key = _writer?._key;
-    if (key != null && !_allowed(key)) invalidate();
+    final writer = _writer;
+    if (writer == null || writer._persist == null) return;
+    try {
+      if (!_allowed(writer._key)) invalidate();
+    } on DatabaseFailure {
+      // Never retain a grant we cannot verify. An access read failure must
+      // not suppress notifications about an already committed publication.
+      invalidate();
+    }
   }
 }

@@ -128,6 +128,31 @@ void main() {
     },
   );
 
+  test(
+    'v11 upgrade refuses progress columns without a unique conflict target',
+    () {
+      final db = open();
+      final key = LibraryKey(LibraryKind.movies, '1');
+      db.save(key, enabled: true);
+      db.close();
+      final broken = sqlite3.open(path)
+        ..execute('DROP TABLE watch_progress')
+        ..execute(
+          'CREATE TABLE watch_progress(kind TEXT,listing TEXT,episode TEXT,position_us INTEGER,updated_us INTEGER)',
+        )
+        ..userVersion = 11;
+      broken.close();
+      expect(open, throwsA(DatabaseFailure.migration));
+      final retry = sqlite3.open(path);
+      expect(retry.userVersion, 11);
+      retry.execute(
+        'CREATE UNIQUE INDEX ids ON watch_progress(kind,listing,episode)',
+      );
+      retry.close();
+      expect(open().isSaved(key), isTrue);
+    },
+  );
+
   test('a failed progress write leaves the last checkpoint intact and emits nothing', () async {
     final db = open();
     db.beginSection(LibraryKind.movies)

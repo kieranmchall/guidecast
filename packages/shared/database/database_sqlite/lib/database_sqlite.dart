@@ -133,6 +133,11 @@ void _validateLegacyRows(Database db) {
   }
 }
 
+const _upsertProgress = '''
+  INSERT INTO watch_progress(kind,listing,episode,position_us,updated_us)
+  VALUES(?,?,?,?,?) ON CONFLICT(kind,listing,episode) DO UPDATE SET
+  position_us=excluded.position_us, updated_us=excluded.updated_us''';
+
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
@@ -251,11 +256,11 @@ void _migrate(Database db) {
         position_us INTEGER CHECK (position_us > 0), updated_us INTEGER NOT NULL,
         CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
         PRIMARY KEY(kind,listing,episode))''');
-      db.userVersion = 12;
     }
-    db.select(
-      'SELECT kind,listing,episode,position_us,updated_us FROM watch_progress LIMIT 0',
-    );
+    // Preparing the actual write validates both the columns and the unique
+    // conflict target before the upgrade commits, without touching user data.
+    db.prepare(_upsertProgress).close();
+    if (version < 12) db.userVersion = 12;
     db.select(
       'SELECT g.kind,g.id,s.failures,s.retry_us,s.reset_pending FROM protected_groups g,pin_state s LIMIT 0',
     );
@@ -337,16 +342,11 @@ final class _SqliteStore implements LocalDatabase {
               ids,
             );
           } else {
-            _db.execute(
-              '''INSERT INTO watch_progress(kind,listing,episode,position_us,updated_us)
-            VALUES(?,?,?,?,?) ON CONFLICT(kind,listing,episode) DO UPDATE SET
-            position_us=excluded.position_us, updated_us=excluded.updated_us''',
-              [
-                ...ids,
-                value.position?.inMicroseconds,
-                value.updated.microsecondsSinceEpoch,
-              ],
-            );
+            _db.execute(_upsertProgress, [
+              ...ids,
+              value.position?.inMicroseconds,
+              value.updated.microsecondsSinceEpoch,
+            ]);
           }
           changed = _db.updatedRows != 0;
         }),
@@ -453,6 +453,7 @@ final class _SqliteStore implements LocalDatabase {
     final args = [key.kind.name, key.id];
     _storage(
       () => _atomic(_db, () {
+        if (!enabled) progress.recheckAccess();
         _db.execute('DELETE FROM session_unlocks WHERE kind=? AND id=?', args);
         _db.execute(
           enabled
@@ -471,10 +472,15 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     if (groupAccess(key) == GroupAccess.normal) throw DatabaseFailure.invalid;
     _storage(
-      () => _db.execute('INSERT OR IGNORE INTO session_unlocks VALUES(?,?)', [
-        key.kind.name,
-        key.id,
-      ]),
+      () => _atomic(_db, () {
+        // A background publication can commit before its acknowledgement
+        // reaches this handle. Check the old grant state under the same lock.
+        progress.recheckAccess();
+        _db.execute('INSERT OR IGNORE INTO session_unlocks VALUES(?,?)', [
+          key.kind.name,
+          key.id,
+        ]);
+      }),
     );
     _events.add(DatabaseChange.groups);
   }
@@ -591,6 +597,7 @@ final class _SqliteStore implements LocalDatabase {
         }
       }),
     );
+    progress.recheckAccess();
   }
 
   @override
@@ -965,7 +972,7 @@ final class _SqliteStore implements LocalDatabase {
     if (_pending != null) throw DatabaseFailure.busy;
     return _pending = _BackgroundLoad<LibraryRow>(_path, kind, (published) {
       _pending = null;
-      if (published && !_events.isClosed) _events.add(DatabaseChange.catalogue);
+      if (published && !_events.isClosed) _cataloguePublished();
     });
   }
 
@@ -1086,6 +1093,11 @@ final class _SqliteStore implements LocalDatabase {
       }),
     );
     _pending = null;
+    _cataloguePublished();
+  }
+
+  void _cataloguePublished() {
+    progress.recheckAccess();
     _events.add(DatabaseChange.catalogue);
   }
 
@@ -1205,6 +1217,7 @@ final class _SqliteStore implements LocalDatabase {
         }
       }),
     );
+    if (change == GroupChange.hide) progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
 
@@ -1360,7 +1373,10 @@ final class _SqliteStore implements LocalDatabase {
             : 'DELETE FROM favourites WHERE kind = ? AND id = ?',
         [key.kind.name, key.id],
       );
-      if (_db.updatedRows != 0) _events.add(DatabaseChange.favourites);
+      if (_db.updatedRows != 0) {
+        if (!enabled) progress.recheckAccess();
+        _events.add(DatabaseChange.favourites);
+      }
     });
   }
 

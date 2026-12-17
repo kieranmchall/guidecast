@@ -91,6 +91,7 @@ final class MemoryDatabase implements LocalDatabase {
   void unlockGroup(LibraryKey key) {
     _check();
     if (!_protected.contains(key)) throw DatabaseFailure.invalid;
+    progress.recheckAccess();
     if (_unlocked.add(key)) _events.add(DatabaseChange.groups);
   }
 
@@ -147,6 +148,7 @@ final class MemoryDatabase implements LocalDatabase {
       rows: List<EpisodeRow>.unmodifiable(rows),
       extras: extras,
     );
+    progress.recheckAccess();
   }
 
   final _extras = <(String, String), TitleExtras>{};
@@ -410,6 +412,7 @@ final class MemoryDatabase implements LocalDatabase {
         order[j] = key.id;
       case GroupChange.hide:
         _hidden.add(key);
+        progress.recheckAccess();
       case GroupChange.restore:
         _hidden.remove(key);
     }
@@ -526,6 +529,7 @@ final class MemoryDatabase implements LocalDatabase {
         _groups[kind] = groups.values.toList();
         _append(kind);
         _pending = null;
+        progress.recheckAccess();
         _events.add(DatabaseChange.catalogue);
       },
       discard: () {
@@ -541,6 +545,7 @@ final class MemoryDatabase implements LocalDatabase {
   void save(LibraryKey id, {required bool enabled}) {
     _check();
     if (enabled ? _favourites.add(id) : _favourites.remove(id)) {
+      if (!enabled) progress.recheckAccess();
       _events.add(DatabaseChange.favourites);
     }
   }
@@ -630,6 +635,43 @@ void databaseContract(LocalDatabase Function() open) {
         expect(store.markWatched(movie, null), isFalse);
       },
     );
+
+    for (final background in [false, true]) {
+      test(
+        'refresh into a locked group revokes the old writer, background=$background',
+        () async {
+          final db = open();
+          seed(db);
+          final store = db.progress;
+          const kind = LibraryKind.movies;
+          final group = LibraryKey(kind, 'g');
+          db.setProtected(group, enabled: true);
+          final key = ProgressKey.movie('2');
+          final writer = store.begin(key);
+          expect(writer.save(checkpoint), isTrue);
+          final tx = background ? db.beginLoad(kind) : db.beginSection(kind);
+          await tx.add([
+            GroupRow('g', 'Group'),
+            ListingRow('2', 'Shared', groups: ['g']),
+          ]);
+          await tx.finish();
+          expect(store.read(key), isNull);
+          db.unlockGroup(group);
+          expect(writer.save(WatchProgress.watched(now)), isFalse);
+          expect(store.read(key)!.position, checkpoint.position);
+          expect(store.begin(key).save(WatchProgress.watched(now)), isTrue);
+        },
+      );
+    }
+
+    test('a later refresh cannot resurrect the writer after an omission', () {
+      final db = open();
+      seed(db);
+      final writer = db.progress.begin(movie);
+      db.beginSection(LibraryKind.movies).commit();
+      seed(db);
+      expect(writer.save(checkpoint), isFalse);
+    });
 
     test('movie and series-scoped episodes use typed IDs, never titles', () {
       final db = open();
