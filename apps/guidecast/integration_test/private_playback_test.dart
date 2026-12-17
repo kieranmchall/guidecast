@@ -8,7 +8,7 @@ import 'package:player_mpv/player_mpv.dart';
 import 'package:test/test.dart';
 
 import 'private_playback.dart';
-import 'private_playback_fixture.dart' show simulatedHost;
+import 'private_playback_fixture.dart' show alternateHost, simulatedHost;
 
 const _head = '0000000000000000000000000000000000000000';
 
@@ -76,9 +76,9 @@ void main() {
     },
   };
   const changes = {'changeHost', 'changePort', 'changeScheme'};
-  final alternateHost = InternetAddress.fromRawAddress(
-    InternetAddress(simulatedHost).rawAddress..last ^= 1,
-  ).address;
+  const secondSeries = {'selectSecond', 'delegatedSecond', 'rotateSecond'};
+  const rotation = {'rotateMovie', 'rotateSecond', 'rotateOnward'};
+  var rotatedReads = 0;
   final requests = <String>[];
   final seriesLookups = <String?>[];
   (String, String)? metadataError;
@@ -102,6 +102,7 @@ void main() {
     };
     mode = 'normal';
     requests.clear();
+    rotatedReads = 0;
     seriesLookups.clear();
     metadataError = null;
     auth = hits = streams = ranges = initialRanges = 0;
@@ -198,8 +199,7 @@ void main() {
             'get_vod_streams' => '[{"stream_id":8,"name":"fixture-film","container_extension":"mp4"}]',
             'get_series'
                 when metadataError != null ||
-                    mode == 'selectSecond' ||
-                    mode == 'delegatedSecond' ||
+                    secondSeries.contains(mode) ||
                     mode == 'emptyList' ||
                     mode == 'emptyMap' =>
               jsonEncode([
@@ -208,8 +208,7 @@ void main() {
               ]),
             'get_series' => '[{"series_id":9,"name":"fixture-show"}]',
             'get_series_info'
-                when seriesLookups.last == '1' &&
-                    (mode == 'selectSecond' || mode == 'delegatedSecond') =>
+                when seriesLookups.last == '1' && secondSeries.contains(mode) =>
               '{"info":{"plot":"fixture-unavailable"}}',
             'get_series_info' when mode == 'emptyList' =>
               '{"episodes":[],"errors":[]}',
@@ -225,11 +224,27 @@ void main() {
           streams++;
           if (!opened.isCompleted) opened.complete();
           if (mode == 'hold') return;
-          final changed =
-              changes.contains(mode) &&
-              request.headers.value('range') != null &&
-              path != '/ticket';
-          if (changed || mode == 'onward' && path == '/ticket') {
+          final rangeRedirect =
+              request.headers.value('range') != null && path != '/ticket';
+          if (rangeRedirect && rotation.contains(mode)) {
+            reply.statusCode = 302;
+            reply.headers.set(
+              'location',
+              Uri(
+                scheme: 'http',
+                host: alternateHost,
+                port: server.port,
+                path: '/ticket',
+              ).toString(),
+            );
+          } else if (rangeRedirect &&
+              mode == 'changeHost' &&
+              path != '/fixture-hop') {
+            // Even a same-origin intermediate response cannot change hosts.
+            reply.statusCode = 302;
+            reply.headers.set('location', '/fixture-hop');
+          } else if (rangeRedirect && changes.contains(mode) ||
+              mode == 'onward' && path == '/ticket') {
             // Still a syntactically valid public candidate, but a different
             // origin. The loopback fixture also forbids dialing another port.
             reply.statusCode = 302;
@@ -246,6 +261,7 @@ void main() {
             );
           } else if ((mode == 'delegated' ||
                   changes.contains(mode) ||
+                  rotation.contains(mode) ||
                   mode == 'onward' ||
                   mode == 'delegatedSecond' ||
                   mode == 'denyRange' ||
@@ -291,6 +307,36 @@ void main() {
               '#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXTINF:8,\n/part.ts\n#EXT-X-ENDLIST\n',
             );
           } else {
+            if (path == '/ticket' && rotation.contains(mode)) {
+              final range = request.headers.value('range');
+              expect(range, isNotNull);
+              final opening = range == 'bytes=0-';
+              expect(
+                request.headers.host ==
+                    (opening ? simulatedHost : alternateHost),
+                isTrue,
+              );
+              expect(request.uri.hasQuery, isFalse);
+              expect(request.headers.value('authorization') == null, isTrue);
+              expect(request.headers.value('cookie') == null, isTrue);
+              if (!opening) rotatedReads++;
+              if (!opening && mode == 'rotateOnward') {
+                // Even the opening host cannot be reselected by another
+                // media server. Only the provider can authorise a handoff.
+                reply.statusCode = 302;
+                reply.headers.set(
+                  'location',
+                  Uri(
+                    scheme: 'http',
+                    host: simulatedHost,
+                    port: server.port,
+                    path: '/ticket',
+                  ).toString(),
+                );
+                await reply.close();
+                return;
+              }
+            }
             final name = switch (path) {
               '/ticket' =>
                 env['GUIDECAST_PLAYBACK_CASE']!.startsWith('movie')
@@ -407,7 +453,7 @@ void main() {
       if (expected == Outcome.passed) expect(data[key], isTrue);
       if (streams == 0) expect(data[key], isFalse);
     }
-    if (changes.contains(mode)) {
+    if (changes.contains(mode) || mode == 'rotateOnward') {
       expect(data['audio'], isTrue);
       expect(data['decoded'], isFalse);
       expect(data['advanced'], isFalse);
@@ -887,6 +933,9 @@ void main() {
       ('movieHandoff', 'delegated'),
       ('episodeHandoff', 'delegated'),
       ('episodeHandoff', 'delegatedSecond'),
+      ('episodeHandoff', 'rotateSecond'),
+      ('movieHandoff', 'rotateMovie'),
+      ('episodeHandoff', 'rotateOnward'),
       ('movieHandoff', 'directRange'),
       ('movieHandoff', 'denyRange'),
       ('movieHandoff', 'changePort'),
@@ -900,8 +949,7 @@ void main() {
     test('synthetic playback $which $scenario', () async {
       mode = scenario;
       env['GUIDECAST_PLAYBACK_CASE'] = which;
-      final second =
-          scenario == 'selectSecond' || scenario == 'delegatedSecond';
+      final second = secondSeries.contains(scenario);
       if (second) env['GUIDECAST_TEST_SECOND_SERIES'] = '1';
       final live = which.startsWith('live');
       final duration = live ? 8 : 100;
@@ -937,7 +985,9 @@ void main() {
         'directRange' => Outcome.missingRange,
         'denyRange' => Outcome.refused,
         _ when changes.contains(scenario) => Outcome.blockedRedirect,
-        'onward' || 'malformedRedirect' => Outcome.blockedRedirect,
+        'rotateOnward' ||
+        'onward' ||
+        'malformedRedirect' => Outcome.blockedRedirect,
         _ => Outcome.passed,
       };
       final status = switch (expected) {
@@ -953,6 +1003,7 @@ void main() {
           'changePort' => 'blockedRedirect.seekRead.response.provider.crossOrigin.providerPortChange',
           'changeHost' => 'blockedRedirect.seekRead.response.provider.crossOrigin.providerHostChange',
           'changeScheme' => 'blockedRedirect.seekRead.response.provider.crossOrigin.providerSchemeChange',
+          'rotateOnward' => 'blockedRedirect.seekRead.response.delegated.crossOrigin.onwardRedirect',
           'onward' => 'blockedRedirect.open.response.delegated.crossOrigin.onwardRedirect',
           'malformedRedirect' =>
             'blockedRedirect.open.response.provider.invalidRedirect',
@@ -962,11 +1013,16 @@ void main() {
       if (expected == Outcome.blockedRedirect) {
         expect(auth, 2);
         expect(streams, switch (scenario) {
+          'changeHost' || 'rotateOnward' => 4,
           _ when changes.contains(scenario) => 3,
           'onward' => 2,
           _ => 1,
         });
-        expect(initialRanges, changes.contains(scenario) ? 1 : 0);
+        expect(
+          initialRanges,
+          changes.contains(scenario) || scenario == 'rotateOnward' ? 1 : 0,
+        );
+        expect(rotatedReads, scenario == 'rotateOnward' ? 1 : 0);
         expect(ranges, 0);
         return;
       }
@@ -974,6 +1030,13 @@ void main() {
         expect(seriesLookups, ['2']);
         expect(requests, seriesActions);
         expect(auth, 2);
+      }
+      if (rotation.contains(scenario)) {
+        expect(auth, 2);
+        expect(initialRanges, 1);
+        expect(rotatedReads, greaterThan(0));
+        expect(rotatedReads, ranges);
+        expect(streams, 2 * (1 + rotatedReads));
       }
       if (scenario == 'directOnly') return;
       if (which.endsWith('Handoff')) expect(initialRanges, greaterThan(0));

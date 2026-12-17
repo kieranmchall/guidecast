@@ -8,6 +8,10 @@ String get simulatedHost =>
     InternetAddress.fromRawAddress(Uint8List.fromList([93, 184, 216, 34]))
         .address;
 
+String get alternateHost => InternetAddress.fromRawAddress(
+  InternetAddress(simulatedHost).rawAddress..last ^= 1,
+).address;
+
 Future<void> main(List<String> args) async {
   final env = Platform.environment;
   final base = Uri.tryParse(env['XTREAM_BASE_URL'] ?? '');
@@ -40,7 +44,9 @@ final class _Loopback extends IOOverrides {
     int sourcePort = 0,
   }) {
     final host = address is InternetAddress ? address.address : address;
-    final pinned = address is InternetAddress && host == simulatedHost;
+    final pinned =
+        address is InternetAddress &&
+        (host == simulatedHost || host == alternateHost);
     if ((!pinned && host != '127.0.0.1') || port != _port)
       throw Outcome.refused;
     return super.socketStartConnect(InternetAddress.loopbackIPv4, port);

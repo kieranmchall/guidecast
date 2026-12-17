@@ -120,11 +120,12 @@ final class _MediaInput {
     // Diagnose only after rejection. The session stays bound to the original
     // origin and no lookup or connection is attempted for the refused target.
     final origin = _mediaOrigin;
-    if (origin != null && next.origin != origin) {
+    if (delegatedResponse && next.origin != from.origin) {
+      // A temporary range host cannot redirect back to the opening host.
+      redirectDetail = RedirectDetail.onwardRedirect;
+    } else if (!delegatedResponse && origin != null && next.origin != origin) {
       final bound = Uri.parse(origin);
-      redirectDetail = delegatedResponse
-          ? RedirectDetail.onwardRedirect
-          : next.host != bound.host
+      redirectDetail = next.host != bound.host
           ? RedirectDetail.providerHostChange
           : next.scheme != bound.scheme
           ? RedirectDetail.providerSchemeChange
