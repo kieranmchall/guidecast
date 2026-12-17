@@ -92,16 +92,40 @@ final class MemoryDatabase implements LocalDatabase {
         false;
   }
 
-  final _extras = <(String, String), MovieExtras>{};
+  final _episodes = <(String, String), SeriesCache>{};
+  @override
+  bool visibleSeries(String id, String title) =>
+      _visible(LibraryPage(LibraryKind.series))
+          .any((row) => row.id == id && row.title == title);
+  @override
+  SeriesCache? seriesDetails(String id, String title) =>
+      visibleSeries(id, title) ? _episodes[(id, title)] : null;
+  @override
+  void cacheEpisodes(
+    String id,
+    String title,
+    List<EpisodeRow> rows, {
+    TitleExtras? extras,
+  }) {
+    if (!visibleSeries(id, title) ||
+        rows.map((row) => row.id).toSet().length != rows.length)
+      throw DatabaseFailure.invalid;
+    _episodes[(id, title)] = (
+      rows: List<EpisodeRow>.unmodifiable(rows),
+      extras: extras,
+    );
+  }
+
+  final _extras = <(String, String), TitleExtras>{};
   @override
   bool visibleMovie(String id, String title) =>
       _visible(LibraryPage(LibraryKind.movies))
           .any((row) => row.id == id && row.title == title);
   @override
-  MovieExtras? movieExtras(String id, String title) =>
+  TitleExtras? movieExtras(String id, String title) =>
       visibleMovie(id, title) ? _extras[(id, title)] : null;
   @override
-  void cacheMovie(String id, String title, MovieExtras extras) {
+  void cacheMovie(String id, String title, TitleExtras extras) {
     if (!visibleMovie(id, title)) throw DatabaseFailure.invalid;
     _extras[(id, title)] = extras;
   }
@@ -387,6 +411,8 @@ final class MemoryDatabase implements LocalDatabase {
       publish: (success) {
         _published[kind] = success;
         _rows[kind] = listings.values.toList();
+        if (kind == LibraryKind.series)
+          _episodes.removeWhere((key, _) => listings[key.$1]?.title != key.$2);
         if (kind == LibraryKind.movies)
           _extras.removeWhere((key, _) => listings[key.$1]?.title != key.$2);
         _groups[kind] = groups.values.toList();
@@ -424,6 +450,7 @@ final class MemoryDatabase implements LocalDatabase {
     _times.clear();
     _rows.clear();
     _extras.clear();
+    _episodes.clear();
     _published.clear();
     _groups.clear();
     _order.clear();
@@ -442,6 +469,54 @@ final class MemoryDatabase implements LocalDatabase {
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  test(
+    'episode metadata respects series identity, relock, replacement and reset',
+    () {
+      final db = open();
+      const kind = LibraryKind.series;
+      final group = LibraryKey(kind, 'g');
+      void publish(String title) {
+        db.beginSection(kind)
+          ..stage([
+            GroupRow('g', 'Shows'),
+            ListingRow('1', title, groups: ['g']),
+            ListingRow('2', title),
+          ])
+          ..commit();
+      }
+
+      publish('Same');
+      final row = EpisodeRow(
+        '4',
+        'Episode',
+        season: 0,
+        number: 1,
+        format: 'mkv',
+      );
+      db.cacheEpisodes('1', 'Same', [row]);
+      expect(db.seriesDetails('2', 'Same'), isNull);
+      expect(
+        () => db.cacheEpisodes('1', 'Same', [row, row]),
+        throwsA(DatabaseFailure.invalid),
+      );
+      db.setProtected(group, enabled: true);
+      expect(db.seriesDetails('1', 'Same'), isNull);
+      expect(
+        () => db.cacheEpisodes('1', 'Same', []),
+        throwsA(DatabaseFailure.invalid),
+      );
+      db.unlockGroup(group);
+      expect(db.seriesDetails('1', 'Same')?.rows.single.format, 'mkv');
+      publish('Changed');
+      publish('Same');
+      expect(db.seriesDetails('1', 'Same'), isNull);
+      db.cacheEpisodes('1', 'Same', []);
+      expect(db.seriesDetails('1', 'Same')?.rows, isEmpty);
+      db.reset();
+      expect(db.visibleSeries('1', 'Same'), isFalse);
+    },
+  );
+
   test('movie details follow identity, relock, replacement and reset', () {
     final db = open();
     const kind = LibraryKind.movies;
@@ -457,7 +532,7 @@ void databaseContract(LocalDatabase Function() open) {
     }
 
     publish('Same');
-    final extras = MovieExtras(summary: 'Sample', duration: '1h');
+    final extras = TitleExtras(summary: 'Sample', duration: '1h');
     db.cacheMovie('1', 'Same', extras);
     expect(db.movieExtras('2', 'Same'), isNull);
     db.setProtected(group, enabled: true);

@@ -23,6 +23,37 @@ void main() {
   }
 
   group('file-backed SQLite', () => databaseContract(open));
+  test('v8 library reopens episodes and specials offline', () {
+    final old = open();
+    old.beginSection(LibraryKind.series)
+      ..stage([ListingRow('1', 'Cached series')])
+      ..commit();
+    old.close();
+    final fixture = sqlite3.open(path)
+      ..execute('DROP TABLE episodes')
+      ..execute('DROP TABLE series_cache')
+      ..userVersion = 8;
+    fixture.close();
+    final upgraded = open();
+    upgraded.cacheEpisodes(
+      '1',
+      'Cached series',
+      [EpisodeRow('22', 'Pilot', season: 0, summary: 'Introduction')],
+      extras: TitleExtras(
+        summary: 'Series synopsis',
+        year: '2026',
+        rating: '8',
+      ),
+    );
+    upgraded.close();
+    final saved = open().seriesDetails('1', 'Cached series')!;
+    expect(saved.extras?.summary, 'Series synopsis');
+    expect(saved.extras?.year, '2026');
+    expect(saved.extras?.rating, '8');
+    final row = saved.rows.single;
+    expect(row.season, 0);
+    expect(row.summary, 'Introduction');
+  });
   test('v7 library upgrades in place and reopens movie details offline', () {
     final old = open();
     old.beginSection(LibraryKind.movies)
@@ -37,7 +68,7 @@ void main() {
     upgraded.cacheMovie(
       '1',
       'Cached film',
-      MovieExtras(duration: '76 minutes'),
+      TitleExtras(duration: '76 minutes'),
     );
     upgraded.close();
     expect(open().movieExtras('1', 'Cached film')?.duration, '76 minutes');
@@ -354,11 +385,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 9;
+    final fixture = sqlite3.open(path)..userVersion = 10;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 9);
+    expect(original.userVersion, 10);
     original.close();
   });
 
