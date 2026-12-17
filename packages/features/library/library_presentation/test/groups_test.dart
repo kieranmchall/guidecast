@@ -1,6 +1,8 @@
+import 'dart:async';
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show FocusNode;
+import 'package:flutter/widgets.dart' show FocusNode, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:library_application/library_application.dart';
 import 'package:library_domain/library_domain.dart';
@@ -30,6 +32,9 @@ class _Many extends _Store {
     (i) => (id: '$i', title: 'Group $i', hidden: false),
   );
   final offsets = <int>{};
+  final updates = StreamController<void>.broadcast();
+  @override
+  Stream<void> get changes => updates.stream;
   @override
   List<Group> read(int offset, int limit, {required bool includeHidden}) {
     expect(limit, lessThanOrEqualTo(32));
@@ -71,6 +76,9 @@ void main() {
     tester,
   ) async {
     final store = _Many();
+    addTearDown(store.updates.close);
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final back = FocusNode();
     addTearDown(back.dispose);
     final use = OrganiseGroups(store);
@@ -106,12 +114,29 @@ void main() {
     }
     expect(store.offsets, containsAll([0, 32, 64]));
     expect(find.text('Group 74').hitTestable(), findsOneWidget);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(960, 480);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    await tester.pumpAndSettle();
+    expect(find.text('Group 74').hitTestable(), findsOneWidget);
     await press(LogicalKeyboardKey.arrowRight);
     await press(LogicalKeyboardKey.select);
     expect(store.rows.last.hidden, isTrue);
     await press(LogicalKeyboardKey.arrowLeft);
     await press(LogicalKeyboardKey.arrowUp);
     expect(use.editingIndex, 73);
+    await press(LogicalKeyboardKey.arrowUp);
+    await press(LogicalKeyboardKey.arrowRight);
+    final held = await tester.startGesture(
+      tester.getCenter(find.text('Hide group')),
+    );
+    store.rows.removeAt(72);
+    store.updates.add(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Editing Group 73'), findsOneWidget);
+    await held.up();
+    await tester.pumpAndSettle();
+    expect(store.rows[72].hidden, isFalse);
   });
 
   testWidgets(

@@ -5,7 +5,8 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show FocusManager, Size, Scrollable;
+import 'package:flutter/widgets.dart'
+    show FocusManager, Size, Scrollable, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -381,7 +382,12 @@ void main() {
         find.text('Station75'),
         350,
         maxScrolls: 35,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('editable-groups')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
       );
       await tap('Station75');
       await key(LogicalKeyboardKey.arrowRight);

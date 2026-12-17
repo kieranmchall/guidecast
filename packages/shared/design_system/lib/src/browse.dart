@@ -10,6 +10,8 @@ typedef _Nav = ({
 
 /// A windowed source of group labels and restrictions.
 abstract interface class GcGroupFeed {
+  /// Absolute cursor in the editable feed, captured when building the editor.
+  int get editingIndex;
   List<_Group> Function(int offset, int limit) get rows;
 }
 
@@ -147,12 +149,19 @@ class GcGroupsPane extends StatelessWidget {
   static Widget editor({
     required String title,
     required String? selected,
-    required int index,
+    required GcGroupFeed groups,
     required void Function(String) select,
-    required List<_Group> Function(int, int) rows,
     required FocusNode menuFocus,
     required Widget menu,
-  }) => _GroupEditor(title, selected, index, select, rows, menuFocus, menu);
+  }) => _GroupEditor(
+    title,
+    selected,
+    groups.editingIndex,
+    select,
+    groups.rows,
+    menuFocus,
+    menu,
+  );
   const GcGroupsPane({
     super.key,
     required this.title,
@@ -634,7 +643,8 @@ class _EditorState extends State<_GroupEditor> {
   final _list = FocusNode();
   final _pages = <int, List<_Group>>{};
   bool _focused = false;
-  late double _extent;
+  double _extent = browse.first.toDouble();
+  double? _viewport;
   _Group? _row(int index) {
     if (index < browse.first) return null;
     final start = index ~/ browse.groupRows * browse.groupRows;
@@ -667,7 +677,9 @@ class _EditorState extends State<_GroupEditor> {
   void didUpdateWidget(_GroupEditor old) {
     super.didUpdateWidget(old);
     _pages.clear();
-    if (old.index != widget.index || old.selected != widget.selected)
+    if (old.index != widget.index ||
+        old.selected != widget.selected ||
+        old.menu.key != widget.menu.key)
       WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
   }
 
@@ -691,7 +703,11 @@ class _EditorState extends State<_GroupEditor> {
   @override
   Widget build(BuildContext context) {
     final roles = Roles.of(context);
-    _extent = MediaQuery.textScalerOf(context).scale(roles.target);
+    final scaled = MediaQuery.textScalerOf(context).scale(roles.target);
+    if (scaled != _extent) {
+      _extent = scaled;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+    }
     return SafeArea(
       minimum: roles.pageInsets,
       child: Column(
@@ -725,64 +741,76 @@ class _EditorState extends State<_GroupEditor> {
                       }
                       return KeyEventResult.handled;
                     },
-                    child: ListView.builder(
-                      controller: _scroll,
-                      itemExtent: _extent,
-                      itemBuilder: (context, index) {
-                        final row = _row(index);
-                        if (row == null) return null;
-                        final active = row.id == widget.selected;
-                        return Semantics(
-                          selected: active,
-                          button: true,
-                          child: InkWell(
-                            key: ValueKey(row.id),
-                            canRequestFocus: false,
-                            onTap: () {
-                              widget.select(row.id);
-                              _list.requestFocus();
-                            },
-                            child: Container(
-                              alignment: Alignment.centerLeft,
-                              padding: EdgeInsets.symmetric(
-                                horizontal: roles.panelInset,
-                              ),
-                              decoration: BoxDecoration(
-                                color: active ? cinema.active : cinema.groups,
-                                border: active && _focused
-                                    ? Border.all(
-                                        color: cinema.highlight,
-                                        width: roles.outline,
-                                      )
-                                    : null,
-                                borderRadius: BorderRadius.all(roles.corner),
-                              ),
-                              child: Row(
-                                spacing: roles.iconGap,
-                                children: [
-                                  if (active)
-                                    Icon(Icons.check, color: cinema.accent),
-                                  if (row.locked)
-                                    const Icon(
-                                      Icons.lock_outline,
-                                      semanticLabel: 'Locked',
+                    child: NotificationListener<ScrollMetricsNotification>(
+                      onNotification: (event) {
+                        if (_viewport != event.metrics.viewportDimension) {
+                          _viewport = event.metrics.viewportDimension;
+                          WidgetsBinding.instance.addPostFrameCallback(
+                            (_) => _reveal(),
+                          );
+                        }
+                        return false;
+                      },
+                      child: ListView.builder(
+                        key: const ValueKey('editable-groups'),
+                        controller: _scroll,
+                        itemExtent: _extent,
+                        itemBuilder: (context, index) {
+                          final row = _row(index);
+                          if (row == null) return null;
+                          final active = row.id == widget.selected;
+                          return Semantics(
+                            selected: active,
+                            button: true,
+                            child: InkWell(
+                              key: ValueKey(row.id),
+                              canRequestFocus: false,
+                              onTap: () {
+                                widget.select(row.id);
+                                _list.requestFocus();
+                              },
+                              child: Container(
+                                alignment: Alignment.centerLeft,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: roles.panelInset,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: active ? cinema.active : cinema.groups,
+                                  border: active && _focused
+                                      ? Border.all(
+                                          color: cinema.highlight,
+                                          width: roles.outline,
+                                        )
+                                      : null,
+                                  borderRadius: BorderRadius.all(roles.corner),
+                                ),
+                                child: Row(
+                                  spacing: roles.iconGap,
+                                  children: [
+                                    if (active)
+                                      Icon(Icons.check, color: cinema.accent),
+                                    if (row.locked)
+                                      const Icon(
+                                        Icons.lock_outline,
+                                        semanticLabel: 'Locked',
+                                      ),
+                                    Expanded(
+                                      child: Text(
+                                        row.label,
+                                        maxLines: browse.step,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleMedium,
+                                      ),
                                     ),
-                                  Expanded(
-                                    child: Text(
-                                      row.label,
-                                      maxLines: browse.step,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .titleMedium,
-                                    ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),

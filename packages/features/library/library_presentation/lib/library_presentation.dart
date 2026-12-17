@@ -61,6 +61,7 @@ final class _Groups extends Bloc<_Intent, _State> {
           useCase.manage();
           if (!wasEditing) useCase.select(_lastEdit ?? state.page?.selected);
         case _Select(:final id):
+          if (state.page?.managing != true) _lastEdit = null;
           useCase.select(id);
         case _Edit(:final id, :final action):
           useCase.edit(id, action);
@@ -115,23 +116,29 @@ class LibraryGroups extends StatefulWidget {
 
 class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
   @override
-  List<({String id, String label, bool locked})> Function(int, int) get rows =>
-      (offset, limit) {
-        if (_bloc.state.failed) return const [];
-        try {
-          return [
-            for (final group in widget.groups.visible(offset, limit))
-              (
-                id: group.id,
-                label: group.title,
-                locked: widget.locked?.call(group.id) ?? false,
-              ),
-          ];
-        } on GroupFailure {
-          _bloc.add(_Failed());
-          return const [];
-        }
-      };
+  int get editingIndex => widget.groups.editingIndex;
+  @override
+  List<({String id, String label, bool locked})> Function(int, int) get rows {
+    final read = _bloc.state.page?.managing == true
+        ? widget.groups.editable
+        : widget.groups.visible;
+    return (offset, limit) {
+      if (_bloc.state.failed) return const [];
+      try {
+        return [
+          for (final group in read(offset, limit))
+            (
+              id: group.id,
+              label: group.hidden ? '${group.title} · Hidden' : group.title,
+              locked: widget.locked?.call(group.id) ?? false,
+            ),
+        ];
+      } on GroupFailure {
+        _bloc.add(_Failed());
+        return const [];
+      }
+    };
+  }
 
   late final _bloc = _Groups(widget.groups, (id) => widget.select(id));
   final _manage = FocusNode(), _hide = FocusNode();
@@ -209,27 +216,19 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
       return GcGroupsPane.editor(
         title: 'Manage $label',
         selected: editing?.id,
-        index: widget.groups.editingIndex,
+        groups: this,
         select: (id) => _bloc.add(_Select(id)),
         menuFocus: editing == null ? _manage : _hide,
-        rows: (offset, limit) {
-          try {
-            return [
-              for (final row in widget.groups.editable(offset, limit))
-                (
-                  id: row.id,
-                  label: row.hidden ? '${row.title} · Hidden' : row.title,
-                  locked: widget.locked?.call(row.id) ?? false,
-                ),
-            ];
-          } on GroupFailure {
-            _bloc.add(_Failed());
-            return const [];
-          }
-        },
         menu: GcForm(
+          // A held press belongs to the exact group and action state it started on.
+          key: ValueKey((
+            editing?.id,
+            editing?.hidden,
+            editing == null ? null : widget.locked?.call(editing.id),
+          )),
           children: [
             if (editing != null) ...[
+              GcStatus(message: 'Editing ${editing.title}'),
               GcButton(
                 key: const ValueKey('visibility'),
                 label: editing.hidden ? 'Restore group' : 'Hide group',
