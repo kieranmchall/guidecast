@@ -215,7 +215,7 @@ void _migrate(Database db) {
     }
     if (version < 9) {
       db.execute(
-        'CREATE TABLE IF NOT EXISTS series_cache(id TEXT PRIMARY KEY,title TEXT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS series_cache(id TEXT PRIMARY KEY,title TEXT NOT NULL,summary TEXT,year TEXT,rating TEXT)',
       );
       db.execute(
         'CREATE TABLE IF NOT EXISTS episodes(series TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, season INTEGER, number INTEGER, format TEXT, summary TEXT, PRIMARY KEY(series,id))',
@@ -409,43 +409,56 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
-  List<EpisodeRow>? episodes(String id, String title) {
+  SeriesCache? seriesDetails(String id, String title) {
     if (!visibleSeries(id, title)) return null;
     return _storage(() {
-      if (_db.select('SELECT 1 FROM series_cache WHERE id=? AND title=?', [
-        id,
-        title,
-      ]).isEmpty)
-        return null;
-      return List<EpisodeRow>.unmodifiable(
-        _db
-            .select('SELECT * FROM episodes WHERE series=? ORDER BY rowid', [
-              id,
-            ])
-            .map(
-              (r) => EpisodeRow(
-                r['id'] as String,
-                r['title'] as String,
-                season: r['season'] as int?,
-                number: r['number'] as int?,
-                format: r['format'] as String?,
-                summary: r['summary'] as String?,
+      final records = _db.select(
+        'SELECT * FROM series_cache WHERE id=? AND title=?',
+        [id, title],
+      );
+      if (records.isEmpty) return null;
+      final row = records.single;
+      return (
+        extras: TitleExtras(
+          summary: row['summary'] as String?,
+          year: row['year'] as String?,
+          rating: row['rating'] as String?,
+        ),
+        rows: List<EpisodeRow>.unmodifiable(
+          _db
+              .select('SELECT * FROM episodes WHERE series=? ORDER BY rowid', [
+                id,
+              ])
+              .map(
+                (r) => EpisodeRow(
+                  r['id'] as String,
+                  r['title'] as String,
+                  season: r['season'] as int?,
+                  number: r['number'] as int?,
+                  format: r['format'] as String?,
+                  summary: r['summary'] as String?,
+                ),
               ),
-            ),
+        ),
       );
     });
   }
 
   @override
-  void cacheEpisodes(String id, String title, List<EpisodeRow> rows) {
+  void cacheEpisodes(
+    String id,
+    String title,
+    List<EpisodeRow> rows, {
+    TitleExtras? extras,
+  }) {
     if (!visibleSeries(id, title) ||
         rows.map((row) => row.id).toSet().length != rows.length)
       throw DatabaseFailure.invalid;
     _storage(
       () => _atomic(_db, () {
         _db.execute(
-          'INSERT OR REPLACE INTO series_cache(id,title) VALUES (?,?)',
-          [id, title],
+          'INSERT OR REPLACE INTO series_cache(id,title,summary,year,rating) VALUES (?,?,?,?,?)',
+          [id, title, extras?.summary, extras?.year, extras?.rating],
         );
         _db.execute('DELETE FROM episodes WHERE series=?', [id]);
         final insert = _db.prepare(
@@ -483,7 +496,7 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
-  MovieExtras? movieExtras(String id, String title) {
+  TitleExtras? movieExtras(String id, String title) {
     if (!visibleMovie(id, title)) return null;
     final row = _storage(
       () => _db.select('SELECT * FROM movie_extras WHERE id=? AND title=?', [
@@ -492,7 +505,7 @@ final class _SqliteStore implements LocalDatabase {
       ]).firstOrNull,
     );
     if (row == null) return null;
-    return MovieExtras(
+    return TitleExtras(
       summary: row['summary'] as String?,
       duration: row['duration'] as String?,
       year: row['year'] as String?,
@@ -501,7 +514,7 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
-  void cacheMovie(String id, String title, MovieExtras extras) {
+  void cacheMovie(String id, String title, TitleExtras extras) {
     if (!visibleMovie(id, title)) throw DatabaseFailure.invalid;
     _storage(
       () => _db.execute(

@@ -35,11 +35,22 @@ void main() {
       ..userVersion = 8;
     fixture.close();
     final upgraded = open();
-    upgraded.cacheEpisodes('1', 'Cached series', [
-      EpisodeRow('22', 'Pilot', season: 0, summary: 'Introduction'),
-    ]);
+    upgraded.cacheEpisodes(
+      '1',
+      'Cached series',
+      [EpisodeRow('22', 'Pilot', season: 0, summary: 'Introduction')],
+      extras: TitleExtras(
+        summary: 'Series synopsis',
+        year: '2026',
+        rating: '8',
+      ),
+    );
     upgraded.close();
-    final row = open().episodes('1', 'Cached series')!.single;
+    final saved = open().seriesDetails('1', 'Cached series')!;
+    expect(saved.extras?.summary, 'Series synopsis');
+    expect(saved.extras?.year, '2026');
+    expect(saved.extras?.rating, '8');
+    final row = saved.rows.single;
     expect(row.season, 0);
     expect(row.summary, 'Introduction');
   });
@@ -57,7 +68,7 @@ void main() {
     upgraded.cacheMovie(
       '1',
       'Cached film',
-      MovieExtras(duration: '76 minutes'),
+      TitleExtras(duration: '76 minutes'),
     );
     upgraded.close();
     expect(open().movieExtras('1', 'Cached film')?.duration, '76 minutes');

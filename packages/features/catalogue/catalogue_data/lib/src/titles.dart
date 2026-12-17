@@ -39,8 +39,10 @@ final class XtreamTitles implements TitleRepository {
     if (!visible(item)) return null;
     try {
       if (item.id.shelf == Shelf.series) {
-        final rows = _db.episodes(item.id.providerId, item.title);
-        return rows == null ? null : _seriesDetails(item, rows);
+        final rows = _db.seriesDetails(item.id.providerId, item.title);
+        return rows == null
+            ? null
+            : _seriesDetails(item, rows.rows, rows.extras);
       }
       final v = _db.movieExtras(item.id.providerId, item.title);
       return v == null
@@ -96,29 +98,11 @@ final class XtreamTitles implements TitleRepository {
       );
       if (!_policy.allowsForwarding(base, target)) throw ImportFailure.blocked;
       final body = jsonDecode(utf8.decode(await _read(item, target)));
-      if (series) {
-        final rows = _parseEpisodes(body, item.id, login);
-        if (!visible(item)) throw ImportFailure.blocked;
-        if (rows.isEmpty &&
-            (_db.episodes(item.id.providerId, item.title)?.isNotEmpty ?? false))
-          throw ImportFailure.unexpectedEmpty;
-        _db.cacheEpisodes(item.id.providerId, item.title, rows);
-        return _seriesDetails(item, rows);
-      }
-      if (body is! Map || body['info'] is! Map) throw ImportFailure.malformed;
-      final info = body['info'] as Map;
-      final metadata = body['movie_data'];
-      for (final record in [body, info, if (metadata is Map) metadata]) {
-        if (record.containsKey('stream_id') &&
-            XtreamMapper(
-                  Shelf.movies,
-                  false,
-                  login,
-                ).listingId(record['stream_id']) !=
-                item.id.providerId) {
-          throw ImportFailure.malformed;
-        }
-      }
+      if (body is! Map || (!series && body['info'] is! Map))
+        throw ImportFailure.malformed;
+      final info = body['info'] is Map
+          ? body['info'] as Map
+          : const <String, Object?>{};
       String? field(String name) {
         final value = info[name];
         if (value is! String && value is! num) return null;
@@ -135,13 +119,42 @@ final class XtreamTitles implements TitleRepository {
       }
 
       final prior = cached(item);
+      if (series) {
+        final rows = _parseEpisodes(body, item.id, login);
+        if (!visible(item)) throw ImportFailure.blocked;
+        if (rows.isEmpty && (prior?.seasons?.isNotEmpty ?? false))
+          throw ImportFailure.unexpectedEmpty;
+        final extras = TitleExtras(
+          summary: field('plot') ?? field('description') ?? prior?.summary,
+          year:
+              field('year') ??
+              field('releaseDate') ??
+              field('releasedate') ??
+              prior?.year,
+          rating: field('rating') ?? prior?.rating,
+        );
+        _db.cacheEpisodes(item.id.providerId, item.title, rows, extras: extras);
+        return _seriesDetails(item, rows, extras);
+      }
+      final metadata = body['movie_data'];
+      for (final record in [body, info, if (metadata is Map) metadata]) {
+        if (record.containsKey('stream_id') &&
+            XtreamMapper(
+                  Shelf.movies,
+                  false,
+                  login,
+                ).listingId(record['stream_id']) !=
+                item.id.providerId) {
+          throw ImportFailure.malformed;
+        }
+      }
       final seconds = int.tryParse(field('duration_secs') ?? '');
       final runningTime =
           field('duration') ??
           (seconds != null && seconds > 0
               ? (seconds / Duration.secondsPerMinute).ceil().toString() + ' min'
               : null);
-      final extras = MovieExtras(
+      final extras = TitleExtras(
         summary: field('plot') ?? field('description') ?? prior?.summary,
         duration: runningTime ?? prior?.duration,
         year: field('year') ?? field('releasedate') ?? prior?.year,

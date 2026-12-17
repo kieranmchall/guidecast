@@ -1,9 +1,13 @@
 part of '../catalogue_data.dart';
 
-TitleDetails _seriesDetails(Listing item, List<EpisodeRow> rows) => (
-  summary: item.summary,
-  year: item.year,
-  rating: item.rating,
+TitleDetails _seriesDetails(
+  Listing item,
+  List<EpisodeRow> rows,
+  TitleExtras? extras,
+) => (
+  summary: extras?.summary ?? item.summary,
+  year: extras?.year ?? item.year,
+  rating: extras?.rating ?? item.rating,
   duration: null,
   seasons: orderedSeasons([
     for (final row in rows)

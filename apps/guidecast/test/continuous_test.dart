@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -115,16 +116,27 @@ void main() {
         handle.close();
         final player = ScriptedPlayer();
         var seriesRequests = 0;
-        final network = FakeNetworkTransport((request, attempt) {
+        final pending = Completer<void>();
+        final network = FakeNetworkTransport((request, attempt) async {
           if (request.uri.queryParameters['action'] == 'get_series_info' &&
               request.uri.queryParameters['series_id'] == '440') {
-            if (++seriesRequests != 2) throw NetworkFailure.offline;
+            seriesRequests++;
+            if (seriesRequests == 3) {
+              await pending.future;
+            } else if (seriesRequests != 2) {
+              throw NetworkFailure.offline;
+            }
             return NetworkResponse(
               200,
               NetworkHeaders({}),
               Stream.value(
                 utf8.encode(
                   jsonEncode({
+                    'info': {
+                      'plot': 'Travels along the coast.',
+                      'year': 2026,
+                      'rating': 8,
+                    },
                     'episodes': {
                       '10': [
                         {'id': 900, 'title': 'Finale', 'episode_num': 1},
@@ -276,6 +288,11 @@ void main() {
             await tester.pumpAndSettle();
             expect(find.text('Specials'), findsOneWidget);
             expect(find.text('Play'), findsNothing);
+            expect(find.textContaining('2026 · Rating 8'), findsOneWidget);
+            expect(
+              find.textContaining('Travels along the coast.'),
+              findsOneWidget,
+            );
             await capture('seasons');
             await press(LogicalKeyboardKey.arrowDown);
             await press(LogicalKeyboardKey.arrowDown);
@@ -304,6 +321,17 @@ void main() {
             await press(choose);
             expect(find.text('Specials'), findsOneWidget);
             expect(seriesRequests, 2);
+            expect(
+              find.textContaining('Travels along the coast.'),
+              findsOneWidget,
+            );
+            await tester.tap(find.text('Refresh episodes'));
+            await tester.pump();
+            await tester.pump();
+            expect(find.text('Loading episodes…'), findsOneWidget);
+            expect(find.text('Season 1'), findsNothing);
+            pending.complete();
+            await tester.pumpAndSettle();
             await tester.tap(find.text('Season 1'));
             await tester.pumpAndSettle();
             expect(find.text('Episode 1 · Pilot'), findsOneWidget);
@@ -316,6 +344,8 @@ void main() {
           } else {
             expect(find.text('Playback unavailable'), findsOneWidget);
           }
+          await tester.ensureVisible(find.text('Close'));
+          await tester.pumpAndSettle();
           await tester.tap(find.text('Close'));
           await tester.pumpAndSettle();
           expect(find.text('$name 440'), findsOneWidget);
@@ -439,8 +469,8 @@ void main() {
         expect(player.commands.where((c) => c == 'open'), isEmpty);
         expect(find.text('This movie is no longer available.'), findsOneWidget);
         expect(find.textContaining('An expedition'), findsNothing);
-        expect(seriesRequests, 3);
-        expect(network.requests, 5);
+        expect(seriesRequests, 4);
+        expect(network.requests, 6);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       },
     );

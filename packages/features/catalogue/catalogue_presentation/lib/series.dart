@@ -81,7 +81,17 @@ class _SeriesViewState extends State<_SeriesView> {
     builder: (_, selection) {
       final season = selection.season;
       final episode = selection.episode;
-      final seasons = widget.info.details?.seasons;
+      final details = widget.info.details;
+      final seasons = details?.seasons;
+      final rating = details?.rating ?? widget.item.rating;
+      final facts = [
+        details?.year ?? widget.item.year,
+        if (rating != null) 'Rating $rating',
+      ].whereType<String>().join(' · ');
+      final metadata = [
+        if (facts.isNotEmpty) facts,
+        details?.summary ?? widget.item.summary,
+      ].whereType<String>().join('\n');
       return GcBack(
         onBack: season == null ? null : _back,
         child: GcPanel(
@@ -89,6 +99,7 @@ class _SeriesViewState extends State<_SeriesView> {
           child: GcForm(
             children: [
               if (season == null) ...[
+                if (metadata.isNotEmpty) GcStatus(message: metadata),
                 if (widget.info.busy)
                   const GcStatus(
                     message: 'Loading episodes…',
@@ -103,7 +114,7 @@ class _SeriesViewState extends State<_SeriesView> {
                   ),
                 if (seasons != null && seasons.isEmpty)
                   const GcStatus(message: 'No episodes available.'),
-                if (seasons != null && seasons.isNotEmpty)
+                if (!widget.info.busy && seasons != null && seasons.isNotEmpty)
                   GcChoices(
                     key: const ValueKey('seasons'),
                     restore: selection.restore,

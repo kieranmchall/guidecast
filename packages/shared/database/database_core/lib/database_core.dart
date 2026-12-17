@@ -173,10 +173,15 @@ abstract interface class LocalDatabase {
   List<ListingRow> listings(LibraryPage page);
   bool visibleMovie(String id, String title);
   bool visibleSeries(String id, String title);
-  List<EpisodeRow>? episodes(String id, String title);
-  void cacheEpisodes(String id, String title, List<EpisodeRow> rows);
-  MovieExtras? movieExtras(String id, String title);
-  void cacheMovie(String id, String title, MovieExtras extras);
+  SeriesCache? seriesDetails(String id, String title);
+  void cacheEpisodes(
+    String id,
+    String title,
+    List<EpisodeRow> rows, {
+    TitleExtras? extras,
+  });
+  TitleExtras? movieExtras(String id, String title);
+  void cacheMovie(String id, String title, TitleExtras extras);
   List<GroupRow> groups(LibraryPage page);
   int? visibleCount(LibraryKind kind, {String? group});
   int? groupIndex(LibraryKey key, {required bool includeHidden});
@@ -243,8 +248,8 @@ sealed class LibraryRow {
 }
 
 /// Only display fields. Never store the provider response or a media route.
-final class MovieExtras {
-  MovieExtras({this.summary, this.duration, this.year, this.rating}) {
+final class TitleExtras {
+  TitleExtras({this.summary, this.duration, this.year, this.rating}) {
     if ([summary, duration, year, rating].whereType<String>().any(
       (s) => s.trim().isEmpty || !LibraryRow._safe(s),
     )) {
@@ -253,6 +258,8 @@ final class MovieExtras {
   }
   final String? summary, duration, year, rating;
 }
+
+typedef SeriesCache = ({List<EpisodeRow> rows, TitleExtras? extras});
 
 /// Sanitised episode metadata. Episode identity never depends on ordinal.
 final class EpisodeRow {
