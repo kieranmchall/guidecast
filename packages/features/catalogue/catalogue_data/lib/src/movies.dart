@@ -51,7 +51,7 @@ final class XtreamMovies implements MovieRepository {
 
   Future<Uint8List> _read(Listing item, Uri uri) async {
     if (!visible(item)) throw ImportFailure.blocked;
-    final call = _network.send(NetworkRequest(uri));
+    final call = _network.send(NetworkRequest(uri, allowRedirects: false));
     _active.add(call);
     try {
       final response = await call.response;
@@ -89,6 +89,18 @@ final class XtreamMovies implements MovieRepository {
       final body = jsonDecode(utf8.decode(await _read(movie, target)));
       if (body is! Map || body['info'] is! Map) throw ImportFailure.malformed;
       final info = body['info'] as Map;
+      final metadata = body['movie_data'];
+      for (final record in [body, info, if (metadata is Map) metadata]) {
+        if (record.containsKey('stream_id') &&
+            XtreamMapper(
+                  Shelf.movies,
+                  false,
+                  login,
+                ).listingId(record['stream_id']) !=
+                movie.id.providerId) {
+          throw ImportFailure.malformed;
+        }
+      }
       String? field(String name) {
         final value = info[name];
         if (value is! String && value is! num) return null;

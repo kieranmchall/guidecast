@@ -58,6 +58,11 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   }
   final RefreshCatalogue _refresh;
   final BrowseMovies? movies;
+  _MovieBloc? _openMovie;
+  void concealMovie() {
+    _openMovie?.revoke();
+  }
+
   ImportCatalogue get _import => _refresh.library;
   StreamSubscription<void>? _changes;
   StreamSubscription<ImportProgress>? _work;
@@ -174,6 +179,7 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   @override
   Future<void> close() async {
     _closed = true;
+    concealMovie();
     movies?.dispose();
     _refresh.dispose();
     final observations = _changes?.cancel();
@@ -262,21 +268,40 @@ final class _Posters extends _Listings implements GcPosterFeed {
 
 typedef _Info = ({MovieDetails? details, bool busy, bool failed});
 
-final class _MovieBloc extends Bloc<Listing, _Info> {
+enum _MovieAction { refresh, revoke }
+
+final class _MovieBloc extends Bloc<_MovieAction, _Info?> {
   _MovieBloc(BrowseMovies movies, Listing movie)
     : super((details: movies.cached(movie), busy: false, failed: false)) {
-    on<Listing>((item, emit) async {
-      if (state.busy || !movies.visible(item)) return;
-      emit((details: state.details, busy: true, failed: false));
+    on<_MovieAction>((event, emit) async {
+      if (event == _MovieAction.revoke) {
+        emit(null);
+        return;
+      }
+      final previous = state;
+      if (revoked ||
+          previous == null ||
+          previous.busy ||
+          !movies.visible(movie))
+        return;
+      emit((details: previous.details, busy: true, failed: false));
       try {
-        final updated = await movies.refresh(item);
-        if (!emit.isDone) emit((details: updated, busy: false, failed: false));
+        final updated = await movies.refresh(movie);
+        if (!revoked && !emit.isDone)
+          emit((details: updated, busy: false, failed: false));
       } catch (_) {
-        if (!emit.isDone)
-          emit((details: state.details, busy: false, failed: true));
+        if (!revoked && !emit.isDone)
+          emit((details: previous.details, busy: false, failed: true));
       }
     });
-    if (state.details == null) add(movie);
+    if (state?.details == null) add(_MovieAction.refresh);
+  }
+
+  // Invalidate immediately even when the database cannot publish a relock.
+  bool revoked = false;
+  void revoke() {
+    revoked = true;
+    if (!isClosed) add(_MovieAction.revoke);
   }
 }
 
@@ -369,16 +394,19 @@ class CatalogueList extends StatelessWidget {
               !accessible(item) ||
               !movies.visible(item))
             return;
-          final info = _MovieBloc(movies, item);
+          if (bloc._openMovie != null) return;
+          final info = bloc._openMovie = _MovieBloc(movies, item);
           try {
             await GcDetails.open(
               context,
               BlocBuilder<CatalogueBloc, LibraryState>(
                 bloc: bloc,
-                builder: (_, library) => BlocBuilder<_MovieBloc, _Info>(
+                builder: (_, library) => BlocBuilder<_MovieBloc, _Info?>(
                   bloc: info,
                   builder: (_, state) {
-                    if (bloc.isClosed ||
+                    if (state == null ||
+                        info.revoked ||
+                        bloc.isClosed ||
                         !movies.visible(item) ||
                         !accessible(item))
                       return const GcStatus(
@@ -415,7 +443,7 @@ class CatalogueList extends StatelessWidget {
                             GcButton(
                               label: 'Refresh details',
                               kind: GcButtonKind.secondary,
-                              onPressed: () => info.add(item),
+                              onPressed: () => info.add(_MovieAction.refresh),
                             ),
                           ],
                         ],
@@ -426,6 +454,7 @@ class CatalogueList extends StatelessWidget {
               ),
             );
           } finally {
+            bloc._openMovie = null;
             await info.close();
           }
         }

@@ -65,9 +65,11 @@ final class MemoryDatabase implements LocalDatabase {
     if (_unlocked.add(key)) _events.add(DatabaseChange.groups);
   }
 
+  bool failRelock = false;
   @override
   void relockGroups([LibraryKey? only]) {
     _check();
+    if (failRelock) throw DatabaseFailure.storage;
     if (only == null) {
       _unlocked.clear();
     } else {

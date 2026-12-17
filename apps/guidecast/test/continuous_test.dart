@@ -6,7 +6,8 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size, Scrollable, FocusManager;
+import 'package:flutter/widgets.dart'
+    show Size, Scrollable, FocusManager, AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -47,7 +48,7 @@ void main() {
             : const Size(1024, 768);
         addTearDown(tester.view.reset);
         final saved = DateTime.utc(2026, 12, 17, 12);
-        final now = saved;
+        var now = saved;
         final db = MemoryDatabase();
         db.beginGuide(GuideSource.provider)
           ..stage([
@@ -304,7 +305,21 @@ void main() {
         tester.view.physicalSize = const Size(360, 640);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        db.setProtected(LibraryKey(LibraryKind.movies, 'g1'), enabled: true);
+        if (tv) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          now = now.add(const Duration(minutes: 5));
+          db.failRelock = true;
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Library locked'), findsOneWidget);
+          db.failRelock = false;
+        } else {
+          db.setProtected(LibraryKey(LibraryKind.movies, 'g1'), enabled: true);
+        }
         await tester.pumpAndSettle();
         expect(find.text('Movie 440'), findsNothing);
         expect(player.commands.where((c) => c == 'open'), isEmpty);

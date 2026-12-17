@@ -35,14 +35,26 @@ void main() {
           format: 'mkv',
         ),
         ListingRow('2', 'Same', artwork: 'https://other.invalid/poster.png'),
+        ListingRow('3', 'Redirect', artwork: '/other.png'),
+        GroupRow('b', 'Restricted'),
+        ListingRow('4', 'Restricted film', groups: ['b']),
       ])
       ..commit();
+    db.setProtected(LibraryKey(LibraryKind.movies, 'b'), enabled: true);
     final png = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     );
     var calls = 0, images = 0, unexpected = 0;
     final transport = FakeNetworkTransport((request, attempt) {
       final uri = request.uri;
+      if (uri.path == '/other.png')
+        return NetworkResponse(
+          302,
+          NetworkHeaders({
+            'location': ['/movie/blocked?token=fixture'],
+          }),
+          const Stream.empty(),
+        );
       if (uri.origin == 'https://example.invalid' &&
           uri.path == '/poster.png' &&
           !uri.hasQuery) {
@@ -54,9 +66,19 @@ void main() {
           uri.queryParameters['vod_id'] != '1')
         unexpected++;
       calls++;
-      if (calls > 2) throw NetworkFailure.offline;
+      if (calls == 3)
+        return NetworkResponse(
+          200,
+          NetworkHeaders({}),
+          Stream.value(
+            utf8.encode(
+              '{"movie_data":{"stream_id":4},"info":{"plot":"Wrong film"}}',
+            ),
+          ),
+        );
+      if (calls > 3) throw NetworkFailure.offline;
       final body = calls == 1
-          ? '{"info":{"plot":"Something","rating":"8","duration_secs":5400}}'
+          ? '{"movie_data":{"stream_id":"001"},"info":{"plot":"Something","rating":"8","duration_secs":5400}}'
           : '{"info":{"plot":"synthetic-password","year":"2024"}}';
       return NetworkResponse(
         200,
@@ -82,12 +104,19 @@ void main() {
     expect(items.first.format, 'mkv');
     expect(await movies.poster(items.first), png);
     expect(await movies.poster(items.first), png);
+    expect(await movies.poster(items[1]), isNull);
     expect(await movies.poster(items.last), isNull);
+    expect(transport.requests, 2);
     expect(images, 1);
     expect(calls, 0);
     expect((await movies.refresh(items.first)).duration, '90 min');
     expect((await movies.refresh(items.first)).summary, 'Something');
-    expect(movies.cached(items.last), isNull);
+    expect(movies.cached(items[1]), isNull);
+    await expectLater(
+      movies.refresh(items.first),
+      throwsA(ImportFailure.unreachable),
+    );
+    expect(movies.cached(items.first)?.summary, 'Something');
     await expectLater(
       movies.refresh(items.first),
       throwsA(ImportFailure.unreachable),
@@ -100,7 +129,7 @@ void main() {
       movies.refresh(items.first),
       throwsA(ImportFailure.blocked),
     );
-    expect(calls, 3);
+    expect(calls, 4);
     expect(unexpected, 0);
   });
   final live = XtreamMapper(Shelf.live, false, login);

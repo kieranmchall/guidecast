@@ -11,7 +11,7 @@ final class XtreamMapper {
   final bool categories;
   final ProviderCredentials _login;
 
-  String _id(Object? raw) {
+  String listingId(Object? raw) {
     if (raw is int && raw >= 0) return raw.toString();
     if (raw is! String) throw ImportFailure.malformed;
     final text = raw.trim();
@@ -48,17 +48,19 @@ final class XtreamMapper {
       }
 
       if (categories) {
-        final id = _id(json['category_id']);
+        final id = listingId(json['category_id']);
         return GroupRow(id, field('category_name') ?? 'Group $id');
       }
-      final id = _id(json[shelf == Shelf.series ? 'series_id' : 'stream_id']);
+      final id = listingId(
+        json[shelf == Shelf.series ? 'series_id' : 'stream_id'],
+      );
       final groups = <String>{};
       final primary = json['category_id'];
-      if (primary != null && primary != '') groups.add(_id(primary));
+      if (primary != null && primary != '') groups.add(listingId(primary));
       final multiple = json['category_ids'];
       if (multiple is List) {
         for (final value in multiple) {
-          groups.add(_id(value));
+          groups.add(listingId(value));
         }
       }
       final art = json[shelf == Shelf.series ? 'cover' : 'stream_icon'];

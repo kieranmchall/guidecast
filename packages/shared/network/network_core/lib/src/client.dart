@@ -126,7 +126,8 @@ class _Call implements NetworkCall {
       if (const {301, 302, 303, 307, 308}.contains(reply.status)) {
         _stopHop();
         final locations = reply.headers['location'];
-        if (!request.safe ||
+        if (!request.allowRedirects ||
+            !request.safe ||
             locations.length != 1 ||
             ++_redirects > limits.maxRedirects) {
           throw NetworkFailure.refused;

@@ -161,6 +161,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   void _relock() {
     if (!mounted || _resetting) return;
+    _bloc?.concealMovie();
     setState(() {
       try {
         _protection?.policy.relock();
