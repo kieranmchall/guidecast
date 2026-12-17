@@ -28,6 +28,17 @@ final class LocalSchedule implements ScheduleSource {
   });
 
   @override
+  bool hasEarlier(String id, DateTime before) {
+    // XMLTV has four-digit years. Include timezone and correction offsets
+    // around year zero. Use the same restricted, mapped read as the grid.
+    try {
+      return _guide.read(id, DateTime.utc(-1), before).isNotEmpty;
+    } on GuideFailure {
+      return false;
+    }
+  }
+
+  @override
   List<GuideChannel> readWindow(
     String? group,
     int offset,

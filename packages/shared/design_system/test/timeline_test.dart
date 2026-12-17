@@ -18,6 +18,8 @@ void main() {
       final node = FocusNode();
       addTearDown(node.dispose);
       final events = <String>[];
+      var available = true;
+      var checks = 0;
       final start = DateTime(2026);
       DateTime at(int m) => start.add(Duration(minutes: m));
       GcTimeCell cell(int from, int until, String label) => GcTimeCell(
@@ -39,6 +41,10 @@ void main() {
               now: at(14),
               focusNode: node,
               returnToGroups: () => events.add('groups'),
+              canMoveEarlier: () {
+                checks++;
+                return available;
+              },
               earlier: () => events.add('earlier'),
               later: () => events.add('later'),
               up: null,
@@ -167,6 +173,16 @@ void main() {
         await up();
         expect(events, isEmpty);
       }
+      available = false;
+      checks = 0;
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(guideBackHold);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(guideBackRepeat * 5);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+      expect(checks, 1);
+      expect(events, isEmpty);
+      expect(node.hasPrimaryFocus, isTrue);
       tester.view.physicalSize = const Size(360, 640);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

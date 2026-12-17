@@ -222,6 +222,16 @@ final class WatchGuideWindow {
     return read();
   }
 
+  bool canMoveEarlier(ScheduleView view) {
+    final row = view.current;
+    final selected = view.selected;
+    if (row == null || selected == null) return false;
+    return row.slots.any(
+          (slot) => slot.show != null && slot.from.isBefore(selected.from),
+        ) ||
+        source.hasEarlier(row.id, selected.from);
+  }
+
   ScheduleView move(ScheduleView view, GuideDirection direction) {
     if (direction == GuideDirection.now) {
       returnToNow();
@@ -255,6 +265,7 @@ final class WatchGuideWindow {
           );
         }
       case GuideDirection.earlier:
+        if (!canMoveEarlier(view)) return view;
         _anchor = selected.from.subtract(_epsilon);
       case GuideDirection.later:
         _anchor = selected.until;

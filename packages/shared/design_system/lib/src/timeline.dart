@@ -85,6 +85,7 @@ class GcTimeline extends StatefulWidget {
     this.favourite,
     this.returnToNow,
     this.returnToGroups,
+    this.canMoveEarlier,
     this.details,
     this.detailsPanel,
     this.notice,
@@ -94,6 +95,7 @@ class GcTimeline extends StatefulWidget {
   final FocusNode focusNode;
   final VoidCallback earlier, later, activate;
   final VoidCallback? up, down;
+  final bool Function()? canMoveEarlier;
   final String description;
   final String? synopsis;
   final GcVideoSurface? preview;
@@ -138,6 +140,8 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
       return;
     }
     _held = true;
+    // Keep the key consumed at the boundary so release cannot become a tap.
+    if (widget.canMoveEarlier?.call() == false) return;
     widget.earlier();
     _backTimer = Timer(guideBackRepeat, _earlier);
   }

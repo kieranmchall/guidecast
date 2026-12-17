@@ -89,6 +89,7 @@ void main() {
               'Coastal journeys',
               description: 'A small boat leaves the harbour before sunrise. The crew follows the coastline past a lighthouse and a colony of seals, then heads for the islands to meet families who still travel by water. The route ends at a village reached only at high tide.',
             ),
+            GuideInterval('local', at(-240), at(-210), 'Earlier broadcast'),
             GuideInterval('local', at(0), at(45), 'Midnight stories'),
             GuideInterval('local', at(45), at(90), 'The night sky'),
             GuideInterval('world', at(-60), at(-30), 'World report'),
@@ -336,12 +337,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pump();
         final earlier = timeline().start;
-        expect(earlier.isBefore(place.start), isTrue);
+        expect(earlier, place.start);
         await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowLeft);
         await tester.pump(const Duration(milliseconds: 200));
         await tester.pump();
         final heldStart = timeline().start;
-        expect(heldStart.isBefore(earlier), isTrue);
+        expect(heldStart, place.start);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
         await tester.pump(const Duration(seconds: 1));
         expect(place.focusNode.hasPrimaryFocus, isTrue);
@@ -380,6 +381,22 @@ void main() {
         );
         expect(find.textContaining('A small boat'), findsOneWidget);
         await capture('timeline');
+        // Reach the earliest programme through an empty interval, then
+        // remain there while held and after release.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+        for (var step = 0; step < 8; step++) {
+          await tester.pump(Duration(milliseconds: step == 0 ? 500 : 200));
+          await tester.pump();
+        }
+        expect(timeline().description, contains('Earlier broadcast'));
+        final limit = timeline().start;
+        await tester.pump(const Duration(seconds: 2));
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pumpAndSettle();
+        expect(timeline().start, limit);
+        expect(timeline().focusNode.hasPrimaryFocus, isTrue);
+        expect(selections, isEmpty);
+        await key(LogicalKeyboardKey.home);
         await key(LogicalKeyboardKey.keyI);
         expect(preview.subscriptions, bound);
         expect(find.byType(GcVideoPicture), findsOneWidget);
@@ -554,6 +571,42 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(GcTimeline), findsNothing);
         expect(find.text('Explore'), findsOneWidget);
+        // A remount loses the selected row's element. Rebuild around its
+        // provider index even when the saved scroll offset is elsewhere.
+        db.beginSection(LibraryKind.live)
+          ..stage([
+            for (var i = 0; i < 80; i++) GroupRow('area$i', 'Area $i'),
+            ListingRow('last', 'Distant station', groups: ['area65']),
+          ])
+          ..commit(success: now);
+        await tester.pumpAndSettle();
+        await tap('Live TV');
+        await tester.scrollUntilVisible(
+          find.text('Area 65'),
+          350,
+          scrollable: find
+              .descendant(
+                of: find.byType(GcGroupsPane),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        await tap('Area 65');
+        await tester.drag(find.text('Area 65'), const Offset(0, 5000));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Home'));
+        await tester.pumpAndSettle();
+        await tap('Live TV');
+        expect(find.text('Area 65'), findsNothing);
+        expect(find.text('Distant station'), findsOneWidget);
+        await focusNow();
+        await key(LogicalKeyboardKey.arrowLeft);
+        expect(groupFocused('Area 65'), isTrue);
+        await key(LogicalKeyboardKey.arrowRight);
+        expect(timeline().focusNode.hasPrimaryFocus, isTrue);
+        expect(find.text('Distant station'), findsOneWidget);
+        expect(selections, ['3', '2', '2', '2', 'station0']);
         expect(network.requests, 0);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       },
