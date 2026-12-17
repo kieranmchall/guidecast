@@ -1,6 +1,6 @@
 part of 'navigation.dart';
 
-typedef _Group = ({String id, String label, bool locked});
+typedef _Group = ({String id, String label, bool locked, bool hidden});
 typedef _Nav = ({
   String label,
   GcSymbol icon,
@@ -10,6 +10,8 @@ typedef _Nav = ({
 
 /// A windowed source of group labels and restrictions.
 abstract interface class GcGroupFeed {
+  /// Absolute cursor in the editable feed, captured when building the editor.
+  int get editingIndex;
   List<_Group> Function(int offset, int limit) get rows;
 }
 
@@ -144,6 +146,22 @@ class GcBrowseShell extends StatelessWidget {
 }
 
 class GcGroupsPane extends StatelessWidget {
+  static Widget editor({
+    required String title,
+    required String? selected,
+    required GcGroupFeed groups,
+    required void Function(String) select,
+    required FocusNode menuFocus,
+    required Widget menu,
+  }) => _GroupEditor(
+    title,
+    selected,
+    groups.editingIndex,
+    select,
+    groups.rows,
+    menuFocus,
+    menu,
+  );
   const GcGroupsPane({
     super.key,
     required this.title,
@@ -595,6 +613,233 @@ class _PosterState extends State<_Poster> {
           errorBuilder: (_, _, _) => fallback(),
         );
       },
+    );
+  }
+}
+
+class _GroupEditor extends StatefulWidget {
+  const _GroupEditor(
+    this.title,
+    this.selected,
+    this.index,
+    this.select,
+    this.rows,
+    this.menuFocus,
+    this.menu,
+  );
+  final String title;
+  final String? selected;
+  final int index;
+  final void Function(String) select;
+  final List<_Group> Function(int, int) rows;
+  final FocusNode menuFocus;
+  final Widget menu;
+  @override
+  State<_GroupEditor> createState() => _EditorState();
+}
+
+class _EditorState extends State<_GroupEditor> {
+  final _scroll = ScrollController();
+  final _list = FocusNode();
+  final _pages = <int, List<_Group>>{};
+  bool _focused = false;
+  double _extent = browse.first.toDouble();
+  double? _viewport;
+  _Group? _row(int index) {
+    if (index < browse.first) return null;
+    final start = index ~/ browse.groupRows * browse.groupRows;
+    final batch = _pages[start] ??= widget.rows(start, browse.groupRows);
+    if (_pages.length > browse.cache) _pages.remove(_pages.keys.first);
+    return index - start < batch.length ? batch[index - start] : null;
+  }
+
+  void _reveal() {
+    if (!mounted || !_scroll.hasClients || widget.selected == null) return;
+    final start = widget.index * _extent;
+    final bottom = start + _extent - _scroll.position.viewportDimension;
+    if (_scroll.offset > start)
+      _scroll.jumpTo(start);
+    else if (_scroll.offset < bottom)
+      _scroll.jumpTo(bottom);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      (widget.selected == null ? widget.menuFocus : _list).requestFocus();
+      _reveal();
+    });
+  }
+
+  @override
+  void didUpdateWidget(_GroupEditor old) {
+    super.didUpdateWidget(old);
+    _pages.clear();
+    if (old.index != widget.index ||
+        old.selected != widget.selected ||
+        old.menu.key != widget.menu.key)
+      WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+  }
+
+  void _move(int delta) {
+    final row = _row(widget.index + delta);
+    if (row != null) widget.select(row.id);
+  }
+
+  void _menu() {
+    widget.menuFocus.requestFocus();
+    _reveal();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _list.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final roles = Roles.of(context);
+    final scaled = MediaQuery.textScalerOf(context).scale(roles.target);
+    if (scaled != _extent) {
+      _extent = scaled;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+    }
+    return SafeArea(
+      minimum: roles.pageInsets,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: roles.panelInset,
+        children: [
+          Text(widget.title, style: Theme.of(context).textTheme.headlineSmall),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: roles.cardGap,
+              children: [
+                Expanded(
+                  child: Focus(
+                    focusNode: _list,
+                    canRequestFocus: widget.selected != null,
+                    onFocusChange: (value) => setState(() => _focused = value),
+                    onKeyEvent: (_, event) {
+                      if (event is KeyUpEvent) return KeyEventResult.ignored;
+                      switch (event.logicalKey) {
+                        case LogicalKeyboardKey.arrowDown:
+                          _move(browse.step);
+                        case LogicalKeyboardKey.arrowUp:
+                          _move(-browse.step);
+                        case LogicalKeyboardKey.arrowRight ||
+                            LogicalKeyboardKey.select ||
+                            LogicalKeyboardKey.enter:
+                          _menu();
+                        default:
+                          return KeyEventResult.ignored;
+                      }
+                      return KeyEventResult.handled;
+                    },
+                    child: NotificationListener<ScrollMetricsNotification>(
+                      onNotification: (event) {
+                        if (_viewport != event.metrics.viewportDimension) {
+                          _viewport = event.metrics.viewportDimension;
+                          WidgetsBinding.instance.addPostFrameCallback(
+                            (_) => _reveal(),
+                          );
+                        }
+                        return false;
+                      },
+                      child: ListView.builder(
+                        key: const ValueKey('editable-groups'),
+                        controller: _scroll,
+                        itemExtent: _extent,
+                        itemBuilder: (context, index) {
+                          final row = _row(index);
+                          if (row == null) return null;
+                          final active = row.id == widget.selected;
+                          return Semantics(
+                            selected: active,
+                            button: true,
+                            child: InkWell(
+                              key: ValueKey(row.id),
+                              canRequestFocus: false,
+                              onTap: () {
+                                widget.select(row.id);
+                                _list.requestFocus();
+                              },
+                              child: Container(
+                                alignment: Alignment.centerLeft,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: roles.panelInset,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: active ? cinema.active : cinema.groups,
+                                  border: active && _focused
+                                      ? Border.all(
+                                          color: cinema.highlight,
+                                          width: roles.outline,
+                                        )
+                                      : null,
+                                  borderRadius: BorderRadius.all(roles.corner),
+                                ),
+                                child: Row(
+                                  spacing: roles.iconGap,
+                                  children: [
+                                    if (active)
+                                      Icon(Icons.check, color: cinema.accent),
+                                    if (row.locked)
+                                      const Icon(
+                                        Icons.lock_outline,
+                                        semanticLabel: 'Locked',
+                                      ),
+                                    Expanded(
+                                      child: Text(
+                                        row.label,
+                                        maxLines: browse.step,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleMedium,
+                                      ),
+                                    ),
+                                    if (row.hidden)
+                                      Text(
+                                        'Hidden',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelLarge,
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: browse.groupWidth,
+                  child: CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
+                        _list.requestFocus();
+                        _reveal();
+                      },
+                    },
+                    child: SingleChildScrollView(
+                      child: FocusRing.retainActionFocus(widget.menu),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

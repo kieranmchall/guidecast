@@ -27,11 +27,6 @@ final class _Edit extends _Intent {
   final GroupAction action;
 }
 
-final class _Page extends _Intent {
-  _Page(this.forward);
-  final bool forward;
-}
-
 final class _Reset extends _Intent {}
 
 typedef _State = ({GroupView? page, bool failed});
@@ -51,6 +46,7 @@ final class _Groups extends Bloc<_Intent, _State> {
   final void Function(String?) select;
   late final StreamSubscription<void> _updates;
   bool _closed = false;
+  String? _lastEdit;
   void _handle(_Intent event, Emitter<_State> emit) {
     if (_closed) return;
     try {
@@ -60,17 +56,24 @@ final class _Groups extends Bloc<_Intent, _State> {
         case _Reload():
           break;
         case _Manage():
+          final wasEditing = state.page?.managing ?? false;
+          if (wasEditing) _lastEdit = state.page?.editing?.id;
           useCase.manage();
+          if (!wasEditing) useCase.select(_lastEdit ?? state.page?.selected);
         case _Select(:final id):
+          if (state.page?.managing != true) _lastEdit = null;
           useCase.select(id);
         case _Edit(:final id, :final action):
           useCase.edit(id, action);
-        case _Page(:final forward):
-          useCase.page(forward);
         case _Reset():
+          _lastEdit = null;
           useCase.reset();
       }
-      final page = useCase.read();
+      var page = useCase.read();
+      if (page.managing && page.editing == null && page.rows.isNotEmpty) {
+        useCase.select(page.rows.first.id);
+        page = useCase.read();
+      }
       if (state.page == null || state.page?.selected != page.selected)
         select(page.selected);
       emit((page: page, failed: false));
@@ -113,23 +116,31 @@ class LibraryGroups extends StatefulWidget {
 
 class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
   @override
-  List<({String id, String label, bool locked})> Function(int, int) get rows =>
-      (offset, limit) {
-        if (_bloc.state.failed) return const [];
-        try {
-          return [
-            for (final group in widget.groups.visible(offset, limit))
-              (
-                id: group.id,
-                label: group.title,
-                locked: widget.locked?.call(group.id) ?? false,
-              ),
-          ];
-        } on GroupFailure {
-          _bloc.add(_Failed());
-          return const [];
-        }
-      };
+  int get editingIndex => widget.groups.editingIndex;
+  @override
+  List<({String id, String label, bool locked, bool hidden})> Function(int, int)
+  get rows {
+    final read = _bloc.state.page?.managing == true
+        ? widget.groups.editable
+        : widget.groups.visible;
+    return (offset, limit) {
+      if (_bloc.state.failed) return const [];
+      try {
+        return [
+          for (final group in read(offset, limit))
+            (
+              id: group.id,
+              label: group.title,
+              hidden: group.hidden,
+              locked: widget.locked?.call(group.id) ?? false,
+            ),
+        ];
+      } on GroupFailure {
+        _bloc.add(_Failed());
+        return const [];
+      }
+    };
+  }
 
   late final _bloc = _Groups(widget.groups, (id) => widget.select(id));
   final _manage = FocusNode(), _hide = FocusNode();
@@ -139,11 +150,6 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
     _manage.dispose();
     _hide.dispose();
     super.dispose();
-  }
-
-  void _page(bool forward) {
-    _bloc.add(_Page(forward));
-    GcFocus.afterLayout(_manage);
   }
 
   Future<void> _reset() async {
@@ -189,7 +195,6 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
           manageFocus: _manage,
           manage: () {
             _bloc.add(_Manage());
-            GcFocus.afterLayout(_manage);
           },
           select: (id) {
             if (id != null && (widget.locked?.call(id) ?? false)) {
@@ -210,88 +215,62 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
         GcFocus.afterLayout(_hide);
       }
 
-      final editor = GcSectionsList(
-        children: [
-          GcShelf(
-            key: const ValueKey('groups'),
-            selectedKey: editing == null ? null : ValueKey((group: editing.id)),
-            title: 'Choose a group to edit',
-            fallback: _manage,
-            children: [
-              for (final row in page.rows)
-                GcButton(
-                  key: ValueKey((group: row.id)),
-                  locked: widget.locked?.call(row.id) ?? false,
-                  label: row.hidden ? '${row.title} · Hidden' : row.title,
-                  kind: GcButtonKind.secondary,
-                  selected: row.id == editing?.id,
-                  onPressed: () {
-                    _bloc.add(_Select(row.id));
-                    GcFocus.afterLayout(_hide);
-                  },
-                ),
-            ],
-          ),
-          if (editing != null)
-            GcShelf(
-              key: const ValueKey('actions'),
-              title: editing.title,
-              fallback: _manage,
-              children: [
-                GcButton(
-                  key: const ValueKey('visibility'),
-                  label: editing.hidden ? 'Restore group' : 'Hide group',
-                  focusNode: _hide,
-                  onPressed: () => move(
-                    editing.hidden ? GroupAction.restore : GroupAction.hide,
-                  ),
-                ),
-                GcButton(
-                  key: const ValueKey('up'),
-                  label: 'Move up',
-                  kind: GcButtonKind.secondary,
-                  onPressed: page.canMoveUp ? () => move(GroupAction.up) : null,
-                ),
-                GcButton(
-                  key: const ValueKey('down'),
-                  label: 'Move down',
-                  kind: GcButtonKind.secondary,
-                  onPressed: page.canMoveDown
-                      ? () => move(GroupAction.down)
-                      : null,
-                ),
-              ],
-            ),
-          GcForm(
-            children: [
-              if (editing != null && widget.protection != null)
-                widget.protection!(editing.id),
-              if (page.previous)
-                GcButton(
-                  label: 'Previous groups',
-                  onPressed: () => _page(false),
-                ),
-              if (page.more)
-                GcButton(label: 'More groups', onPressed: () => _page(true)),
-
+      return GcGroupsPane.editor(
+        title: 'Manage $label',
+        selected: editing?.id,
+        groups: this,
+        select: (id) => _bloc.add(_Select(id)),
+        menuFocus: editing == null ? _manage : _hide,
+        menu: GcForm(
+          // A held press belongs to the exact group and action state it started on.
+          key: ValueKey((
+            editing?.id,
+            editing?.hidden,
+            editing == null ? null : widget.locked?.call(editing.id),
+          )),
+          children: [
+            if (editing != null) ...[
+              GcStatus(message: 'Editing ${editing.title}'),
               GcButton(
-                label: 'Done',
-                focusNode: _manage,
-                onPressed: () {
-                  _bloc.add(_Manage());
-                  GcFocus.afterLayout(_manage);
-                },
+                key: const ValueKey('visibility'),
+                label: editing.hidden ? 'Restore group' : 'Hide group',
+                focusNode: _hide,
+                onPressed: () => move(
+                  editing.hidden ? GroupAction.restore : GroupAction.hide,
+                ),
               ),
               GcButton(
-                label: 'Reset provider order',
+                key: const ValueKey('up'),
+                label: 'Move up',
                 kind: GcButtonKind.secondary,
-                onPressed: _reset,
+                onPressed: page.canMoveUp ? () => move(GroupAction.up) : null,
               ),
+              GcButton(
+                key: const ValueKey('down'),
+                label: 'Move down',
+                kind: GcButtonKind.secondary,
+                onPressed: page.canMoveDown
+                    ? () => move(GroupAction.down)
+                    : null,
+              ),
+              if (widget.protection != null) widget.protection!(editing.id),
             ],
-          ),
-        ],
+            GcButton(
+              label: 'Done',
+              focusNode: _manage,
+              onPressed: () {
+                _bloc.add(_Manage());
+                GcFocus.afterLayout(_manage);
+              },
+            ),
+            GcButton(
+              label: 'Reset provider order',
+              kind: GcButtonKind.secondary,
+              onPressed: _reset,
+            ),
+          ],
+        ),
       );
-      return GcPage(title: 'Manage $label', body: editor);
     },
   );
 }
