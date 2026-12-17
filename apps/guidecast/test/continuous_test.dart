@@ -125,15 +125,13 @@ void main() {
         final player = ScriptedPlayer();
         var seriesRequests = 0;
         final pending = Completer<void>();
+        var retryMovie = false;
         final network = FakeNetworkTransport((request, attempt) async {
           if (request.uri.queryParameters['action'] == 'get_series_info' &&
               request.uri.queryParameters['series_id'] == '440') {
             seriesRequests++;
-            if (seriesRequests == 3) {
-              await pending.future;
-            } else if (seriesRequests != 2) {
-              throw NetworkFailure.offline;
-            }
+            if (seriesRequests != 2) throw NetworkFailure.offline;
+            await pending.future;
             return NetworkResponse(
               200,
               NetworkHeaders({}),
@@ -177,8 +175,12 @@ void main() {
           }
           if (request.uri.queryParameters['action'] != 'get_vod_info')
             fail('Unexpected request');
-          if (attempt != 1 || request.uri.queryParameters['vod_id'] != '440')
+          if (request.uri.queryParameters['vod_id'] == '438') {
+            if (!retryMovie) throw NetworkFailure.offline;
+          } else if (attempt != 1 ||
+              request.uri.queryParameters['vod_id'] != '440') {
             throw NetworkFailure.offline;
+          }
           return NetworkResponse(
             200,
             NetworkHeaders({}),
@@ -199,6 +201,12 @@ void main() {
                   )
                   .evaluate()
                   .isNotEmpty;
+        }
+
+        void checkDetails() {
+          expect(find.text('Close'), findsNothing);
+          expect(find.text('Refresh details'), findsNothing);
+          expect(find.text('Refresh episodes'), findsNothing);
         }
 
         Future<void> capture(String name) async {
@@ -384,6 +392,10 @@ void main() {
             );
             await tester.pumpAndSettle();
           }
+          final poster = find.text('$name 440');
+          // The initial tap can reveal a partially visible card. Reopening
+          // from that focused poster must preserve its exact position.
+          Offset? posterPosition;
           if (label == 'Live TV') {
             expect(find.text('Deep window news'), findsOneWidget);
             expect(
@@ -398,11 +410,26 @@ void main() {
           }
           await tester.pumpAndSettle();
           if (label == 'Movies') {
-            expect(find.text('Refresh details'), findsOneWidget);
+            checkDetails();
+            expect(focused('Play'), isTrue);
             expect(find.text('Play'), findsOneWidget);
             expect(find.textContaining('An expedition'), findsOneWidget);
             expect(find.textContaining('1 h 38 min'), findsOneWidget);
+            expect(find.text('Retry details'), findsNothing);
             await capture('movie_details');
+            if (tv) {
+              await tester.binding.handlePopRoute();
+            } else {
+              await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+            }
+            await tester.pumpAndSettle();
+            expect(focused('Movie 440'), isTrue);
+            posterPosition = tester.getCenter(poster);
+            await tester.sendKeyEvent(
+              tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+            );
+            await tester.pumpAndSettle();
+            expect(focused('Play'), isTrue);
           } else if (label == 'Series') {
             Future<void> press(LogicalKeyboardKey key) async {
               await tester.sendKeyEvent(key);
@@ -413,9 +440,18 @@ void main() {
                 ? LogicalKeyboardKey.select
                 : LogicalKeyboardKey.enter;
             final back = LogicalKeyboardKey.escape;
-            expect(find.text('Retry episodes'), findsOneWidget);
-            await tester.tap(find.text('Retry episodes'));
+            checkDetails();
+            expect(focused('Retry episodes'), isTrue);
+            await tester.sendKeyEvent(choose);
+            await tester.pump();
+            await tester.pump();
+            expect(find.text('Loading episodes…'), findsOneWidget);
+            expect(find.text('Retry episodes'), findsNothing);
+            expect(find.text('Season 1'), findsNothing);
+            pending.complete();
             await tester.pumpAndSettle();
+            checkDetails();
+            expect(focused('Specials'), isTrue);
             expect(find.text('Specials'), findsOneWidget);
             expect(find.text('Play'), findsNothing);
             expect(find.textContaining('2026 · Rating 8'), findsOneWidget);
@@ -432,11 +468,14 @@ void main() {
               await press(LogicalKeyboardKey.arrowDown);
             final selected = find.text('Episode 10 · Journey');
             final prior = tester.getCenter(selected);
+            checkDetails();
             await capture('episodes');
             await press(choose);
             expect(find.text('Episode 10 · Journey'), findsOneWidget);
             expect(find.text('A day beside the sea.'), findsOneWidget);
             expect(find.text('Play episode'), findsOneWidget);
+            checkDetails();
+            expect(focused('Play episode'), isTrue);
             await capture('episode_details');
             await press(choose);
             expect(player.commands, ['open']);
@@ -462,7 +501,8 @@ void main() {
             expect(find.text('Back to seasons'), findsOneWidget);
             await press(back);
             await press(back);
-            expect(find.text('Show 440'), findsOneWidget);
+            expect(focused('Show 440'), isTrue);
+            posterPosition = tester.getCenter(poster);
             await press(choose);
             expect(find.text('Specials'), findsOneWidget);
             expect(seriesRequests, 2);
@@ -470,22 +510,19 @@ void main() {
               find.textContaining('Travels along the coast.'),
               findsOneWidget,
             );
-            await tester.tap(find.text('Refresh episodes'));
-            await tester.pump();
-            await tester.pump();
-            expect(find.text('Loading episodes…'), findsOneWidget);
-            expect(find.text('Season 1'), findsNothing);
-            pending.complete();
-            await tester.pumpAndSettle();
+            expect(focused('Specials'), isTrue);
             await tester.tap(find.text('Season 1'));
             await tester.pumpAndSettle();
-            expect(find.text('Episode 1 · Pilot'), findsOneWidget);
-            await tester.tap(find.text('Back to seasons'));
+            expect(focused('Episode 1 · Pilot'), isTrue);
+            await tester.binding.handlePopRoute();
             await tester.pumpAndSettle();
-            await tester.tap(find.text('Refresh episodes'));
-            await tester.pumpAndSettle();
-            expect(find.text('Retry episodes'), findsOneWidget);
-            expect(find.text('Specials'), findsOneWidget);
+            expect(focused('Season 1'), isTrue);
+            await press(choose);
+            expect(focused('Episode 1 · Pilot'), isTrue);
+            await press(choose);
+            expect(focused('Back to episodes'), isTrue);
+            await press(back);
+            expect(focused('Episode 1 · Pilot'), isTrue);
           } else {
             expect(find.text('Synthetic picture'), findsOneWidget);
             expect(player.commands, ['open']);
@@ -510,10 +547,13 @@ void main() {
             player.commands.clear();
           }
           if (label != 'Live TV') {
-            await tester.ensureVisible(find.text('Close'));
+            // A pointer dismissal closes the entire detail view, including
+            // nested episode lists. Back instead unwinds one choice at a time.
+            await tester.tapAt(const Offset(8, 8));
             await tester.pumpAndSettle();
-            await tester.tap(find.text('Close'));
-            await tester.pumpAndSettle();
+            expect(focused('$name 440'), isTrue);
+            expect(tester.getCenter(poster), posterPosition);
+            expect(find.text('Documentaries'), findsOneWidget);
           }
           expect(find.text('$name 440'), findsOneWidget);
           await tester.scrollUntilVisible(
@@ -579,7 +619,7 @@ void main() {
             );
             expect(find.text('Episode 1 · Pilot'), findsNothing);
             expect(find.text('Show 440'), findsNothing);
-            await tester.tap(find.text('Close'));
+            await tester.binding.handlePopRoute();
             await tester.pumpAndSettle();
           }
         }
@@ -595,9 +635,18 @@ void main() {
           tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
         );
         await tester.pumpAndSettle();
-        expect(find.text('Refresh details'), findsOneWidget);
+        checkDetails();
+        expect(focused('Play'), isTrue);
         expect(find.textContaining('Couldn’t update details'), findsOneWidget);
-        await tester.tap(find.text('Play'));
+        retryMovie = true;
+        await tester.tap(find.text('Retry details'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('An expedition'), findsOneWidget);
+        expect(find.text('Retry details'), findsNothing);
+        expect(focused('Play'), isTrue);
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
         await tester.pumpAndSettle();
         expect(find.text('Play'), findsNothing);
         expect(find.byType(GcVideoSlot), findsOneWidget);
@@ -695,7 +744,8 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Movie 440'));
         await tester.pumpAndSettle();
-        expect(find.text('Refresh details'), findsOneWidget);
+        checkDetails();
+        expect(focused('Play'), isTrue);
         expect(find.textContaining('An expedition'), findsOneWidget);
         tester.view.physicalSize = const Size(360, 640);
         await tester.pumpAndSettle();
@@ -727,8 +777,8 @@ void main() {
         ]);
         expect(find.text('This movie is no longer available.'), findsOneWidget);
         expect(find.textContaining('An expedition'), findsNothing);
-        expect(seriesRequests, 4);
-        expect(network.requests, 6);
+        expect(seriesRequests, 2);
+        expect(network.requests, 5);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       },
     );

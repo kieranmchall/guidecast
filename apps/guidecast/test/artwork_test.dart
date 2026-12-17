@@ -290,9 +290,7 @@ void main() {
           expect(external, count);
           await tester.tap(find.text('Item 1'));
           await tester.pumpAndSettle();
-          await tester.ensureVisible(find.text('Close'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('Close'));
+          await tester.binding.handlePopRoute();
           await tester.pumpAndSettle();
           await verifyCard('Item 1', red);
           final scroll = find

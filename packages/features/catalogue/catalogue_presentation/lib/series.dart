@@ -148,11 +148,10 @@ class _SeriesViewState extends State<_SeriesView> {
                     ],
                   ),
                 if (widget.favourite case final action?) action,
-                if (!widget.info.busy)
+                if (widget.info.failed)
                   GcButton(
-                    label: widget.info.failed
-                        ? 'Retry episodes'
-                        : 'Refresh episodes',
+                    label: 'Retry episodes',
+                    autofocus: true,
                     kind: GcButtonKind.secondary,
                     onPressed: widget.refresh,
                   ),
