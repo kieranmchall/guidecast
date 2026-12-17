@@ -30,111 +30,116 @@ void main() {
   });
   tearDownAll(fixtures.close);
 
-  for (final tv in [false, true]) {
-    final layout = tv ? 'tv' : 'desktop';
-    testWidgets(
-      '$layout keeps the same decoded picture and audio through expansion',
-      (tester) async {
-        tester.view.devicePixelRatio = 1;
-        tester.view.physicalSize = tv
-            ? const Size(1280, 720)
-            : const Size(1024, 768);
-        addTearDown(tester.view.reset);
-        final player = createMpvPlayer(fixtures.policy, silent: true);
-        addTearDown(player.dispose);
-        final events = <PlayerEvent>[];
-        final subscription = player.events.listen(events.add);
-        addTearDown(subscription.cancel);
-        final surface = mpvSurface(player);
-        final slot = GlobalKey();
-        var actions = 0;
-        var opens = 0;
-        final source = fixtures.source('/movie.mp4', StreamFormat.mp4);
-        final id = await tester.runAsync(
-          () => player.open(MediaKind.onDemand, (tune) {
-            opens++;
-            return source(tune);
-          }),
-        );
-        expect(id, isNotNull);
-        final positions = <Duration>[];
-        final snapshots = <Uint8List>[];
-        for (final step in ['preview', 'full', 'return']) {
-          final full = step == 'full';
-          final picture = GcVideoSlot(
-            key: slot,
-            surface: surface,
-            label: 'Channel preview',
-            onPressed: () => actions++,
-            fullScreen: full,
+  for (final format in [StreamFormat.mp4, StreamFormat.mkv]) {
+    for (final tv in [false, true]) {
+      final layout = tv ? 'tv' : 'desktop';
+      testWidgets(
+        '$layout ${format.name} keeps the same decoded picture and audio through expansion',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = tv
+              ? const Size(1280, 720)
+              : const Size(1024, 768);
+          addTearDown(tester.view.reset);
+          final player = createMpvPlayer(fixtures.policy, silent: true);
+          addTearDown(player.dispose);
+          final events = <PlayerEvent>[];
+          final subscription = player.events.listen(events.add);
+          addTearDown(subscription.cancel);
+          final surface = mpvSurface(player);
+          final slot = GlobalKey();
+          var actions = 0;
+          var opens = 0;
+          final source = fixtures.source('/movie.${format.name}', format);
+          final id = await tester.runAsync(
+            () => player.open(MediaKind.onDemand, (tune) {
+              opens++;
+              return source(tune);
+            }),
           );
-          await tester.pumpWidget(
-            GcApp(
-              tv: tv,
-              home: full
-                  ? picture
-                  : GcPage(title: 'Channel preview', body: picture),
-            ),
-          );
-          if (step == 'preview') {
-            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-          }
-          await tester.pump();
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 400)),
-          );
-          await tester.pump(const Duration(milliseconds: 500));
-          await tester.pump();
-          await tester.sendKeyEvent(
-            tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
-          );
-          await tester.pump();
-          expect(actions, positions.length + 1);
-          expect(find.byType(GcVideoPicture), findsOneWidget);
-          final bounds = tester.getRect(find.byType(GcVideoPicture));
-          final margin = full ? 0 : (tv ? 48 : 24);
-          expect(bounds.top, greaterThanOrEqualTo(margin));
-          expect(
-            bounds.bottom,
-            lessThanOrEqualTo(tester.view.physicalSize.height - margin),
-          );
-          if (full) expect(bounds.size, tester.view.physicalSize);
-          positions.add(events.whereType<PositionChanged>().last.position);
-          final shot = captureImage(tester.element(find.byType(GcApp)));
-          await tester.runAsync(() async {
-            final image = await shot;
-            final data = (await image.toByteData())!.buffer.asUint8List();
-            image.dispose();
-            snapshots.add(data);
-            final directory = Platform.environment['GUIDECAST_EVIDENCE'];
-            if (directory != null) {
-              await File('$directory/$layout-$step.rgba').writeAsBytes(data);
+          expect(id, isNotNull);
+          final positions = <Duration>[];
+          final snapshots = <Uint8List>[];
+          for (final step in ['preview', 'full', 'return']) {
+            final full = step == 'full';
+            final picture = GcVideoSlot(
+              key: slot,
+              surface: surface,
+              label: 'Channel preview',
+              onPressed: () => actions++,
+              fullScreen: full,
+            );
+            await tester.pumpWidget(
+              GcApp(
+                tv: tv,
+                home: full
+                    ? picture
+                    : GcPage(title: 'Channel preview', body: picture),
+              ),
+            );
+            if (step == 'preview') {
+              await tester.sendKeyEvent(LogicalKeyboardKey.tab);
             }
-          });
-          // The synthetic colour bars have strong red and green regions.
-          final bytes = snapshots.last;
-          var colourful = 0;
-          for (var i = 0; i < bytes.length; i += 4) {
-            if ((bytes[i] - bytes[i + 1]).abs() > 120) colourful++;
+            await tester.pump();
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 400)),
+            );
+            await tester.pump(const Duration(milliseconds: 500));
+            await tester.pump();
+            await tester.sendKeyEvent(
+              tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+            );
+            await tester.pump();
+            expect(actions, positions.length + 1);
+            expect(find.byType(GcVideoPicture), findsOneWidget);
+            final bounds = tester.getRect(find.byType(GcVideoPicture));
+            final margin = full ? 0 : (tv ? 48 : 24);
+            expect(bounds.top, greaterThanOrEqualTo(margin));
+            expect(
+              bounds.bottom,
+              lessThanOrEqualTo(tester.view.physicalSize.height - margin),
+            );
+            if (full) expect(bounds.size, tester.view.physicalSize);
+            positions.add(events.whereType<PositionChanged>().last.position);
+            final shot = captureImage(tester.element(find.byType(GcApp)));
+            await tester.runAsync(() async {
+              final image = await shot;
+              final data = (await image.toByteData())!.buffer.asUint8List();
+              image.dispose();
+              snapshots.add(data);
+              final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+              if (directory != null) {
+                await File(
+                  '$directory/$layout-$step${format == StreamFormat.mp4 ? '' : '-mkv'}.rgba',
+                ).writeAsBytes(data);
+              }
+            });
+            // The synthetic colour bars have strong red and green regions.
+            final bytes = snapshots.last;
+            var colourful = 0;
+            for (var i = 0; i < bytes.length; i += 4) {
+              if ((bytes[i] - bytes[i + 1]).abs() > 120) colourful++;
+            }
+            expect(colourful, greaterThan(bytes.length ~/ 40));
           }
-          expect(colourful, greaterThan(bytes.length ~/ 40));
-        }
-        expect(snapshots.first, isNot(equals(snapshots.last)));
-        expect(positions[1], greaterThan(positions[0]));
-        expect(positions[2], greaterThan(positions[1]));
-        expect(opens, 1);
-        expect(events.every((event) => event.generation == id), isTrue);
-        expect(events.whereType<PhaseChanged>().map((e) => e.phase), [
-          PlaybackPhase.opening,
-          PlaybackPhase.playing,
-        ]);
-        expect(events.whereType<TracksChanged>().map((e) => e.audio).toSet(), {
-          1,
-        });
-        expect(events.whereType<PlaybackFailed>(), isEmpty);
-        player.dispose();
-        await tester.pump();
-      },
-    );
+          expect(snapshots.first, isNot(equals(snapshots.last)));
+          expect(positions[1], greaterThan(positions[0]));
+          expect(positions[2], greaterThan(positions[1]));
+          expect(opens, 1);
+          expect(events.every((event) => event.generation == id), isTrue);
+          expect(events.whereType<PhaseChanged>().map((e) => e.phase), [
+            PlaybackPhase.opening,
+            PlaybackPhase.playing,
+          ]);
+          expect(
+            events.whereType<TracksChanged>().map((e) => e.audio).toSet(),
+            {1},
+          );
+          expect(events.whereType<PlaybackFailed>(), isEmpty);
+          player.dispose();
+          await tester.pump();
+        },
+      );
+    }
   }
 }

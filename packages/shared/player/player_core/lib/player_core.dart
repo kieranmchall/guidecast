@@ -2,7 +2,7 @@ import 'dart:async';
 
 enum MediaKind { live, onDemand }
 
-enum StreamFormat { transportStream, hls, mp4 }
+enum StreamFormat { transportStream, hls, mp4, mkv }
 
 enum TrackKind { audio, subtitle }
 

@@ -84,7 +84,8 @@ final class _MediaInput {
       _iterator = StreamIterator(_hls(page));
     } else {
       final reply = await _get(source.uri);
-      if (source.format == StreamFormat.mp4 &&
+      if ((source.format == StreamFormat.mp4 ||
+              source.format == StreamFormat.mkv) &&
           reply.response.headers.value(HttpHeaders.acceptRangesHeader) ==
               'bytes' &&
           reply.response.contentLength > 0) {

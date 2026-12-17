@@ -100,7 +100,11 @@ final class _Playback {
       if (!tune.active) return;
       _buffer = malloc<Uint8>(_chunk);
       handle = _create(
-        input.source.format == StreamFormat.mp4 ? 1 : 0,
+        switch (input.source.format) {
+          StreamFormat.transportStream || StreamFormat.hls => 0,
+          StreamFormat.mp4 => 1,
+          StreamFormat.mkv => 2,
+        },
         tune.kind == MediaKind.live ? -1 : input.length,
         engine._silent ? 1 : 0,
       );

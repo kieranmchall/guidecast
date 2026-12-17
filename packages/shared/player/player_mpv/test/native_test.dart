@@ -17,7 +17,15 @@ void main() {
   PlayerEngine create() => createMpvPlayer(fixtures.policy, silent: true);
   final movie = fixtures.source('/movie.mp4', StreamFormat.mp4);
   final live = fixtures.source('/index.m3u8', StreamFormat.hls);
-  group('libmpv', () => playerContract(create, movie, live));
+  group('libmpv MP4', () => playerContract(create, movie, live));
+  group(
+    'libmpv MKV',
+    () => playerContract(
+      create,
+      fixtures.source('/movie.mkv', StreamFormat.mkv),
+      live,
+    ),
+  );
 
   test(
     'system trust rejects a synthetic self-signed server before HTTP',

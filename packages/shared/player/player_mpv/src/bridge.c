@@ -121,7 +121,9 @@ API void gc_destroy(Player *p) {
     free(p);
 }
 
-API Player *gc_create(int movie, int64_t length, int silent) {
+API Player *gc_create(int format, int64_t length, int silent) {
+    static const char *const formats[] = {"mpegts", "mov", "matroska"};
+    if (format < 0 || format > 2) return NULL;
     Player *p = calloc(1, sizeof(Player));
     if (!p) return NULL;
     pthread_mutex_init(&p->lock, NULL);
@@ -136,7 +138,8 @@ API Player *gc_create(int movie, int64_t length, int silent) {
         {"input-default-bindings", "no"}, {"input-vo-keyboard", "no"},
         {"sub-auto", "no"}, {"audio-file-auto", "no"}, {"sid", "no"},
         {"autoload-files", "no"}, {"cache-on-disk", "no"},
-        {"demuxer", "lavf"}, {"demuxer-lavf-format", movie ? "mov" : "mpegts"},
+        {"ordered-chapters", "no"}, {"access-references", "no"},
+        {"demuxer", "lavf"}, {"demuxer-lavf-format", formats[format]},
         {"demuxer-lavf-o", "protocol_whitelist=guidecast"},
         {"vo", "libmpv"}, {"hwdec", "auto-copy"},
         {"keep-open", "no"}, {"idle", "yes"}
