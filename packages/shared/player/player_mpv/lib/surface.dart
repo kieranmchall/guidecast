@@ -5,7 +5,7 @@ import 'package:player_core/player_core.dart';
 
 import 'src/engine.dart';
 
-final class _Feed implements GcVideoFeed {
+final class _Feed implements GcVideoComposer {
   _Feed(this.player);
   final PlayerEngine player;
   @override

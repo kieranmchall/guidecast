@@ -244,14 +244,18 @@ class _SlotState extends State<GcVideoSlot> {
   }
 }
 
-/// Compose the whole picture at the requested shape before adding captions.
 /// Frame dimensions describe the composed pixels, never the coded source.
 abstract interface class GcVideoFeed {
+  Stream<({Uint8List rgba, int columns, int rows})?> get frames;
+}
+
+/// Playback adapters compose the requested shape before adding captions.
+/// A fixed preview only needs [GcVideoFeed].
+abstract interface class GcVideoComposer implements GcVideoFeed {
   void compose(GcPictureShape shape);
 
-  /// Normalized lower edge within the fitted picture. Null restores default placement.
+  /// Lower edge within the fitted picture. Null restores default placement.
   void Function(double? fraction) get positionCaptions;
-  Stream<({Uint8List rgba, int columns, int rows})?> get frames;
 }
 
 /// The adapter supplies pixels. Sizing and aspect preservation live here.
@@ -289,10 +293,12 @@ final class _PictureState extends State<GcVideoPicture> {
   _CaptionArea? _area;
 
   void _place() {
+    final feed = widget.feed;
+    if (feed is! GcVideoComposer) return;
     final area = _area;
     final image = _image;
     if (area == null || image == null || area.viewport.isEmpty) {
-      widget.feed.positionCaptions(null);
+      feed.positionCaptions(null);
       return;
     }
     final source = Size(image.width.toDouble(), image.height.toDouble());
@@ -305,7 +311,7 @@ final class _PictureState extends State<GcVideoPicture> {
       fitted,
       Offset.zero & area.viewport,
     );
-    widget.feed.positionCaptions((area.bottom - bounds.top) / bounds.height);
+    feed.positionCaptions((area.bottom - bounds.top) / bounds.height);
   }
 
   @override
@@ -322,7 +328,7 @@ final class _PictureState extends State<GcVideoPicture> {
     if (_shape == shape) return;
     _shape = shape;
     _decoding = null;
-    widget.feed.compose(shape);
+    if (widget.feed case final GcVideoComposer feed) feed.compose(shape);
   }
 
   void _clear() {

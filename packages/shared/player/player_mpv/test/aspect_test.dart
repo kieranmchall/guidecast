@@ -238,10 +238,24 @@ void main() {
             bool full = true,
             bool controls = false,
           }) async {
+            final video = controls
+                ? events.whereType<VideoChanged>().last.video
+                : null;
+            if (video != null) {
+              expect((video.width, video.height), (640, 480));
+              expect(video.codec, VideoEncoding.mpeg4);
+            }
             final picture = GcVideoSlot(
               key: slot,
               surface: surface,
               label: 'Card',
+              information: video == null
+                  ? null
+                  : (
+                      title: wide ? 'Synthetic broadcast' : 'Synthetic film',
+                      format:
+                          '${video.codec!.label} · ${video.width} × ${video.height} · ${video.fps} fps',
+                    ),
               controlFocus: controls,
               controls: controls
                   ? GcTransportBar(

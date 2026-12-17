@@ -43,4 +43,5 @@ export 'src/video.dart'
         GcPictureShape,
         GcVideoSurface,
         GcVideoPicture,
+        GcVideoComposer,
         GcVideoFeed;
