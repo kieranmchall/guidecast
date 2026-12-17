@@ -20,7 +20,8 @@ const _opening = (
 );
 
 final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
-  _OnDemandPlayer(this.watch, this.item, this.allowed) : super(_opening) {
+  _OnDemandPlayer(this.watch, this.item, this.allowed, this._restart)
+    : super(_opening) {
     on<OnDemandProgress>((progress, emit) {
       emit(progress);
     });
@@ -31,9 +32,13 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
           case _Control.play:
             _subscription?.cancel();
             emit(_opening);
-            _subscription = watch.start(item, allowed).listen((value) {
-              if (!isClosed) add(value);
-            });
+            final restart = _restart || current.phase == OnDemandPhase.ended;
+            _restart = false;
+            _subscription = watch
+                .start(restart ? item.fromStart() : item, allowed)
+                .listen((value) {
+                  if (!isClosed) add(value);
+                });
           case _Control.toggle:
             watch.toggle(current);
           case _Control.rewind:
@@ -51,6 +56,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
       }
     });
   }
+  bool _restart;
   final WatchOnDemand watch;
   final OnDemandTarget item;
   final bool Function() allowed;
@@ -68,9 +74,10 @@ Future<void> showOnDemand(
   WatchOnDemand watch,
   OnDemandTarget item,
   GcVideoSurface surface,
-  bool Function() allowed,
-) async {
-  final player = _OnDemandPlayer(watch, item, allowed);
+  bool Function() allowed, {
+  bool restart = false,
+}) async {
+  final player = _OnDemandPlayer(watch, item, allowed, restart);
   try {
     player.add(_Control.play);
     await GcTheatre.open(

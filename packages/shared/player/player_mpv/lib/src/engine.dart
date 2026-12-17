@@ -333,7 +333,14 @@ final class _Playback {
     final position = _status(handle, 0);
     if (position >= 0 && position != _lastPosition) {
       _lastPosition = position;
-      engine.publish(PositionChanged(id, Duration(milliseconds: position)));
+      final total = tune.kind == MediaKind.onDemand ? _status(handle, 13) : -1;
+      engine.publish(
+        PositionChanged(
+          id,
+          Duration(milliseconds: position),
+          duration: total > 0 ? Duration(milliseconds: total) : null,
+        ),
+      );
     }
   }
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:library_domain/library_domain.dart';
 
 typedef GroupView = ({
@@ -160,5 +162,89 @@ final class ManageFavourites {
     final previous = saved(item);
     if (previous == null) throw FavouriteFailure.unavailable;
     if (previous != enabled) _repository.setSaved(item, enabled: enabled);
+  }
+}
+
+/// The host supplies the same clock and repository to details and playback.
+final class ManageHistory {
+  ManageHistory(this._repository, this._now);
+  final HistoryRepository _repository;
+  final DateTime Function() _now;
+
+  ViewingState read(ViewingId id) => _repository.read(id);
+  void mark(ViewingId id, {required bool watched}) =>
+      _repository.mark(id, watched ? _now() : null);
+
+  ViewingSession begin(ViewingId id, {required bool restart}) {
+    final resume = restart ? null : read(id).position;
+    return ViewingSession._(
+      _repository.begin(id, restart: restart),
+      _now,
+      resume,
+    );
+  }
+
+  static String time(Duration offset) {
+    String pad(int value) => value.toString().padLeft(2, '0');
+    final hours = offset.inHours;
+    return [
+      if (hours > 0) hours.toString(),
+      pad(offset.inMinutes.remainder(60)),
+      pad(offset.inSeconds.remainder(60)),
+    ].join(':');
+  }
+}
+
+/// One recorder for one tune. Save observed playback only, never speculative
+/// seek targets. A transient disk error leaves the previous checkpoint valid.
+final class ViewingSession {
+  ViewingSession._(this._writer, this._now, this.resume);
+  final Duration? resume;
+  final HistoryWriter _writer;
+  final DateTime Function() _now;
+  static const interval = Duration(seconds: 15);
+  static const _watchedFraction = 0.95;
+  Timer? _timer;
+  Duration? _position, _saved;
+  bool _closed = false, _complete = false;
+
+  void observe(Duration position, Duration? duration) {
+    if (_closed || position.isNegative) return;
+    _position = position;
+    if (duration != null &&
+        duration > Duration.zero &&
+        position.inMicroseconds >= duration.inMicroseconds * _watchedFraction) {
+      _complete = true;
+      flush();
+      return;
+    }
+    _timer ??= Timer.periodic(interval, (_) => flush());
+  }
+
+  void flush() {
+    if (_closed) return;
+    final position = _position;
+    if (!_complete && (position == null || position == _saved)) return;
+    try {
+      final active = _writer.save(_complete ? null : position, _now());
+      _saved = position;
+      if (!active || _complete) _close();
+    } on HistoryFailure {
+      // Retry a dirty checkpoint on the next tick or stop, without
+      // interrupting playback or mistaking a storage failure for a denial.
+    }
+  }
+
+  void finish(bool ended) {
+    _complete = _complete || ended;
+    flush();
+    _close();
+  }
+
+  void _close() {
+    if (_closed) return;
+    _closed = true;
+    _timer?.cancel();
+    _writer.close();
   }
 }

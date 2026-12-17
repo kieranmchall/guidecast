@@ -382,3 +382,114 @@ class _FavouriteState extends State<FavouriteAction> {
     ),
   );
 }
+
+enum _HistoryIntent { watched, unwatched, reload }
+
+final class _HistoryBloc extends Bloc<_HistoryIntent, ViewingState?> {
+  _HistoryBloc(ManageHistory history, ViewingId id, bool Function() allowed)
+    : super(_read(history, id)) {
+    on<_HistoryIntent>((intent, emit) {
+      if (!allowed()) return;
+      try {
+        if (intent != _HistoryIntent.reload) {
+          history.mark(id, watched: intent == _HistoryIntent.watched);
+        }
+        emit(history.read(id));
+      } on HistoryFailure {
+        emit(null);
+      }
+    }, transformer: (events, mapper) => events.asyncExpand(mapper));
+  }
+
+  static ViewingState? _read(ManageHistory history, ViewingId id) {
+    try {
+      return history.read(id);
+    } on HistoryFailure {
+      return null;
+    }
+  }
+}
+
+class ViewingActions extends StatefulWidget {
+  ViewingActions({
+    required this.history,
+    required this.id,
+    required this.focus,
+    required this.allowed,
+    required this.play,
+  }) : super(key: ValueKey(id));
+  final ManageHistory history;
+  final ViewingId id;
+  final FocusNode? focus;
+  final bool Function() allowed;
+  final void Function(bool restart) play;
+  @override
+  State<ViewingActions> createState() => _ViewingActionsState();
+}
+
+class _ViewingActionsState extends State<ViewingActions> {
+  late final _bloc = _HistoryBloc(
+    widget.history,
+    widget.id,
+    () => mounted && widget.allowed(),
+  );
+
+  @override
+  void dispose() {
+    _bloc.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocBuilder<_HistoryBloc, ViewingState?>(
+        bloc: _bloc,
+        builder: (_, state) {
+          if (state == null)
+            return GcForm(
+              children: [
+                const GcStatus(
+                  message: 'Watch progress unavailable.',
+                  kind: GcStatusKind.error,
+                ),
+                GcButton(
+                  label: 'Retry progress',
+                  autofocus: widget.focus == null,
+                  focusNode: widget.focus,
+                  onPressed: () => _bloc.add(_HistoryIntent.reload),
+                ),
+              ],
+            );
+          final position = state.position;
+          return GcForm(
+            children: [
+              GcButton(
+                label: position != null
+                    ? 'Resume from ${ManageHistory.time(position)}'
+                    : widget.id.episode == null
+                    ? 'Play'
+                    : 'Play episode',
+                autofocus: widget.focus == null,
+                focusNode: widget.focus,
+                onPressed: () => widget.play(state.watched),
+              ),
+              if (position != null)
+                GcButton(
+                  label: 'Start over',
+                  kind: GcButtonKind.secondary,
+                  onPressed: () => widget.play(true),
+                ),
+              GcButton(
+                label: state.watched ? 'Mark unwatched' : 'Mark watched',
+                kind: GcButtonKind.secondary,
+                onPressed: () => _bloc.add(
+                  state.watched
+                      ? _HistoryIntent.unwatched
+                      : _HistoryIntent.watched,
+                ),
+              ),
+            ],
+          );
+        },
+      );
+}

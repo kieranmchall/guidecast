@@ -69,7 +69,8 @@ final class PlaybackFailed extends PlayerEvent {
 }
 
 final class PositionChanged extends PlayerEvent {
-  const PositionChanged(super.generation, this.position);
+  const PositionChanged(super.generation, this.position, {this.duration});
+  final Duration? duration;
   final Duration position;
 }
 

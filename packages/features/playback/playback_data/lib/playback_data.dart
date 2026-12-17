@@ -9,7 +9,19 @@ import 'package:vault_core/vault_core.dart';
 /// One app-scoped session. Subscription lifetime and generation both have to
 /// match before a driver event is allowed to update the viewer.
 final class XtreamOnDemandSession implements OnDemandSession {
-  XtreamOnDemandSession(this._engine, this._db, this._vault, this._policy);
+  XtreamOnDemandSession(
+    this._engine,
+    this._db,
+    this._vault,
+    this._policy, {
+    this.beginHistory,
+  });
+  final PlaybackHistory Function(OnDemandTarget item)? beginHistory;
+  PlaybackHistory? _history;
+  Duration? _seeking;
+  Timer? _resumeDeadline;
+  static const _resumeTimeout = Duration(seconds: 10);
+  static const _seekTolerance = Duration(seconds: 1);
   final PlayerEngine _engine;
   final LocalDatabase _db;
   final CredentialVault _vault;
@@ -45,6 +57,8 @@ final class XtreamOnDemandSession implements OnDemandSession {
 
     int? generation;
     var seek = false;
+    Duration? resume;
+    var playing = false;
     PlaybackInformation? information;
     var position = Duration.zero;
     var phase = OnDemandPhase.loading;
@@ -53,6 +67,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
       phase = next;
       final active =
           phase == OnDemandPhase.playing || phase == OnDemandPhase.paused;
+      if (active && resume != null) return;
       out.add((
         phase: phase,
         position: position,
@@ -62,7 +77,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
       if (phase == OnDemandPhase.ended ||
           phase == OnDemandPhase.failed ||
           phase == OnDemandPhase.denied) {
-        _release();
+        _release(ended: phase == OnDemandPhase.ended);
       }
     }
 
@@ -76,7 +91,24 @@ final class XtreamOnDemandSession implements OnDemandSession {
       );
     }
 
-    _library = _db.changes.listen((_) {
+    void resumeIfReady() {
+      final target = resume;
+      if (!playing || target == null || _seeking != null) return;
+      _resumeDeadline ??= Timer(
+        _resumeTimeout,
+        () => report(OnDemandPhase.failed),
+      );
+      // Some containers expose seeking only after the first playback event.
+      if (!seek) return;
+      try {
+        this.seek(target);
+      } catch (_) {
+        report(OnDemandPhase.failed);
+      }
+    }
+
+    _library = _db.changes.listen((change) {
+      if (change == DatabaseChange.progress) return;
       if (!permitted()) report(OnDemandPhase.denied);
     });
     _events = _engine.events.listen((event) {
@@ -85,15 +117,43 @@ final class XtreamOnDemandSession implements OnDemandSession {
         case PlaybackFailed(failure: final reason):
           failure(reason);
         case PhaseChanged(:final phase):
+          if (phase == PlaybackPhase.playing) {
+            playing = true;
+            resumeIfReady();
+          }
+          if (out.isClosed) return;
+          if (phase == PlaybackPhase.ended && resume != null) {
+            report(OnDemandPhase.failed);
+            return;
+          }
+          if (phase == PlaybackPhase.paused) _history?.flush();
           report(switch (phase) {
             PlaybackPhase.playing => OnDemandPhase.playing,
             PlaybackPhase.paused => OnDemandPhase.paused,
             PlaybackPhase.buffering => OnDemandPhase.buffering,
             PlaybackPhase.opening => OnDemandPhase.loading,
-            PlaybackPhase.ended || PlaybackPhase.stopped => OnDemandPhase.ended,
+            PlaybackPhase.ended => OnDemandPhase.ended,
+            PlaybackPhase.stopped => OnDemandPhase.denied,
           });
-        case PositionChanged(position: final current):
+        case PositionChanged(position: final current, :final duration):
+          final target = _seeking;
+          if (resume != null && target == null) return;
+          // A queued pre-seek sample must never erase the resume point.
+          if (target != null && (current - target).abs() > _seekTolerance)
+            return;
+          if (resume != null) {
+            if (current <= Duration.zero) return;
+            resume = null;
+            _resumeDeadline?.cancel();
+            _resumeDeadline = null;
+          }
+          _seeking = null;
           position = current;
+          if (playing) {
+            _history?.observe(current, duration);
+            if (target != null || phase == OnDemandPhase.paused)
+              _history?.flush();
+          }
           report(phase);
         case VideoChanged(:final video):
           information = PlaybackInformation(
@@ -107,7 +167,8 @@ final class XtreamOnDemandSession implements OnDemandSession {
           report(phase);
         case TracksChanged(:final capabilities):
           seek = capabilities.seek;
-          report(phase);
+          resumeIfReady();
+          if (!out.isClosed) report(phase);
       }
     });
     Future<void> open() async {
@@ -115,6 +176,8 @@ final class XtreamOnDemandSession implements OnDemandSession {
         final ext = item.format?.trim().toLowerCase();
         if (!permitted() || (ext != 'mp4' && ext != 'mkv'))
           throw PlayerFailure.refused;
+        _history = beginHistory?.call(item);
+        resume = _history?.resume;
         await _engine.open(MediaKind.onDemand, (tune) async {
           generation = tune.generation;
           information = PlaybackInformation(tune.generation, item.identity);
@@ -167,7 +230,11 @@ final class XtreamOnDemandSession implements OnDemandSession {
   @override
   void pause(bool value) => _engine.pause(value);
   @override
-  void seek(Duration position) => _engine.seek(position);
+  void seek(Duration position) {
+    _engine.seek(position);
+    if (_history != null) _seeking = position;
+  }
+
   @override
   void stop() {
     _output?.add((
@@ -179,8 +246,13 @@ final class XtreamOnDemandSession implements OnDemandSession {
     _release();
   }
 
-  void _release() {
+  void _release({bool ended = false}) {
     if (_output == null) return;
+    _resumeDeadline?.cancel();
+    _resumeDeadline = null;
+    _history?.finish(ended);
+    _history = null;
+    _seeking = null;
     _output?.close();
     _output = null;
     _library?.cancel();

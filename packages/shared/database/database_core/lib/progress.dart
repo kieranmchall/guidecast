@@ -57,6 +57,14 @@ final class ProgressWriter {
     return stored;
   }
 
+  /// A confirmed seek to the beginning clears the position without giving
+  /// an old writer permission to reset a replacement session.
+  bool clearPosition() {
+    final stored = _persist?.call(_key, null) ?? false;
+    if (!stored) close();
+    return stored;
+  }
+
   void close() => _persist = null;
 }
 

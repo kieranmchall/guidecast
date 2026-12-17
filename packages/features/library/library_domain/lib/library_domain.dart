@@ -32,3 +32,21 @@ abstract interface class FavouriteRepository {
   bool? saved(FavouriteId item);
   void setSaved(FavouriteId item, {required bool enabled});
 }
+
+/// Only movies and episodes have viewing history.
+typedef ViewingId = ({String listing, String? episode});
+typedef ViewingState = ({Duration? position, bool watched});
+
+enum HistoryFailure implements Exception { unavailable }
+
+abstract interface class HistoryRepository {
+  ViewingState read(ViewingId id);
+  void mark(ViewingId id, DateTime? watchedAt);
+  HistoryWriter begin(ViewingId id, {required bool restart});
+}
+
+abstract interface class HistoryWriter {
+  /// Null marks completion. A confirmed zero position clears a former save.
+  bool save(Duration? position, DateTime at);
+  void close();
+}

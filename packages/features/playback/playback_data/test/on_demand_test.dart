@@ -44,7 +44,116 @@ final class _Probe extends SessionPlayer {
   void setTrack(TrackKind kind, int? id) {}
 }
 
+final class _DelayedSeek extends SessionPlayer {
+  late Tune tune;
+  bool reject = false;
+  final seeks = <Duration>[];
+  void tracks(bool ready) => publish(
+    TracksChanged(
+      tune.generation,
+      (
+        seek: ready,
+        hardwareDecoding: false,
+        audio: const [1],
+        subtitles: const [],
+      ),
+      1,
+      null,
+    ),
+  );
+  void sample(int seconds) =>
+      publish(PositionChanged(tune.generation, Duration(seconds: seconds)));
+
+  @override
+  void load(Tune current, MediaSource source) {
+    tune = current;
+    tracks(false);
+    publish(PhaseChanged(tune.generation, PlaybackPhase.playing));
+    sample(1);
+  }
+
+  @override
+  void release() {}
+  @override
+  void setPaused(bool value) {}
+  @override
+  void setPosition(Duration value) {
+    if (reject) throw PlayerFailure.unsupported;
+    seeks.add(value);
+  }
+
+  @override
+  void setTrack(TrackKind kind, int? id) {}
+}
+
 void main() {
+  for (final reject in [false, true]) {
+    test(
+      'late seek waits for observed position and protects the old checkpoint, reject=$reject',
+      () async {
+        final db = MemoryDatabase();
+        addTearDown(db.close);
+        db.beginSection(LibraryKind.movies)
+          ..stage([ListingRow('1', 'Item')])
+          ..commit();
+        final vault = FakeVaultStore().open(VaultAccount.generate());
+        addTearDown(vault.close);
+        await vault.replace(
+          ProviderCredentials(
+            'https://example.invalid',
+            'synthetic-user',
+            'synthetic-password',
+          ),
+        );
+        final driver = _DelayedSeek()..reject = reject;
+        addTearDown(driver.dispose);
+        final stored = <Duration>[], ended = <bool>[];
+        const saved = Duration(seconds: 73);
+        final session = XtreamOnDemandSession(
+          driver,
+          db,
+          vault,
+          OriginPolicy(),
+          beginHistory: (_) => (
+            resume: saved,
+            observe: (position, duration) => stored.add(position),
+            flush: () {},
+            finish: ended.add,
+          ),
+        );
+        addTearDown(session.stop);
+        final phases = <OnDemandPhase>[];
+        final subscription = session
+            .play(const OnDemandTarget('1', 'Item', format: 'mp4'), () => true)
+            .listen((value) => phases.add(value.phase));
+        addTearDown(subscription.cancel);
+        await Future<void>.delayed(Duration.zero);
+        expect(phases, isNot(contains(OnDemandPhase.playing)));
+        expect(driver.seeks, isEmpty);
+        expect(stored, isEmpty);
+        driver.tracks(true);
+        driver.tracks(true);
+        driver.sample(2);
+        await Future<void>.delayed(Duration.zero);
+        expect(stored, isEmpty);
+        expect(phases, isNot(contains(OnDemandPhase.playing)));
+        if (reject) {
+          expect(phases.last, OnDemandPhase.failed);
+        } else {
+          expect(driver.seeks, [saved]);
+          driver.sample(73);
+          await Future<void>.delayed(Duration.zero);
+          expect(stored, [saved]);
+          expect(phases.last, OnDemandPhase.playing);
+          driver.stop();
+          await Future<void>.delayed(Duration.zero);
+          expect(phases.last, OnDemandPhase.denied);
+        }
+        expect(ended, [false]);
+      },
+    );
+  }
+
   test('episode identity survives duplicate titles and missing numbers, and fails closed on replacement', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);

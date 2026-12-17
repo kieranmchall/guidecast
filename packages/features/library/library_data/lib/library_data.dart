@@ -101,3 +101,58 @@ final class StoredFavourites implements FavouriteRepository {
     _database.save(key, enabled: enabled);
   });
 }
+
+final class StoredHistory implements HistoryRepository {
+  StoredHistory(LocalDatabase database) : _store = database.progress;
+  final ProgressStore _store;
+
+  T _use<T>(ViewingId id, T Function(ProgressKey) action) {
+    try {
+      final episode = id.episode;
+      return action(
+        episode == null
+            ? ProgressKey.movie(id.listing)
+            : ProgressKey.episode(id.listing, episode),
+      );
+    } on DatabaseFailure {
+      throw HistoryFailure.unavailable;
+    }
+  }
+
+  @override
+  ViewingState read(ViewingId id) => _use(id, (key) {
+    final row = _store.read(key);
+    return (position: row?.position, watched: row?.watched ?? false);
+  });
+
+  @override
+  void mark(ViewingId id, DateTime? watchedAt) => _use(id, (key) {
+    if (!_store.markWatched(key, watchedAt)) throw HistoryFailure.unavailable;
+  });
+
+  @override
+  HistoryWriter begin(ViewingId id, {required bool restart}) =>
+      _use(id, (key) => _StoredWriter(_store.begin(key, restart: restart)));
+}
+
+final class _StoredWriter implements HistoryWriter {
+  _StoredWriter(this._writer);
+  final ProgressWriter _writer;
+
+  @override
+  bool save(Duration? position, DateTime at) {
+    try {
+      if (position == Duration.zero) return _writer.clearPosition();
+      return _writer.save(
+        position == null
+            ? WatchProgress.watched(at)
+            : WatchProgress.resume(position, at),
+      );
+    } on DatabaseFailure {
+      throw HistoryFailure.unavailable;
+    }
+  }
+
+  @override
+  void close() => _writer.close();
+}

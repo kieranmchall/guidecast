@@ -12,10 +12,19 @@ final class OnDemandTarget {
     this.title, {
     required this.format,
     this.episode,
+    this.restart = false,
   });
   final String providerId, title;
   final String? format;
   final EpisodeSelection? episode;
+  final bool restart;
+  OnDemandTarget fromStart() => OnDemandTarget(
+    providerId,
+    title,
+    format: format,
+    episode: episode,
+    restart: true,
+  );
   String get identity {
     final row = episode;
     if (row == null) return title;
@@ -80,6 +89,14 @@ typedef OnDemandProgress = ({
   OnDemandPhase phase,
   Duration position,
   bool seek,
+});
+
+/// Bound by the host to a single authorised movie or episode.
+typedef PlaybackHistory = ({
+  Duration? resume,
+  void Function(Duration position, Duration? duration) observe,
+  void Function() flush,
+  void Function(bool ended) finish,
 });
 
 abstract interface class OnDemandSession {
