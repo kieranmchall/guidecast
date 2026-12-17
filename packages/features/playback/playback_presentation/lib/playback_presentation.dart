@@ -188,6 +188,7 @@ class LiveBrowser extends StatefulWidget {
 class _BrowserState extends State<LiveBrowser> {
   late final _bloc = _LiveBloc(widget.session);
   bool _presenting = false;
+  bool _dismissedPending = false;
 
   @override
   void dispose() {
@@ -201,6 +202,7 @@ class _BrowserState extends State<LiveBrowser> {
     if (session.channelId == id && session.status != LiveStatus.idle) {
       unawaited(_expand());
     } else {
+      _dismissedPending = false;
       session.tune(LiveChannel(id, label: label));
     }
   }
@@ -208,6 +210,7 @@ class _BrowserState extends State<LiveBrowser> {
   Future<void> _expand() async {
     if (_presenting || !mounted || widget.session.status == LiveStatus.idle)
       return;
+    _dismissedPending = false;
     setState(() => _presenting = true);
     var settings = false;
     final session = widget.session;
@@ -224,11 +227,25 @@ class _BrowserState extends State<LiveBrowser> {
               scheduleMicrotask(close);
               return const GcStatus(message: 'Playback stopped.');
             }
-            final status = state.status;
+            final status = session.status;
+            final pending =
+                status == LiveStatus.loading ||
+                status == LiveStatus.reconnecting;
+            final channel = session.channelLabel ?? 'Live TV';
             return PlaybackOverlay(
-              information: state.information,
-              surface: widget.surface,
-              exit: close,
+              information: session.information,
+              surface: pending
+                  ? (_) => GcVideoPicture.placeholder(channel)
+                  : status == LiveStatus.playing
+                  ? (context) => GcVideoPicture.placeholder(
+                      'Waiting for picture… $channel',
+                      child: widget.surface(context),
+                    )
+                  : widget.surface,
+              exit: () {
+                _dismissedPending = pending;
+                close();
+              },
               message: switch (status) {
                 LiveStatus.loading => 'Connecting to channel…',
                 LiveStatus.playing || LiveStatus.idle => null,
@@ -266,7 +283,7 @@ class _BrowserState extends State<LiveBrowser> {
         ),
       );
     } finally {
-      if (_terminal(session.status)) session.stop();
+      if (!_dismissedPending && _terminal(session.status)) session.stop();
       if (mounted) setState(() => _presenting = false);
     }
     if (settings && mounted) widget.openSettings();
@@ -276,7 +293,13 @@ class _BrowserState extends State<LiveBrowser> {
   Widget build(BuildContext context) => BlocConsumer<_LiveBloc, _LiveState>(
     bloc: _bloc,
     listener: (_, state) {
-      if (_terminal(state.status)) unawaited(_expand());
+      // A failure after Back belongs to the preview. Selecting the same
+      // channel again opens the usual recovery actions without retuning.
+      if (!_dismissedPending &&
+          state.status == widget.session.status &&
+          _terminal(state.status)) {
+        unawaited(_expand());
+      }
     },
     builder: (_, state) => widget.channels(
       _select,
@@ -290,6 +313,10 @@ class _BrowserState extends State<LiveBrowser> {
               LiveStatus.reconnecting => (_) => const GcStatus(
                 message: 'Reconnecting…',
               ),
+              _ when _dismissedPending && _terminal(state.status) =>
+                (_) => const GcStatus(
+                  message: 'Playback stopped. Select the channel for options.',
+                ),
               _ => null,
             },
     ),

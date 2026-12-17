@@ -10,10 +10,11 @@ final class _Move extends _Intent {
 }
 
 final class _Point extends _Intent {
-  _Point(this.epoch, this.id, this.at);
+  _Point(this.epoch, this.id, this.at, this.liveSlot);
   final Object epoch;
   final String id;
   final DateTime at;
+  final GuideSlot? liveSlot;
 }
 
 final class _Activate extends _Intent {
@@ -117,6 +118,17 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
         }
       }
       emit((view: view, logos: Map.unmodifiable(logos), failed: false));
+      // Clicking an unfocused current cell is already a tune request.
+      // Revalidate the displayed interval after reading the new selection.
+      if (event case _Point(:final id, liveSlot: final slot?)) {
+        if (view.channel == id &&
+            view.live &&
+            view.selected?.from == slot.from &&
+            view.selected?.until == slot.until &&
+            view.selected?.show?.title == slot.show?.title) {
+          _activate(view, true);
+        }
+      }
       // Handle activation after queued movement. A refresh that replaced
       // the channel or show must never activate a different item.
       if (event is _Activate &&
@@ -404,6 +416,7 @@ class _BrowserState extends State<ScheduleBrowser> {
                           epoch,
                           row.id,
                           slot.contains(data.now) ? data.now : slot.from,
+                          slot.contains(data.now) ? slot : null,
                         ),
                       ),
                     ),
