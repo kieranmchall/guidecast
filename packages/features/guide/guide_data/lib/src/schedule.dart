@@ -18,7 +18,7 @@ final class LocalSchedule implements ScheduleSource {
   final _references = <String, String>{};
   final _loading = <String, NetworkCall>{};
   final _cache = <String, Uint8List?>{};
-  final _pending = <String, Completer<Uri?>>{};
+  final _pending = <String, Completer<NetworkRequest?>>{};
   bool _reading = false;
   static const _maxBytes = 256 * 1024;
   @override
@@ -88,15 +88,13 @@ final class LocalSchedule implements ScheduleSource {
     if (pending != null && !pending.isCompleted) pending.complete(null);
   }
 
-  Uri? _target(String id, ProviderCredentials login) {
+  NetworkRequest? _request(String id, ProviderCredentials login) {
     final reference = _references[id];
     if (reference == null || login.containsCredential(reference)) return null;
     final base = Uri.parse(login.server);
     final target = base.resolve(reference);
-    if (!_policy.allowsForwarding(base, target) ||
-        login.containsCredential(target.toString()))
-      return null;
-    return target;
+    if (login.containsCredential(target.toString())) return null;
+    return _policy.artwork(base, target);
   }
 
   // Native vault calls are serial. Snapshot only the current window, then
@@ -118,13 +116,13 @@ final class LocalSchedule implements ScheduleSource {
         }
         for (final entry in waiting) {
           if (_pending[entry.key] != entry.value) continue;
-          Uri? target;
+          NetworkRequest? request;
           try {
-            if (login != null) target = _target(entry.key, login);
+            if (login != null) request = _request(entry.key, login);
           } catch (_) {
             // One malformed reference cannot break the rest of the batch.
           }
-          entry.value.complete(target);
+          entry.value.complete(request);
         }
       }
     } finally {
@@ -141,19 +139,19 @@ final class LocalSchedule implements ScheduleSource {
     // Reserve the row before reading the vault. Leaving and re-entering
     // the same window can restore an identical reference in the meantime.
     _discard(id);
-    final token = _pending[id] = Completer<Uri?>();
+    final token = _pending[id] = Completer<NetworkRequest?>();
     _loading.remove(id)?.cancel();
     NetworkCall? call;
     Uint8List? image;
     try {
       if (!_reading) unawaited(_resolveLogos());
-      final target = await token.future;
-      if (target == null ||
+      final request = await token.future;
+      if (request == null ||
           _pending[id] != token ||
           _references[id] != reference ||
           !allowed())
         return null;
-      call = _loading[id] = _network.send(NetworkRequest(target));
+      call = _loading[id] = _network.send(request);
       final response = await call.response;
       if (response.status != 200) return null;
       final bytes = BytesBuilder(copy: false);

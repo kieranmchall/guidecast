@@ -34,6 +34,83 @@ final class _DelayedVault implements CredentialVault {
 }
 
 void main() {
+  test(
+    'external logos are anonymous and neither origin can redirect',
+    () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      const external = 'https://static.example.org';
+      db.beginSection(LibraryKind.live)
+        ..stage([
+          ListingRow('1', 'Public', artwork: '$external/logo.webp'),
+          ListingRow('2', 'External redirect', artwork: '$external/move.png'),
+          ListingRow('3', 'Same-origin redirect', artwork: '/move.png'),
+          ListingRow('4', 'Echo', artwork: '$external/synthetic-login.png'),
+          ListingRow(
+            '5',
+            'Insecure',
+            artwork: 'http://static.example.org/logo.png',
+          ),
+          ListingRow('6', 'Private', artwork: 'https://127.0.0.1/logo.png'),
+        ])
+        ..commit();
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials(
+          'https://example.invalid',
+          'synthetic-login',
+          'synthetic-secret',
+        ),
+      );
+      final seen = <NetworkRequest>[];
+      final policy = OriginPolicy();
+      final client = ScopedNetworkClient(
+        FakeNetworkTransport((request, _) {
+          seen.add(request);
+          if (request.uri.path == '/move.png') {
+            return NetworkResponse(
+              302,
+              NetworkHeaders({
+                'location': ['/other.png'],
+              }),
+              const Stream.empty(),
+            );
+          }
+          return NetworkResponse(200, NetworkHeaders({}), Stream.value([7]));
+        }),
+        policy,
+        NetworkLimits(maxRetries: 0),
+      );
+      addTearDown(client.close);
+      final source = LocalSchedule(
+        db,
+        ProviderGuide(db, client, vault),
+        client,
+        vault,
+        policy,
+      );
+      addTearDown(source.cancelLogos);
+      final start = DateTime.utc(2026);
+      source.readWindow(null, 0, 6, start, start.add(const Duration(hours: 2)));
+      expect(await source.logo('1'), [7]);
+      for (final id in ['2', '3', '4', '5', '6']) {
+        expect(await source.logo(id), isNull);
+      }
+      expect(seen.map((request) => request.uri.toString()), [
+        '$external/logo.webp',
+        '$external/move.png',
+        'https://example.invalid/move.png',
+      ]);
+      expect(seen.map((request) => request.publicArtwork), [true, true, false]);
+      for (final request in seen) {
+        expect(request.allowRedirects, isFalse);
+        expect(request.headers.isEmpty, isTrue);
+        expect(request.body, isNull);
+      }
+    },
+  );
+
   test('late vault read cannot cancel a newer logo on re-entry', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);

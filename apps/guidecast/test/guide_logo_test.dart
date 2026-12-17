@@ -10,7 +10,7 @@ import 'package:database_sqlite/database_sqlite.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show FocusNode, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guide_application/guide_application.dart';
 import 'package:guide_data/guide_data.dart';
@@ -32,6 +32,15 @@ final _now = DateTime.utc(2026, 1, 1, 9);
 NetworkResponse _reply(List<int> bytes) =>
     NetworkResponse(200, NetworkHeaders({}), Stream.value(bytes));
 
+class _Groups implements GcGroupFeed {
+  @override
+  List<({String id, String label, bool locked})> Function(int, int) get rows =>
+      (offset, limit) => const [
+        (id: 'g', label: 'Region', locked: false),
+        (id: 'h', label: 'More', locked: false),
+      ].skip(offset).take(limit).toList();
+}
+
 class _Fixture {
   _Fixture(FakeNetworkTransport transport) {
     network = ScopedNetworkClient(
@@ -47,7 +56,7 @@ class _Fixture {
   final vault = FakeVaultStore().open(VaultAccount.generate());
   Future<void> prepare() => vault.replace(
     ProviderCredentials(
-      'https://fixture.invalid',
+      'https://fixture.invalid/service',
       'fixture-user',
       'fixture-password',
     ),
@@ -80,8 +89,8 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('guide_logo_');
     addTearDown(() => dir.deleteSync(recursive: true));
     final path = '${dir.path}/library.sqlite';
-    var reference = '/wide.png';
-    final images = <String>[];
+    var reference = 'icons/wide.png';
+    final images = <NetworkRequest>[];
     final fixture = _Fixture(
       FakeNetworkTransport((request, _) {
         final action = request.uri.queryParameters['action'];
@@ -97,13 +106,8 @@ void main() {
             ),
           );
         }
-        if (request.headers.isNotEmpty ||
-            request.uri.hasQuery ||
-            request.uri.origin != 'https://fixture.invalid') {
-          throw NetworkFailure.refused;
-        }
-        images.add(request.uri.path);
-        return _reply(request.uri.path == '/wide.png' ? _wide : _tall);
+        images.add(request);
+        return _reply(request.uri.path.endsWith('/wide.png') ? _wide : _tall);
       }),
     );
     await fixture.prepare();
@@ -126,6 +130,9 @@ void main() {
           reference = 'https://fixture.invalid/tall.png';
           await catalogue.importSection(Shelf.live).drain<void>();
           await verify(_tall);
+          reference = 'https://static.example.org/wide.png';
+          await catalogue.importSection(Shelf.live).drain<void>();
+          await verify(_wide);
         }
       } finally {
         source.cancelLogos();
@@ -133,7 +140,18 @@ void main() {
         db.close();
       }
     }
-    expect(images, ['/wide.png', '/wide.png', '/tall.png']);
+    expect(images.map((r) => r.uri.toString()), [
+      'https://fixture.invalid/service/icons/wide.png',
+      'https://fixture.invalid/service/icons/wide.png',
+      'https://fixture.invalid/tall.png',
+      'https://static.example.org/wide.png',
+    ]);
+    expect(images.map((r) => r.publicArtwork), [false, false, false, true]);
+    for (final request in images) {
+      expect(request.allowRedirects, isFalse);
+      expect(request.headers.isEmpty, isTrue);
+      expect(request.body, isNull);
+    }
   });
 
   for (final tv in [false, true]) {
@@ -174,10 +192,15 @@ void main() {
                 groups: ['g'],
                 artwork: refreshed ? '/tall.png' : '/wide.png',
               ),
-              ListingRow('2', 'Two', groups: ['g'], artwork: '/tall.png'),
+              ListingRow(
+                '2',
+                'Two',
+                groups: ['g'],
+                artwork: 'https://static.example.org/tall.png',
+              ),
               ListingRow('3', 'Three', groups: ['g']),
               ListingRow('4', 'Four', groups: ['g'], artwork: '/broken.png'),
-              for (var i = 5; i <= 12; i++)
+              for (var i = 5; i <= 24; i++)
                 ListingRow(
                   '$i',
                   'Row $i',
@@ -188,7 +211,7 @@ void main() {
                       ? '/wide.png'
                       : '/tall.png',
                 ),
-              ListingRow('13', 'Other', groups: ['h'], artwork: '/late.png'),
+              ListingRow('25', 'Other', groups: ['h'], artwork: '/late.png'),
             ])
             ..commit();
         }
@@ -197,18 +220,40 @@ void main() {
         final window = WatchGuideWindow(fixture.schedule(db), now: () => _now)
           ..selectGroup('g');
         addTearDown(window.dispose);
+        final back = FocusNode(), manage = FocusNode();
+        addTearDown(back.dispose);
+        addTearDown(manage.dispose);
         await tester.pumpWidget(
           GcApp(
             tv: tv,
-            home: GcPage(
-              title: 'Live TV',
-              body: ScheduleBrowser(
-                window: window,
-                navigation: ScheduleNavigation(),
-                status: const GcStatus(message: 'Local guide'),
-                allowed: (id) =>
-                    db.canAccessListing(LibraryKey(LibraryKind.live, id)),
-                onTune: (_, _) => fail('Loading artwork must not tune'),
+            home: GcBrowseShell(
+              section: GcSymbol.live,
+              items: [
+                (
+                  label: 'Live TV',
+                  icon: GcSymbol.live,
+                  open: () {},
+                  focus: null,
+                ),
+              ],
+              memory: GcBrowseMemory(),
+              child: GcGroupsPane(
+                title: 'Live TV',
+                selected: 'g',
+                back: back,
+                groups: _Groups(),
+                select: window.selectGroup,
+                manage: () {},
+                manageFocus: manage,
+                child: GcGuideViewport(
+                  child: ScheduleBrowser(
+                    window: window,
+                    navigation: ScheduleNavigation(),
+                    allowed: (id) =>
+                        db.canAccessListing(LibraryKey(LibraryKind.live, id)),
+                    onTune: (_, _) => fail('Loading artwork must not tune'),
+                  ),
+                ),
               ),
             ),
           ),
@@ -219,7 +264,11 @@ void main() {
           grid().rows.every((row) => row.cells.single.unscheduled),
           isTrue,
         );
-        expect(transport.requests, 3);
+        final rows = window.visibleRows;
+        expect(rows, greaterThan(4));
+        expect(grid().rows, hasLength(rows));
+        // Row three has no icon. The read-ahead row must never request one.
+        expect(transport.requests, rows - 1);
         // Wait for native image decoding, then check the rendered pixels in
         // each label lane. Missing and malformed artwork must stay neutral.
         Future<void> checkPixels(List<(String, String)> expected) async {
@@ -294,23 +343,30 @@ void main() {
         tester.view.physicalSize = const Size(420, 800);
         await tester.pumpAndSettle();
         await checkPixels(first);
+        expect(grid().rows, hasLength(window.visibleRows));
+        tester.view.physicalSize = const Size(768, 800);
+        await tester.pumpAndSettle();
+        await checkPixels(first);
         if (!tv) await capture('narrow');
         tester.view.physicalSize = normal;
         await tester.pumpAndSettle();
-        expect(transport.requests, 3);
+        expect(grid().rows, hasLength(rows));
+        expect(requested.where((path) => path == '/broken.png'), hasLength(1));
         for (var i = 0; i < 4; i++) grid().down!();
         await tester.pumpAndSettle();
         expect(find.text('Row 5'), findsOneWidget);
-        for (var i = 0; i < 7; i++) grid().down!();
+        for (var i = 0; i < 19; i++) grid().down!();
         await tester.pumpAndSettle();
         expect(requested, contains('/held.png'));
+        expect(find.text('Row 5'), findsNothing);
+        expect(grid().rows, hasLength(rows));
         held.complete(_reply(_wide));
         await tester.pumpAndSettle();
         await checkPixels([
-          ('Row 9', 'tall'),
-          ('Row 10', 'wide'),
-          ('Row 11', 'tall'),
-          ('Row 12', 'wide'),
+          ('Row 21', 'tall'),
+          ('Row 22', 'wide'),
+          ('Row 23', 'tall'),
+          ('Row 24', 'wide'),
         ]);
         window.selectGroup('h');
         await tester.pumpAndSettle();
