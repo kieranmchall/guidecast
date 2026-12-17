@@ -5,7 +5,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size, FocusManager, SizedBox;
+import 'package:flutter/widgets.dart' show FocusManager, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -126,7 +126,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Retry Series'), findsOneWidget);
         expect(network.requests, 0);
-        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
         expect(network.closed, isTrue);
         expect(
           () => db.count(LibraryKind.live),

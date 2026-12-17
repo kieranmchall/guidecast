@@ -1,27 +1,43 @@
 import 'dart:async';
+import 'dart:isolate';
 
 import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+part 'src/load.dart';
 
 /// The host supplies one file in application-private storage.
 LocalDatabase openLocalDatabase(String path) {
   if (path.trim().isEmpty || path == ':memory:' || path.contains('\u0000')) {
     throw DatabaseFailure.invalid;
   }
-  final db = _storage(() => sqlite3.open(path));
+  return _connect(path, writer: false);
+}
+
+_SqliteStore _connect(String path, {required bool writer}) {
+  final db = _storage(
+    () => sqlite3.open(
+      path,
+      mode: writer ? OpenMode.readWrite : OpenMode.readWriteCreate,
+    ),
+  );
   try {
     db.execute('PRAGMA secure_delete = ON');
     db.execute('PRAGMA temp_store = MEMORY');
-    _migrate(db);
+    if (!writer) {
+      _migrate(db);
+      // Readers keep browsing the last publication during a large write.
+      db.execute('PRAGMA journal_mode = WAL');
+    }
     for (final entry in _schemas.entries) {
       db.execute(
         'CREATE TEMP TABLE incoming_${entry.key} (${entry.value.columns}, UNIQUE(${entry.value.key}))',
       );
     }
-    return _SqliteStore(db);
+    return _SqliteStore(db, path);
   } catch (_) {
     db.close();
-    throw DatabaseFailure.migration;
+    throw writer ? DatabaseFailure.storage : DatabaseFailure.migration;
   }
 }
 
@@ -153,10 +169,11 @@ T _storage<T>(T Function() operation) {
 }
 
 final class _SqliteStore implements LocalDatabase {
-  _SqliteStore(this._db);
+  _SqliteStore(this._db, this._path);
+  final String _path;
   final Database _db;
   final _events = StreamController<DatabaseChange>.broadcast();
-  SectionTransaction? _pending;
+  SectionLoad? _pending;
 
   void _check() {
     if (_events.isClosed) throw DatabaseFailure.closed;
@@ -213,6 +230,16 @@ final class _SqliteStore implements LocalDatabase {
   @override
   CatalogueTransaction beginCatalogue() =>
       channelImport(beginSection(LibraryKind.live));
+
+  @override
+  SectionLoad beginLoad(LibraryKind kind) {
+    _check();
+    if (_pending != null) throw DatabaseFailure.busy;
+    return _pending = _BackgroundLoad(_path, kind, (published) {
+      _pending = null;
+      if (published && !_events.isClosed) _events.add(DatabaseChange.catalogue);
+    });
+  }
 
   @override
   SectionTransaction beginSection(LibraryKind kind) {
@@ -387,6 +414,7 @@ final class _SqliteStore implements LocalDatabase {
   void reset() {
     _check();
     _pending?.rollback();
+    if (_pending != null) throw DatabaseFailure.busy;
     _storage(
       () => _atomic(_db, () {
         for (final table in [..._schemas.keys, 'published']) {

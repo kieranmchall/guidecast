@@ -80,6 +80,9 @@ final class MemoryDatabase implements LocalDatabase {
       channelImport(beginSection(LibraryKind.live));
 
   @override
+  SectionLoad beginLoad(LibraryKind kind) => beginSection(kind);
+
+  @override
   SectionTransaction beginSection(LibraryKind kind) {
     _check();
     if (_pending != null) throw DatabaseFailure.busy;
@@ -233,6 +236,30 @@ void databaseContract(LocalDatabase Function() open) {
     expect(rows.map((r) => r.id), ['0', '9', 'station-9']);
     expect(rows.last.groups, ['local-west']);
     expect(ids(), [9]);
+  });
+
+  test('streamed batches publish only on finish, abort on reset and fail on duplicates', () async {
+    const kind = LibraryKind.movies;
+    final batch = [ListingRow('a', 'First')];
+    final first = db.beginLoad(kind);
+    await first.add(batch);
+    expect(db.count(kind), isNull);
+    expect(() => db.beginSection(kind), throwsA(DatabaseFailure.busy));
+    expect(() => db.beginLoad(kind), throwsA(DatabaseFailure.busy));
+    await first.finish();
+    first.rollback();
+    expect(db.count(kind), 1);
+    final second = db.beginLoad(kind);
+    await second.add(batch);
+    await expectLater(second.add(batch), throwsA(DatabaseFailure.invalid));
+    second.rollback();
+    final last = db.beginLoad(kind);
+    await last.add(batch);
+    db.reset();
+    await expectLater(last.finish(), throwsA(DatabaseFailure.finished));
+    await Future<void>.delayed(Duration.zero);
+    expect(db.count(kind), isNull);
+    expect(events, [DatabaseChange.catalogue, DatabaseChange.reset]);
   });
 
   test('supplementary characters in titles round-trip unchanged', () {

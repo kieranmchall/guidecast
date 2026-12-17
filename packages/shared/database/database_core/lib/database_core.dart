@@ -132,6 +132,10 @@ abstract interface class LocalDatabase {
   CatalogueTransaction beginCatalogue();
   SectionTransaction beginSection(LibraryKind kind);
 
+  /// Backpressured import. Await each batch before sending the next.
+  /// A dispatched commit is final. Rollback is safe until that point.
+  SectionLoad beginLoad(LibraryKind kind);
+
   /// Null means no successful publication yet. Zero means valid empty data.
   int? count(LibraryKind kind);
   List<ListingRow> listings(LibraryPage page);
@@ -220,9 +224,20 @@ final class ListingRow extends LibraryRow {
   }
 }
 
+abstract interface class SectionLoad {
+  Future<void> add(List<LibraryRow> rows);
+  Future<void> finish();
+  void rollback();
+}
+
 /// Provider order is the order in which rows are staged within each family.
 /// One transaction replaces one section, including a successful empty import.
-final class SectionTransaction {
+final class SectionTransaction implements SectionLoad {
+  @override
+  Future<void> add(List<LibraryRow> rows) async => stage(rows);
+  @override
+  Future<void> finish() async => commit();
+
   SectionTransaction({
     required void Function(List<LibraryRow>) stage,
     required void Function() publish,
@@ -258,6 +273,7 @@ final class SectionTransaction {
     }
   }
 
+  @override
   void rollback() {
     if (_finished) return;
     _finished = true;

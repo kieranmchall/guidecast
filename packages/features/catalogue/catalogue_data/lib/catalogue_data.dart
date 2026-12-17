@@ -44,7 +44,7 @@ final class XtreamCatalogue implements CatalogueRepository {
   final NetworkClient _network;
   final CredentialVault _vault;
   NetworkCall? _call;
-  SectionTransaction? _writing;
+  SectionLoad? _writing;
   bool _closed = false;
 
   @override
@@ -87,9 +87,9 @@ final class XtreamCatalogue implements CatalogueRepository {
   Stream<int> importSection(Shelf shelf) async* {
     _check();
     if (_writing != null) throw ImportFailure.storage;
-    SectionTransaction? tx;
+    SectionLoad? tx;
     try {
-      tx = _writing = _database.beginSection(_kind(shelf));
+      tx = _writing = _database.beginLoad(_kind(shelf));
       final login = await _vault.read(VaultKey.login);
       final base = Uri.parse(login.server);
       final family = switch (shelf) {
@@ -126,8 +126,9 @@ final class XtreamCatalogue implements CatalogueRepository {
             decoder = next;
             for (var i = 0; i < rows.length; i += ChannelBatch.maximum) {
               _check();
-              final batch = rows.skip(i).take(ChannelBatch.maximum);
-              tx.stage(batch);
+              final batch = rows.skip(i).take(ChannelBatch.maximum).toList();
+              await tx.add(batch);
+              _check();
               if (!categories) {
                 count += batch.length;
                 yield count;
@@ -142,7 +143,7 @@ final class XtreamCatalogue implements CatalogueRepository {
         }
       }
       _check();
-      tx.commit();
+      await tx.finish();
     } on ImportFailure {
       rethrow;
     } on NetworkFailure catch (reason) {
