@@ -36,6 +36,8 @@ class _Groups implements GcGroupFeed {
   @override
   int get editingIndex => 0;
   @override
+  int get selectedIndex => 0;
+  @override
   List<({String id, String label, bool locked, bool hidden})> Function(int, int)
   get rows =>
       (offset, limit) => const [

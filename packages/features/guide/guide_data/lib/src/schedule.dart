@@ -22,11 +22,21 @@ final class LocalSchedule implements ScheduleSource {
   bool _reading = false;
   static const _maxBytes = 256 * 1024;
   @override
-  Stream<void> get changes => _db.changes
-      .where((e) => e != DatabaseChange.favourites)
-      .map<void>((event) {
-        if (event != DatabaseChange.guide) cancelLogos();
-      });
+  Stream<void> get changes => _db.changes.map<void>((event) {
+    if (event != DatabaseChange.guide && event != DatabaseChange.favourites)
+      cancelLogos();
+  });
+
+  @override
+  bool hasEarlier(String id, DateTime before) {
+    // XMLTV has four-digit years. Include timezone and correction offsets
+    // around year zero. Use the same restricted, mapped read as the grid.
+    try {
+      return _guide.read(id, DateTime.utc(-1), before).isNotEmpty;
+    } on GuideFailure {
+      return false;
+    }
+  }
 
   @override
   List<GuideChannel> readWindow(

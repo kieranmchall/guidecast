@@ -222,6 +222,18 @@ final class WatchGuideWindow {
     return read();
   }
 
+  /// Only held Back needs a listing boundary. A wheel or trackpad can
+  /// scroll back across an empty window after scrolling into the future.
+  bool canMoveEarlier(ScheduleView view) {
+    final row = view.current;
+    final selected = view.selected;
+    if (row == null || selected == null) return false;
+    return row.slots.any(
+          (slot) => slot.show != null && slot.from.isBefore(selected.from),
+        ) ||
+        source.hasEarlier(row.id, selected.from);
+  }
+
   ScheduleView move(ScheduleView view, GuideDirection direction) {
     if (direction == GuideDirection.now) {
       returnToNow();

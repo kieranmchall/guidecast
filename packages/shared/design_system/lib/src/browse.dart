@@ -12,6 +12,9 @@ typedef _Nav = ({
 abstract interface class GcGroupFeed {
   /// Absolute cursor in the editable feed, captured when building the editor.
   int get editingIndex;
+
+  /// Visible provider index, independent of the hidden entries in the editor.
+  int get selectedIndex;
   List<_Group> Function(int offset, int limit) get rows;
 }
 
@@ -23,7 +26,7 @@ typedef _Entry = ({
 });
 
 abstract interface class GcPosterFeed implements GcListingFeed {
-  Future<Uint8List?> Function(int) get poster;
+  Future<Uint8List?> Function(int index, Future<void> released) get poster;
 }
 
 abstract interface class GcListingFeed {
@@ -36,6 +39,7 @@ typedef _Anchor = ({bool group, String? id});
 /// One per section, owned by navigation. Never keep titles or media here.
 final class GcBrowseMemory {
   _Anchor? _last;
+  final _groupList = GlobalKey<_GroupListState>();
   final _nodes = <_Anchor, FocusNode>{};
   bool _inside = false;
   FocusNode? _groups;
@@ -145,7 +149,127 @@ class GcBrowseShell extends StatelessWidget {
   }
 }
 
+/// Keep just the selected group row attached when pointer scrolling takes
+/// it out of the lazy list. This preserves its focus target and offset.
+class _GroupRow extends StatefulWidget {
+  const _GroupRow(this.active, this.child);
+  final bool active;
+  final Widget child;
+  @override
+  State<_GroupRow> createState() => _GroupRowState();
+}
+
+class _GroupRowState extends State<_GroupRow>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => widget.active;
+  @override
+  void didUpdateWidget(_GroupRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) updateKeepAlive();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
+/// When the selected group is not mounted, start the lazy viewport at
+/// its actual index. Rows can wrap, so an estimated pixel offset is unsafe.
+class _GroupList extends StatefulWidget {
+  const _GroupList({
+    required super.key,
+    required this.row,
+    required this.initial,
+  });
+  final NullableIndexedWidgetBuilder row;
+  final Widget initial;
+  @override
+  State<_GroupList> createState() => _GroupListState();
+}
+
+class _GroupListState extends State<_GroupList> {
+  int? _origin;
+  Key _center = UniqueKey();
+
+  void reveal(int index) {
+    setState(() {
+      _origin = index;
+      _center = UniqueKey();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final origin = _origin;
+    if (origin == null || widget.row(context, origin) == null)
+      return widget.initial;
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: Roles.of(context).controlGap),
+      child: CustomScrollView(
+        key: ValueKey(_center),
+        primary: false,
+        center: _center,
+        slivers: [
+          SliverList.builder(
+            itemCount: origin,
+            itemBuilder: (context, index) =>
+                widget.row(context, origin - index - browse.step),
+          ),
+          SliverList.builder(
+            key: _center,
+            itemBuilder: (context, index) =>
+                widget.row(context, origin + index),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class GcGroupsPane extends StatelessWidget {
+  static bool focusSelected(BuildContext context) {
+    final pane = context.findAncestorWidgetOfExactType<GcGroupsPane>();
+    if (pane == null) return false;
+    final memory = context.getInheritedWidgetOfExactType<_Scope>()?.memory;
+    final id = pane.selected;
+    bool focus() {
+      final node = id == null
+          ? pane.back
+          : memory?._nodes[(group: true, id: id)];
+      final target = node?.context;
+      if (target == null || !target.mounted || !node!.canRequestFocus)
+        return false;
+      node.requestFocus();
+      // Reveal only the clipped edge. Explicit alignment would also jump
+      // an already visible group to the top on every trip from content.
+      for (final policy in [
+        ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      ]) {
+        Scrollable.ensureVisible(target, alignmentPolicy: policy);
+      }
+      return true;
+    }
+
+    if (focus()) return true;
+    final list = memory?._groupList.currentState;
+    if (list == null || id == null || id == pane.favouritesGroup) return false;
+    final grid = FocusManager.instance.primaryFocus;
+    list.reveal(pane.groups.selectedIndex);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted &&
+          grid?.hasPrimaryFocus == true &&
+          context.findAncestorWidgetOfExactType<GcGroupsPane>()?.selected ==
+              id) {
+        focus();
+      }
+    });
+    return true;
+  }
+
   static Widget editor({
     required String title,
     required String? selected,
@@ -166,6 +290,7 @@ class GcGroupsPane extends StatelessWidget {
     super.key,
     required this.title,
     required this.selected,
+    this.favouritesGroup,
     required this.back,
     required this.groups,
     required this.select,
@@ -175,7 +300,7 @@ class GcGroupsPane extends StatelessWidget {
     required this.child,
   });
   final String title;
-  final String? selected;
+  final String? selected, favouritesGroup;
   final FocusNode back;
   final GcGroupFeed groups;
   final void Function(String?) select;
@@ -203,7 +328,7 @@ class GcGroupsPane extends StatelessWidget {
       });
     }
     final pages = <int, List<_Group>>{};
-    Widget? group(BuildContext context, int index) {
+    Widget? group(BuildContext context, int index, {String? saved}) {
       final first = index == browse.first;
       _Group? g;
       if (!first) {
@@ -214,13 +339,14 @@ class GcGroupsPane extends StatelessWidget {
         if (pos - offset >= batch.length) return null;
         g = batch[pos - offset];
       }
-      final label = g?.label ?? 'All visible';
-      final active = selected == g?.id;
-      return _Choice(
-        focus: first ? back : null,
-        identity: (group: true, id: g?.id),
+      final label = saved != null ? 'Favourites' : g?.label ?? 'All visible';
+      final id = saved ?? g?.id;
+      final active = selected == id;
+      final choice = _Choice(
+        focus: first && saved == null ? back : null,
+        identity: (group: true, id: id),
         selected: active,
-        press: () => select(g?.id),
+        press: () => select(id),
         builder: (focused) => Container(
           constraints: BoxConstraints(minHeight: r.target),
           padding: EdgeInsets.symmetric(
@@ -238,6 +364,12 @@ class GcGroupsPane extends StatelessWidget {
           child: Row(
             spacing: r.iconGap,
             children: [
+              if (saved != null)
+                Icon(
+                  Icons.star,
+                  color: focused ? cinema.background : cinema.accent,
+                  size: r.cardGap,
+                ),
               if (g?.locked == true)
                 Icon(
                   Icons.lock_outline,
@@ -262,7 +394,20 @@ class GcGroupsPane extends StatelessWidget {
           ),
         ),
       );
+      return first ? choice : _GroupRow(active, choice);
     }
+
+    Widget? row(BuildContext context, int index) =>
+        group(context, index + browse.step);
+    final initial = ListView.builder(
+      key: PageStorageKey((title, 'groups')),
+      primary: false,
+      padding: EdgeInsets.symmetric(horizontal: r.controlGap),
+      itemBuilder: row,
+    );
+    final list = memory != null
+        ? _GroupList(key: memory._groupList, row: row, initial: initial)
+        : initial;
 
     return LayoutBuilder(
       builder: (_, box) => Row(
@@ -288,19 +433,16 @@ class GcGroupsPane extends StatelessWidget {
                 if (failure case final status?)
                   Expanded(child: SingleChildScrollView(child: status))
                 else ...[
+                  if (favouritesGroup case final saved?)
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: r.controlGap),
+                      child: group(context, browse.first, saved: saved),
+                    ),
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: r.controlGap),
                     child: group(context, browse.first),
                   ),
-                  Expanded(
-                    child: ListView.builder(
-                      key: PageStorageKey((title, 'groups')),
-                      primary: false,
-                      padding: EdgeInsets.symmetric(horizontal: r.controlGap),
-                      itemBuilder: (context, index) =>
-                          group(context, index + browse.step),
-                    ),
-                  ),
+                  Expanded(child: list),
                 ],
                 TextButton.icon(
                   focusNode: manageFocus,
@@ -330,11 +472,13 @@ class GcGroupsPane extends StatelessWidget {
 class _Choice extends StatefulWidget {
   const _Choice({
     this.focus,
+    this.leadingPoster = false,
     required this.identity,
     required this.selected,
     required this.press,
     required this.builder,
   });
+  final bool leadingPoster;
   final _Anchor identity;
   final Widget Function(bool) builder;
   final FocusNode? focus;
@@ -385,7 +529,23 @@ class _ChoiceState extends State<_Choice> {
   }
 
   @override
-  Widget build(BuildContext context) => Semantics(
+  Widget build(BuildContext context) {
+    // Let the star handle Left back to its poster. Only the poster at the
+    // start of each row can exit the grid, regardless of its vertical offset.
+    if (!widget.leadingPoster) return _button();
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (_, event) =>
+          event is! KeyUpEvent &&
+              event.logicalKey == LogicalKeyboardKey.arrowLeft &&
+              GcGroupsPane.focusSelected(context)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored,
+      child: _button(),
+    );
+  }
+
+  Widget _button() => Semantics(
     button: true,
     selected: widget.selected,
     child: FocusRing(
@@ -408,11 +568,33 @@ class _ChoiceState extends State<_Choice> {
   );
 }
 
+// A star overlays its poster, so directional geometry alone skips the star.
+// Right enters it, then continues to the next card. Left retraces that step.
+KeyEventResult _posterAction(FocusNode pair, KeyEvent event) {
+  if (event is KeyUpEvent) return KeyEventResult.ignored;
+  final key = event.logicalKey;
+  if (key != LogicalKeyboardKey.arrowRight &&
+      key != LogicalKeyboardKey.arrowLeft) {
+    return KeyEventResult.ignored;
+  }
+  final toStar = key == LogicalKeyboardKey.arrowRight;
+  for (final node in pair.traversalDescendants) {
+    final poster =
+        node.context?.findAncestorWidgetOfExactType<_Choice>() != null;
+    if (poster != toStar && !node.hasFocus) {
+      node.requestFocus();
+      return KeyEventResult.handled;
+    }
+  }
+  return KeyEventResult.ignored;
+}
+
 class GcCollection extends StatelessWidget {
   const GcCollection({
     super.key,
     required this.section,
     required this.feed,
+    this.favourite,
     this.group,
     this.header,
     this.footer,
@@ -420,6 +602,7 @@ class GcCollection extends StatelessWidget {
   final GcSymbol section;
   final String? group;
   final GcListingFeed feed;
+  final Widget Function(String, String)? favourite;
   final Widget? header, footer;
   @override
   Widget build(BuildContext context) {
@@ -428,6 +611,11 @@ class GcCollection extends StatelessWidget {
       return CustomScrollView(
         primary: false,
         key: PageStorageKey((section, group)),
+        // Avoid both platform bounce and the stretch painted over a clamped
+        // viewport when a trackpad fling continues after the final row.
+        physics: const ClampingScrollPhysics(),
+        scrollBehavior: ScrollConfiguration.of(context)
+            .copyWith(overscroll: false),
         slivers: [
           if (header != null) SliverToBoxAdapter(child: header),
           SliverLayoutBuilder(
@@ -454,7 +642,8 @@ class GcCollection extends StatelessWidget {
                 itemBuilder: (context, index) {
                   final entry = posters.itemAt(index);
                   if (entry == null) return const SizedBox.shrink();
-                  return _Choice(
+                  final tile = _Choice(
+                    leadingPoster: index % columns == browse.first,
                     identity: (group: false, id: entry.id),
                     selected: false,
                     press: entry.activate,
@@ -474,7 +663,8 @@ class GcCollection extends StatelessWidget {
                           Expanded(
                             child: _Poster(
                               key: ValueKey((posters, entry.id)),
-                              load: () => posters.poster(index),
+                              load: (released) =>
+                                  posters.poster(index, released),
                             ),
                           ),
                           Padding(
@@ -504,6 +694,42 @@ class GcCollection extends StatelessWidget {
                           ),
                         ],
                       ),
+                    ),
+                  );
+                  // Use the full feed count, not the mounted window. Every
+                  // card on the last row is an edge, even in a partial row.
+                  final lastRow =
+                      index ~/ columns ==
+                      (posters.count - browse.step) ~/ columns;
+                  // Adjacent posters stay the arrow targets. Only expose the
+                  // active tile's secondary control to keyboard traversal.
+                  return Focus(
+                    canRequestFocus: false,
+                    onKeyEvent: (pair, event) {
+                      if (lastRow &&
+                          event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                        return KeyEventResult.handled;
+                      }
+                      return favourite == null
+                          ? KeyEventResult.ignored
+                          : _posterAction(pair, event);
+                    },
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        tile,
+                        if (favourite != null)
+                          PositionedDirectional(
+                            top: roles.controlGap,
+                            end: roles.controlGap,
+                            child: Builder(
+                              builder: (context) => ExcludeFocusTraversal(
+                                excluding: !Focus.of(context).hasFocus,
+                                child: favourite!(entry.id, entry.label),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   );
                 },
@@ -570,13 +796,21 @@ class GcCollection extends StatelessWidget {
 
 class _Poster extends StatefulWidget {
   const _Poster({super.key, required this.load});
-  final Future<Uint8List?> Function() load;
+  final Future<Uint8List?> Function(Future<void>) load;
   @override
   State<_Poster> createState() => _PosterState();
 }
 
 class _PosterState extends State<_Poster> {
-  late final image = widget.load();
+  final _release = Completer<void>();
+  late final image = widget.load(_release.future);
+
+  @override
+  void dispose() {
+    _release.complete();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final r = Roles.of(context);

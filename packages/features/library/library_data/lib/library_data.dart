@@ -63,3 +63,41 @@ final class StoredGroups implements GroupRepository {
   @override
   void reset() => _guard(() => _database.resetGroups(_kind));
 }
+
+/// One repository per signed-in library, shared by the guide and title views.
+final class StoredFavourites implements FavouriteRepository {
+  StoredFavourites(this._database);
+  final LocalDatabase _database;
+  static const group = LibraryPage.favourites;
+
+  @override
+  Stream<void> get changes => _database.changes
+      .where((event) => event != DatabaseChange.guide)
+      .map<void>((_) {});
+
+  T _guard<T>(FavouriteId item, T Function(LibraryKey) action) {
+    try {
+      final key = LibraryKey(
+        LibraryKind.values.byName(item.family.name),
+        item.id,
+      );
+      return action(key);
+    } on DatabaseFailure {
+      throw FavouriteFailure.unavailable;
+    }
+  }
+
+  @override
+  bool? saved(FavouriteId item) => _guard(
+    item,
+    (key) => _database.canAccessListing(key) ? _database.isSaved(key) : null,
+  );
+
+  @override
+  void setSaved(FavouriteId item, {required bool enabled}) => _guard(item, (
+    key,
+  ) {
+    if (!_database.canAccessListing(key)) throw FavouriteFailure.unavailable;
+    _database.save(key, enabled: enabled);
+  });
+}

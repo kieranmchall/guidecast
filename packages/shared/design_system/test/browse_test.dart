@@ -10,6 +10,8 @@ import 'package:material_ui/material_ui.dart';
 class _Feed implements GcGroupFeed, GcListingFeed {
   @override
   int get editingIndex => 0;
+  @override
+  int get selectedIndex => 0;
   int activations = 0;
   String prefix = "i";
   @override
@@ -37,9 +39,9 @@ class _Feed implements GcGroupFeed, GcListingFeed {
 class _Posters extends _Feed implements GcPosterFeed {
   int loads = 0;
   @override
-  int get count => 2;
+  int count = 2;
   @override
-  get poster => (int index) async {
+  get poster => (int index, Future<void> released) async {
     if (index != 0) return null;
     loads++;
     return base64Decode(
@@ -49,6 +51,133 @@ class _Posters extends _Feed implements GcPosterFeed {
 }
 
 void main() {
+  testWidgets('Down leaves the old boundary when more posters arrive', (
+    tester,
+  ) async {
+    final feed = _Posters();
+    final collection = find.byType(GcCollection);
+    await tester.pumpWidget(
+      GcApp(
+        home: Scaffold(
+          body: GcCollection(
+            section: GcSymbol.movies,
+            feed: feed,
+            footer: GcButton(label: 'Other action', onPressed: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final first = Focus.of(tester.element(find.text('Item 0')));
+    first.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(first.hasPrimaryFocus, isTrue);
+
+    feed.count = 20;
+    tester.element(collection).markNeedsBuild();
+    await tester.pumpAndSettle();
+    expect(first.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(first.hasPrimaryFocus, isFalse);
+    final columns =
+        tester.widget<SliverGrid>(find.byType(SliverGrid)).gridDelegate
+            as SliverGridDelegateWithFixedCrossAxisCount;
+    expect(
+      Focus.of(tester.element(find.text('Item ${columns.crossAxisCount}')))
+          .hasPrimaryFocus,
+      isTrue,
+    );
+  });
+
+  for (final tv in [false, true]) {
+    testWidgets(
+      'arrows reach each poster star and Select never opens details tv=$tv',
+      (tester) async {
+        final feed = _Posters();
+        final changed = <String>[];
+        final back = FocusNode();
+        final manage = FocusNode();
+        addTearDown(back.dispose);
+        addTearDown(manage.dispose);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: Scaffold(
+              body: GcGroupsPane(
+                title: 'Movies',
+                selected: null,
+                groups: feed,
+                back: back,
+                select: (_) {},
+                manage: () {},
+                manageFocus: manage,
+                child: GcCollection(
+                  section: GcSymbol.movies,
+                  feed: feed,
+                  favourite: (id, label) => GcFavourite(
+                    title: label,
+                    compact: true,
+                    saved: id == 'i1',
+                    failed: false,
+                    onPressed: () => changed.add(id),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        back.requestFocus();
+        await tester.pumpAndSettle();
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        String? focusedStar() => FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<GcFavourite>()
+            ?.title;
+        bool focusedCard(String title) {
+          final context = FocusManager.instance.primaryFocus?.context;
+          return context != null &&
+              find
+                  .descendant(
+                    of: find.byWidget(context.widget),
+                    matching: find.text(title),
+                  )
+                  .evaluate()
+                  .isNotEmpty;
+        }
+
+        await press(LogicalKeyboardKey.arrowRight);
+        expect(focusedCard('Item 0'), isTrue);
+        await press(LogicalKeyboardKey.arrowRight);
+        expect(focusedStar(), 'Item 0');
+        await press(LogicalKeyboardKey.select);
+        expect(changed, ['i0']);
+        await press(LogicalKeyboardKey.arrowRight);
+        expect(focusedCard('Item 1'), isTrue);
+        await press(LogicalKeyboardKey.arrowRight);
+        expect(focusedStar(), 'Item 1');
+        await press(LogicalKeyboardKey.select);
+        expect(changed, ['i0', 'i1']);
+        await press(LogicalKeyboardKey.arrowLeft);
+        expect(focusedCard('Item 1'), isTrue);
+        await press(LogicalKeyboardKey.arrowLeft);
+        expect(focusedCard('Item 0'), isTrue);
+        expect(feed.activations, 0);
+      },
+    );
+  }
+
   testWidgets(
     'the group editor keeps the ring after replacing a focused action',
     (tester) async {
@@ -106,6 +235,50 @@ void main() {
     },
   );
 
+  testWidgets(
+    'poster stars accept pointer and keyboard without opening the title',
+    (tester) async {
+      final feed = _Posters();
+      final changed = <String>[];
+      await tester.pumpWidget(
+        GcApp(
+          tv: true,
+          home: Scaffold(
+            body: GcCollection(
+              section: GcSymbol.movies,
+              feed: feed,
+              favourite: (id, label) => GcFavourite(
+                title: label,
+                compact: true,
+                saved: id == 'i1',
+                failed: false,
+                onPressed: () => changed.add(id),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Remove from favourites · Item 1'), findsOneWidget);
+      await tester.tap(find.byTooltip('Add to favourites · Item 0'));
+      await tester.pumpAndSettle();
+      expect(changed, ['i0']);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 4; i++) {
+        final context = FocusManager.instance.primaryFocus?.context;
+        if (context != null &&
+            context.findAncestorWidgetOfExactType<GcFavourite>() != null)
+          break;
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(changed, hasLength(2));
+      expect(feed.activations, 0);
+    },
+  );
   testWidgets(
     'decode a poster once across hover and keep the missing image fallback',
     (tester) async {

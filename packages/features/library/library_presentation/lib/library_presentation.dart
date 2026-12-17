@@ -118,6 +118,8 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
   @override
   int get editingIndex => widget.groups.editingIndex;
   @override
+  int get selectedIndex => widget.groups.selectedIndex;
+  @override
   List<({String id, String label, bool locked, bool hidden})> Function(int, int)
   get rows {
     final read = _bloc.state.page?.managing == true
@@ -176,6 +178,7 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
         return GcGroupsPane(
           title: label,
           selected: page?.selected,
+          favouritesGroup: widget.groups.favouritesGroup,
           back: widget.back,
           groups: this,
           failure: state.failed
@@ -197,7 +200,9 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
             _bloc.add(_Manage());
           },
           select: (id) {
-            if (id != null && (widget.locked?.call(id) ?? false)) {
+            if (id != null &&
+                id != widget.groups.favouritesGroup &&
+                (widget.locked?.call(id) ?? false)) {
               // Keep the requested group while the PIN challenge unmounts the browser.
               widget.groups.select(id);
               widget.unlock?.call(id);
@@ -272,5 +277,108 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
         ),
       );
     },
+  );
+}
+
+sealed class _FavouriteIntent {}
+
+final class _Observe extends _FavouriteIntent {}
+
+final class _Save extends _FavouriteIntent {
+  _Save(this.enabled);
+  final bool enabled;
+}
+
+enum _Mark { saved, available, blocked, failed }
+
+final class _FavouriteBloc extends Bloc<_FavouriteIntent, _Mark> {
+  _FavouriteBloc(this.library, this.item, this.removed)
+    : super(_read(library, item)) {
+    on<_FavouriteIntent>((event, emit) {
+      if (_closed) return;
+      if (event case _Save(:final enabled)) {
+        try {
+          library.setSaved(item, enabled: enabled);
+        } on FavouriteFailure {
+          emit(_Mark.failed);
+          return;
+        }
+        if (!enabled) removed();
+      }
+      emit(_read(library, item));
+    }, transformer: (events, mapper) => events.asyncExpand(mapper));
+    _updates = library.changes.listen((_) {
+      if (!_closed) add(_Observe());
+    });
+  }
+  final ManageFavourites library;
+  final FavouriteId item;
+  final void Function() removed;
+  late final StreamSubscription<void> _updates;
+  bool _closed = false;
+  static _Mark _read(ManageFavourites library, FavouriteId item) {
+    try {
+      return switch (library.saved(item)) {
+        true => _Mark.saved,
+        false => _Mark.available,
+        null => _Mark.blocked,
+      };
+    } on FavouriteFailure {
+      return _Mark.failed;
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    _closed = true;
+    await _updates.cancel();
+    await super.close();
+  }
+}
+
+/// Key the action by item so a held press cannot follow a replacement row.
+class FavouriteAction extends StatefulWidget {
+  FavouriteAction({
+    required this.library,
+    required this.item,
+    required this.title,
+    required this.onRemoved,
+    this.compact = false,
+  }) : super(key: ValueKey(item));
+  final ManageFavourites library;
+  final FavouriteId item;
+  final String title;
+  final bool compact;
+  final void Function() onRemoved;
+  @override
+  State<FavouriteAction> createState() => _FavouriteState();
+}
+
+class _FavouriteState extends State<FavouriteAction> {
+  late final _bloc = _FavouriteBloc(
+    widget.library,
+    widget.item,
+    () => widget.onRemoved(),
+  );
+  @override
+  void dispose() {
+    _bloc.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => BlocBuilder<_FavouriteBloc, _Mark>(
+    bloc: _bloc,
+    builder: (_, mark) => GcFavourite(
+      title: widget.title,
+      compact: widget.compact,
+      saved: mark == _Mark.saved,
+      failed: mark == _Mark.failed,
+      onPressed: mark == _Mark.blocked
+          ? null
+          : () => _bloc.add(
+              mark == _Mark.failed ? _Observe() : _Save(mark != _Mark.saved),
+            ),
+    ),
   );
 }

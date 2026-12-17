@@ -1,5 +1,17 @@
 part of '../catalogue_data.dart';
 
+typedef _PosterKey = (ListingId, String, String);
+
+final class _PosterLoad {
+  _PosterLoad(this.item, this.path);
+  final Listing item;
+  final String path;
+  _PosterKey get key => (item.id, item.title, path);
+  final result = Completer<Uint8List?>();
+  NetworkCall? call;
+  int consumers = 0;
+}
+
 /// Artwork references stay in data. Neither endpoint nor login enters UI state.
 final class XtreamTitles implements TitleRepository {
   XtreamTitles(this._db, this._network, this._vault, this._policy) {
@@ -9,10 +21,7 @@ final class XtreamTitles implements TitleRepository {
           change == DatabaseChange.catalogue) {
         _generation++;
         if (change != DatabaseChange.groups) _references = Expando<String>();
-        for (final call in _images.toList()) {
-          call.cancel();
-        }
-        _art.clear();
+        _clearArt();
       }
     });
   }
@@ -25,9 +34,13 @@ final class XtreamTitles implements TitleRepository {
   // A long browse can evict the first page's paths while the UI still owns
   // those listings. Associate paths with their projections until released.
   var _references = Expando<String>();
-  final _art = <(ListingId, String, String), Future<Uint8List?>>{};
+  // Cache eviction must never revoke another tile's pending read.
+  final _art = <_PosterKey, Uint8List>{};
+  final _loads = <_PosterKey, _PosterLoad>{};
+  final _waiting = <_PosterLoad>{};
+  int _loading = 0;
+  static const _parallel = 8;
   final _active = <NetworkCall>{};
-  final _images = <NetworkCall>{};
   bool _closed = false;
   void _remember(Listing item, String? path) {
     if (path != null) _references[item] = path;
@@ -75,16 +88,11 @@ final class XtreamTitles implements TitleRepository {
   Future<Uint8List> _read(
     Listing item,
     NetworkRequest request, {
-    bool artwork = false,
+    _PosterLoad? artwork,
   }) async {
     if (!visible(item)) throw ImportFailure.blocked;
-    if (artwork && _images.length >= 32) {
-      final oldest = _images.first;
-      _images.remove(oldest);
-      oldest.cancel();
-    }
     final call = _network.send(request);
-    if (artwork) _images.add(call);
+    artwork?.call = call;
     _active.add(call);
     try {
       final response = await call.response;
@@ -99,7 +107,7 @@ final class XtreamTitles implements TitleRepository {
       return result.takeBytes();
     } finally {
       _active.remove(call);
-      _images.remove(call);
+      artwork?.call = null;
       call.cancel();
     }
   }
@@ -224,33 +232,93 @@ final class XtreamTitles implements TitleRepository {
   }
 
   @override
-  Future<Uint8List?> poster(Listing item) async {
+  Future<Uint8List?> poster(Listing item, {Future<void>? released}) async {
     final path = _references[item];
     if (path == null || !visible(item)) return null;
     final key = (item.id, item.title, path);
     final generation = _generation;
-    final pending = _art.remove(key) ?? _load(item, path, generation);
-    _art[key] = pending;
-    if (_art.length > 32) _art.remove(_art.keys.first);
-    final bytes = await pending;
-    if (bytes == null && identical(_art[key], pending)) _art.remove(key);
+    final cached = _art.remove(key);
+    if (cached != null) _art[key] = cached;
+    // Recheck access after the asynchronous handoff, including cache hits.
+    final bytes = await (cached == null
+        ? _request(item, path, released)
+        : Future.value(cached));
     return generation == _generation && visible(item) ? bytes : null;
   }
 
-  Future<Uint8List?> _load(Listing item, String path, int generation) async {
+  Future<Uint8List?> _request(
+    Listing item,
+    String path,
+    Future<void>? released,
+  ) {
+    final key = (item.id, item.title, path);
+    final load = _loads.putIfAbsent(key, () {
+      final next = _PosterLoad(item, path);
+      _waiting.add(next);
+      return next;
+    });
+    load.consumers++;
+    _drain();
+    if (released == null) return load.result.future;
+    return Future.any([
+      load.result.future,
+      released.then((_) {
+        if (--load.consumers == 0 && !load.result.isCompleted) _cancel(load);
+        return null;
+      }),
+    ]);
+  }
+
+  void _cancel(_PosterLoad load) {
+    _waiting.remove(load);
+    _loads.remove(load.key);
+    load.result.complete(null);
+    load.call?.cancel();
+  }
+
+  void _clearArt() {
+    for (final load in _loads.values.toList()) {
+      _cancel(load);
+    }
+    _art.clear();
+  }
+
+  void _drain() {
+    while (_loading < _parallel && _waiting.isNotEmpty) {
+      final next = _waiting.first;
+      _waiting.remove(next);
+      _loading++;
+      unawaited(_load(next));
+    }
+  }
+
+  Future<void> _load(_PosterLoad load) async {
+    Uint8List? bytes;
     try {
       final login = await _vault.read(VaultKey.login);
       final base = Uri.parse(login.server);
+      final path = load.path;
       final target = base.resolve(path);
-      if (generation != _generation ||
+      if (load.result.isCompleted ||
           !ListingRow.publicArtwork(path) ||
           login.containsCredential(path) ||
           login.containsCredential(target.toString()))
-        return null;
+        return;
       final request = _policy.artwork(base, target);
-      return await _read(item, request, artwork: true);
+      bytes = await _read(load.item, request, artwork: load);
     } catch (_) {
-      return null;
+      // A failed poster keeps the fallback. Do not requeue it.
+    } finally {
+      if (!load.result.isCompleted) {
+        _loads.remove(load.key);
+        if (bytes != null && bytes.isNotEmpty) {
+          _art[load.key] = bytes;
+          if (_art.length > 32) _art.remove(_art.keys.first);
+        }
+        load.result.complete(bytes);
+      }
+      _loading--;
+      _drain();
     }
   }
 
@@ -262,7 +330,6 @@ final class XtreamTitles implements TitleRepository {
       call.cancel();
     }
     _pending.clear();
-    _art.clear();
-    _images.clear();
+    _clearArt();
   }
 }

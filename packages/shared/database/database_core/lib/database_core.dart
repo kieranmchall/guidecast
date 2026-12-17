@@ -218,6 +218,10 @@ final class LibraryKey {
 }
 
 final class LibraryPage {
+  /// A virtual, read-only group outside the provider identifier alphabet.
+  /// A saved listing may be hidden, but must still be accessible.
+  static const favourites = '@favourites';
+
   LibraryPage(
     this.kind, {
     this.offset = 0,

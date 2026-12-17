@@ -154,6 +154,26 @@ void main() {
         expect(restored.description, before.description);
         expect(restored.focusNode, same(before.focusNode));
         expect(restored.focusNode.hasFocus, isTrue);
+        // While the single session is in preview, returning to the selected
+        // group and re-entering the guide must keep that session intact.
+        for (final native in [false, true]) {
+          if (native) {
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+          } else {
+            await press(LogicalKeyboardKey.escape);
+          }
+          expect(restored.focusNode.hasFocus, isFalse);
+          expect(find.text('Synthetic live frame'), findsOneWidget);
+          expect(player.commands, ['open']);
+          await press(LogicalKeyboardKey.arrowRight);
+          expect(restored.focusNode.hasPrimaryFocus, isTrue);
+          expect(
+            tester.widget<GcTimeline>(timeline).description,
+            before.description,
+          );
+          expect(player.commands, ['open']);
+        }
         await press(LogicalKeyboardKey.arrowUp);
         expect(player.commands, ['open']);
         await tap('Coastal news');
@@ -423,7 +443,15 @@ void main() {
       expect(player.commands, ['open']);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
+      expect(focused('Regional'), isTrue);
+      expect(player.commands, ['open']);
+      expect(find.text('Synthetic picture'), findsOneWidget);
+      // A second Back from the group list still stops its preview.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       expect(player.commands, ['open', 'stop']);
+      expect(focused('Regional'), isTrue);
+      await key(LogicalKeyboardKey.arrowRight);
       expect(
         tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode.hasFocus,
         isTrue,

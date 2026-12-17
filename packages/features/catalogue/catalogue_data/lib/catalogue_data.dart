@@ -61,9 +61,7 @@ final class XtreamCatalogue implements CatalogueRepository {
   bool _closed = false;
 
   @override
-  Stream<void> get changes => _database.changes
-      .where((event) => event != DatabaseChange.favourites)
-      .map<void>((_) {});
+  Stream<void> get changes => _database.changes.map<void>((_) {});
 
   @override
   ListingPage read(Shelf shelf, int offset, int limit, {String? group}) {

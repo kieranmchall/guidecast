@@ -262,21 +262,30 @@ abstract final class GcDetails {
   static Future<void> open(BuildContext context, Widget content) =>
       showDialog<void>(
         context: context,
-        builder: (context) => Dialog(
-          constraints: BoxConstraints(maxWidth: Roles.of(context).dialogLimit),
-          child: SingleChildScrollView(
-            padding: EdgeInsets.all(Roles.of(context).panelInset),
-            child: GcForm(
-              children: [
-                content,
-                GcButton(
-                  label: 'Close',
-                  autofocus: true,
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
+        useSafeArea: false,
+        builder: (context) => Stack(
+          children: [
+            // Native Back unwinds the series selection. A pointer outside
+            // dismisses the complete dialog even on a nested episode page.
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onTap: () => Navigator.of(context).pop(),
+              ),
             ),
-          ),
+            SafeArea(
+              child: Dialog(
+                constraints: BoxConstraints(
+                  maxWidth: Roles.of(context).dialogLimit,
+                ),
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.all(Roles.of(context).panelInset),
+                  child: content,
+                ),
+              ),
+            ),
+          ],
         ),
       );
 }
@@ -354,6 +363,55 @@ class _ChoicesState extends State<GcChoices> {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+/// The same saved state has a poster-sized control and a labelled action.
+class GcFavourite extends StatelessWidget {
+  const GcFavourite({
+    super.key,
+    required this.title,
+    required this.saved,
+    required this.failed,
+    required this.compact,
+    required this.onPressed,
+  });
+  final String title;
+  final bool saved, failed, compact;
+  final VoidCallback? onPressed;
+  @override
+  Widget build(BuildContext context) {
+    final label = failed
+        ? 'Retry favourites'
+        : saved
+        ? 'Remove from favourites'
+        : 'Add to favourites';
+    if (!compact)
+      return GcButton(
+        label: label,
+        selected: saved,
+        kind: GcButtonKind.secondary,
+        onPressed: onPressed,
+      );
+    final roles = Roles.of(context);
+    return FocusRing(
+      child: IconButton.filledTonal(
+        tooltip: '$label · $title',
+        style: IconButton.styleFrom(
+          minimumSize: Size.square(roles.target),
+          backgroundColor: scheme.surfaceContainerHighest,
+          foregroundColor: saved ? scheme.primary : scheme.onSurface,
+        ),
+        icon: Icon(
+          failed
+              ? Icons.refresh
+              : saved
+              ? Icons.star
+              : Icons.star_border,
+        ),
+        onPressed: onPressed,
       ),
     );
   }

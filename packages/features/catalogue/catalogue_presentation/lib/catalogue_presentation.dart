@@ -270,9 +270,9 @@ final class _Listings implements GcListingFeed {
 
 final class _Posters extends _Listings implements GcPosterFeed {
   _Posters(super.count, super.itemAt, this.load);
-  final Future<Uint8List?> Function(int) load;
+  final Future<Uint8List?> Function(int, Future<void>) load;
   @override
-  Future<Uint8List?> Function(int) get poster => load;
+  Future<Uint8List?> Function(int, Future<void>) get poster => load;
 }
 
 typedef _Info = ({TitleDetails? details, bool busy, bool failed});
@@ -327,6 +327,7 @@ class CatalogueList extends StatelessWidget {
     this.canPlayEpisode,
     this.playEpisode,
     this.canPlay,
+    this.favourite,
     this.statusOnly = false,
     this.footer,
   });
@@ -342,6 +343,13 @@ class CatalogueList extends StatelessWidget {
   final Future<void> Function(BuildContext, Listing, Episode, bool Function())?
   playEpisode;
   final String? Function(String)? localDetail;
+  final Widget Function(
+    String id,
+    String title, {
+    required bool compact,
+    void Function()? afterRemoval,
+  })?
+  favourite;
   final bool statusOnly;
   final Widget? footer;
 
@@ -415,6 +423,13 @@ class CatalogueList extends StatelessWidget {
             return;
           if (bloc._openDetails != null) return;
           var requested = false;
+          var removed = false;
+          final save = favourite?.call(
+            item.id.providerId,
+            item.title,
+            compact: false,
+            afterRemoval: () => removed = true,
+          );
           final play = playMovie;
           final info = bloc._openDetails = _TitleBloc(titles, item);
           try {
@@ -439,6 +454,7 @@ class CatalogueList extends StatelessWidget {
                       return _SeriesView(
                         key: ValueKey(state.details?.seasons),
                         item: item,
+                        favourite: save,
                         supports: (episode) =>
                             canPlayEpisode?.call(item, episode) == true,
                         play: (episode) async {
@@ -460,6 +476,8 @@ class CatalogueList extends StatelessWidget {
                         refresh: () => info.add(_TitleAction.refresh),
                       );
                     }
+                    final playable =
+                        play != null && canPlay?.call(item) == true;
                     final d = state.details;
                     final rating = d?.rating ?? item.rating;
                     final facts = [
@@ -478,9 +496,11 @@ class CatalogueList extends StatelessWidget {
                                 item.summary ??
                                 'No synopsis available.',
                           ),
-                          if (play != null && canPlay?.call(item) == true)
+                          if (save != null) save,
+                          if (playable)
                             GcButton(
                               label: 'Play',
+                              autofocus: true,
                               onPressed: () {
                                 if (requested ||
                                     info.revoked ||
@@ -496,13 +516,13 @@ class CatalogueList extends StatelessWidget {
                               message: 'Loading movie details…',
                               kind: GcStatusKind.loading,
                             )
-                          else ...[
-                            if (state.failed)
-                              const GcStatus(
-                                message: 'Couldn’t update details. Showing saved information.',
-                              ),
+                          else if (state.failed) ...[
+                            const GcStatus(
+                              message: 'Couldn’t update details. Showing saved information.',
+                            ),
                             GcButton(
-                              label: 'Refresh details',
+                              label: 'Retry details',
+                              autofocus: !playable,
                               kind: GcButtonKind.secondary,
                               onPressed: () => info.add(_TitleAction.refresh),
                             ),
@@ -518,6 +538,7 @@ class CatalogueList extends StatelessWidget {
             bloc._openDetails = null;
             unawaited(info.close());
           }
+          if (removed && context.mounted) GcFocus.afterLayout(back);
           if (requested &&
               context.mounted &&
               play != null &&
@@ -537,6 +558,9 @@ class CatalogueList extends StatelessWidget {
           section: shelf.symbol,
           group: bloc.selectedGroup(shelf),
           header: header,
+          favourite: favourite == null
+              ? null
+              : (id, title) => favourite!(id, title, compact: true),
           feed: _Posters(
             page.total ?? page.items.length,
             (index) {
@@ -550,9 +574,11 @@ class CatalogueList extends StatelessWidget {
                       activate: () => open(item),
                     );
             },
-            (index) async {
+            (index, released) async {
               final item = itemAt(index);
-              return item == null ? null : titles.poster(item);
+              return item == null
+                  ? null
+                  : titles.poster(item, released: released);
             },
           ),
         );

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -6,6 +7,7 @@ import 'package:catalogue_data/catalogue_data.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
+import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show Size, Scrollable, Offset;
@@ -288,9 +290,7 @@ void main() {
           expect(external, count);
           await tester.tap(find.text('Item 1'));
           await tester.pumpAndSettle();
-          await tester.ensureVisible(find.text('Close'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('Close'));
+          await tester.binding.handlePopRoute();
           await tester.pumpAndSettle();
           await verifyCard('Item 1', red);
           final scroll = find
@@ -326,5 +326,180 @@ void main() {
         await close();
       },
     );
+    testWidgets('$platform delayed posters settle after reversal', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      final db = MemoryDatabase();
+      db.beginGuide(GuideSource.provider)
+        ..stage([
+          GuideStation('a'),
+          GuideInterval(
+            'a',
+            saved,
+            saved.add(const Duration(hours: 1)),
+            'Programme',
+          ),
+        ])
+        ..commit(saved);
+      db.beginSection(LibraryKind.live)
+        ..stage([ListingRow('1', 'Station')])
+        ..commit(success: saved);
+      for (final kind in [LibraryKind.movies, LibraryKind.series]) {
+        db.beginSection(kind)
+          ..stage([
+            GroupRow('1', 'Collection'),
+            for (var i = 1; i <= 200; i++)
+              ListingRow(
+                '$i',
+                'Card $i',
+                groups: ['1'],
+                artwork: '/covers-${kind.name}/$i.png',
+              ),
+          ])
+          ..commit(success: saved);
+      }
+      final account = VaultAccount.generate();
+      final vault = FakeVaultStore();
+      final handle = vault.open(account);
+      await handle.replace(
+        ProviderCredentials(
+          'https://provider.invalid',
+          'fixture-user',
+          'fixture-pass',
+        ),
+      );
+      handle.close();
+      final pending = <Completer<void>>[];
+      final requests = <int>[];
+      final transport = FakeNetworkTransport((request, _) async {
+        final path = request.uri.pathSegments;
+        final id = int.parse(path.last.split('.').first);
+        requests.add(id);
+        final gate = Completer<void>();
+        pending.add(gate);
+        await gate.future;
+        // The same numeric id has a different picture on each shelf.
+        final warm = (path.first == 'covers-movies') == id.isOdd;
+        return NetworkResponse(
+          200,
+          NetworkHeaders({}),
+          Stream.value(warm ? coral : blue),
+        );
+      });
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: SignedInLibrary(
+            video: (_) => const GcStatus(message: 'Picture'),
+            now: () => saved,
+            openSession: () => GuidecastSession(
+              OriginPolicy(),
+              account: account,
+              databasePath: 'unused',
+              openDatabase: (_) => db,
+              openVault: vault.open,
+              createPlayer: (_) => ScriptedPlayer(),
+              connect: (policy) => ScopedNetworkClient(
+                transport,
+                policy,
+                NetworkLimits(maxRetries: 0),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> drain() async {
+        // Release each batch in reverse order, including the stale requests.
+        for (var round = 0; round < 20 && pending.isNotEmpty; round++) {
+          final batch = pending.toList();
+          pending.clear();
+          for (final gate in batch.reversed) {
+            gate.complete();
+          }
+          await tester.pumpAndSettle();
+        }
+        expect(pending, isEmpty);
+      }
+
+      Future<List<int>> check(String shelf) async {
+        final width = tester.view.physicalSize.width.toInt();
+        final samples = <int, int>{};
+        for (var i = 1; i <= 200; i++) {
+          final text = find.text('Card $i').hitTestable();
+          if (text.evaluate().isEmpty) continue;
+          final point = tester.getCenter(text);
+          if (point.dy > 130) {
+            samples[i] =
+                (width * (point.dy.round() - 60) + point.dx.round()) * 4;
+          }
+        }
+        expect(samples.length, greaterThanOrEqualTo(2));
+        for (var attempt = 0; attempt < 30; attempt++) {
+          await tester.pumpAndSettle();
+          final shot = captureImage(tester.element(find.byType(GcApp)));
+          final wrong = await tester.runAsync(() async {
+            final image = await shot;
+            final bytes = (await image.toByteData())!.buffer.asUint8List();
+            image.dispose();
+            return [
+              for (final e in samples.entries)
+                if (bytes.sublist(e.value, e.value + 3).join(',') !=
+                    ((shelf == 'Movies') == e.key.isOdd
+                        ? '218,87,57'
+                        : '43,96,194'))
+                  e.key,
+            ];
+          });
+          if (wrong != null && wrong.isEmpty) return samples.keys.toList();
+          if (attempt == 29) expect(wrong, isEmpty);
+        }
+        fail('No poster frame');
+      }
+
+      for (final shelf in ['Movies', 'Series']) {
+        if (shelf == 'Movies') {
+          await tester.tap(find.text(shelf).first);
+        } else {
+          await tester.tap(find.byTooltip(shelf));
+        }
+        await tester.pumpAndSettle();
+        final scroll = find
+            .descendant(
+              of: find.byType(GcCollection),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        expect(pending, isNotEmpty);
+        final aborted = transport.aborts;
+        for (var step = 0; step < 9; step++) {
+          await tester.drag(scroll, Offset(0, step < 6 ? -610 : 610));
+          await tester.pumpAndSettle();
+        }
+        expect(transport.aborts, greaterThan(aborted));
+        await drain();
+        final visible = await check(shelf);
+        expect(visible.first, greaterThan(1));
+        requests.clear();
+        // Revisit the same cards from a populated cache with no new fetch
+        // required for warm images. Settle each slow movement independently.
+        for (final amount in [-400.0, 400.0]) {
+          await tester.drag(scroll, Offset(0, amount));
+          await tester.pumpAndSettle();
+          await drain();
+          final after = await check(shelf);
+          if (amount > 0) expect(after, visible);
+        }
+        expect(requests.where(visible.contains), isEmpty);
+      }
+      await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      await tester.pumpAndSettle();
+    });
   }
 }
