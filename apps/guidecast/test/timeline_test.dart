@@ -324,6 +324,21 @@ void main() {
         expect(find.textContaining('Midnight stories'), findsNothing);
         expect(find.byType(GcTimeline), findsNothing);
         expect(selections, ['3', '2', '2', '2']);
+        await tap('All visible');
+        await tap('Today / Now');
+        expect(find.text('Separate'), findsOneWidget);
+        final oldAction = tester
+            .widget<GcTimeline>(find.byType(GcTimeline))
+            .activate;
+        db.setProtected(LibraryKey(LibraryKind.live, 'h'), enabled: true);
+        await tester.pumpAndSettle();
+        expect(find.text('Separate'), findsNothing);
+        expect(find.text('Station 0'), findsOneWidget);
+        oldAction();
+        await tester.pumpAndSettle();
+        expect(selections, ['3', '2', '2', '2']);
+        await key(choose);
+        expect(selections, ['3', '2', '2', '2', 'station0']);
         await tap('Back to Home');
         expect(find.byType(GcTimeline), findsNothing);
         expect(find.text('Explore'), findsOneWidget);

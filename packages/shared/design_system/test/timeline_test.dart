@@ -129,7 +129,9 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
-      expect(find.byIcon(Icons.live_tv), findsOneWidget);
+      // The preview and the one row without artwork both have a fallback.
+      expect(find.text('Preview unavailable'), findsOneWidget);
+      expect(find.byIcon(Icons.live_tv), findsNWidgets(2));
       await tester.tap(find.text('Second'));
       await tester.pumpAndSettle();
       expect(node.hasFocus, isTrue);

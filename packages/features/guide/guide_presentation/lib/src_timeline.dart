@@ -10,13 +10,15 @@ final class _Move extends _Intent {
 }
 
 final class _Point extends _Intent {
-  _Point(this.id, this.at);
+  _Point(this.epoch, this.id, this.at);
+  final Object epoch;
   final String id;
   final DateTime at;
 }
 
 final class _Activate extends _Intent {
-  _Activate({required this.watch});
+  _Activate(this.epoch, {required this.watch});
+  final Object epoch;
   final bool watch;
 }
 
@@ -72,6 +74,11 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
 
   void _handle(_Intent event, Emitter<_GridState> emit) {
     if (_closed) return;
+    // Ignore old rendered actions even after a new row has taken the
+    // same slot. Movement queued on this generation is still honoured.
+    if (event is _Activate && event.epoch != _epoch ||
+        event is _Point && event.epoch != _epoch)
+      return;
     final previous = state.view;
     if (event is _Badge) {
       if (event.epoch != _epoch) return;
@@ -252,6 +259,8 @@ class _BrowserState extends State<ScheduleBrowser> {
           );
         }
         final data = view!;
+        final epoch = bloc._epoch;
+        void activate() => bloc._send(_Activate(epoch, watch: data.live));
         if (_detailChannel == current.id)
           return GcPanel(
             title: 'Programme details',
@@ -282,7 +291,7 @@ class _BrowserState extends State<ScheduleBrowser> {
               down: next ? () => move(GuideDirection.down) : null,
               earlier: () => move(GuideDirection.earlier),
               later: () => move(GuideDirection.later),
-              activate: () => bloc.add(_Activate(watch: data.live)),
+              activate: activate,
               rows: [
                 for (final row in data.channels)
                   GcTimeRow(
@@ -298,8 +307,9 @@ class _BrowserState extends State<ScheduleBrowser> {
                               row.id == data.channel &&
                               slot.contains(data.anchor),
                           unscheduled: slot.show == null,
-                          choose: () => bloc.add(
+                          choose: () => bloc._send(
                             _Point(
+                              epoch,
                               row.id,
                               slot.contains(data.now) ? data.now : slot.from,
                             ),
@@ -332,7 +342,7 @@ class _BrowserState extends State<ScheduleBrowser> {
                 GcButton(
                   key: const ValueKey('activate'),
                   label: data.live ? 'Watch channel' : 'Programme details',
-                  onPressed: () => bloc.add(_Activate(watch: data.live)),
+                  onPressed: activate,
                 ),
               ],
             ),
