@@ -146,17 +146,29 @@ bool _terminal(LiveStatus status) => switch (status) {
 };
 
 final class _LiveBloc extends Cubit<_LiveState> {
-  _LiveBloc(this.session)
-    : super((status: session.status, information: session.information)) {
+  _LiveBloc(this.session) : super((status: session.status, information: null)) {
     _states = session.states.listen((status) {
       if (status == session.status && !isClosed) {
-        emit((status: status, information: session.information));
+        if (status != LiveStatus.playing) hasPicture = false;
+        emit((
+          status: status,
+          information: hasPicture ? session.information : null,
+        ));
       }
     });
   }
 
   final PlaybackSession session;
   late final StreamSubscription<LiveStatus> _states;
+  bool hasPicture = false;
+
+  // Starting the audio clock does not mean a picture has arrived. Do not
+  // announce information (which consumes Back) before that first picture.
+  void firstPicture() {
+    if (isClosed || hasPicture || session.status != LiveStatus.playing) return;
+    hasPicture = true;
+    emit((status: session.status, information: session.information));
+  }
 
   @override
   Future<void> close() async {
@@ -198,13 +210,46 @@ class _BrowserState extends State<LiveBrowser> {
 
   void _select(String id, String label) {
     if (_presenting || !mounted) return;
+    _dismissedPending = false;
     final session = widget.session;
     if (session.channelId == id && session.status != LiveStatus.idle) {
       unawaited(_expand());
     } else {
-      _dismissedPending = false;
       session.tune(LiveChannel(id, label: label));
     }
+  }
+
+  Widget _picture(BuildContext context) {
+    final session = widget.session;
+    final channel = session.channelLabel ?? 'Live TV';
+    if (session.status == LiveStatus.loading ||
+        session.status == LiveStatus.reconnecting) {
+      return GcVideoPicture.placeholder(channel);
+    }
+    final surface = widget.surface(context);
+    if (session.status != LiveStatus.playing || _bloc.hasPicture)
+      return surface;
+    final id = session.channelId;
+    void ready() {
+      if (!mounted ||
+          session.channelId != id ||
+          session.status != LiveStatus.playing)
+        return;
+      _dismissedPending = false;
+      _bloc.firstPicture();
+    }
+
+    if (surface is GcVideoPicture) {
+      return GcVideoPicture(
+        key: surface.key,
+        feed: surface.feed,
+        waiting: 'Waiting for picture… $channel',
+        onFirstImage: ready,
+      );
+    }
+    // Fixed surfaces are available as soon as the host supplies them.
+    scheduleMicrotask(ready);
+    return surface;
   }
 
   Future<void> _expand() async {
@@ -227,23 +272,13 @@ class _BrowserState extends State<LiveBrowser> {
               scheduleMicrotask(close);
               return const GcStatus(message: 'Playback stopped.');
             }
-            final status = session.status;
-            final pending =
-                status == LiveStatus.loading ||
-                status == LiveStatus.reconnecting;
-            final channel = session.channelLabel ?? 'Live TV';
+            final status = state.status;
             return PlaybackOverlay(
-              information: session.information,
-              surface: pending
-                  ? (_) => GcVideoPicture.placeholder(channel)
-                  : status == LiveStatus.playing
-                  ? (context) => GcVideoPicture.placeholder(
-                      'Waiting for picture… $channel',
-                      child: widget.surface(context),
-                    )
-                  : widget.surface,
+              information: state.information,
+              surface: _picture,
               exit: () {
-                _dismissedPending = pending;
+                _dismissedPending =
+                    !_bloc.hasPicture && !_terminal(session.status);
                 close();
               },
               message: switch (status) {
@@ -306,7 +341,7 @@ class _BrowserState extends State<LiveBrowser> {
       _presenting
           ? null
           : switch (state.status) {
-              LiveStatus.playing => widget.surface,
+              LiveStatus.playing => _picture,
               LiveStatus.loading => (_) => const GcStatus(
                 message: 'Connecting to channel…',
               ),

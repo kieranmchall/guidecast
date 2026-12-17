@@ -1,13 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' show ImageByteFormat;
 
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show RawImage, Size;
+import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -173,14 +172,26 @@ void main() {
 
       Future<void> capture(String name) async {
         final path = Platform.environment['GUIDECAST_EVIDENCE'];
-        if (path == null) return;
+        if (path == null && name != 'started') return;
         final shot = captureImage(tester.element(find.byType(GcApp)));
         await tester.runAsync(() async {
           final image = await shot;
-          final data = await image.toByteData(format: ImageByteFormat.png);
+          final data = await image.toByteData();
           image.dispose();
-          await File('$path/$platform-$name.png')
-              .writeAsBytes(data!.buffer.asUint8List());
+          final bytes = data!.buffer.asUint8List();
+          if (name == 'started') {
+            // The middle of the synthetic 320×180 gradient is visible in
+            // both aspect ratios, away from letterboxing and controls.
+            final width = tester.view.physicalSize.width.toInt();
+            final middle = bytes.length ~/ 2 + width * 2;
+            expect(bytes[middle], closeTo(127, 2));
+            expect(bytes[middle + 1], closeTo(90, 2));
+            expect(bytes[middle + 2], 180);
+            expect(bytes[middle + 3], 255);
+          }
+          if (path != null) {
+            await File('$path/$platform-$name.rgba').writeAsBytes(bytes);
+          }
         });
       }
 
@@ -251,8 +262,6 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(message('Waiting'), findsNothing);
-      final signal = find.descendant(of: full, matching: find.byType(RawImage));
-      expect(tester.widget<RawImage>(signal).image?.width, 320);
       await capture('started');
       expect(player.commands, ['open', 'stop', 'open']);
       await key(choose);
@@ -267,7 +276,11 @@ void main() {
       expect(full, findsOneWidget);
       expect(message('Coast TV'), findsOneWidget);
       expect(find.byType(GcVideoPicture), findsNothing);
+      player.publish(PhaseChanged(player.active!, PlaybackPhase.playing));
+      await tester.pumpAndSettle();
+      expect(message('Waiting'), findsOneWidget);
       await back();
+      expect(full, findsNothing);
       player.publish(PlaybackFailed(player.active!, PlayerFailure.unavailable));
       await tester.pumpAndSettle();
       expect(full, findsNothing);

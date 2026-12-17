@@ -173,37 +173,31 @@ abstract interface class GcVideoFeed {
   Stream<({Uint8List rgba, int columns, int rows})?> get frames;
 }
 
-class _FramePlaceholder extends InheritedWidget {
-  const _FramePlaceholder(this.message, {required super.child});
-  final String message;
-  @override
-  bool updateShouldNotify(_FramePlaceholder oldWidget) =>
-      oldWidget.message != message;
-}
-
 /// The adapter supplies pixels. Sizing and aspect preservation live here.
 final class GcVideoPicture extends StatefulWidget {
-  const GcVideoPicture({super.key, required this.feed});
+  const GcVideoPicture({
+    super.key,
+    required this.feed,
+    this.waiting,
+    this.onFirstImage,
+  });
   final GcVideoFeed feed;
+  final String? waiting;
+  final VoidCallback? onFirstImage;
 
-  /// A source can announce playback before its first image has decoded.
-  /// An adapter with no frame yet keeps the supplied message visible.
-  static Widget placeholder(String message, {Widget? child}) {
-    if (child != null) return _FramePlaceholder(message, child: child);
-    return Builder(
-      builder: (context) => SafeArea(
-        minimum: Roles.of(context).pageInsets,
-        child: Center(
-          child: Text(
-            message,
-            maxLines: Roles.of(context).informationLines,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
+  static Widget placeholder(String message) => Builder(
+    builder: (context) => SafeArea(
+      minimum: Roles.of(context).pageInsets,
+      child: Center(
+        child: Text(
+          message,
+          maxLines: Roles.of(context).informationLines,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.titleLarge,
         ),
       ),
-    );
-  }
+    ),
+  );
 
   @override
   State<GcVideoPicture> createState() => _PictureState();
@@ -255,10 +249,12 @@ final class _PictureState extends State<GcVideoPicture> {
             image.dispose();
             return;
           }
+          final first = _image == null;
           setState(() {
             _clear();
             _image = image;
           });
+          if (first) widget.onFirstImage?.call();
         },
       );
     }, onDone: () => setState(_clear));
@@ -274,9 +270,8 @@ final class _PictureState extends State<GcVideoPicture> {
   @override
   Widget build(BuildContext context) {
     if (_image == null) {
-      final waiting = context
-          .dependOnInheritedWidgetOfExactType<_FramePlaceholder>();
-      if (waiting != null) return GcVideoPicture.placeholder(waiting.message);
+      if (widget.waiting case final message?)
+        return GcVideoPicture.placeholder(message);
     }
     return RawImage(image: _image, fit: BoxFit.contain);
   }
