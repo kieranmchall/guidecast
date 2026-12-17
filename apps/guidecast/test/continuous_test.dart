@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -112,9 +113,21 @@ void main() {
         );
         handle.close();
         final player = ScriptedPlayer();
-        final network = FakeNetworkTransport(
-          (_, _) => throw NetworkFailure.offline,
-        );
+        final network = FakeNetworkTransport((request, attempt) {
+          if (request.uri.queryParameters['action'] != 'get_vod_info')
+            fail('Unexpected request');
+          if (attempt != 1 || request.uri.queryParameters['vod_id'] != '440')
+            throw NetworkFailure.offline;
+          return NetworkResponse(
+            200,
+            NetworkHeaders({}),
+            Stream.value(
+              utf8.encode(
+                '{"info":{"plot":"An expedition follows the changing seasons.","duration":"1 h 38 min","year":"2026","rating":"8.2"}}',
+              ),
+            ),
+          );
+        });
         Future<void> capture(String name) async {
           if (Platform.isLinux)
             await expectLater(
@@ -204,6 +217,8 @@ void main() {
           if (label == 'Movies') {
             expect(find.text('Refresh details'), findsOneWidget);
             expect(find.text('Play'), findsNothing);
+            expect(find.textContaining('An expedition'), findsOneWidget);
+            expect(find.textContaining('1 h 38 min'), findsOneWidget);
             await capture('movie_details');
           } else {
             expect(find.text('Playback unavailable'), findsOneWidget);
@@ -282,20 +297,20 @@ void main() {
               .first,
         );
         await tester.pumpAndSettle();
-        tester.view.physicalSize = const Size(360, 640);
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-        await tester.ensureVisible(find.text('Movie 440'));
-        await tester.pumpAndSettle();
         await tester.tap(find.text('Movie 440'));
         await tester.pumpAndSettle();
         expect(find.text('Refresh details'), findsOneWidget);
+        expect(find.textContaining('An expedition'), findsOneWidget);
+        tester.view.physicalSize = const Size(360, 640);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
         db.setProtected(LibraryKey(LibraryKind.movies, 'g1'), enabled: true);
         await tester.pumpAndSettle();
         expect(find.text('Movie 440'), findsNothing);
         expect(player.commands.where((c) => c == 'open'), isEmpty);
         expect(find.text('This movie is no longer available.'), findsOneWidget);
-        expect(network.requests, 3);
+        expect(find.textContaining('An expedition'), findsNothing);
+        expect(network.requests, 2);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       },
     );

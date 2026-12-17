@@ -265,6 +265,7 @@ abstract final class GcDetails {
         builder: (context) => Dialog(
           constraints: BoxConstraints(maxWidth: Roles.of(context).dialogLimit),
           child: SingleChildScrollView(
+            padding: EdgeInsets.all(Roles.of(context).panelInset),
             child: GcForm(
               children: [
                 content,
