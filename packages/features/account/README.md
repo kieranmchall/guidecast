@@ -1,0 +1,13 @@
+# Account setup
+
+The Mac entry point is `apps/guidecast/lib/main.dart`. The host creates one random installation handle in Application Support. Only the opaque ID belongs in that file. An unreadable handle or inaccessible Keychain blocks restoration. A missing login opens setup. Windows, Android TV vaults and native distribution are separate stories.
+
+The presentation package uses bloc and flutter_bloc. An attempt owns a short-lived candidate. Bloc events, state, effects and traces never contain the password, username, provider response or API request. The confirmation effect carries only the HTTP origin for display. The shared dialog defaults to refusal. Input remains editable after an error and clears on success.
+
+The domain normalises the base address and defaults to HTTPS. The use case asks for consent before an HTTP attempt. The repository checks that origin again before creating a temporary network client. It appends player_api.php beneath the supplied path and sends no action parameter. Redirect and certificate checks remain in the network adapter. Validation accepts a successful auth flag with Active status and no elapsed expiry. Responses larger than 1 MiB are refused. The repository never trusts returned server URLs.
+
+Only successful validation replaces the vault record. A saved HTTP login records the consent inherent in that specific approved address. An offline relaunch restores the policy for its exact origin from the vault. No provider request or new approval is needed to restore. Setup ends at signed-in status. Navigation and library import follow in their own stories.
+
+## Verification
+
+Run `./tool/check.sh`. The host uses a loopback simulator and synthetic input with the production Dio client. The macOS job also exercises the flow with an isolated Keychain account, checks the metadata, reopens the host offline and deletes the synthetic account. The vault suite separately checks process restart. The Linux job exercises the same flow with a memory vault and runs widget tests. Desktop and TV captures use simulated viewports with SDK fonts. They contain no credentials. Review intentional changes to the form and dialog by running `flutter test --update-goldens` in account_presentation on pinned Linux, then rerun normal checks.

@@ -37,6 +37,18 @@ class _GalleryState extends State<Gallery> {
               onPressed: () => setState(() => loading = !loading),
             ),
             if (loading)
+              GcButton(
+                label: 'Review connection',
+                kind: GcButtonKind.secondary,
+                onPressed: () => GcConfirmation.ask(
+                  context,
+                  title: 'Connect without encryption?',
+                  message: 'Your login could be visible to other people on this network.',
+                  cancel: 'Go back',
+                  confirm: 'Continue',
+                ),
+              ),
+            if (loading)
               const GcStatus(
                 kind: GcStatusKind.loading,
                 message: 'Checking connection…',

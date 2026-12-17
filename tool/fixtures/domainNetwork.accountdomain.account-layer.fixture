@@ -1,0 +1,2 @@
+import 'package:network_core/network_core.dart';
+NetworkClient? client;

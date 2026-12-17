@@ -26,6 +26,8 @@ See [local library storage](packages/shared/database/README.md) for staged refre
 
 See the [playback adapter](packages/shared/player/README.md) for required libmpv, Clang and FFmpeg dependencies, transport limits and renderer checks.
 
+See [account setup](packages/features/account/README.md) for sign-in, consent, offline restoration and simulator coverage.
+
 ## Story index
 
 The order below is a suggested sequence. Each issue links to its actual prerequisites. Track progress on the issues.

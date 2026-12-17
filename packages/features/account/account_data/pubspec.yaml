@@ -1,0 +1,13 @@
+name: account_data
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  account_domain: any
+  vault_core: any
+  network_core: any
+dev_dependencies:
+  test: ^1.32.0
+  vault_testing: any
+  network_testing: any

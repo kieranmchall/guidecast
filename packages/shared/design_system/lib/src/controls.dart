@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'focus.dart';
 import 'foundations.dart';
+import 'layout.dart';
 
 class GcTextField extends StatelessWidget {
   const GcTextField({
@@ -11,11 +12,13 @@ class GcTextField extends StatelessWidget {
     required this.onChanged,
     this.error,
     this.autofocus = false,
+    this.focusNode,
   });
   final String label;
   final ValueChanged<String>? onChanged;
   final String? error;
   final bool autofocus;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) => _Field(
@@ -23,6 +26,7 @@ class GcTextField extends StatelessWidget {
     onChanged: onChanged,
     error: error,
     autofocus: autofocus,
+    focusNode: focusNode,
     password: false,
   );
 }
@@ -34,11 +38,13 @@ class GcPasswordField extends StatelessWidget {
     required this.onChanged,
     this.error,
     this.autofocus = false,
+    this.focusNode,
   });
   final String label;
   final ValueChanged<String>? onChanged;
   final String? error;
   final bool autofocus;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) => _Field(
@@ -46,6 +52,7 @@ class GcPasswordField extends StatelessWidget {
     onChanged: onChanged,
     error: error,
     autofocus: autofocus,
+    focusNode: focusNode,
     password: true,
   );
 }
@@ -56,12 +63,14 @@ class _Field extends StatelessWidget {
     required this.onChanged,
     required this.error,
     required this.autofocus,
+    required this.focusNode,
     required this.password,
   });
   final String label;
   final ValueChanged<String>? onChanged;
   final String? error;
   final bool autofocus;
+  final FocusNode? focusNode;
   final bool password;
 
   @override
@@ -81,10 +90,13 @@ class _Field extends StatelessWidget {
       child: TextField(
         enabled: onChanged != null,
         autofocus: autofocus,
+        focusNode: focusNode,
         onChanged: onChanged,
         obscureText: password,
         autocorrect: false,
-        enableSuggestions: !password,
+        enableSuggestions: false,
+        smartDashesType: SmartDashesType.disabled,
+        smartQuotesType: SmartQuotesType.disabled,
         textInputAction: TextInputAction.next,
         decoration: InputDecoration(
           labelText: label,
@@ -106,12 +118,14 @@ class GcButton extends StatelessWidget {
     this.kind = GcButtonKind.primary,
     this.selected,
     this.autofocus = false,
+    this.focusNode,
   });
   final String label;
   final VoidCallback? onPressed;
   final GcButtonKind kind;
   final bool? selected;
   final bool autofocus;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -124,6 +138,7 @@ class GcButton extends StatelessWidget {
         child: FilledButton(
           onPressed: onPressed,
           autofocus: autofocus,
+          focusNode: focusNode,
           style: FilledButton.styleFrom(
             backgroundColor: active
                 ? roles.selected
@@ -197,4 +212,43 @@ class GcStatus extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A modal decision with the safe action focused by default. Back, Escape
+/// and outside clicks never grant permission.
+abstract final class GcConfirmation {
+  static Future<bool> ask(
+    BuildContext context, {
+    required String title,
+    required String message,
+    required String cancel,
+    required String confirm,
+  }) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => Dialog(
+          constraints: BoxConstraints(maxWidth: Roles.of(context).dialogLimit),
+          child: SingleChildScrollView(
+            child: GcPanel(
+              title: title,
+              child: GcForm(
+                children: [
+                  Text(message, style: Theme.of(context).textTheme.bodyLarge),
+                  GcButton(
+                    label: cancel,
+                    autofocus: true,
+                    onPressed: () => Navigator.of(context).pop(false),
+                  ),
+                  GcButton(
+                    label: confirm,
+                    kind: GcButtonKind.secondary,
+                    onPressed: () => Navigator.of(context).pop(true),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ) ??
+      false;
 }

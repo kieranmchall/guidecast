@@ -10,6 +10,7 @@ const _section = 32.0;
 const _wide = 48.0;
 const _jumbo = 64.0;
 const _outline = 2.0;
+const _dialogLimit = 480.0;
 const _wideLayout = 800.0;
 const _baseFont = 16.0;
 const _previewShare = 0.8;
@@ -27,6 +28,7 @@ class Roles extends ThemeExtension<Roles> {
 
   final bool tv;
   final double panelInset;
+  double get dialogLimit => _dialogLimit;
   double get pageMargin => tv ? _wide : _large;
   double get target => tv ? _jumbo : _wide;
   double get sectionGap => _section;

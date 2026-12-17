@@ -49,3 +49,13 @@ class _FocusRingState extends State<FocusRing> {
     );
   }
 }
+
+/// After a state change the target control may still be disabled until
+/// Flutter has built its next frame.
+abstract final class GcFocus {
+  static void afterLayout(FocusNode node) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (node.context != null && node.canRequestFocus) node.requestFocus();
+    });
+  }
+}

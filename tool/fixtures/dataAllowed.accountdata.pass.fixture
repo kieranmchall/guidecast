@@ -1,0 +1,2 @@
+import 'package:vault_core/vault_core.dart';
+CredentialVault? vault;

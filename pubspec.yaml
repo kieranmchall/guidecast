@@ -17,6 +17,10 @@ workspace:
   - packages/shared/player/player_core
   - packages/shared/player/player_mpv
   - packages/shared/player/player_testing
+  - packages/features/account/account_domain
+  - packages/features/account/account_application
+  - packages/features/account/account_data
+  - packages/features/account/account_presentation
   - apps/guidecast
 dev_dependencies:
   analyzer: ^14.0.0

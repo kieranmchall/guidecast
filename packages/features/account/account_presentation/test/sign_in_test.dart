@@ -1,0 +1,274 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:account_application/account_application.dart';
+import 'package:account_domain/account_domain.dart';
+import 'package:account_presentation/account_presentation.dart';
+import 'package:bloc/bloc.dart';
+import 'package:design_system/design_system.dart';
+import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
+import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter_test/flutter_test.dart';
+
+class _Fake implements AccountRepository {
+  int requests = 0;
+  bool restored = false;
+  bool denied = false;
+  bool cancelled = false;
+  SignInFailure? failure;
+  Completer<void>? pending;
+  bool accepted = false;
+
+  @override
+  Future<void> authenticate(
+    ProviderLogin login, {
+    String? approvedOrigin,
+  }) async {
+    requests++;
+    accepted =
+        login.password == ' secret ' &&
+        login.username == 'example-user' &&
+        login.insecureOrigin == approvedOrigin;
+    if (failure case final reason?) throw reason;
+    await pending?.future;
+  }
+
+  @override
+  Future<bool> restore() async {
+    if (denied) throw SignInFailure.storage;
+    return restored;
+  }
+
+  @override
+  void cancel() => cancelled = true;
+}
+
+class _Trace extends BlocObserver {
+  final lines = <String>[];
+  @override
+  void onEvent(Bloc<dynamic, dynamic> bloc, Object? event) {
+    super.onEvent(bloc, event);
+    lines.add('$event');
+  }
+
+  @override
+  void onChange(BlocBase<dynamic> bloc, Change<dynamic> change) {
+    super.onChange(bloc, change);
+    lines.add('$change');
+  }
+}
+
+Future<ByteData> font(String name) async => ByteData.sublistView(
+  await File(
+    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/$name',
+  ).readAsBytes(),
+);
+
+void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    await (FontLoader('Roboto')
+          ..addFont(font('Roboto-Regular.ttf'))
+          ..addFont(font('Roboto-Medium.ttf')))
+        .load();
+    await (FontLoader(
+      'MaterialIcons',
+    )..addFont(font('MaterialIcons-Regular.otf'))).load();
+  });
+  late _Fake repo;
+  late AccountBloc bloc;
+  late _Trace trace;
+  setUp(() {
+    final original = Bloc.observer;
+    Bloc.observer = trace = _Trace();
+    addTearDown(() => Bloc.observer = original);
+    repo = _Fake();
+    addTearDown(() async {
+      if (!bloc.isClosed) await bloc.close();
+    });
+  });
+  const input = Login(
+    'http://example.test:88/secret-route',
+    'example-user',
+    ' secret ',
+  );
+  test(
+    'serial states, one-shot consent, retry and observer redaction',
+    () async {
+      bloc = AccountBloc(SignIn(repo));
+      final phases = <AccountPhase>[];
+      final effects = <AccountEffect>[];
+      bloc.stream.listen((state) => phases.add(state.phase));
+      bloc.effects.listen(effects.add);
+      bloc.add(Restore());
+      await Future<void>.delayed(Duration.zero);
+      bloc.submit(input);
+      bloc.submit(input);
+      await Future<void>.delayed(Duration.zero);
+      expect((effects.single as ConfirmHttp).origin, 'http://example.test:88');
+      expect(repo.requests, 0);
+      repo.failure = SignInFailure.rejected;
+      bloc.add(Consent(true));
+      bloc.add(Consent(true));
+      await Future<void>.delayed(Duration.zero);
+      expect(repo.requests, 1);
+      expect((effects.last as FocusField).field, AccountFocus.password);
+      expect(bloc.state.failure, SignInFailure.rejected);
+      repo.failure = null;
+      bloc.submit(const Login('example.test', 'example-user', ' secret '));
+      await Future<void>.delayed(Duration.zero);
+      expect(phases, [
+        AccountPhase.opening,
+        AccountPhase.editing,
+        AccountPhase.checking,
+        AccountPhase.confirming,
+        AccountPhase.checking,
+        AccountPhase.editing,
+        AccountPhase.checking,
+        AccountPhase.ready,
+      ]);
+      expect(effects.length, 2);
+      expect(trace.lines, isNotEmpty);
+      expect(
+        '${trace.lines} $effects',
+        isNot(matches('secret|example-user|example.test')),
+      );
+    },
+  );
+
+  test('closing cancels pending work and ignores its late result', () async {
+    bloc = AccountBloc(SignIn(repo));
+    repo.pending = Completer<void>();
+    bloc.add(Restore());
+    await Future<void>.delayed(Duration.zero);
+    bloc.submit(const Login('example.test', 'example-user', ' secret '));
+    await Future<void>.delayed(Duration.zero);
+    await bloc.close();
+    expect(repo.cancelled, isTrue);
+    repo.pending!.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(bloc.state.phase, AccountPhase.checking);
+  });
+
+  Future<void> show(WidgetTester tester, {bool tv = false}) async {
+    bloc = AccountBloc(SignIn(repo));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = tv
+        ? const Size(1280, 720)
+        : const Size(1024, 768);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      GcApp(
+        tv: tv,
+        home: SignInPage(bloc: bloc),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> enter(WidgetTester tester, String address) async {
+    await tester.enterText(find.byType(GcTextField).first, address);
+    await tester.enterText(find.byType(GcTextField).last, 'example-user');
+    await tester.enterText(find.byType(GcPasswordField), ' secret ');
+    await tester.pumpAndSettle();
+  }
+
+  for (final tv in [false, true]) {
+    final platform = tv ? 'tv' : 'desktop';
+    final next = tv ? LogicalKeyboardKey.arrowDown : LogicalKeyboardKey.tab;
+    final activate = tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter;
+    testWidgets('$platform form and consent focus, no traffic on refusal', (
+      tester,
+    ) async {
+      await show(tester, tv: tv);
+      for (var step = 0; step < 3; step++) {
+        await tester.sendKeyEvent(next);
+        await tester.pumpAndSettle();
+      }
+      expect(
+        tester.widget<GcButton>(find.byType(GcButton)).focusNode!.hasFocus,
+        isTrue,
+      );
+      await expectLater(
+        find.byType(GcApp),
+        matchesGoldenFile('goldens/$platform.png'),
+      );
+      // Drive an opaque intent without putting secrets in image evidence.
+      bloc.submit(input);
+      await tester.pumpAndSettle();
+      expect(find.text('Go back'), findsOneWidget);
+      expect(find.textContaining('secret-route'), findsNothing);
+      await expectLater(
+        find.byType(GcApp),
+        matchesGoldenFile('goldens/${platform}_consent.png'),
+      );
+      await tester.sendKeyEvent(activate);
+      await tester.pumpAndSettle();
+      expect(repo.requests, 0);
+      expect(bloc.state.phase, AccountPhase.editing);
+      expect(
+        tester
+            .widget<GcTextField>(find.byType(GcTextField).first)
+            .focusNode!
+            .hasFocus,
+        isTrue,
+      );
+      await enter(tester, input.address);
+      await tester.sendKeyEvent(next);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(activate);
+      await tester.pumpAndSettle();
+      expect(find.text('Allow HTTP'), findsOneWidget);
+      await tester.sendKeyEvent(next);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(activate);
+      await tester.pumpAndSettle();
+      expect(repo.requests, 1);
+      expect(repo.accepted, isTrue);
+      expect(find.byType(GcPasswordField), findsNothing);
+      expect(bloc.state.phase, AccountPhase.ready);
+    });
+  }
+
+  testWidgets(
+    'pointer retry keeps editable input and focuses password on denial',
+    (tester) async {
+      repo.failure = SignInFailure.rejected;
+      await show(tester);
+      await enter(tester, 'example.test');
+      await tester.tap(find.text('Sign in'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Sign-in rejected'), findsOneWidget);
+      expect(
+        tester
+            .widget<GcPasswordField>(find.byType(GcPasswordField))
+            .focusNode!
+            .hasFocus,
+        isTrue,
+      );
+      expect(find.text('example-user'), findsOneWidget);
+      repo.failure = null;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(repo.accepted, isTrue);
+      expect(repo.requests, 2);
+      expect(bloc.state.phase, AccountPhase.ready);
+    },
+  );
+
+  testWidgets(
+    'vault denial cannot become first launch or discard a stored login',
+    (tester) async {
+      repo.denied = true;
+      await show(tester);
+      expect(find.byType(GcPasswordField), findsNothing);
+      repo.denied = false;
+      repo.restored = true;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(repo.requests, 0);
+      expect(bloc.state.phase, AccountPhase.ready);
+    },
+  );
+}

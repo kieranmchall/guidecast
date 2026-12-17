@@ -116,5 +116,11 @@ void main() {
     await tester.tap(find.text('Test connection'));
     await tester.pumpAndSettle();
     expect(find.text('Cancel'), findsOneWidget);
+    await tester.tap(find.text('Review connection'));
+    await tester.pumpAndSettle();
+    expect(find.text('Connect without encryption?'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('Connect without encryption?'), findsNothing);
   });
 }

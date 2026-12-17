@@ -91,6 +91,18 @@ class DesignRules extends GeneralizingAstVisitor<void> {
       fail('private', node, 'Foundations cannot be exported');
     }
     if (uri.scheme == 'dart') {
+      if (!test &&
+          package.path.startsWith('$accountRoot/') &&
+          !{
+            'async',
+            'collection',
+            'core',
+            'math',
+            'typed_data',
+            if (package.name == 'account_data') 'convert',
+          }.contains(uri.path)) {
+        fail('account-layer', node, raw);
+      }
       if (uri.path == 'ffi') {
         if (!nativeAdapters.contains(package.path)) fail('vendor', node, raw);
         if (node is ExportDirective) fail('vendor-api', node, raw);
