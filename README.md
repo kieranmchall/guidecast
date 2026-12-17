@@ -32,22 +32,35 @@ See [signed-in navigation](packages/features/navigation/README.md) for input map
 
 See [catalogue import](packages/features/catalogue/README.md) for setup, section retries, offline browsing and simulated desktop and TV evidence.
 
-### Optional live provider check
+### Trusted Guidecast Cloud validation
 
-Bind `XTREAM_BASE_URL` (provider base without `player_api.php` or a query), `XTREAM_USERNAME` and `XTREAM_PASSWORD` through your secret manager. After resolving the workspace dependencies, opt in for a single HTTPS run from the repository root.
+On a reviewed revision in the private Guidecast Cloud environment, run
+`./tool/check_cloud.sh` from the repository root. Use the same command locally
+with the pinned SDK and native dependencies. Provide only `XTREAM_BASE_URL`
+(the provider base, including its scheme, without a query or API filename),
+`XTREAM_USERNAME` and `XTREAM_PASSWORD` through the private process environment
+for the dedicated test account. Never use command arguments, environment files,
+a personal login, shell tracing or request logging.
 
-```sh
-cd apps/guidecast
-GUIDECAST_RUN_XTREAM=1 dart test integration_test/xtream_provider_test.dart
-```
+The trusted entry point runs the synthetic suite and builds the standalone
+command with the provider variables removed. It then runs
+`build/provider/bundle/bin/xtream_provider` automatically. Only this last
+process needs the three values. A missing value returns 77 and reports the
+missing keys as **not run**. Never count a skip as a provider pass. A refusal
+returns 64 and a failed check returns 1. Keep credentials out of untrusted
+jobs entirely. Ordinary CI and `./tool/check.sh` exercise the command against
+loopback only. The trusted entry point and command refuse CI and GitHub Actions.
 
-**HTTP exposes the username and password in cleartext to network intermediaries.** For an HTTP-only provider, first verify the configured base address and port privately. If you accept the risk for that destination, run the following once from `apps/guidecast` with shell tracing disabled. The approval must match the exact configured base. Do not persist it in the environment.
-
-```sh
-GUIDECAST_APPROVED_HTTP_BASE="$XTREAM_BASE_URL" GUIDECAST_RUN_XTREAM=1 dart test integration_test/xtream_provider_test.dart
-```
-
-The standard checks exclude this test. It authenticates once and retrieves categories and listings for live TV, movies and series. Individual sections may be empty, but at least one listing must be readable. The test uses in-memory storage, refuses redirects and performs no playback or artwork downloads. Keep request tracing disabled because Xtream sends credentials in the query string.
+**HTTP exposes credentials in transit.** Supplying an explicit HTTP base for
+this check grants consent for that origin alone. The app's consent rules are
+unchanged. TLS verification stays enabled. No redirects or retries are allowed.
+The command authenticates once, stops on a busy or rejected account, then
+imports categories and listings for live TV, movies and series and checks each
+SQLite snapshot. An empty snapshot is distinct from a malformed response.
+There is no guide, artwork, media or playback request. The isolated vault is
+cleared and the temporary database directory including sidecars is removed on
+completion, failure, interrupt or termination. Keep only the revision and
+redacted stage outcomes. Never archive temporary files.
 
 ## Story index
 

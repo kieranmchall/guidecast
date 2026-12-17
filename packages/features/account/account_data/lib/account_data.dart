@@ -18,6 +18,11 @@ final class XtreamAccounts implements AccountRepository {
   VaultAccount? _library;
   VaultAccount? get library => _library;
   bool _writing = false;
+
+  /// Advisory only, from the last successful authentication. An absent
+  /// count is different from a provider explicitly reporting zero.
+  int? get activeConnections => _activeConnections;
+  int? _activeConnections;
   OriginPolicy get activePolicy => _active ?? (throw SignInFailure.storage);
 
   OriginPolicy _policy(ProviderLogin login) => OriginPolicy(
@@ -65,6 +70,7 @@ final class XtreamAccounts implements AccountRepository {
           'password': login.password,
         },
       );
+      final int? connections;
       final call = client.send(NetworkRequest(target));
       try {
         final reply = await call.response;
@@ -77,7 +83,7 @@ final class XtreamAccounts implements AccountRepository {
             throw SignInFailure.malformed;
           body.add(bytes);
         }
-        _validate(body.takeBytes());
+        connections = _validate(body.takeBytes());
       } finally {
         call.cancel();
       }
@@ -95,6 +101,7 @@ final class XtreamAccounts implements AccountRepository {
         );
         _active = policy;
         _library = library;
+        _activeConnections = connections;
       } catch (_) {
         throw SignInFailure.storage;
       } finally {
@@ -125,7 +132,7 @@ final class XtreamAccounts implements AccountRepository {
 
   static const _accountLimit = 1024 * 1024;
 
-  void _validate(List<int> bytes) {
+  int? _validate(List<int> bytes) {
     try {
       final response = jsonDecode(utf8.decode(bytes));
       if (response is! Map || response['user_info'] is! Map)
@@ -152,6 +159,8 @@ final class XtreamAccounts implements AccountRepository {
           throw SignInFailure.expired;
         }
       }
+      final count = info['active_cons'];
+      return count == null ? null : int.tryParse(count.toString());
     } on SignInFailure {
       rethrow;
     } catch (_) {
