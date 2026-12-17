@@ -9,6 +9,36 @@ static OSStatus injected, observed;
 static BOOL unsafeUI;
 static Boolean loginUI;
 static const char *fixture;
+
+#ifndef CHANGED_BUILD
+// The restored A tests an initially interactive login session without ever
+// allowing Security.framework to present UI. B uses the real APIs throughout.
+static BOOL simulateUI;
+static Boolean logicalUI;
+static OSStatus getInteraction(Boolean *enabled) {
+    OSStatus status = SecKeychainGetUserInteractionAllowed(enabled);
+    if (status) return status;
+    if (*enabled) {
+        unsafeUI = YES;
+        return errSecInteractionNotAllowed;
+    }
+    if (simulateUI) *enabled = logicalUI;
+    return errSecSuccess;
+}
+
+static OSStatus setInteraction(Boolean enabled) {
+    if (!simulateUI) {
+        if (!enabled) return SecKeychainSetUserInteractionAllowed(false);
+        unsafeUI = YES;
+        return errSecInteractionNotAllowed;
+    }
+    logicalUI = enabled;
+    return errSecSuccess;
+}
+#define SecKeychainGetUserInteractionAllowed getInteraction
+#define SecKeychainSetUserInteractionAllowed setInteraction
+#endif
+
 static OSStatus step(enum Boundary op) {
     last = op;
     Boolean enabled = true;
@@ -119,6 +149,8 @@ static BOOL inspectUpdate(const char *account) {
 }
 #else
 static BOOL launch(const char *account, NSString *stage) {
+    simulateUI = [stage isEqual:@"upgrade"] || [stage isEqual:@"cleanup"];
+    logicalUI = simulateUI;
     if ([stage isEqual:@"cleanup"])
         return attempt(account, "login", 3, ok, none, 0);
     for (NSString *slot in @[@"login", @"guide", @"verifier"]) {
@@ -136,7 +168,9 @@ static BOOL launch(const char *account, NSString *stage) {
         !attempt(account, "login", 0, denied, privateItem, errSecAuthFailed) ||
         !attempt(account, "login", 0, inaccessible, privateItem, errSecInteractionNotAllowed))
         return NO;
-    if (SecKeychainSetUserInteractionAllowed(false)) return NO;
+    // Repeat with real, disabled interaction and no logical override.
+    if (!logicalUI) return NO;
+    simulateUI = NO;
     for (NSString *slot in @[@"login", @"guide", @"verifier"])
         if (!attempt(account, slot.UTF8String, 0, ok, none, 0)) return NO;
     return attempt(account, "login", 3, cleanupRequired, privateOpen, errSecInteractionNotAllowed)
@@ -172,6 +206,8 @@ static BOOL exercise(NSString *name, NSString *path) {
     BOOL cleaned = child(restored ? subject : a, @"cleanup", name, path);
     return checked && recovered && cleaned;
 }
+#undef SecKeychainGetUserInteractionAllowed
+#undef SecKeychainSetUserInteractionAllowed
 #endif
 
 int main(int argc, const char **argv) {

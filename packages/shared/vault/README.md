@@ -31,6 +31,10 @@ reopens three synthetic slots using a disposable login keychain. A read-only
 build B replaces it at the same path. A is then restored to verify all three
 original values, exercise injected failures and interrupted reset, and clean up.
 The harness locks the private file before explicit unlock on every reopen.
+A also simulates an initially interactive login session to check that the
+adapter suppresses private prompts and restores the prior setting after
+success, denial and cleanup. Actual Keychain interaction stays disabled.
+B always observes the native interaction setting directly.
 
 After recovery and cleanup the test reports a single changed-build result.
 `opened private-item` means B read all three slots. `denied` or
