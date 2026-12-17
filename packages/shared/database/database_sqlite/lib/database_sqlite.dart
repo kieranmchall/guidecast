@@ -769,6 +769,12 @@ final class _SqliteStore implements LocalDatabase {
         _db.execute('DELETE FROM guide_entries WHERE source=?', args);
         _db.execute('DELETE FROM guide_stations WHERE source=?', args);
         _db.execute('DELETE FROM guide_sources WHERE source=?', args);
+        // Explicit removal restores automatic matching. A refresh that merely
+        // loses a station instead preserves its selection for repair.
+        _db.execute(
+          'UPDATE guide_mapping SET source=NULL, station=NULL WHERE source=?',
+          args,
+        );
       }),
     );
     _events.add(DatabaseChange.guide);

@@ -127,9 +127,26 @@ void main() {
       slot.from,
     );
     expect(guide.read('1', slot.until, stop), isEmpty);
-    db.removeExtraGuide();
+    db.beginGuide(GuideSource.extra)
+      ..stage([
+        GuideStation('c', 'Replacement'),
+        GuideInterval('c', start, end, 'Replacement programme'),
+      ])
+      ..commit(day);
     expect(guide.settings('1').missing, isTrue);
+    expect(guide.settings('1').manual, station);
     expect(guide.read('1', start, end), isEmpty);
+    db.removeExtraGuide();
+    expect(guide.settings('1').missing, isFalse);
+    expect(guide.settings('1').manual, isNull);
+    expect(guide.settings('1').selected, (
+      feed: ScheduleFeed.provider,
+      id: 'a',
+    ));
+    expect(
+      guide.read('1', start, end).single.start,
+      start.subtract(const Duration(minutes: 15)),
+    );
     guide.save('1', null, 0, 0, 0);
     expect(guide.read('1', start, end).single.start, start);
   });

@@ -103,6 +103,57 @@ void main() {
       [60, -90, -15, settings.manual],
     );
   });
+  test(
+    'removing the extra guide clears only its mappings, even after reopening',
+    () {
+      final db = open();
+      final start = DateTime.utc(2027);
+      db.beginSection(LibraryKind.live)
+        ..stage([ListingRow('1', 'One', guideId: 'a'), ListingRow('2', 'Two')])
+        ..commit();
+      for (final feed in GuideSource.values) {
+        db.beginGuide(feed)
+          ..stage([
+            GuideStation('a'),
+            GuideInterval(
+              'a',
+              start,
+              start.add(const Duration(hours: 1)),
+              'News',
+            ),
+          ])
+          ..commit(start);
+      }
+      const provider = (source: GuideSource.provider, id: 'a');
+      db.saveGuideSettings(
+        '1',
+        const GuideSettings(
+          manual: (source: GuideSource.extra, id: 'a'),
+          channel: -15,
+        ),
+      );
+      db.saveGuideSettings(
+        '2',
+        const GuideSettings(
+          manual: provider,
+          channel: 20,
+          provider: 60,
+          extra: -90,
+        ),
+      );
+      db.removeExtraGuide();
+      db.close();
+      final restored = open();
+      expect(restored.guideSettings('1')!.manual, isNull);
+      expect(restored.guideSettings('1')!.channel, -15);
+      expect(restored.guideSettings('1')!.provider, 60);
+      expect(restored.guideSettings('1')!.extra, -90);
+      expect(restored.guideSettings('2')!.manual, provider);
+      expect(restored.guideSettings('2')!.channel, 20);
+      expect(restored.hasStation(GuideSource.provider, 'a'), isTrue);
+      expect(restored.hasStation(GuideSource.extra, 'a'), isFalse);
+    },
+  );
   test('v8 library reopens episodes and specials offline', () {
     final old = open();
     old.beginSection(LibraryKind.series)

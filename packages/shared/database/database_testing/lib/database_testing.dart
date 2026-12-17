@@ -246,6 +246,11 @@ final class MemoryDatabase implements LocalDatabase {
     if (_guide != null) throw DatabaseFailure.busy;
     _times.remove(GuideSource.extra);
     _schedules.remove(GuideSource.extra);
+    _mappings.updateAll(
+      (_, setting) => setting.manual?.source == GuideSource.extra
+          ? GuideSettings(channel: setting.channel)
+          : setting,
+    );
     _events.add(DatabaseChange.guide);
   }
 
