@@ -18,10 +18,13 @@ final class XtreamOnDemandSession implements OnDemandSession {
   });
   final PlaybackHistory Function(OnDemandTarget item)? beginHistory;
   PlaybackHistory? _history;
-  Duration? _seeking;
+  Tune? _tune;
+  Duration? _manualTarget;
+  Timer? _manualDeadline;
   Timer? _resumeDeadline;
   static const _resumeTimeout = Duration(seconds: 10);
-  static const _seekTolerance = Duration(seconds: 1);
+  static const _seekTolerance = Duration(seconds: 5);
+  static const _manualTimeout = Duration(seconds: 2);
   final PlayerEngine _engine;
   final LocalDatabase _db;
   final CredentialVault _vault;
@@ -58,7 +61,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
     int? generation;
     var seek = false;
     Duration? resume;
-    var playing = false;
+    var playing = false, resumeSent = false;
     PlaybackInformation? information;
     var position = Duration.zero;
     var phase = OnDemandPhase.loading;
@@ -93,7 +96,8 @@ final class XtreamOnDemandSession implements OnDemandSession {
 
     void resumeIfReady() {
       final target = resume;
-      if (!playing || target == null || _seeking != null) return;
+      if (!playing || target == null || resumeSent || _tune?.active != true)
+        return;
       _resumeDeadline ??= Timer(
         _resumeTimeout,
         () => report(OnDemandPhase.failed),
@@ -101,7 +105,8 @@ final class XtreamOnDemandSession implements OnDemandSession {
       // Some containers expose seeking only after the first playback event.
       if (!seek) return;
       try {
-        this.seek(target);
+        _engine.seek(target);
+        resumeSent = true;
       } catch (_) {
         report(OnDemandPhase.failed);
       }
@@ -136,22 +141,27 @@ final class XtreamOnDemandSession implements OnDemandSession {
             PlaybackPhase.stopped => OnDemandPhase.denied,
           });
         case PositionChanged(position: final current, :final duration):
-          final target = _seeking;
-          if (resume != null && target == null) return;
-          // A queued pre-seek sample must never erase the resume point.
-          if (target != null && (current - target).abs() > _seekTolerance)
-            return;
-          if (resume != null) {
-            if (current <= Duration.zero) return;
+          final saved = resume;
+          if (saved != null) {
+            // Ignore startup samples until the initial seek is confirmed.
+            if (!resumeSent ||
+                current <= Duration.zero ||
+                (current - saved).abs() > _seekTolerance)
+              return;
             resume = null;
             _resumeDeadline?.cancel();
             _resumeDeadline = null;
           }
-          _seeking = null;
+          // A manual seek may be imprecise or rejected asynchronously. Keep
+          // reporting real samples even while awaiting the requested jump.
+          final target = _manualTarget;
+          final reached =
+              target != null && (current - target).abs() <= _seekTolerance;
+          if (reached) _clearManualSeek();
           position = current;
           if (playing) {
             _history?.observe(current, duration);
-            if (target != null || phase == OnDemandPhase.paused)
+            if (reached || saved != null || phase == OnDemandPhase.paused)
               _history?.flush();
           }
           report(phase);
@@ -179,6 +189,8 @@ final class XtreamOnDemandSession implements OnDemandSession {
         _history = beginHistory?.call(item);
         resume = _history?.resume;
         await _engine.open(MediaKind.onDemand, (tune) async {
+          if (out.isClosed || !tune.active) throw PlayerFailure.cancelled;
+          _tune = tune;
           generation = tune.generation;
           information = PlaybackInformation(tune.generation, item.identity);
           final login = await _vault.read(VaultKey.login);
@@ -228,11 +240,29 @@ final class XtreamOnDemandSession implements OnDemandSession {
   }
 
   @override
-  void pause(bool value) => _engine.pause(value);
+  void pause(bool value) {
+    if (_tune?.active == true) _engine.pause(value);
+  }
+
   @override
   void seek(Duration position) {
+    final tune = _tune;
+    if (tune == null || !tune.active || _resumeDeadline != null) return;
     _engine.seek(position);
-    if (_history != null) _seeking = position;
+    final history = _history;
+    if (history == null) return;
+    _clearManualSeek();
+    _manualTarget = position;
+    _manualDeadline = Timer(_manualTimeout, () {
+      _clearManualSeek();
+      if (tune.active) history.flush();
+    });
+  }
+
+  void _clearManualSeek() {
+    _manualDeadline?.cancel();
+    _manualDeadline = null;
+    _manualTarget = null;
   }
 
   @override
@@ -252,12 +282,16 @@ final class XtreamOnDemandSession implements OnDemandSession {
     _resumeDeadline = null;
     _history?.finish(ended);
     _history = null;
-    _seeking = null;
+    _clearManualSeek();
     _output?.close();
     _output = null;
     _library?.cancel();
     _events?.cancel();
-    _engine.stop();
+    // A queued stop can arrive after a different session has already taken
+    // ownership of the shared engine. Only stop our own active tune.
+    final tune = _tune;
+    _tune = null;
+    if (tune?.active == true) _engine.stop();
   }
 }
 

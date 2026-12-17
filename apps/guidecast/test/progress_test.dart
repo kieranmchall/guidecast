@@ -218,7 +218,13 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
     expect(history.read(_movie).watched, isTrue);
-    expect(find.text('Mark unwatched'), findsOneWidget);
+    expect(find.text('Start over'), findsNothing);
+    expect(find.text('Mark unwatched').hitTestable(), findsOneWidget);
+    // With Start over gone, remote focus must stay on the same action.
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(history.read(_movie).watched, isFalse);
+    expect(find.text('Mark watched').hitTestable(), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await route;

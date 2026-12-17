@@ -87,6 +87,100 @@ final class _DelayedSeek extends SessionPlayer {
 }
 
 void main() {
+  group('manual seek and player ownership', () {
+    const item = OnDemandTarget('1', 'Item', format: 'mp4');
+    late _DelayedSeek driver;
+    late XtreamOnDemandSession session;
+    late List<Duration> stored, flushed, reported;
+    late List<bool> completed;
+    Future<void> settle() => Future<void>.delayed(Duration.zero);
+    setUp(() async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Item')])
+        ..commit();
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials(
+          'https://example.invalid',
+          'synthetic-user',
+          'synthetic-password',
+        ),
+      );
+      driver = _DelayedSeek();
+      addTearDown(driver.dispose);
+      stored = [];
+      flushed = [];
+      reported = [];
+      completed = [];
+      session = XtreamOnDemandSession(
+        driver,
+        db,
+        vault,
+        OriginPolicy(),
+        beginHistory: (_) => (
+          resume: null,
+          observe: (position, _) => stored.add(position),
+          flush: () => flushed.add(stored.last),
+          finish: completed.add,
+        ),
+      );
+      addTearDown(session.stop);
+      final subscription = session
+          .play(item, () => true)
+          .listen((event) => reported.add(event.position));
+      addTearDown(subscription.cancel);
+      await settle();
+      driver.tracks(true);
+      await settle();
+    });
+
+    test('coarse seek and unconfirmed rewind continue to report observed positions', () async {
+      session.seek(const Duration(seconds: 20));
+      driver.sample(22);
+      await settle();
+      expect(flushed.last, const Duration(seconds: 22));
+      session.seek(const Duration(seconds: 12));
+      driver.sample(23);
+      driver.sample(24);
+      await settle();
+      expect(reported.last, const Duration(seconds: 24));
+      expect(stored.last, reported.last);
+      await Future<void>.delayed(const Duration(milliseconds: 2100));
+      expect(flushed.last, reported.last);
+      driver.sample(25);
+      await settle();
+      expect(stored.last, const Duration(seconds: 25));
+    });
+
+    test(
+      'queued stop and stale commands leave a replacement tune active',
+      () async {
+        final previous = driver.tune;
+        final next = driver.open(
+          MediaKind.live,
+          (_) async => MediaSource(
+            Uri.https('example.invalid', '/fixture'),
+            StreamFormat.hls,
+          ),
+        );
+        session.pause(true);
+        session.seek(const Duration(seconds: 8));
+        final generation = await next;
+        await settle();
+        expect(previous.active, isFalse);
+        expect(driver.tune.generation, generation);
+        expect(driver.tune.active, isTrue);
+        expect(driver.seeks, isEmpty);
+        expect(completed, [false]);
+        session.stop();
+        expect(driver.tune.active, isTrue);
+      },
+    );
+  });
+
   for (final reject in [false, true]) {
     test(
       'late seek waits for observed position and protects the old checkpoint, reject=$reject',
@@ -141,9 +235,9 @@ void main() {
           expect(phases.last, OnDemandPhase.failed);
         } else {
           expect(driver.seeks, [saved]);
-          driver.sample(73);
+          driver.sample(75);
           await Future<void>.delayed(Duration.zero);
-          expect(stored, [saved]);
+          expect(stored, [const Duration(seconds: 75)]);
           expect(phases.last, OnDemandPhase.playing);
           driver.stop();
           await Future<void>.delayed(Duration.zero);

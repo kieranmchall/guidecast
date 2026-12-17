@@ -480,6 +480,7 @@ class _ViewingActionsState extends State<ViewingActions> {
                   onPressed: () => widget.play(true),
                 ),
               GcButton(
+                key: const ValueKey('watched-action'),
                 label: state.watched ? 'Mark unwatched' : 'Mark watched',
                 kind: GcButtonKind.secondary,
                 onPressed: () => _bloc.add(
