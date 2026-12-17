@@ -53,6 +53,8 @@ final class _LocalOnly extends IOOverrides {
 
 enum _Profile { fast, delayed, jitter }
 
+enum _Join { aligned, midway }
+
 // Observe the engine boundary without changing the player or its transport.
 final class _TimedPlayer implements PlayerEngine {
   _TimedPlayer(this.player, this.server);
@@ -126,7 +128,10 @@ class _Sample {
     this.warm,
     this.channel, {
     this.immediate = false,
+    this.join,
   });
+  final _Join? join;
+  late final Completer<void> feedClosed;
   final bool immediate;
   bool _mismatch = false;
   void deliver(
@@ -185,7 +190,7 @@ class _Sample {
   }
 }
 
-// The streams start on an I-frame. Switch between two visible centre markers
+// Switch between two visible centre markers
 // so a stale frame from the previous tune can never count as the new picture.
 class _Server {
   late HttpServer http;
@@ -253,6 +258,97 @@ class _Server {
     http.listen(_serve);
   }
 
+  final _frames = <int, List<Uint8List>>{};
+  Future<void> prepareJoins() async {
+    final dir = await Directory.systemTemp.createTemp('guidecast-join-');
+    try {
+      for (final channel in [1, 2]) {
+        // Remux the original six seconds. Each picture must have its own
+        // PAT and PMT so either start has the same discovery information.
+        final source = File('${dir.path}/source.ts');
+        final sink = source.openWrite();
+        for (final part in media[(48, channel)]!) {
+          sink.add(part);
+        }
+        await sink.close();
+        final mux = await Process.run('ffmpeg', [
+          '-y',
+          '-v',
+          'error',
+          '-protocol_whitelist',
+          'file',
+          '-f',
+          'mpegts',
+          '-i',
+          'source.ts',
+          '-c',
+          'copy',
+          '-mpegts_flags',
+          '+pat_pmt_at_frames',
+          'paced.ts',
+        ], workingDirectory: dir.path);
+        if (mux.exitCode != 0) throw StateError('Synthetic remux failed');
+        final probe = await Process.run('ffprobe', [
+          '-v',
+          'error',
+          '-protocol_whitelist',
+          'file',
+          '-f',
+          'mpegts',
+          '-select_streams',
+          'v:0',
+          '-show_entries',
+          'packet=pos,flags,pts',
+          '-of',
+          'json',
+          'paced.ts',
+        ], workingDirectory: dir.path);
+        if (probe.exitCode != 0) throw StateError('Synthetic probe failed');
+        final packets = jsonDecode(probe.stdout as String)['packets'] as List;
+        final bytes = await File('${dir.path}/paced.ts').readAsBytes();
+        final positions = <int>[];
+        int pid(int i) => ((bytes[i + 1] & 31) << 8) | bytes[i + 2];
+        expect(packets.length, 144);
+        for (var i = 0; i < packets.length; i++) {
+          final packet = packets[i];
+          final pos = int.parse(packet['pos'] as String);
+          // FFmpeg MPEG-TS defaults, 90 kHz clock, 24 fps and no B frames.
+          expect(pos % 188, 0);
+          expect(pid(pos - 376), 0);
+          expect(pid(pos - 188), 4096);
+          expect((packet['flags'] as String).contains('K'), i % 48 == 0);
+          expect(packet['pts'] - packets.first['pts'], i * 3750);
+          positions.add(pos - 376);
+        }
+        positions.add(bytes.length);
+        _frames[channel] = [
+          for (var i = 0; i < packets.length; i++)
+            Uint8List.sublistView(bytes, positions[i], positions[i + 1]),
+        ];
+      }
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  }
+
+  Future<void> _paced(HttpResponse response, _Sample sample) async {
+    final frames = _frames[sample.channel]!;
+    final first = sample.join == _Join.midway ? 24 : 48;
+    final clock = Stopwatch()..start();
+    response.bufferOutput = false;
+    for (var i = first; i < frames.length; i++) {
+      final due = Duration(microseconds: (i - first) * 1000000 ~/ 24);
+      if (due > clock.elapsed) await Future<void>.delayed(due - clock.elapsed);
+      if (sample != current || sample.marks.containsKey('back')) break;
+      response.add(frames[i]);
+      await response.flush();
+      sample.mark('media');
+      if (i == 48) sample.mark('keyFlush');
+      sample.bytes += frames[i].length;
+    }
+    await response.close();
+  }
+
   void dispatch(_Sample sample, void Function() select) {
     current = sample;
     IOOverrides.runWithIOOverrides(() {
@@ -314,6 +410,14 @@ class _Server {
         sample.mark('manifestReply');
       } else {
         sample.mark('mediaRequest');
+        if (direct && sample.join != null) {
+          try {
+            await _paced(response, sample);
+          } finally {
+            sample.feedClosed.complete();
+          }
+          return;
+        }
         final parts = media[(sample.gop, sample.channel)]!;
         final selected = direct ? parts : [parts[index]];
         if (sample.profile == _Profile.delayed) {
@@ -439,10 +543,12 @@ Future<void> _pair(
   int gop,
   int round, {
   bool immediate = false,
+  _Join? join,
 }) async {
   final fixture = await _fixture(server);
   final player = fixture.player;
   final session = fixture.session;
+  final writers = <Future<void>>[];
   final events = player.events.listen((event) => server.current.event(event));
   late void Function(String, String) select;
   await tester.pumpWidget(
@@ -474,8 +580,14 @@ Future<void> _pair(
         channel == 2,
         channel,
         immediate: immediate,
+        join: join,
       );
       await tester.runAsync(() async {
+        // The HTTP server and the cleanup deadline run in real time.
+        if (join != null) {
+          sample.feedClosed = Completer<void>();
+          writers.add(sample.feedClosed.future);
+        }
         server.dispatch(sample, () => select('$channel', 'Fixture'));
       });
       expect(session.channelId, '$channel');
@@ -513,7 +625,18 @@ Future<void> _pair(
           greaterThanOrEqualTo(sample.marks['fallbackTimer']!),
         );
       }
+      if (join != null) {
+        expect(
+          sample.marks['keyFlush']!,
+          lessThanOrEqualTo(sample.marks['picture']!),
+        );
+        expect(
+          sample.marks['keyFlush']!,
+          greaterThanOrEqualTo(sample.marks['media']!),
+        );
+      }
       final result = <String, Object>{
+        if (join != null) 'join': join.name,
         'round': round,
         'immediate': immediate,
         'format': ts ? 'ts' : 'hls',
@@ -531,6 +654,12 @@ Future<void> _pair(
     await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Done')));
     await tester.runAsync(events.cancel);
     fixture.close();
+    // Wait only after both selections, never on the switch path.
+    if (writers.isNotEmpty) {
+      await tester.runAsync(() async {
+        await Future.wait(writers).timeout(const Duration(seconds: 2));
+      });
+    }
   }
 }
 
@@ -640,6 +769,18 @@ void main() {
       expect(replacing.marks.containsKey('fallbackopen'), isFalse);
     },
   );
+
+  testWidgets('join aligned or between keyframes', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(640, 400);
+    addTearDown(tester.view.reset);
+    await tester.runAsync(server.prepareJoins);
+    for (var round = 0; round < 2; round++) {
+      for (final join in round.isEven ? _Join.values : _Join.values.reversed) {
+        await _pair(tester, server, true, _Profile.fast, 48, round, join: join);
+      }
+    }
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   testWidgets('synthetic startup timing', (tester) async {
     tester.view.devicePixelRatio = 1;

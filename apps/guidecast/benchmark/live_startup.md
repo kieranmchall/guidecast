@@ -95,8 +95,25 @@ All 108 selections produced the correct picture in preview, full screen and prev
 - The rapid-switch test selected a second channel as soon as the first reported reconnecting. The queued zero-delay fallback was cancelled before opening TS. The first channel made only its playlist request and sent no media. The replacement reached playing.
 - All 15 selected live playback tests and seven playback application tests passed, including cancellation, access removal, retry limits, refusal handling and interruption backoff. The benchmark passed analysis. The unchanged design checker passed for 176 sources and 88 fixtures.
 
+## Joining between keyframes
+
+Run `flutter test --no-pub -r expanded test/live_startup_benchmark.dart --name 'join aligned or between keyframes'` from `apps/guidecast` with FFmpeg and ffprobe installed. This separate experiment keeps the production one-second HLS 415 fallback in both conditions. It feeds the existing 24 fps synthetic MPEG-TS media at frame deadlines. The server remuxes without re-encoding and checks the packet timestamps, 48-frame keyframe spacing and program tables at every video packet. Both starts have program information. The aligned stream starts on frame 48. The midway stream starts on frame 24 and reaches the same keyframe at frame 48 one second later.
+
+Two rounds reverse the condition order. Each condition has one cold selection and one warm switch per round. Match on `round` and `warm` within the records containing `join`. The measurements below show median / maximum milliseconds across four selections per condition on Linux x64, using production code `80a4a9db`.
+
+| From → to | Aligned | Midway |
+| --- | ---: | ---: |
+| Selection → first matching picture | 2231.0 / 2252.1 | 2600.6 / 2779.3 |
+| First media flush → keyframe flush | 0.0 / 0.0 | 999.5 / 1000.3 |
+| First media flush → first matching picture | 1179.4 / 1222.7 | 1407.8 / 1418.1 |
+| Keyframe flush → first matching picture | 1179.4 / 1222.7 | 408.3 / 417.8 |
+
+Joining midway added a median 226.0 ms from first media flush to picture across the matched pairs. Flush times describe the server. The player may be probing and buffering during that interval. These samples cannot separate those stages, show the instant of decoding or justify changing a buffer limit. Shared host load and the small sample count limit generalisation.
+
+All eight selections displayed the expected marker in preview, full screen and after Back. Each had two opens and two requests, an active audio track and zero buffering events during observation. The test awaited both synthetic response writers after each pair. The silent sink cannot verify speaker output.
+
 ## Remaining work
 
 - Measure actual first audio, A/V sync, target-device presentation and sustained stalls. Track selection and advancing position cannot verify audible output.
-- Measure bridge occupancy, decoder cache duration and native initialization, probing and frame events with redacted monotonic probes. Include a stream joined between keyframes.
+- Measure bridge occupancy, decoder cache duration and native initialization, probing and frame events with redacted monotonic probes.
 - Limit any future optimization to a verified format mismatch. The current transport also maps decode errors to the incompatible event. Preserve explicit backoff, cancellation, the single-stream rule and the retry budget. Never retry a refusal or rejected login. Validate separately before changing runtime behavior.
