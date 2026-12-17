@@ -6,6 +6,9 @@ environment:
 dependencies:
   network_core: any
   network_dio: any
+  vault_core: any
+  vault_platform: any
 dev_dependencies:
+  vault_testing: any
   network_testing: any
   test: ^1.32.0

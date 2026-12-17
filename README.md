@@ -20,6 +20,8 @@ Run `flutter test` inside `examples/gallery` to compare the [desktop and TV capt
 
 See the [network boundary](packages/shared/network/README.md) for host wiring, HTTP consent, retry limits, cancellation and the OpenSSL test dependency.
 
+See the [credential vault](packages/shared/vault/README.md) for account scoping, recovery and macOS Keychain tests.
+
 ## Story index
 
 The order below is a suggested sequence. Each issue links to its actual prerequisites. Track progress on the issues.
