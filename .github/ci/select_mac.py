@@ -10,7 +10,6 @@ DOCS = {"AGENTS.md", "ARCHITECTURE.md", "DESIGN_SYSTEM.md", "PLAN.md", "README.m
 PURE = {
     "packages/features/library/library_domain/lib/library_domain.dart",
     "packages/features/catalogue/catalogue_domain/lib/catalogue_domain.dart",
-    "packages/features/guide/guide_domain/lib/guide_domain.dart",
 }
 
 
@@ -25,7 +24,7 @@ def suites(path):
     if re.fullmatch(r"examples/gallery/(lib|test)/\w+\.dart", path):
         return set(), "Linux-only gallery"
     if re.fullmatch(
-        r"packages/features/(catalogue|library|guide)/\1_(domain|application|presentation)/test/\w+_test\.dart",
+        r"packages/features/(catalogue|library)/\1_(domain|application|presentation)/test/\w+_test\.dart",
         path,
     ):
         return set(), "Linux-only feature tests"
@@ -40,6 +39,17 @@ def suites(path):
         path,
     ):
         return ALL, "unknown shared file"
+    # These boundaries also guard private fields, redirects or echoed
+    # credentials. Retain the owning suite as well as the vault checks.
+    if path in {
+        "packages/shared/design_system/lib/design_system.dart",
+        "packages/shared/design_system/lib/src/controls.dart",
+        "packages/shared/player/player_core/lib/player_core.dart",
+        "packages/shared/player/player_mpv/lib/src/transport.dart",
+    }:
+        return {"vault", "player", "host"}, "private inputs or media handoff"
+    if path == "packages/shared/database/database_core/lib/database_core.dart":
+        return {"vault", "sqlite", "host"}, "credential redaction and recovery"
     if path.startswith("packages/shared/vault/"):
         return {"vault", "host"}, "vault or native Keychain"
     if path.startswith("packages/shared/player/"):
@@ -61,6 +71,10 @@ def suites(path):
         area, layer, _ = feature.groups()
         if area in {"account", "protection"}:
             return {"vault", "host"}, "authentication or access control"
+        # The extra-guide address passes through every guide layer.
+        # Keep the wider data-layer selection below.
+        if area == "guide" and layer != "data":
+            return {"vault", "host"}, "private guide address"
         if area == "playback":
             return {"player", "vault", "sqlite", "host"}, "playback integration"
         if layer == "data":

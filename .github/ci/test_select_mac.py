@@ -27,6 +27,24 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(selection(["README.md", path])[0], expected)
 
+    def test_private_input_and_credential_dependencies(self):
+        cases = {
+            "features/guide/guide_domain/lib/guide_domain.dart": set(),
+            "features/guide/guide_application/lib/guide_application.dart": set(),
+            "features/guide/guide_presentation/lib/guide_presentation.dart": set(),
+            "features/guide/guide_presentation/lib/src_extra.dart": set(),
+            "features/guide/guide_presentation/test/extra_test.dart": set(),
+            "features/guide/guide_data/lib/src/extra.dart": {"player", "sqlite"},
+            "shared/design_system/lib/src/controls.dart": {"player"},
+            "shared/design_system/lib/design_system.dart": {"player"},
+            "shared/database/database_core/lib/database_core.dart": {"sqlite"},
+            "shared/player/player_core/lib/player_core.dart": {"player"},
+            "shared/player/player_mpv/lib/src/transport.dart": {"player"},
+        }
+        for path, additional in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(selection(["packages/" + path])[0], {"vault", "host"} | additional)
+
     @patch("select_mac.git")
     def test_deleted_and_renamed_paths(self, git):
         old = b"packages/shared/vault/vault_platform/src/keychain.m"
