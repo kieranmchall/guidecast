@@ -96,6 +96,82 @@ void main() {
     expect((await pending).phase, OnDemandPhase.denied);
     expect(driver.opens, 1);
   });
+  test('episode changes invalidate choices while pause, position and picture updates preserve them', () async {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+    );
+    db.beginSection(LibraryKind.series)
+      ..stage([
+        GroupRow('a', 'Local'),
+        ListingRow('show', 'Series', groups: ['a']),
+      ])
+      ..commit();
+    db.cacheEpisodes('show', 'Series', [
+      for (final id in ['1', '2'])
+        EpisodeRow(id, 'Episode', season: 1, format: 'mp4'),
+    ]);
+    final player = ScriptedPlayer();
+    addTearDown(player.dispose);
+    final session = XtreamOnDemandSession(player, db, vault, OriginPolicy());
+    addTearDown(session.stop);
+    final progress = <OnDemandProgress>[];
+    var allowed = true;
+    Future<void> open(String id) async {
+      final item = OnDemandTarget(
+        'show',
+        'Series',
+        format: 'mp4',
+        episode: (id: id, title: 'Episode', season: 1, number: null),
+      );
+      final subscription = session
+          .play(item, () => allowed)
+          .listen(progress.add);
+      addTearDown(subscription.cancel);
+      await Future<void>.delayed(Duration.zero);
+      expect(progress.last.phase, OnDemandPhase.playing);
+    }
+
+    List<PlaybackTrack> tracks() => progress.last.information!.tracks!;
+    await open('1');
+    final audio = tracks()[1];
+    session.pause(true);
+    const position = Duration(seconds: 12);
+    session.seek(position);
+    player.video((
+      width: 1280,
+      height: 720,
+      fps: 25,
+      codec: VideoEncoding.h264,
+    ));
+    await Future<void>.delayed(Duration.zero);
+    expect(tracks()[1], same(audio));
+    expect(session.selectTrack(audio), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(tracks()[1].selected, isTrue);
+    expect(session.selectTrack(tracks().last), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(tracks().last.selected, isTrue);
+    expect(session.selectTrack(tracks()[2]), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(tracks()[2].selected, isTrue);
+    expect(tracks()[1].selected, isTrue);
+    expect(progress.last.phase, OnDemandPhase.paused);
+    expect(progress.last.position, position);
+    expect(player.commands, ['open']);
+    final stale = tracks().last;
+    await open('2');
+    expect(session.selectTrack(stale), isFalse);
+    expect(tracks().first.selected, isTrue);
+    expect(tracks().last.selected, isFalse);
+    allowed = false;
+    expect(session.selectTrack(tracks().last), isFalse);
+    expect(player.commands, ['open', 'stop', 'open']);
+  });
+
   for (final format in ['mp4', 'mkv']) {
     test(
       'movie session plays $format, rejects access changes and stops on relock',

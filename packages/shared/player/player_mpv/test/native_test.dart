@@ -43,6 +43,74 @@ void main() {
   PlayerEngine create() => createMpvPlayer(fixtures.policy, silent: true);
   final movie = fixtures.source('/movie.mp4', StreamFormat.mp4);
   final live = fixtures.source('/index.m3u8', StreamFormat.hls);
+  test(
+    'embedded languages, active streams and IDs belong to one tune',
+    () async {
+      final sample = Fixtures();
+      await sample.start();
+      addTearDown(sample.close);
+      final player = createMpvPlayer(sample.policy, silent: true);
+      addTearDown(player.dispose);
+      final events = <PlayerEvent>[];
+      final sub = player.events.listen(events.add);
+      addTearDown(sub.cancel);
+      final tracks = player.events
+          .where((e) => e is TracksChanged)
+          .cast<TracksChanged>();
+      final pending = tracks.first;
+      final first = await player.open(
+        MediaKind.onDemand,
+        sample.source('/movie.mp4', StreamFormat.mp4),
+      );
+      final start = await pending;
+      expect(start.audioLanguages, {
+        1: TrackLanguage.english,
+        2: TrackLanguage.french,
+      });
+      expect(start.subtitleLanguages, {1: TrackLanguage.spanish});
+      Future<TracksChanged> change(
+        TrackKind kind,
+        int? id,
+        TracksChanged snapshot,
+      ) async {
+        final changed = tracks.firstWhere(
+          (e) =>
+              e.generation == first &&
+              (kind == TrackKind.audio ? e.audio : e.subtitle) == id,
+        );
+        player.select(kind, id, expected: snapshot);
+        return changed.timeout(const Duration(seconds: 4));
+      }
+
+      final audio = start.audio == 2
+          ? start
+          : await change(TrackKind.audio, 2, start);
+      final captions = audio.subtitle == 1
+          ? audio
+          : await change(TrackKind.subtitle, 1, audio);
+      final off = await change(TrackKind.subtitle, null, captions);
+      expect(off.audio, 2);
+      expect(
+        events.whereType<PhaseChanged>().where(
+          (e) => e.phase == PlaybackPhase.opening,
+        ),
+        hasLength(1),
+      );
+      final nextTracks = tracks.first;
+      final next = await player.open(
+        MediaKind.onDemand,
+        sample.source('/classic.mp4', StreamFormat.mp4),
+      );
+      final single = await nextTracks;
+      expect(single.generation, next);
+      expect(single.capabilities.audio, [1]);
+      expect(single.capabilities.subtitles, isEmpty);
+      expect(
+        () => player.select(TrackKind.audio, 1, expected: off),
+        throwsA(PlayerFailure.cancelled),
+      );
+    },
+  );
   test('source pixels and fractional rates survive a switch from HLS to a 4:3 film', () async {
     final player = create();
     addTearDown(player.dispose);

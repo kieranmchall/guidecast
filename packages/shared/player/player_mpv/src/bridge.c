@@ -256,6 +256,31 @@ API int gc_track(Player *p, int index) {
     return id > 0 ? sign * id : 0;
 }
 
+// Do not expose arbitrary tags, titles or paths to the presentation layer.
+// The table indices correspond to the fixed labels in the Dart adapter.
+API int gc_language(Player *p, int index) {
+    static const char *const codes[][3] = {
+        {"en", "eng"}, {"fr", "fra", "fre"}, {"es", "spa"},
+        {"de", "deu", "ger"}, {"it", "ita"}, {"pt", "por"},
+        {"ja", "jpn"}, {"ko", "kor"}, {"zh", "zho", "chi"},
+        {"hi", "hin"}, {"ar", "ara"}, {"nl", "nld", "dut"},
+        {"pl", "pol"}, {"ru", "rus"}, {"cy", "cym", "wel"},
+        {"ga", "gle"}, {"gd", "gla"}, {"tr", "tur"}
+    };
+    char name[64];
+    snprintf(name, sizeof(name), "track-list/%d/lang", index);
+    char *lang = mpv_get_property_string(p->mpv, name);
+    if (!lang) return 0;
+    int result = 0;
+    for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+        for (size_t j = 0; j < 3 && codes[i][j]; j++) {
+            if (!strcmp(lang, codes[i][j])) result = (int)i + 1;
+        }
+    }
+    mpv_free(lang);
+    return result;
+}
+
 API int gc_command(Player *p, int op, int64_t value) {
     char arg[48];
     if (op == 0) return mpv_set_property_string(p->mpv, "pause", value ? "yes" : "no");

@@ -58,6 +58,7 @@ class PlaybackOverlay extends StatefulWidget {
     required this.controls,
     this.message,
     this.information,
+    this.selectTrack,
     this.announceEveryTune = true,
     this.terminal = false,
     this.submenu,
@@ -68,6 +69,7 @@ class PlaybackOverlay extends StatefulWidget {
   final List<Widget> Function(FocusNode primary) controls;
   final String? message;
   final PlaybackInformation? information;
+  final bool Function(PlaybackTrack)? selectTrack;
 
   /// Live switches announce each generation. A film or episode retry stays
   /// in the same full-screen presentation and does not consume an extra Back.
@@ -83,6 +85,71 @@ class _OverlayState extends State<PlaybackOverlay> {
   final _picture = FocusNode();
   final _primary = FocusNode();
   final _bloc = _OverlayBloc();
+  final _launcher = FocusNode();
+  final _choice = FocusNode();
+  bool _choosing = false;
+  bool _failed = false;
+
+  late FocusNode _returnTo;
+  void _openTracks(FocusNode opener) {
+    _returnTo = opener;
+    setState(() {
+      _choosing = true;
+      _failed = false;
+    });
+    _bloc.menu(true);
+    GcFocus.afterLayout(_choice);
+  }
+
+  void _closeTracks({bool showPicture = false}) {
+    setState(() => _choosing = false);
+    _bloc.menu(false);
+    if (showPicture) {
+      _bloc.add(_OverlayIntent.dismiss);
+    } else {
+      GcFocus.afterLayout(_returnTo);
+    }
+  }
+
+  Widget _trackMenu(List<PlaybackTrack> tracks) {
+    final current =
+        tracks.where((track) => track.selected).firstOrNull ??
+        tracks.firstOrNull;
+    return GcTransportBar(
+      key: ValueKey(tracks),
+      message: _failed ? 'Track unavailable. Choose another track.' : null,
+      actions: [
+        if (!tracks.any((track) => !track.subtitle))
+          const GcStatus(message: 'No embedded audio'),
+        for (final track in tracks)
+          GcButton(
+            label: track.label,
+            selected: track.selected,
+            kind: GcButtonKind.secondary,
+            focusNode: track == current ? _choice : null,
+            onPressed: () {
+              if (!mounted ||
+                  !_choosing ||
+                  widget.information?.tracks != tracks)
+                return;
+              if (widget.selectTrack!(track)) {
+                _closeTracks(showPicture: true);
+              } else {
+                setState(() => _failed = true);
+              }
+            },
+          ),
+        if (!tracks.any((track) => track.subtitle))
+          const GcStatus(message: 'No embedded subtitles'),
+        GcButton(
+          label: 'Done',
+          focusNode: current == null ? _choice : null,
+          onPressed: _closeTracks,
+        ),
+      ],
+    );
+  }
+
   bool _announced = false;
   void _announce() {
     if (widget.information == null || (_announced && !widget.announceEveryTune))
@@ -103,6 +170,19 @@ class _OverlayState extends State<PlaybackOverlay> {
   @override
   void didUpdateWidget(PlaybackOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_choosing) {
+      if (widget.submenu != null ||
+          widget.message != null ||
+          widget.selectTrack == null ||
+          widget.information?.tracks == null ||
+          widget.information?.generation != oldWidget.information?.generation) {
+        _choosing = false;
+        _bloc.menu(false);
+      } else if (widget.information?.tracks != oldWidget.information?.tracks) {
+        _failed = false;
+        GcFocus.afterLayout(_choice);
+      }
+    }
     if (widget.information?.generation != oldWidget.information?.generation) {
       if (widget.information == null) {
         _bloc.add(_OverlayIntent.dismiss);
@@ -123,13 +203,17 @@ class _OverlayState extends State<PlaybackOverlay> {
   @override
   void dispose() {
     _bloc.close();
+    _launcher.dispose();
+    _choice.dispose();
     _primary.dispose();
     _picture.dispose();
     super.dispose();
   }
 
   void _back() {
-    if (widget.submenu != null) {
+    if (_choosing) {
+      _closeTracks();
+    } else if (widget.submenu != null) {
       widget.closeSubmenu!();
     } else if (_bloc.state != _Layer.hidden && !widget.terminal) {
       _bloc.add(_OverlayIntent.dismiss);
@@ -150,6 +234,9 @@ class _OverlayState extends State<PlaybackOverlay> {
           ? null
           : widget.information;
       final actions = widget.controls(_primary);
+      final tracks = widget.message == null && widget.selectTrack != null
+          ? widget.information?.tracks
+          : null;
       return GcBack(
         onBack: _back,
         child: GcPlaybackInput(
@@ -170,14 +257,26 @@ class _OverlayState extends State<PlaybackOverlay> {
             },
             controls:
                 widget.submenu ??
+                (_choosing && tracks != null ? _trackMenu(tracks) : null) ??
                 (visible || widget.message != null
                     ? GcTransportBar(
                         message: widget.message,
                         actions: [
                           ...actions,
+                          if (tracks != null)
+                            GcButton(
+                              label: 'Audio and subtitles',
+                              kind: GcButtonKind.secondary,
+                              focusNode: actions.isEmpty ? _primary : _launcher,
+                              onPressed: () => _openTracks(
+                                actions.isEmpty ? _primary : _launcher,
+                              ),
+                            ),
                           GcButton(
                             label: 'Exit playback',
-                            focusNode: actions.isEmpty ? _primary : null,
+                            focusNode: actions.isEmpty && tracks == null
+                                ? _primary
+                                : null,
                             kind: GcButtonKind.secondary,
                             onPressed: widget.exit,
                           ),

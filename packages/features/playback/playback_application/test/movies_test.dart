@@ -3,6 +3,8 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:test/test.dart';
 
 class _Session implements OnDemandSession {
+  @override
+  bool selectTrack(PlaybackTrack choice) => false;
   final actions = <Object>[];
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) =>

@@ -45,6 +45,22 @@ enum OnDemandPhase {
   ended,
 }
 
+/// One offer from the current tune. Identity is intentional. Two languages
+/// in different episodes may have the same numeric stream ID.
+final class PlaybackTrack {
+  const PlaybackTrack(
+    this.label, {
+    required this.subtitle,
+    required this.selected,
+  });
+  final String label;
+  final bool subtitle, selected;
+}
+
+abstract interface class TrackSelection {
+  bool selectTrack(PlaybackTrack choice);
+}
+
 /// Public playback state. Identity comes from the authorised catalogue row,
 /// never from the player or its media tags. An update replaces all fields,
 /// including values which became unavailable during a quality change.
@@ -52,6 +68,7 @@ final class PlaybackInformation {
   const PlaybackInformation(
     this.generation,
     this.identity, {
+    this.tracks,
     this.codec,
     this.width,
     this.height,
@@ -59,6 +76,17 @@ final class PlaybackInformation {
   });
   final int generation;
   final String identity;
+  final List<PlaybackTrack>? tracks;
+  PlaybackInformation withTracks(List<PlaybackTrack> choices) =>
+      PlaybackInformation(
+        generation,
+        identity,
+        tracks: choices,
+        codec: codec,
+        width: width,
+        height: height,
+        fps: fps,
+      );
   final String? codec;
   final int? width, height;
   final double? fps;
@@ -82,7 +110,7 @@ typedef OnDemandProgress = ({
   bool seek,
 });
 
-abstract interface class OnDemandSession {
+abstract interface class OnDemandSession implements TrackSelection {
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed);
   void pause(bool value);
   void seek(Duration position);
@@ -115,7 +143,7 @@ enum LiveEvent {
 }
 
 /// One attempt at a time. Stop invalidates pending resolution synchronously.
-abstract interface class LiveTransport {
+abstract interface class LiveTransport implements TrackSelection {
   PlaybackInformation? get information;
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format);
   void stop();

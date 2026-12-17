@@ -13,6 +13,22 @@ budget, including fallback. A buffering event gets five seconds to recover.
 A refusal or authentication error ends the attempt immediately. Account
 settings displays the local account status. Credential changes belong to #23.
 
+## Audio and subtitles
+
+Open the full-screen controls and select **Audio and subtitles**. The
+chooser lists embedded tracks by number and adds a recognised language
+when available. A check marks the current selection. Choose a track or
+**Subtitles off** to return focus to the picture. Back cancels and
+restores the control. A new tune discards previous choices, including
+IDs that also occur in the new stream.
+
+For an installed check, play a generated movie with two audio tones
+and embedded captions. Switch from the lower tone to the higher one,
+turn subtitles on and off, and confirm the picture keeps advancing from
+the same position. Then switch to a single-track item and verify that
+no old choices remain. The native test uses a silent sink. It verifies
+selected stream IDs separately from speaker and display checks.
+
 ## Verification
 
 Run `./tool/check.sh` with the pinned SDK and the [native playback test

@@ -7,6 +7,8 @@ import 'package:test/test.dart';
 
 class _Transport implements LiveTransport {
   @override
+  bool selectTrack(PlaybackTrack choice) => false;
+  @override
   PlaybackInformation? get information => null;
   final calls = <LiveFormat>[];
   final attempts = <StreamController<LiveEvent>>[];

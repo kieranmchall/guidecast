@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, FocusNode, State, StatefulWidget, Widget;
+    show BuildContext, FocusNode, State, StatefulWidget, ValueKey, Widget;
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder, BlocConsumer;
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
@@ -94,6 +94,7 @@ Future<void> showOnDemand(
             exit: close,
             message: message,
             information: progress.information,
+            selectTrack: watch.selectTrack,
             announceEveryTune: false,
             terminal:
                 phase == OnDemandPhase.failed ||
@@ -227,6 +228,7 @@ class _BrowserState extends State<LiveBrowser> {
             final status = state.status;
             return PlaybackOverlay(
               information: state.information,
+              selectTrack: session.selectTrack,
               surface: widget.surface,
               exit: close,
               message: switch (status) {
