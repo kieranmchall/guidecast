@@ -54,6 +54,43 @@ void main() {
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
+      '$platform stop before the first full-screen frame restores the guide',
+      (tester) async {
+        final feed = _Feed();
+        final session = PlaybackSession(feed);
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Live TV',
+              body: LiveBrowser(
+                session: session,
+                surface: (_) => const GcStatus(message: 'Test signal'),
+                channels: (play, preview) => GcButton(
+                  label: 'Harbour TV',
+                  onPressed: () => play('41', 'Harbour TV'),
+                ),
+                openSettings: () => fail('Unexpected account route'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Harbour TV'));
+        await tester.pumpAndSettle();
+        expect(feed.active, isTrue);
+        await tester.tap(find.text('Harbour TV'));
+        session.stop();
+        await tester.pumpAndSettle();
+        expect(find.byType(PlaybackOverlay), findsNothing);
+        expect(find.text('Playback stopped.'), findsNothing);
+        expect(find.text('Harbour TV').hitTestable(), findsOneWidget);
+        expect(feed.calls, ['41']);
+        expect(feed.active, isFalse);
+      },
+    );
+    testWidgets(
       '$platform initial refusal focuses the only exit without traversal',
       (tester) async {
         var exits = 0;
