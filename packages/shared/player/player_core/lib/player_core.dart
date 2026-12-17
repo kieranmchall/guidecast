@@ -1,5 +1,7 @@
 import 'dart:async';
 
+part 'src/unsupported.dart';
+
 enum MediaKind { live, onDemand }
 
 enum StreamFormat { transportStream, hls, mp4, mkv }
@@ -42,6 +44,10 @@ final class Tune {
   final _done = Completer<void>();
   Future<void> get cancelled => _done.future;
   bool get active => !_done.isCompleted;
+
+  // The opening future may fail before its corresponding event is delivered.
+  UnsupportedMedia? _unsupported;
+  UnsupportedMedia? get unsupported => _unsupported;
 }
 
 typedef ResolveSource = Future<MediaSource> Function(Tune tune);
@@ -64,7 +70,8 @@ final class PhaseChanged extends PlayerEvent {
 }
 
 final class PlaybackFailed extends PlayerEvent {
-  const PlaybackFailed(super.generation, this.failure);
+  const PlaybackFailed(super.generation, this.failure, {this.unsupported});
+  final UnsupportedMedia? unsupported;
   final PlayerFailure failure;
 }
 
@@ -178,9 +185,17 @@ abstract base class SessionPlayer implements PlayerEngine {
     _events.add(event);
   }
 
-  void fail(Tune tune, PlayerFailure failure) {
-    if (identical(tune, _current))
-      _finish(PlaybackFailed(tune.generation, failure), failure);
+  void fail(Tune tune, PlayerFailure failure, {UnsupportedMedia? unsupported}) {
+    if (!identical(tune, _current)) return;
+    if (tune.kind == MediaKind.live &&
+        (failure == PlayerFailure.unsupported ||
+            failure == PlayerFailure.decode)) {
+      tune._unsupported = unsupported;
+    }
+    _finish(
+      PlaybackFailed(tune.generation, failure, unsupported: tune.unsupported),
+      failure,
+    );
   }
 
   void ended(Tune tune) {

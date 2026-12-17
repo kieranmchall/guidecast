@@ -393,6 +393,7 @@ void main() {
       expect(await start(session, '7'), LiveStatus.playing);
       await progress.timeout(const Duration(seconds: 4));
       expect(active, {expected});
+      expect(session.incompatibilities, isEmpty);
       expect(audio, {expected});
       expect(videoMetadata, {expected});
       expect(failures, [
@@ -433,6 +434,10 @@ void main() {
       createMpvPlayer(policy, silent: true, diagnostics: diagnostics),
     );
     expect(await start(session, '7'), LiveStatus.failed);
+    expect(session.incompatibilities.map((issue) => issue.code), [
+      'H101',
+      'T102',
+    ]);
     expect(
       diagnostics.unsupportedResult,
       'unsupported.ts.open.response.http415',

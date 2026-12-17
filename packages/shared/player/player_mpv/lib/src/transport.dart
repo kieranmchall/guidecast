@@ -295,7 +295,7 @@ final class _MediaInput {
           line == '#EXT-X-INDEPENDENT-SEGMENTS') {
         continue;
       } else if (line.startsWith('#')) {
-        _unsupported(UnsupportedCause.feature(line));
+        _unsupported(UnsupportedChecks.feature(line));
       } else if (end) {
         _unsupported(UnsupportedCause.afterEnd);
       } else if (!pending) {

@@ -102,6 +102,58 @@ final class LiveChannel {
 
 enum LiveFormat { hls, transportStream }
 
+enum LiveOperation {
+  open('1'),
+  refresh('2'),
+  player('3');
+
+  const LiveOperation(this.code);
+  final String code;
+}
+
+enum LiveFailureStage { unknown, response, manifest, tracks, render }
+
+/// Explicit values are permanent. Never derive a support code from enum order.
+enum LiveCause {
+  unknown(LiveFailureStage.unknown, '00'),
+  missing(LiveFailureStage.response, '01'),
+  mediaType(LiveFailureStage.response, '02'),
+  masterPlaylist(LiveFailureStage.manifest, '03'),
+  oversized(LiveFailureStage.manifest, '04'),
+  invalidEncoding(LiveFailureStage.manifest, '05'),
+  invalidHeader(LiveFailureStage.manifest, '06'),
+  invalidSequence(LiveFailureStage.manifest, '07'),
+  invalidTargetDuration(LiveFailureStage.manifest, '08'),
+  targetLimit(LiveFailureStage.manifest, '09'),
+  missingDuration(LiveFailureStage.manifest, '10'),
+  missingSegment(LiveFailureStage.manifest, '11'),
+  afterEnd(LiveFailureStage.manifest, '12'),
+  empty(LiveFailureStage.manifest, '13'),
+  alternateRendition(LiveFailureStage.manifest, '14'),
+  key(LiveFailureStage.manifest, '15'),
+  byteRange(LiveFailureStage.manifest, '16'),
+  discontinuity(LiveFailureStage.manifest, '17'),
+  initMap(LiveFailureStage.manifest, '18'),
+  unknownFeature(LiveFailureStage.manifest, '19'),
+  trackLimit(LiveFailureStage.tracks, '20'),
+  frameLimit(LiveFailureStage.render, '21');
+
+  const LiveCause(this.stage, this.code);
+  final LiveFailureStage stage;
+  final String code;
+}
+
+final class LiveIncompatibility {
+  const LiveIncompatibility(this.format, this.operation, this.cause);
+  final LiveFormat format;
+  final LiveOperation operation;
+  final LiveCause cause;
+  String get code {
+    final prefix = format == LiveFormat.hls ? 'H' : 'T';
+    return '$prefix${operation.code}${cause.code}';
+  }
+}
+
 enum LiveEvent {
   playing,
   buffering,
@@ -117,6 +169,7 @@ enum LiveEvent {
 /// One attempt at a time. Stop invalidates pending resolution synchronously.
 abstract interface class LiveTransport {
   PlaybackInformation? get information;
+  LiveIncompatibility? get incompatibility;
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format);
   void stop();
 }

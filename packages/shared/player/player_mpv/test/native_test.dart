@@ -389,19 +389,21 @@ void main() {
           .where((event) => event is PlaybackFailed)
           .cast<PlaybackFailed>()
           .first;
+      late Tune opening;
       try {
-        await player.open(
-          MediaKind.live,
-          (_) async => MediaSource(address, format),
-        );
+        await player.open(MediaKind.live, (tune) async {
+          opening = tune;
+          return MediaSource(address, format);
+        });
       } on PlayerFailure catch (error) {
         // A refresh may fail after playback started, when only the event fires.
         expect(error, expected);
+        expect(opening.unsupported?.result, 'unsupported.$code');
       }
-      expect(
-        (await failure.timeout(const Duration(seconds: 5))).failure,
-        expected,
-      );
+      final event = await failure.timeout(const Duration(seconds: 5));
+      expect(event.failure, expected);
+      expect(event.unsupported, same(opening.unsupported));
+      expect(event.unsupported?.result, 'unsupported.$code');
       expect(diagnostics.unsupportedResult, 'unsupported.$code');
       expect(diagnostics.unsupportedResult, isNot(contains('marker')));
       expect(diagnostics.refusal, isNull);
@@ -460,7 +462,7 @@ void main() {
       );
     });
     test('non-UTF8 manifest', () async {
-      reply = [0xff, 0xfe];
+      reply = [255, 254];
       await check('hls.open.manifest.invalidEncoding');
     });
     test('oversized manifest', () async {
@@ -507,16 +509,16 @@ void main() {
             UnsupportedOperation.player,
             cause,
           ).result;
-    expect(result(UnsupportedCause.tracks(256)), isNull);
+    expect(result(UnsupportedChecks.tracks(256)), isNull);
     expect(
-      result(UnsupportedCause.tracks(257)),
+      result(UnsupportedChecks.tracks(257)),
       'unsupported.hls.player.tracks.trackLimit',
     );
-    expect(result(UnsupportedCause.frame(4096, 2160)), isNull);
-    expect(result(UnsupportedCause.frame(8192, 32)), isNull);
+    expect(result(UnsupportedChecks.frame(4096, 2160)), isNull);
+    expect(result(UnsupportedChecks.frame(8192, 32)), isNull);
     for (final (width, height) in [(4096, 2161), (8193, 32), (32, 8193)]) {
       expect(
-        result(UnsupportedCause.frame(width, height)),
+        result(UnsupportedChecks.frame(width, height)),
         'unsupported.hls.player.render.frameLimit',
       );
     }

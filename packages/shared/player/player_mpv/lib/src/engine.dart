@@ -202,6 +202,9 @@ final class _Playback {
           : error is TlsException
           ? PlayerFailure.refused
           : PlayerFailure.transport,
+      unsupported: error == PlayerFailure.unsupported
+          ? input.unsupported
+          : null,
     );
   }
 
@@ -272,8 +275,14 @@ final class _Playback {
         if (timer.tick % 10 == 0) _observe();
         _render();
       }
-    } catch (_) {
-      engine.fail(tune, PlayerFailure.decode);
+    } catch (error) {
+      engine.fail(
+        tune,
+        PlayerFailure.decode,
+        unsupported: error == PlayerFailure.unsupported
+            ? input.unsupported
+            : null,
+      );
     }
   }
 
@@ -314,18 +323,19 @@ final class _Playback {
 
   // Keep the player's existing decode failure and fallback semantics.
   Never _limit(UnsupportedCause cause) {
-    engine._diagnostics?._unsupported = UnsupportedMedia(
+    input.unsupported = UnsupportedMedia(
       input.source.format,
       UnsupportedOperation.player,
       cause,
     );
+    engine._diagnostics?._unsupported = input.unsupported;
     throw PlayerFailure.unsupported;
   }
 
   void _observe() {
     _observeVideo();
     final count = _status(handle, 8);
-    if (UnsupportedCause.tracks(count) case final limit?) _limit(limit);
+    if (UnsupportedChecks.tracks(count) case final limit?) _limit(limit);
     final audio = <int>[], subtitles = <int>[];
     for (var i = 0; i < count; i++) {
       final track = _track(handle, i);
@@ -367,7 +377,7 @@ final class _Playback {
   void _render() {
     final w = _status(handle, 6), h = _status(handle, 7);
     if (w <= 0 || h <= 0) return;
-    if (UnsupportedCause.frame(w, h) case final limit?) _limit(limit);
+    if (UnsupportedChecks.frame(w, h) case final limit?) _limit(limit);
     final length = w * h * 4;
     if (length != _pixelBytes) {
       if (_pixels != nullptr) malloc.free(_pixels);
