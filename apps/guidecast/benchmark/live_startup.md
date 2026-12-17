@@ -14,7 +14,7 @@ This baseline isolates two sources of delay in the Linux test runner. It cannot 
 From `apps/guidecast` with the pinned SDK, resolved workspace dependencies and the [player prerequisites](../../../packages/shared/player/README.md), run
 
 ```sh
-flutter test --no-pub -r expanded benchmark/live_startup.dart
+flutter test --no-pub -r expanded test/live_startup_benchmark.dart
 flutter test --no-pub -r expanded test/live_playback_test.dart --plain-name 'switch releases the previous channel'
 ```
 

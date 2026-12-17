@@ -287,14 +287,19 @@ Future<void> _visible(WidgetTester tester, _Sample sample, String label) async {
     }
     if (picture.evaluate().isEmpty) continue;
     final center = tester.getCenter(picture);
+    final width = tester.view.physicalSize.width.toInt();
+    final height = tester.view.physicalSize.height.toInt();
     final element = tester.element(find.byType(GcApp));
     final captured = sample.watch.elapsedMicroseconds;
     final visible = await tester.runAsync(() async {
       final shot = await captureImage(element);
       final data = await shot.toByteData();
-      final offset = 4 * (center.dy.floor() * shot.width + center.dx.floor());
+      final offset = 4 * (center.dy.floor() * width + center.dx.floor());
       shot.dispose();
       if (data == null) return false;
+      if (data.lengthInBytes != width * height * 4) {
+        throw StateError('Capture dimensions differ from the test view');
+      }
       final contrast = data.getUint8(offset) - data.getUint8(offset + 2);
       return sample.channel == 1 ? contrast > 130 : contrast < -130;
     });
