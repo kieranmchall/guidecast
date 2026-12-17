@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart'
     show PointerScrollEvent, PointerSignalEvent, GestureBinding;
 import 'package:flutter/services.dart';
@@ -82,6 +84,8 @@ class GcTimeline extends StatefulWidget {
     this.preview,
     this.favourite,
     this.returnToNow,
+    this.returnToGroups,
+    this.canMoveEarlier,
     this.details,
     this.detailsPanel,
     this.notice,
@@ -91,24 +95,74 @@ class GcTimeline extends StatefulWidget {
   final FocusNode focusNode;
   final VoidCallback earlier, later, activate;
   final VoidCallback? up, down;
+  final bool Function()? canMoveEarlier;
   final String description;
   final String? synopsis;
   final GcVideoSurface? preview;
   final Widget? favourite;
-  final VoidCallback? returnToNow, details;
+  final VoidCallback? returnToNow, returnToGroups, details;
   final String? notice;
   final Widget? detailsPanel;
   @override
   State<GcTimeline> createState() => _TimeState();
 }
 
-class _TimeState extends State<GcTimeline> {
+class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
   bool _focused = false;
   final _selected = GlobalKey();
   final _favourite = FocusNode();
 
+  Timer? _backTimer;
+  LogicalKeyboardKey? _backKey;
+  bool _held = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _cancelBack();
+  }
+
+  void _cancelBack() {
+    _backTimer?.cancel();
+    _backTimer = null;
+    _backKey = null;
+    _held = false;
+  }
+
+  void _earlier() {
+    if (!widget.focusNode.hasPrimaryFocus || widget.detailsPanel != null) {
+      _cancelBack();
+      return;
+    }
+    _held = true;
+    // Keep the key consumed at the boundary so release cannot become a tap.
+    if (widget.canMoveEarlier?.call() == false) return;
+    widget.earlier();
+    _backTimer = Timer(guideBackRepeat, _earlier);
+  }
+
+  void _back(KeyEvent event) {
+    // Only a fresh down starts the deadline. Hardware repeats must never
+    // accelerate the cadence or turn a cancelled hold into a new press.
+    if (event is KeyDownEvent && _backKey == null && !event.synthesized) {
+      _backKey = event.logicalKey;
+      _backTimer = Timer(guideBackHold, _earlier);
+    } else if (event is KeyUpEvent && _backKey == event.logicalKey) {
+      final short = !_held && !event.synthesized;
+      _cancelBack();
+      if (short) widget.returnToGroups?.call();
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _cancelBack();
     _favourite.dispose();
     super.dispose();
   }
@@ -131,12 +185,23 @@ class _TimeState extends State<GcTimeline> {
   @override
   void didUpdateWidget(GcTimeline oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.focusNode != oldWidget.focusNode || widget.detailsPanel != null)
+      _cancelBack();
     if (_focused) _reveal();
   }
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
-    if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    if (node.hasPrimaryFocus &&
+        widget.returnToGroups != null &&
+        (key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.escape ||
+            key == LogicalKeyboardKey.goBack ||
+            key == LogicalKeyboardKey.browserBack)) {
+      _back(event);
+      return KeyEventResult.handled;
+    }
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
     // The header action is inside the grid's focus bounds. Directional
     // traversal alone cannot reliably get back to the selected programme.
     if (_favourite.hasFocus && key == LogicalKeyboardKey.arrowDown) {
@@ -235,6 +300,7 @@ class _TimeState extends State<GcTimeline> {
         onKeyEvent: widget.detailsPanel == null ? _key : null,
         onFocusChange: (focus) {
           setState(() => _focused = widget.focusNode.hasPrimaryFocus);
+          if (!_focused) _cancelBack();
           if (_focused) _reveal();
         },
         child: Column(

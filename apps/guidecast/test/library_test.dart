@@ -265,8 +265,15 @@ void main() {
         await key(choose);
         expect(find.text('Synthetic picture'), findsOneWidget);
         expect(player.commands, ['open']);
+        final groups = tester.widget<GcGroupsPane>(find.byType(GcGroupsPane));
+        await key(LogicalKeyboardKey.escape);
+        expect(groups.back.hasPrimaryFocus, isTrue);
+        expect(player.commands, ['open']);
+        expect(find.text('Synthetic picture'), findsOneWidget);
         await key(LogicalKeyboardKey.escape);
         expect(player.commands, ['open', 'stop']);
+        expect(groups.back.hasPrimaryFocus, isTrue);
+        await key(LogicalKeyboardKey.arrowRight);
         expect(
           tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode.hasFocus,
           isTrue,

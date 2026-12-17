@@ -28,6 +28,7 @@ final class OrganiseGroups {
       _store.read(offset, limit, includeHidden: false);
 
   int get editingIndex => _editorIndex;
+  int get selectedIndex => _selectedIndex;
   List<Group> editable(int offset, int limit) =>
       _store.read(offset, limit, includeHidden: true);
 

@@ -8,6 +8,9 @@ final start = DateTime.utc(2026, 12, 31, 23, 50);
 
 class _Source implements ScheduleSource {
   int calls = 0;
+  @override
+  bool hasEarlier(String id, DateTime before) =>
+      id == '0' && start.subtract(const Duration(hours: 1)).isBefore(before);
   String? group;
   @override
   Stream<void> get changes => const Stream.empty();
@@ -53,6 +56,20 @@ class _Source implements ScheduleSource {
 }
 
 void main() {
+  test('held Back stops at the first interval and in an empty gap', () {
+    final source = _Source();
+    final window = WatchGuideWindow(source, now: () => start);
+    addTearDown(window.dispose);
+    var view = window.read();
+    expect(window.canMoveEarlier(view), isTrue);
+    view = window.move(view, GuideDirection.earlier);
+    expect(window.canMoveEarlier(view), isFalse);
+    view = window.move(view, GuideDirection.down);
+    expect(view.selected?.show, isNull);
+    expect(window.canMoveEarlier(view), isFalse);
+    final previous = window.move(view, GuideDirection.earlier);
+    expect(previous.anchor.isBefore(view.anchor), isTrue);
+  });
   test(
     'retain instant across uneven rows and midnight, now and focus restoration',
     () {

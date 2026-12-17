@@ -12,6 +12,9 @@ typedef _Nav = ({
 abstract interface class GcGroupFeed {
   /// Absolute cursor in the editable feed, captured when building the editor.
   int get editingIndex;
+
+  /// Visible provider index, independent of the hidden entries in the editor.
+  int get selectedIndex;
   List<_Group> Function(int offset, int limit) get rows;
 }
 
@@ -36,6 +39,7 @@ typedef _Anchor = ({bool group, String? id});
 /// One per section, owned by navigation. Never keep titles or media here.
 final class GcBrowseMemory {
   _Anchor? _last;
+  final _guideList = GlobalKey<_GuideListState>();
   final _nodes = <_Anchor, FocusNode>{};
   bool _inside = false;
   FocusNode? _groups;
@@ -145,7 +149,120 @@ class GcBrowseShell extends StatelessWidget {
   }
 }
 
+/// Keep just the selected live row attached when pointer scrolling takes
+/// it out of the lazy list. This preserves its focus target and offset.
+class _GuideGroup extends StatefulWidget {
+  const _GuideGroup(this.active, this.child);
+  final bool active;
+  final Widget child;
+  @override
+  State<_GuideGroup> createState() => _GuideGroupState();
+}
+
+class _GuideGroupState extends State<_GuideGroup>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => widget.active;
+  @override
+  void didUpdateWidget(_GuideGroup oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) updateKeepAlive();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
+/// When the selected group is not mounted, start the lazy viewport at
+/// its actual index. Rows can wrap, so an estimated pixel offset is unsafe.
+class _GuideList extends StatefulWidget {
+  const _GuideList({
+    required super.key,
+    required this.row,
+    required this.initial,
+  });
+  final NullableIndexedWidgetBuilder row;
+  final Widget initial;
+  @override
+  State<_GuideList> createState() => _GuideListState();
+}
+
+class _GuideListState extends State<_GuideList> {
+  int? _origin;
+  Key _center = UniqueKey();
+
+  void reveal(int index) {
+    setState(() {
+      _origin = index;
+      _center = UniqueKey();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final origin = _origin;
+    if (origin == null || widget.row(context, origin) == null)
+      return widget.initial;
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: Roles.of(context).controlGap),
+      child: CustomScrollView(
+        key: ValueKey(_center),
+        primary: false,
+        center: _center,
+        slivers: [
+          SliverList.builder(
+            itemCount: origin,
+            itemBuilder: (context, index) =>
+                widget.row(context, origin - index - browse.step),
+          ),
+          SliverList.builder(
+            key: _center,
+            itemBuilder: (context, index) =>
+                widget.row(context, origin + index),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class GcGroupsPane extends StatelessWidget {
+  static bool focusSelected(BuildContext context) {
+    final pane = context.findAncestorWidgetOfExactType<GcGroupsPane>();
+    if (pane == null) return false;
+    final memory = context.getInheritedWidgetOfExactType<_Scope>()?.memory;
+    final id = pane.selected;
+    bool focus() {
+      final node = id == null
+          ? pane.back
+          : memory?._nodes[(group: true, id: id)];
+      final target = node?.context;
+      if (target == null || !target.mounted || !node!.canRequestFocus)
+        return false;
+      node.requestFocus();
+      Scrollable.ensureVisible(target);
+      return true;
+    }
+
+    if (focus()) return true;
+    final list = memory?._guideList.currentState;
+    if (list == null || id == null || id == pane.favouritesGroup) return false;
+    final grid = FocusManager.instance.primaryFocus;
+    list.reveal(pane.groups.selectedIndex);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted &&
+          grid?.hasPrimaryFocus == true &&
+          context.findAncestorWidgetOfExactType<GcGroupsPane>()?.selected ==
+              id) {
+        focus();
+      }
+    });
+    return true;
+  }
+
   static Widget editor({
     required String title,
     required String? selected,
@@ -189,6 +306,9 @@ class GcGroupsPane extends StatelessWidget {
     final r = Roles.of(context);
     final styles = Theme.of(context).textTheme;
     final memory = _Scope.of(context);
+    final live =
+        context.findAncestorWidgetOfExactType<GcBrowseShell>()?.section ==
+        GcSymbol.live;
     final previous = memory?._last;
     if (previous != null &&
         previous.group &&
@@ -218,7 +338,7 @@ class GcGroupsPane extends StatelessWidget {
       final label = saved != null ? 'Favourites' : g?.label ?? 'All visible';
       final id = saved ?? g?.id;
       final active = selected == id;
-      return _Choice(
+      final choice = _Choice(
         focus: first && saved == null ? back : null,
         identity: (group: true, id: id),
         selected: active,
@@ -270,7 +390,20 @@ class GcGroupsPane extends StatelessWidget {
           ),
         ),
       );
+      return live && !first ? _GuideGroup(active, choice) : choice;
     }
+
+    Widget? row(BuildContext context, int index) =>
+        group(context, index + browse.step);
+    final initial = ListView.builder(
+      key: PageStorageKey((title, 'groups')),
+      primary: false,
+      padding: EdgeInsets.symmetric(horizontal: r.controlGap),
+      itemBuilder: row,
+    );
+    final list = live && memory != null
+        ? _GuideList(key: memory._guideList, row: row, initial: initial)
+        : initial;
 
     return LayoutBuilder(
       builder: (_, box) => Row(
@@ -305,15 +438,7 @@ class GcGroupsPane extends StatelessWidget {
                     padding: EdgeInsets.symmetric(horizontal: r.controlGap),
                     child: group(context, browse.first),
                   ),
-                  Expanded(
-                    child: ListView.builder(
-                      key: PageStorageKey((title, 'groups')),
-                      primary: false,
-                      padding: EdgeInsets.symmetric(horizontal: r.controlGap),
-                      itemBuilder: (context, index) =>
-                          group(context, index + browse.step),
-                    ),
-                  ),
+                  Expanded(child: list),
                 ],
                 TextButton.icon(
                   focusNode: manageFocus,

@@ -205,7 +205,7 @@ class _BrowserState extends State<ScheduleBrowser> {
       _dismiss();
       return true;
     }
-    return false;
+    return _grid.hasPrimaryFocus && GcGroupsPane.focusSelected(context);
   }
 
   @override
@@ -274,7 +274,7 @@ class _BrowserState extends State<ScheduleBrowser> {
         final view = state.view;
         void move(GuideDirection direction) {
           bloc.add(_Move(direction));
-          GcFocus.afterLayout(_grid);
+          if (!_grid.hasPrimaryFocus) GcFocus.afterLayout(_grid);
         }
 
         final current = view?.current;
@@ -365,9 +365,15 @@ class _BrowserState extends State<ScheduleBrowser> {
           ),
           detailsPanel: details,
           returnToNow: () => move(GuideDirection.now),
+          returnToGroups: _back,
           details: () => bloc._send(_Activate(epoch, watch: false)),
           up: previous ? () => move(GuideDirection.up) : null,
           down: next ? () => move(GuideDirection.down) : null,
+          canMoveEarlier: () {
+            // Repeats can advance the selection between rendered frames.
+            final latest = bloc.state.view;
+            return latest != null && widget.window.canMoveEarlier(latest);
+          },
           earlier: () => move(GuideDirection.earlier),
           later: () => move(GuideDirection.later),
           activate: activate,

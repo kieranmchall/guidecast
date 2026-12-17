@@ -118,6 +118,8 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
   @override
   int get editingIndex => widget.groups.editingIndex;
   @override
+  int get selectedIndex => widget.groups.selectedIndex;
+  @override
   List<({String id, String label, bool locked, bool hidden})> Function(int, int)
   get rows {
     final read = _bloc.state.page?.managing == true

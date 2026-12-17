@@ -85,6 +85,7 @@ List<GuideSlot> scheduleSlots(
 typedef GuideChannel = ({String id, String label, List<GuideSlot> slots});
 
 abstract interface class ScheduleSource {
+  bool hasEarlier(String id, DateTime before);
   Stream<void> get changes;
   List<GuideChannel> readWindow(
     String? group,
