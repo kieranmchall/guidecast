@@ -153,7 +153,11 @@ void main() {
     };
     final other = {'id': 22, 'title': 'Same', 'plot': 'synthetic-password'};
     Object? episodes = [];
-    final transport = FakeNetworkTransport((request, _) {
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final transport = FakeNetworkTransport((request, _) async {
+      if (!started.isCompleted) started.complete();
+      await release.future;
       if (request.uri.queryParameters['action'] != 'get_series_info' ||
           request.uri.queryParameters['series_id'] != '8')
         fail('Unexpected request');
@@ -178,7 +182,16 @@ void main() {
       vault,
       titles: repo,
     ).read(Shelf.series, 0, 10).items.single;
-    expect((await repo.refresh(item)).seasons, isEmpty);
+    final original = repo.refresh(item);
+    await started.future;
+    // A reopened dialog asks to refresh before its predecessor completes.
+    final reopened = repo.refresh(item);
+    release.complete();
+    for (final result in await Future.wait([original, reopened])) {
+      expect(result.seasons, isEmpty);
+    }
+    expect(transport.requests, 1);
+    expect(repo.cached(item)?.seasons, isEmpty);
     for (final shape in [
       {
         '2': [other, first],

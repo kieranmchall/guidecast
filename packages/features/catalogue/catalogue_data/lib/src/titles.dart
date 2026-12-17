@@ -80,8 +80,22 @@ final class XtreamTitles implements TitleRepository {
     }
   }
 
+  final _pending = <(ListingId, String), Future<TitleDetails>>{};
+
   @override
   Future<TitleDetails> refresh(Listing item) async {
+    if (!visible(item)) throw ImportFailure.blocked;
+    // Closing and reopening details must not allow an older request to
+    // overwrite the latest saved result. Share only concurrent reads.
+    final key = (item.id, item.title);
+    final result = await (_pending[key] ??= _refresh(item).whenComplete(() {
+      _pending.remove(key);
+    }));
+    if (!visible(item)) throw ImportFailure.blocked;
+    return result;
+  }
+
+  Future<TitleDetails> _refresh(Listing item) async {
     if (!visible(item)) throw ImportFailure.blocked;
     try {
       final login = await _vault.read(VaultKey.login);
@@ -214,6 +228,7 @@ final class XtreamTitles implements TitleRepository {
     for (final call in _active.toList()) {
       call.cancel();
     }
+    _pending.clear();
     _art.clear();
     _references.clear();
   }
