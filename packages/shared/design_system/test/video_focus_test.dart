@@ -29,7 +29,7 @@ Future<Uint32List> _pixels(WidgetTester tester) async {
 
 void main() {
   for (final tv in [false, true]) {
-    testWidgets('picture input paints only the focus edge (tv=$tv)', (
+    testWidgets('only preview input paints a focus edge (tv=$tv)', (
       tester,
     ) async {
       const width = 960;
@@ -51,12 +51,15 @@ void main() {
       final reference = await _pixels(tester);
       expect(reference.toSet(), hasLength(_patches.length));
       final changed = <String, int>{};
-      Future<void> compare(String stage) async {
+      Future<void> compare(String stage, {bool preview = false}) async {
         final frame = await _pixels(tester);
-        // Exclude only the narrow perimeter where the focus ring is drawn.
+        // Only the guide preview has a focus ring. Check every pixel of
+        // full-screen video, including all four edges and corners.
+        final inset = preview ? 8 : 0;
+        if (preview) expect(frame[width ~/ 2], isNot(reference[width ~/ 2]));
         var differences = 0;
-        for (var y = 8; y < height - 8; y++) {
-          for (var x = 8; x < width - 8; x++) {
+        for (var y = inset; y < height - inset; y++) {
+          for (var x = inset; x < width - inset; x++) {
             final pixel = y * width + x;
             if (frame[pixel] != reference[pixel]) differences++;
           }
@@ -83,7 +86,7 @@ void main() {
 
       await show(false);
       final original = tester.element(find.byWidget(card));
-      await compare('preview');
+      await compare('preview', preview: true);
       await show(true);
       expect(tester.element(find.byWidget(card)), same(original));
       expect(focus.hasFocus, isTrue);
@@ -98,8 +101,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(focus.hasFocus, isTrue);
       await compare('refocused');
-      final focused = await _pixels(tester);
-      expect(focused[width ~/ 2], isNot(reference[width ~/ 2]));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(focus.hasFocus, isTrue);
+      await compare('resumed');
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       final point = tester.getCenter(find.byWidget(card));
       await mouse.addPointer(location: point);
@@ -124,6 +131,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(activations, 2);
       await compare('keyboard');
+      await show(false);
+      expect(focus.hasFocus, isTrue);
+      expect(tester.element(find.byWidget(card)), same(original));
+      await compare('returned preview', preview: true);
       expect(
         changed,
         isEmpty,
