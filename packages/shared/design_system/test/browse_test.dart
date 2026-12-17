@@ -39,7 +39,7 @@ class _Posters extends _Feed implements GcPosterFeed {
   @override
   int get count => 2;
   @override
-  get poster => (int index) async {
+  get poster => (int index, Future<void> released) async {
     if (index != 0) return null;
     loads++;
     return base64Decode(

@@ -18,6 +18,120 @@ void main() {
     'synthetic-user',
     'synthetic-password',
   );
+  test(
+    'a burst larger than the poster cache keeps every requested card',
+    () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(login);
+      for (final kind in [LibraryKind.movies, LibraryKind.series]) {
+        db.beginSection(kind)
+          ..stage([
+            for (var i = 1; i <= 48; i++)
+              ListingRow('$i', 'Card $i', artwork: '/poster/$i.png'),
+          ])
+          ..commit();
+      }
+      final gate = Completer<void>();
+      final transport = FakeNetworkTransport((request, _) async {
+        await gate.future;
+        final id = int.parse(request.uri.pathSegments.last.split('.').first);
+        return NetworkResponse(200, NetworkHeaders({}), Stream.value([id]));
+      });
+      final policy = OriginPolicy();
+      final client = ScopedNetworkClient(transport, policy, NetworkLimits());
+      addTearDown(client.close);
+      final titles = XtreamTitles(db, client, vault, policy);
+      addTearDown(titles.dispose);
+      final repo = XtreamCatalogue(db, client, vault, titles: titles);
+      final items = [
+        for (final shelf in [Shelf.movies, Shelf.series])
+          ...repo.read(shelf, 0, 48).items,
+      ];
+      final posters = [for (final item in items) titles.poster(item)];
+      final duplicate = titles.poster(items.first);
+      await Future<void>.delayed(Duration.zero);
+      final beforeRelease = transport.requests;
+      gate.complete();
+      final actual = await Future.wait(posters);
+      expect(actual.whereType<List<int>>(), hasLength(96));
+      for (var i = 0; i < actual.length; i++) {
+        expect(actual[i], [i % 48 + 1]);
+      }
+      expect(await duplicate, [1]);
+      expect(beforeRelease, inInclusiveRange(1, 8));
+      expect(transport.requests, items.length);
+      expect(transport.aborts, 0);
+    },
+  );
+  test(
+    'released and locked cards cannot consume slots or publish late art',
+    () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(login);
+      db.beginSection(LibraryKind.movies)
+        ..stage([
+          GroupRow('g', 'Group'),
+          for (var i = 1; i <= 12; i++)
+            ListingRow(
+              '$i',
+              'Card $i',
+              groups: ['g'],
+              artwork: '/poster/$i.png',
+            ),
+        ])
+        ..commit();
+      final arrivals = <int>[];
+      final gates = <Completer<void>>[];
+      final transport = FakeNetworkTransport((request, _) async {
+        final id = int.parse(request.uri.pathSegments.last.split('.').first);
+        arrivals.add(id);
+        final gate = Completer<void>();
+        gates.add(gate);
+        await gate.future;
+        return NetworkResponse(200, NetworkHeaders({}), Stream.value([id]));
+      });
+      final policy = OriginPolicy();
+      final client = ScopedNetworkClient(transport, policy, NetworkLimits());
+      addTearDown(client.close);
+      final titles = XtreamTitles(db, client, vault, policy);
+      addTearDown(titles.dispose);
+      final repo = XtreamCatalogue(db, client, vault, titles: titles);
+      final items = repo.read(Shelf.movies, 0, 12).items;
+      final releases = [for (final _ in items) Completer<void>()];
+      final posters = [
+        for (final (i, item) in items.indexed)
+          titles.poster(item, released: releases[i].future),
+      ];
+      final shared = titles.poster(items.first);
+      await Future<void>.delayed(Duration.zero);
+      expect(arrivals, [1, 2, 3, 4, 5, 6, 7, 8]);
+      releases[0].complete();
+      releases[8].complete();
+      releases[1].complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(arrivals, [1, 2, 3, 4, 5, 6, 7, 8, 10]);
+      expect(transport.aborts, 1);
+      gates[0].complete();
+      expect(await shared, [1]);
+      expect(await posters.first, isNull);
+      expect(await titles.poster(items.first), [1]);
+      final cached = titles.poster(items.first);
+      db.setProtected(LibraryKey(LibraryKind.movies, 'g'), enabled: true);
+      expect(await cached, isNull);
+      await Future<void>.delayed(Duration.zero);
+      for (final gate in gates) {
+        if (!gate.isCompleted) gate.complete();
+      }
+      expect(await Future.wait(posters), everyElement(isNull));
+      expect(arrivals, isNot(contains(12)));
+    },
+  );
   test('independent artwork checks discard oversized, redirected and late responses', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);

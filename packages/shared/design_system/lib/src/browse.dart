@@ -23,7 +23,7 @@ typedef _Entry = ({
 });
 
 abstract interface class GcPosterFeed implements GcListingFeed {
-  Future<Uint8List?> Function(int) get poster;
+  Future<Uint8List?> Function(int index, Future<void> released) get poster;
 }
 
 abstract interface class GcListingFeed {
@@ -510,7 +510,8 @@ class GcCollection extends StatelessWidget {
                           Expanded(
                             child: _Poster(
                               key: ValueKey((posters, entry.id)),
-                              load: () => posters.poster(index),
+                              load: (released) =>
+                                  posters.poster(index, released),
                             ),
                           ),
                           Padding(
@@ -629,13 +630,21 @@ class GcCollection extends StatelessWidget {
 
 class _Poster extends StatefulWidget {
   const _Poster({super.key, required this.load});
-  final Future<Uint8List?> Function() load;
+  final Future<Uint8List?> Function(Future<void>) load;
   @override
   State<_Poster> createState() => _PosterState();
 }
 
 class _PosterState extends State<_Poster> {
-  late final image = widget.load();
+  final _release = Completer<void>();
+  late final image = widget.load(_release.future);
+
+  @override
+  void dispose() {
+    _release.complete();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final r = Roles.of(context);

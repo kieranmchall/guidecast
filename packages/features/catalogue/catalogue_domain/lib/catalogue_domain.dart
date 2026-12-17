@@ -128,6 +128,9 @@ abstract interface class TitleRepository {
   bool visible(Listing movie);
   TitleDetails? cached(Listing movie);
   Future<TitleDetails> refresh(Listing movie);
-  Future<Uint8List?> poster(Listing movie);
+
+  /// Complete [released] when this tile leaves the grid. Other tiles can
+  /// keep a shared read alive until their own demand ends.
+  Future<Uint8List?> poster(Listing movie, {Future<void>? released});
   void dispose();
 }
