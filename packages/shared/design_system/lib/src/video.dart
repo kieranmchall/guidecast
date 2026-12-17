@@ -20,6 +20,12 @@ enum GcPictureShape {
 
   const GcPictureShape(this.label);
   final String label;
+  double? get ratio => switch (this) {
+    automatic => null,
+    wide => Roles.wideRatio,
+    classic => Roles.classicRatio,
+    cinema => Roles.cinemaRatio,
+  };
 }
 
 class _Shape extends InheritedWidget {
@@ -192,8 +198,10 @@ class _SlotState extends State<GcVideoSlot> {
   }
 }
 
-/// Source dimensions describe media data, independent of the layout.
+/// Compose the whole picture at the requested shape before adding captions.
+/// Frame dimensions describe the composed pixels, never the coded source.
 abstract interface class GcVideoFeed {
+  void compose(GcPictureShape shape);
   Stream<({Uint8List rgba, int columns, int rows})?> get frames;
 }
 
@@ -223,7 +231,26 @@ final class _PictureState extends State<GcVideoPicture> {
       _subscription?.cancel();
       _clear();
       _attach();
+      _shape = null;
+      _configure();
     }
+  }
+
+  GcPictureShape? _shape;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _configure();
+  }
+
+  void _configure() {
+    final shape =
+        context.dependOnInheritedWidgetOfExactType<_Shape>()?.shape ??
+        GcPictureShape.automatic;
+    if (_shape == shape) return;
+    _shape = shape;
+    _decoding = null;
+    widget.feed.compose(shape);
   }
 
   void _clear() {
@@ -268,27 +295,8 @@ final class _PictureState extends State<GcVideoPicture> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final roles = Roles.of(context);
-    final shape =
-        context.dependOnInheritedWidgetOfExactType<_Shape>()?.shape ??
-        GcPictureShape.automatic;
-    // Auto uses decoded display dimensions, including pixel aspect. Only
-    // the video raster changes shape. The feed and controls stay mounted.
-    final ratio = switch (shape) {
-      GcPictureShape.automatic => null,
-      GcPictureShape.wide => roles.videoRatio,
-      GcPictureShape.classic => roles.classicRatio,
-      GcPictureShape.cinema => roles.cinemaRatio,
-    };
-    if (ratio == null) return RawImage(image: _image, fit: BoxFit.contain);
-    return Center(
-      child: AspectRatio(
-        aspectRatio: ratio,
-        child: RawImage(image: _image, fit: BoxFit.fill),
-      ),
-    );
-  }
+  Widget build(BuildContext context) =>
+      RawImage(image: _image, fit: BoxFit.contain);
 }
 
 /// A modal surface above the existing route. The caller retains the sole

@@ -1,0 +1,343 @@
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:design_system/design_system.dart';
+import 'package:flutter/widgets.dart' show Size, GlobalKey;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:player_core/player_core.dart';
+import 'package:player_mpv/player_mpv.dart';
+import 'package:player_mpv/src/engine.dart' show Frame, framesFor;
+import 'package:player_mpv/surface.dart';
+
+import 'fixtures.dart';
+
+class _Binding extends AutomatedTestWidgetsFlutterBinding {
+  @override
+  bool get overrideHttpClient => false;
+}
+
+// Two coded 640x480 cards. The wide source has 4:3 pixels. The disk should
+// be round in Auto, and the red registration marks touch all four corners.
+Future<void> _card(Directory directory, bool wide) async {
+  final name = wide ? 'wide' : 'square';
+  final pixels = BytesBuilder();
+  pixels.add('P6\n640 480\n255\n'.codeUnits);
+  for (var y = 0; y < 480; y++) {
+    for (var x = 0; x < 640; x++) {
+      final dx = (x - 320) * (wide ? 4 / 3 : 1);
+      final dy = y - 240;
+      final corner = (x < 32 || x >= 608) && (y < 32 || y >= 448);
+      pixels.add(
+        corner
+            ? const [230, 20, 20]
+            : dx * dx + dy * dy <= 100 * 100
+            ? const [20, 220, 55]
+            : const [16, 32, 64],
+      );
+    }
+  }
+  await File('${directory.path}/card.ppm').writeAsBytes(pixels.takeBytes());
+  // Repeat short cues so a non-seekable live input can join mid-programme.
+  String stamp(int n) => '00:00:${n.toString().padLeft(2, '0')},000';
+  await File('${directory.path}/card.srt').writeAsString(
+    [
+      for (var i = 0; i < 45; i++)
+        '${i + 1}\n${stamp(i)} --> ${stamp(i + 1)}\nRound 0000\n',
+    ].join('\n'),
+  );
+  final result = await Process.run('ffmpeg', [
+    '-loglevel',
+    'error',
+    '-loop',
+    '1',
+    '-framerate',
+    '8',
+    '-i',
+    'card.ppm',
+    '-f',
+    'lavfi',
+    '-i',
+    'sine=frequency=440:duration=45',
+    '-i',
+    'card.srt',
+    '-vf',
+    wide ? 'setsar=4/3' : 'setsar=1/1',
+    '-t',
+    '45',
+    '-g',
+    '160',
+    '-b:a',
+    '32k',
+    '-c:v',
+    'mpeg4',
+    '-pix_fmt',
+    'yuv420p',
+    '-threads',
+    '1',
+    '-c:a',
+    'aac',
+    '-c:s',
+    'srt',
+    'card-$name.mkv',
+  ], workingDirectory: directory.path);
+  expect(result.exitCode, 0);
+}
+
+double _inspect(
+  Uint8List pixels,
+  int width,
+  int height,
+  double source,
+  double ratio,
+) {
+  final w = min(width.toDouble(), height * ratio);
+  final h = w / ratio;
+  final left = (width - w) / 2, top = (height - h) / 2;
+  int r(int x, int y) => pixels[(y * width + x) * 4];
+  for (final x in [left.ceil() + 5, width - left.ceil() - 6]) {
+    for (final y in [top.ceil() + 5, height - top.ceil() - 6]) {
+      expect(r(x, y), greaterThan(175), reason: 'corner at $x,$y for $ratio');
+    }
+  }
+  if (left > 4) {
+    expect(r(left.floor() - 3, height ~/ 2), lessThan(8));
+    expect(r(width - left.floor() + 2, height ~/ 2), lessThan(8));
+  }
+  if (top > 4) {
+    expect(r(width ~/ 2, top.floor() - 3), lessThan(8));
+    expect(r(width ~/ 2, height - top.floor() + 2), lessThan(8));
+  }
+  var minX = width, maxX = 0, minY = height, maxY = 0;
+  var columns = 0, rows = 0;
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
+      final at = (y * width + x) * 4;
+      final green = pixels[at + 1];
+      if (green > 150 && pixels[at] < 80) {
+        if (x == width ~/ 2) rows++;
+        if (y == height ~/ 2) columns++;
+      }
+      if (green > 170 && pixels[at] > 170 && pixels[at + 2] > 170) {
+        minX = min(x, minX);
+        maxX = max(x, maxX);
+        minY = min(y, minY);
+        maxY = max(y, maxY);
+      }
+    }
+  }
+  expect(columns / rows, closeTo(ratio / source, 0.035));
+  expect(maxX - minX, greaterThan(50), reason: 'visible embedded captions');
+  expect(minY, greaterThan(height / 2));
+  return (maxX - minX) / (maxY - minY);
+}
+
+bool _hasCaption(Uint8List rgba) {
+  for (var i = rgba.length ~/ 2; i < rgba.length; i += 4) {
+    if (rgba[i] > 170 && rgba[i + 1] > 170 && rgba[i + 2] > 170) return true;
+  }
+  return false;
+}
+
+void main() {
+  _Binding();
+  final fixtures = Fixtures();
+  setUpAll(() async {
+    await fixtures.start();
+    for (final wide in [false, true]) {
+      await _card(fixtures.directory, wide);
+    }
+  });
+  tearDownAll(fixtures.close);
+  for (final tv in [false, true]) {
+    for (final wide in [false, true]) {
+      final name = wide ? 'wide' : 'square';
+      final layout = tv ? 'tv' : 'desktop';
+      testWidgets(
+        '$layout $name preserves corners, captions and one audio track',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = tv
+              ? const Size(1280, 720)
+              : const Size(1920, 720);
+          addTearDown(tester.view.reset);
+          final player = createMpvPlayer(fixtures.policy, silent: true);
+          addTearDown(player.dispose);
+          final events = <PlayerEvent>[];
+          final changes = player.events.listen(events.add);
+          addTearDown(changes.cancel);
+          Frame? last;
+          final frames = await tester.runAsync(
+            () async => framesFor(player).listen((f) => last = f),
+          );
+          addTearDown(frames!.cancel);
+          final source = fixtures.source('/card-$name.mkv', StreamFormat.mkv);
+          var opens = 0;
+          final id = await tester.runAsync(
+            () =>
+                player.open(wide ? MediaKind.live : MediaKind.onDemand, (tune) {
+                  opens++;
+                  return source(tune);
+                }),
+          );
+          expect(id, isNotNull);
+          player.select(TrackKind.subtitle, 1);
+          final surface = mpvSurface(player);
+          final original = wide ? 16 / 9 : 4 / 3;
+          final slot = GlobalKey();
+          Future<void> show(GcPictureShape mode, {bool full = true}) async {
+            final picture = GcVideoSlot(
+              key: slot,
+              surface: surface,
+              label: 'Card',
+              shape: mode,
+              fullScreen: full,
+              onPressed: () => fail('Unexpected tap'),
+            );
+            await tester.pumpWidget(
+              GcApp(
+                tv: tv,
+                home: full ? picture : GcPage(title: 'Preview', body: picture),
+              ),
+            );
+          }
+
+          double? caption;
+          int? started;
+          for (final mode in [
+            ...GcPictureShape.values,
+            GcPictureShape.automatic,
+          ]) {
+            await show(mode);
+            final ratio = mode.ratio ?? original;
+            // Deliver native events on the real clock, then let the Flutter
+            // binding drain the frame and pixel decode callbacks.
+            for (var attempt = 0; attempt < 100; attempt++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 50)),
+              );
+              await tester.pump();
+              if (last case final frame?) {
+                if ((frame.columns / frame.rows - ratio).abs() < 0.005 &&
+                    events.whereType<TracksChanged>().last.subtitle == 1 &&
+                    events.whereType<PhaseChanged>().last.phase ==
+                        PlaybackPhase.playing &&
+                    _hasCaption(frame.rgba))
+                  break;
+              }
+            }
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 150)),
+            );
+            await tester.pump();
+            started ??= events.length;
+            expect(
+              last!.sourceColumns / last!.sourceRows,
+              closeTo(original, 0.005),
+            );
+            expect(last!.columns / last!.rows, closeTo(ratio, 0.005));
+            // The decoded native frame can precede the rendered Flutter frame.
+            // Wait for the first rendered cue before checking its proportions.
+            late Uint8List pixels;
+            for (var attempt = 0; attempt < 25; attempt++) {
+              await tester.pump();
+              final shot = captureImage(tester.element(find.byType(GcApp)));
+              pixels = (await tester.runAsync(() async {
+                final image = await shot;
+                final data = (await image.toByteData())!.buffer.asUint8List();
+                image.dispose();
+                return data;
+              }))!;
+              if (_hasCaption(pixels)) break;
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 80)),
+              );
+            }
+            final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+            if (directory != null) {
+              await tester.runAsync(
+                () =>
+                    File('$directory/$layout-$name-${mode.name}.rgba')
+                        .writeAsBytes(pixels),
+              );
+            }
+            final size = tester.view.physicalSize;
+            final glyphs = _inspect(
+              pixels,
+              size.width.toInt(),
+              size.height.toInt(),
+              original,
+              ratio,
+            );
+            caption ??= glyphs;
+            expect(
+              glyphs,
+              closeTo(caption, caption * 0.10),
+              reason: 'caption proportions in ${mode.name}',
+            );
+            if (mode == GcPictureShape.cinema) {
+              final active = tester.element(find.byType(GcVideoPicture));
+              await show(mode, full: false);
+              expect(tester.element(find.byType(GcVideoPicture)), same(active));
+              expect(
+                tester.getSize(find.byType(GcVideoPicture)).height,
+                lessThan(size.height),
+              );
+              tester.view.physicalSize = const Size(1440, 800);
+              await show(mode);
+              expect(tester.element(find.byType(GcVideoPicture)), same(active));
+              expect(last!.columns / last!.rows, closeTo(ratio, 0.005));
+              tester.view.physicalSize = size;
+            }
+          }
+          expect(opens, 1);
+          expect(events.every((e) => e.generation == id), isTrue);
+          expect(events.whereType<PlaybackFailed>(), isEmpty);
+          expect(
+            events.whereType<TracksChanged>().map((e) => e.audio).toSet(),
+            {1},
+          );
+          final times = events
+              .skip(started!)
+              .whereType<PositionChanged>()
+              .map((e) => e.position);
+          expect(times.last, greaterThan(times.first));
+          expect(events.skip(started).whereType<PhaseChanged>(), isEmpty);
+          // Explicit pause comes after the uninterrupted switching checks.
+          // A stopped frame must redraw even without a decoder update.
+          player.pause(true);
+          Future<void> waitFor(bool Function() condition) async {
+            for (var i = 0; i < 80 && !condition(); i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 50)),
+              );
+              await tester.pump();
+            }
+            expect(condition(), isTrue);
+          }
+
+          await waitFor(
+            () =>
+                events.whereType<PhaseChanged>().last.phase ==
+                PlaybackPhase.paused,
+          );
+          final position = events.whereType<PositionChanged>().last.position;
+          await show(GcPictureShape.cinema);
+          await waitFor(
+            () => (last!.columns / last!.rows - 2.39).abs() < 0.005,
+          );
+          expect(events.whereType<PositionChanged>().last.position, position);
+          expect(
+            events.whereType<PhaseChanged>().last.phase,
+            PlaybackPhase.paused,
+          );
+          expect(_hasCaption(last!.rgba), isTrue);
+          expect(opens, 1);
+          await tester.runAsync(frames.cancel);
+          player.dispose();
+          await tester.pump();
+        },
+      );
+    }
+  }
+}

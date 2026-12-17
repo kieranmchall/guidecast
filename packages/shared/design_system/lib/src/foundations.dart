@@ -99,8 +99,9 @@ class Roles extends ThemeExtension<Roles> {
   double get ringInset => _unit;
   double previewLimit(double viewport) => viewport * _previewShare;
   double get videoRatio => _videoRatio;
-  double get classicRatio => _classicRatio;
-  double get cinemaRatio => _cinemaRatio;
+  static const wideRatio = _videoRatio;
+  static const classicRatio = _classicRatio;
+  static const cinemaRatio = _cinemaRatio;
   Radius get corner => const Radius.circular(_medium);
   Color get focus => scheme.primary;
   Color get selected => scheme.secondaryContainer;

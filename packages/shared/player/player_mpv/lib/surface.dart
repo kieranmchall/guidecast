@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:design_system/design_system.dart';
 import 'package:player_core/player_core.dart';
 
@@ -7,7 +9,14 @@ final class _Feed implements GcVideoFeed {
   _Feed(this.player);
   final PlayerEngine player;
   @override
-  Stream<Frame?> get frames => framesFor(player);
+  void compose(GcPictureShape shape) => composeFor(player, shape.ratio);
+  @override
+  Stream<({Uint8List rgba, int columns, int rows})?> get frames =>
+      framesFor(player).map(
+        (frame) => frame == null
+            ? null
+            : (rgba: frame.rgba, columns: frame.columns, rows: frame.rows),
+      );
 }
 
 /// Create once alongside the engine. Moving the surface never opens media.

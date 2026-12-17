@@ -47,7 +47,22 @@ PlayerEngine createMpvPlayer(
   bool useEnvironmentProxy = false,
 }) => _Engine(policy, silent, diagnostics, useEnvironmentProxy);
 
-typedef Frame = ({Uint8List rgba, int columns, int rows});
+typedef Frame = ({
+  Uint8List rgba,
+  int columns,
+  int rows,
+  int sourceColumns,
+  int sourceRows,
+});
+
+/// Change only the software render target. Keep the same decoder and its
+/// unmodified display size (including the source pixel aspect).
+void composeFor(PlayerEngine player, double? ratio) {
+  final engine = player as _Engine;
+  if (engine._ratio == ratio) return;
+  engine._ratio = ratio;
+  engine._currentPlayback?._resized = true;
+}
 
 /// Private to this package. Only the Flutter bridge subscribes to frames.
 Stream<Frame?> framesFor(PlayerEngine player) {
@@ -78,6 +93,7 @@ final class _Engine extends SessionPlayer {
   final bool _silent;
   final _frames = StreamController<Frame?>.broadcast();
   Frame? _latest;
+  double? _ratio;
   _Playback? _currentPlayback;
 
   @override
@@ -137,6 +153,7 @@ final class _Playback {
   Pointer<Void> handle = nullptr;
   Pointer<Uint8> _buffer = nullptr, _pixels = nullptr;
   int _pixelBytes = 0;
+  bool _resized = false;
   Timer? _clock, _deadline;
   bool _pumping = false, _started = false, _ready = false;
   int _offset = 0, _consumed = 0;
@@ -338,10 +355,19 @@ final class _Playback {
   }
 
   void _render() {
-    final w = _status(handle, 6), h = _status(handle, 7);
-    if (w <= 0 || h <= 0) return;
-    if (w > 8192 || h > 8192 || w * h > 4096 * 2160)
+    final sourceW = _status(handle, 6), sourceH = _status(handle, 7);
+    if (sourceW <= 0 || sourceH <= 0) return;
+    const pixelLimit = 4096 * 2160;
+    if (sourceW > 8192 || sourceH > 8192 || sourceW * sourceH > pixelLimit)
       throw PlayerFailure.unsupported;
+    // Preserve vertical resolution and subtitle metrics whenever the existing
+    // pixel budget permits. Never modify mpv's source dimension properties.
+    final ratio = engine._ratio;
+    final h = ratio == null
+        ? sourceH
+        : min(sourceH, sqrt(pixelLimit / ratio).floor());
+    final w = ratio == null ? sourceW : (h * ratio).round();
+    if (w * h > pixelLimit || w > 8192) throw PlayerFailure.unsupported;
     final length = w * h * 4;
     if (length != _pixelBytes) {
       if (_pixels != nullptr) malloc.free(_pixels);
@@ -349,11 +375,14 @@ final class _Playback {
       _pixels = malloc<Uint8>(length);
       _pixelBytes = length;
     }
-    final result = _draw(handle, w, h, _pixels);
+    final result = _draw(handle, w, h, _pixels, _resized ? 1 : 0);
+    _resized = false;
     if (result < 0) throw PlayerFailure.decode;
     if (result == 1) {
       engine._latest = (
         rgba: Uint8List.fromList(_pixels.asTypedList(length)),
+        sourceColumns: sourceW,
+        sourceRows: sourceH,
         columns: w,
         rows: h,
       );

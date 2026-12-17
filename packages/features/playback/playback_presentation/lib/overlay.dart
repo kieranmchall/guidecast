@@ -63,6 +63,7 @@ class PlaybackOverlay extends StatefulWidget {
     this.terminal = false,
     this.submenu,
     this.closeSubmenu,
+    this.returnFocus,
   }) : assert(submenu == null || closeSubmenu != null);
   final GcVideoSurface surface;
   final void Function() exit;
@@ -77,6 +78,7 @@ class PlaybackOverlay extends StatefulWidget {
   final bool terminal;
   final Widget? submenu;
   final void Function()? closeSubmenu;
+  final FocusNode? returnFocus;
   @override
   State<PlaybackOverlay> createState() => _OverlayState();
 }
@@ -114,7 +116,8 @@ class _OverlayState extends State<PlaybackOverlay> {
     }
     if ((widget.submenu == null) != (oldWidget.submenu == null)) {
       _bloc.menu(widget.submenu != null);
-      if (widget.submenu == null) GcFocus.afterLayout(_primary);
+      if (widget.submenu == null)
+        GcFocus.afterLayout(widget.returnFocus ?? _primary);
     }
     if (widget.message != oldWidget.message) {
       if (widget.message != null) _bloc.add(_OverlayIntent.dismiss);
@@ -175,6 +178,7 @@ class _OverlayState extends State<PlaybackOverlay> {
                 widget.submenu ??
                 (visible || widget.message != null
                     ? GcTransportBar(
+                        key: const ValueKey('transport-controls'),
                         message: widget.message,
                         actions: [
                           ...actions,
@@ -198,7 +202,10 @@ class _OverlayState extends State<PlaybackOverlay> {
 /// reconnect. A newly selected item receives a fresh store.
 final class PlaybackAspect extends Bloc<GcPictureShape, GcPictureShape> {
   PlaybackAspect() : super(GcPictureShape.automatic) {
-    on<GcPictureShape>((choice, emit) => emit(choice));
+    on<GcPictureShape>(
+      (choice, emit) => emit(choice),
+      transformer: (events, mapper) => events.asyncExpand(mapper),
+    );
   }
 }
 
@@ -228,6 +235,20 @@ class AspectPlayback extends StatefulWidget {
 
 class _AspectState extends State<AspectPlayback> {
   bool _choosing = false;
+  final _launcher = FocusNode(), _chosen = FocusNode();
+
+  @override
+  void dispose() {
+    _launcher.dispose();
+    _chosen.dispose();
+    super.dispose();
+  }
+
+  void _open() {
+    setState(() => _choosing = true);
+    GcFocus.afterLayout(_chosen);
+  }
+
   void _close() => setState(() => _choosing = false);
   @override
   void didUpdateWidget(AspectPlayback oldWidget) {
@@ -248,23 +269,30 @@ class _AspectState extends State<AspectPlayback> {
           information: widget.information,
           announceEveryTune: widget.announceEveryTune,
           terminal: widget.terminal,
-          controls: (primary) => [
-            ...widget.controls(primary),
-            if (widget.message == null)
-              GcButton(
-                label: 'Aspect ratio · ${shape.label}',
-                kind: GcButtonKind.secondary,
-                onPressed: () => setState(() => _choosing = true),
-              ),
-          ],
+          returnFocus: _launcher,
+          controls: (primary) {
+            final controls = widget.controls(primary);
+            return [
+              ...controls,
+              if (widget.message == null)
+                GcButton(
+                  label: 'Aspect ratio · ${shape.label}',
+                  kind: GcButtonKind.secondary,
+                  autofocus: controls.isEmpty,
+                  focusNode: _launcher,
+                  onPressed: _open,
+                ),
+            ];
+          },
           submenu: _choosing
               ? GcTransportBar(
+                  key: const ValueKey('aspect-options'),
                   actions: [
                     for (final option in GcPictureShape.values)
                       GcButton(
                         label: option.label,
                         kind: GcButtonKind.secondary,
-                        autofocus: option == shape,
+                        focusNode: option == shape ? _chosen : null,
                         selected: option == shape,
                         onPressed: () {
                           widget.aspect.add(option);

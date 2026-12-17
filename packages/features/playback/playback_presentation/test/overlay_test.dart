@@ -68,6 +68,92 @@ void main() {
       expect(commands, isEmpty);
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
     });
+    testWidgets(
+      'remote focus, held presses and reconnect respect the current tune on $tv',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1920, 720);
+        addTearDown(tester.view.reset);
+        final aspect = PlaybackAspect(), replacement = PlaybackAspect();
+        addTearDown(aspect.close);
+        addTearDown(replacement.close);
+        final actions = <String>[];
+        Future<void> show(PlaybackAspect store, {String? message}) async {
+          await tester.pumpWidget(
+            GcApp(
+              tv: tv,
+              home: AspectPlayback(
+                aspect: store,
+                message: message,
+                surface: (_) => const GcStatus(message: 'Picture'),
+                controls: (_) => const [],
+                exit: () => actions.add('exit'),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final choose = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        void focused(String label) {
+          final current = FocusManager.instance.primaryFocus!.context!;
+          expect(
+            find.descendant(
+              of: find.byWidget(current.widget),
+              matching: find.text(label),
+            ),
+            findsOneWidget,
+          );
+        }
+
+        await show(aspect);
+        await press(choose);
+        focused('Aspect ratio · Auto');
+        await press(choose);
+        focused('Auto');
+        await press(LogicalKeyboardKey.arrowRight);
+        await press(choose);
+        expect(aspect.state, GcPictureShape.wide);
+        focused('Aspect ratio · 16:9');
+        await press(choose);
+        focused('16:9');
+        final held = await tester.startGesture(
+          tester.getCenter(find.text('4:3')),
+        );
+        if (tv) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        }
+        await tester.pumpAndSettle();
+        await held.up();
+        await tester.pumpAndSettle();
+        focused('Aspect ratio · 16:9');
+        expect(actions, isEmpty);
+        expect(aspect.state, GcPictureShape.wide);
+        await show(aspect, message: 'Reconnecting');
+        await show(aspect);
+        expect(
+          tester.widget<GcVideoSlot>(find.byType(GcVideoSlot)).shape,
+          GcPictureShape.wide,
+        );
+        await show(replacement);
+        expect(
+          tester.widget<GcVideoSlot>(find.byType(GcVideoSlot)).shape,
+          GcPictureShape.automatic,
+        );
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      },
+    );
     testWidgets('overlay interactions retain one picture on $tv', (
       tester,
     ) async {
