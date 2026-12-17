@@ -3,6 +3,7 @@ import 'package:flutter/gestures.dart'
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'controls.dart';
 import 'foundations.dart';
 
 /// A clipped time interval. The original programme times are separate
@@ -62,8 +63,16 @@ class _TimeState extends State<GcTimeline> {
   void _reveal() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !widget.focusNode.hasFocus) return;
+      context.findRenderObject()?.showOnScreen();
       _selected.currentContext?.findRenderObject()?.showOnScreen();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    MediaQuery.of(context);
+    if (_focused) _reveal();
   }
 
   @override
@@ -153,170 +162,183 @@ class _TimeState extends State<GcTimeline> {
           setState(() => _focused = focus);
           if (focus) _reveal();
         },
-        child: Listener(
-          onPointerSignal: _scroll,
-          child: LayoutBuilder(
-            builder: (context, box) {
-              final narrow = roles.stackSections(context, box.maxWidth);
-              final lane = roles.timelineLabel(box.maxWidth, narrow);
-              final track = box.maxWidth - lane;
-              final height = roles.timelineRow(context);
-              final labels = roles.timelineTicks(narrow);
-              Widget row(GcTimeRow row) {
-                final active = row.cells.any((cell) => cell.selected);
-                return SizedBox(
-                  height: height,
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: lane,
-                        child: Padding(
-                          padding: EdgeInsetsDirectional.only(
-                            end: roles.iconGap,
-                          ),
-                          child: Row(
-                            spacing: roles.iconGap,
-                            children: [
-                              if (!narrow) logo(row),
-                              Expanded(
-                                child: Text(
-                                  row.label,
-                                  style: font.titleSmall?.copyWith(
-                                    color: active
-                                        ? roles.focus
-                                        : scheme.onSurface,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                  maxLines: roles.timelineLines,
-                                ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: roles.cardGap,
+          children: [
+            GcStatus(message: widget.description),
+            Listener(
+              onPointerSignal: _scroll,
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final narrow = roles.stackSections(context, box.maxWidth);
+                  final lane = roles.timelineLabel(box.maxWidth, narrow);
+                  final track = box.maxWidth - lane;
+                  final height = roles.timelineRow(context);
+                  final labels = roles.timelineTicks(narrow);
+                  Widget row(GcTimeRow row) {
+                    final active = row.cells.any((cell) => cell.selected);
+                    return SizedBox(
+                      height: height,
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: lane,
+                            child: Padding(
+                              padding: EdgeInsetsDirectional.only(
+                                end: roles.iconGap,
                               ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            for (final cell in row.cells)
-                              PositionedDirectional(
-                                start: share(cell.from) * track,
-                                width:
-                                    cell.until
-                                        .difference(cell.from)
-                                        .inMicroseconds /
-                                    span *
-                                    track,
-                                top: roles.timelineInset,
-                                bottom: roles.timelineInset,
-                                child: Padding(
-                                  padding: EdgeInsetsDirectional.only(
-                                    end: roles.ringInset,
-                                  ),
-                                  child: Material(
-                                    key: cell.selected ? _selected : null,
-                                    color: cell.selected
-                                        ? roles.selected
-                                        : cell.unscheduled
-                                        ? scheme.surfaceContainerLow
-                                        : scheme.surfaceContainerHigh,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.all(
-                                        roles.corner,
+                              child: Row(
+                                spacing: roles.iconGap,
+                                children: [
+                                  if (!narrow) logo(row),
+                                  Expanded(
+                                    child: Text(
+                                      row.label,
+                                      style: font.titleSmall?.copyWith(
+                                        color: active
+                                            ? roles.focus
+                                            : scheme.onSurface,
                                       ),
-                                      side: cell.selected && _focused
-                                          ? BorderSide(
-                                              color: roles.focus,
-                                              width: roles.outline,
-                                            )
-                                          : BorderSide.none,
+                                      overflow: TextOverflow.ellipsis,
+                                      maxLines: roles.timelineLines,
                                     ),
-                                    clipBehavior: Clip.antiAlias,
-                                    child: InkWell(
-                                      canRequestFocus: false,
-                                      onTap: () {
-                                        widget.focusNode.requestFocus();
-                                        cell.choose();
-                                      },
-                                      child: Padding(
-                                        padding: EdgeInsets.symmetric(
-                                          horizontal: roles.controlGap,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                for (final cell in row.cells)
+                                  PositionedDirectional(
+                                    start: share(cell.from) * track,
+                                    width:
+                                        cell.until
+                                            .difference(cell.from)
+                                            .inMicroseconds /
+                                        span *
+                                        track,
+                                    top: roles.timelineInset,
+                                    bottom: roles.timelineInset,
+                                    child: Padding(
+                                      padding: EdgeInsetsDirectional.only(
+                                        end: roles.ringInset,
+                                      ),
+                                      child: Material(
+                                        key: cell.selected ? _selected : null,
+                                        color: cell.selected
+                                            ? roles.selected
+                                            : cell.unscheduled
+                                            ? scheme.surfaceContainerLow
+                                            : scheme.surfaceContainerHigh,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.all(
+                                            roles.corner,
+                                          ),
+                                          side: cell.selected && _focused
+                                              ? BorderSide(
+                                                  color: roles.focus,
+                                                  width: roles.outline,
+                                                )
+                                              : BorderSide.none,
                                         ),
-                                        child: Align(
-                                          alignment:
-                                              AlignmentDirectional.centerStart,
-                                          child: Text(
-                                            cell.title,
-                                            maxLines: roles.timelineLines,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: font.bodyMedium?.copyWith(
-                                              color: cell.unscheduled
-                                                  ? roles.muted
-                                                  : scheme.onSurface,
+                                        clipBehavior: Clip.antiAlias,
+                                        child: InkWell(
+                                          canRequestFocus: false,
+                                          onTap: () {
+                                            widget.focusNode.requestFocus();
+                                            cell.choose();
+                                          },
+                                          child: Padding(
+                                            padding: EdgeInsets.symmetric(
+                                              horizontal: roles.controlGap,
+                                            ),
+                                            child: Align(
+                                              alignment: AlignmentDirectional
+                                                  .centerStart,
+                                              child: Text(
+                                                cell.title,
+                                                maxLines: roles.timelineLines,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: font.bodyMedium
+                                                    ?.copyWith(
+                                                      color: cell.unscheduled
+                                                          ? roles.muted
+                                                          : scheme.onSurface,
+                                                    ),
+                                              ),
                                             ),
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }
-
-              return Stack(
-                children: [
-                  Column(
-                    children: [
-                      SizedBox(
-                        height: roles.target,
-                        child: Row(
-                          children: [
-                            SizedBox(
-                              width: lane,
-                              child: Text('Channel', style: font.labelLarge),
+                              ],
                             ),
-                            for (final index in Iterable<int>.generate(labels))
-                              Expanded(
-                                child: Text(
-                                  stamp(
-                                    widget.start.add(
-                                      widget.end.difference(widget.start) *
-                                          index ~/
-                                          labels,
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+
+                  return Stack(
+                    children: [
+                      Column(
+                        children: [
+                          SizedBox(
+                            height: roles.target,
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: lane,
+                                  child: Text(
+                                    'Channel',
+                                    style: font.labelLarge,
+                                  ),
+                                ),
+                                for (final index in Iterable<int>.generate(
+                                  labels,
+                                ))
+                                  Expanded(
+                                    child: Text(
+                                      stamp(
+                                        widget.start.add(
+                                          widget.end.difference(widget.start) *
+                                              index ~/
+                                              labels,
+                                        ),
+                                      ),
+                                      style: font.labelLarge?.copyWith(
+                                        color: roles.muted,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
-                                  style: font.labelLarge?.copyWith(
-                                    color: roles.muted,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                          ],
+                              ],
+                            ),
+                          ),
+                          for (final channel in widget.rows) row(channel),
+                        ],
+                      ),
+                      if (nowVisible)
+                        PositionedDirectional(
+                          start: lane + share(widget.now) * track,
+                          top: roles.target - roles.controlGap,
+                          bottom: roles.timelineInset,
+                          width: roles.outline,
+                          child: IgnorePointer(
+                            child: ColoredBox(color: scheme.tertiary),
+                          ),
                         ),
-                      ),
-                      for (final channel in widget.rows) row(channel),
                     ],
-                  ),
-                  if (nowVisible)
-                    PositionedDirectional(
-                      start: lane + share(widget.now) * track,
-                      top: roles.target - roles.controlGap,
-                      bottom: roles.timelineInset,
-                      width: roles.outline,
-                      child: IgnorePointer(
-                        child: ColoredBox(color: scheme.tertiary),
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );

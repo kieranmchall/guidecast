@@ -45,6 +45,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   late Map<Shelf, OrganiseGroups> _groups;
   GuideBloc? _guide;
   WatchGuideWindow? _window;
+  final _navigation = ScheduleNavigation();
   @override
   void initState() {
     super.initState();
@@ -178,10 +179,12 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         );
     return GuidecastNavigation(
       status: LibraryProgress(bloc: bloc),
+      leaveGuide: _navigation.back,
       live: (back) => groups(
         Shelf.live,
         back,
         ScheduleBrowser(
+          navigation: _navigation,
           window: _window!,
           onTune: tune,
           list: GuideListings(

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +11,9 @@ void main() {
     testWidgets('time proportions, wheel, select and focus (tv=$tv)', (
       tester,
     ) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final node = FocusNode();
       addTearDown(node.dispose);
       final events = <String>[];
@@ -47,6 +52,13 @@ void main() {
                     cell(90, 120, 'Last'),
                   ],
                 ),
+                GcTimeRow(
+                  label: 'Logo',
+                  logo: base64Decode(
+                    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+                  ),
+                  cells: [cell(30, 120, 'Feed')],
+                ),
               ],
             ),
           ),
@@ -58,6 +70,13 @@ void main() {
         left('Last') - left('Second'),
         closeTo(2 * (left('Second') - left('First')), 0.01),
       );
+      expect(find.byType(Image), findsOneWidget);
+      await tester.runAsync(() async {
+        final image = tester.widget<Image>(find.byType(Image));
+        await precacheImage(image.image, tester.element(find.byType(Image)));
+      });
+      await tester.pumpAndSettle();
+      expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
       expect(find.byIcon(Icons.live_tv), findsOneWidget);
       await tester.tap(find.text('Second'));
       await tester.pumpAndSettle();
@@ -78,8 +97,6 @@ void main() {
       );
       expect(events.last, 'watch');
       tester.view.physicalSize = const Size(360, 640);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(node.hasFocus, isTrue);

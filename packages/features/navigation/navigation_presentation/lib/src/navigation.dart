@@ -31,11 +31,13 @@ class GuidecastNavigation extends StatefulWidget {
   const GuidecastNavigation({
     super.key,
     this.status,
+    this.leaveGuide,
     this.live,
     this.movies,
     this.series,
   });
   final Widget? status;
+  final bool Function()? leaveGuide;
   final Widget Function(FocusNode)? live, movies, series;
   @override
   State<GuidecastNavigation> createState() => _NavigationState();
@@ -63,7 +65,13 @@ class _NavigationState extends State<GuidecastNavigation> {
     super.dispose();
   }
 
-  void _back() => _bloc.add(const NavigationAction(ActionKind.back));
+  void _back() {
+    if (_bloc.state.section == Section.live &&
+        widget.leaveGuide?.call() == true)
+      return;
+    _bloc.add(const NavigationAction(ActionKind.back));
+  }
+
   void _check() => _bloc.add(const NavigationAction(ActionKind.checkDisplay));
 
   @override

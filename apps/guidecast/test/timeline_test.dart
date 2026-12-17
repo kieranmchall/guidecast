@@ -5,7 +5,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -148,6 +148,10 @@ void main() {
           find.textContaining('Channel One · Coastal journeys'),
           findsOneWidget,
         );
+        expect(
+          find.textContaining('2026-12-31 21:30 – 2027-01-01 00:00'),
+          findsOneWidget,
+        );
         await capture('timeline');
         await key(LogicalKeyboardKey.arrowRight);
         expect(find.textContaining('2027-01-01'), findsOneWidget);
@@ -160,12 +164,34 @@ void main() {
           find.textContaining('World News · The late edition'),
           findsOneWidget,
         );
+        expect(
+          find.textContaining('2026-12-31 23:30 – 2027-01-01 00:15'),
+          findsOneWidget,
+        );
         await key(LogicalKeyboardKey.arrowDown);
         expect(
           find.textContaining('Local Radio · No listings'),
           findsOneWidget,
         );
         await capture('timeline_gap');
+        if (tv) {
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        } else {
+          await key(LogicalKeyboardKey.escape);
+        }
+        expect(
+          tester
+              .widget<GcButton>(find.byKey(const ValueKey('now')))
+              .focusNode!
+              .hasFocus,
+          isTrue,
+        );
+        await key(choose);
+        expect(
+          find.textContaining('Local Radio · No listings · 2026-12-31'),
+          findsOneWidget,
+        );
         expect(selections, isEmpty);
         await key(choose);
         expect(selections, ['3']);
@@ -184,7 +210,12 @@ void main() {
         await tap('Today / Now');
         await tap('Watch channel');
         expect(selections, ['3', '2']);
-        await tap('Channel list');
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        if (find.byType(GcTimeline).evaluate().isNotEmpty) {
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        }
         await tap('World News');
         expect(selections, ['3', '2', '2']);
         expect(find.text('Open TV guide'), findsOneWidget);

@@ -15,13 +15,19 @@ final class Programme {
   }
   final String title;
   final DateTime start, stop;
-  String get localTime {
-    String clock(DateTime utc) {
-      final value = utc.toLocal();
-      return '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
-    }
+  String get datedTime {
+    String date(DateTime t) => t.toLocal().toIso8601String().split('T').first;
+    final from = date(start), until = date(stop);
+    return from == until
+        ? '$from · $localTime'
+        : '$from ${_clock(start)} – $until ${_clock(stop)}';
+  }
 
-    return '${clock(start)} – ${clock(stop)}';
+  String get localTime => '${_clock(start)} – ${_clock(stop)}';
+
+  String _clock(DateTime utc) {
+    final value = utc.toLocal();
+    return '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
   }
 }
 

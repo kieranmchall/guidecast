@@ -114,16 +114,25 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
   }
 }
 
+/// Share a single Back handler with the host's route. Nested pop handlers
+/// would both fire on Android and dismiss two layers at once.
+final class ScheduleNavigation {
+  bool Function()? _back;
+  bool back() => _back?.call() ?? false;
+}
+
 /// The host owns the tune action. Neither the schedule reducer nor a focus
 /// change can dispatch media. The list and timeline share a single group.
 class ScheduleBrowser extends StatefulWidget {
   const ScheduleBrowser({
     super.key,
     required this.window,
+    required this.navigation,
     required this.list,
     required this.onTune,
   });
   final WatchGuideWindow window;
+  final ScheduleNavigation navigation;
   final Widget list;
   final void Function(String id, String label) onTune;
   @override
@@ -133,13 +142,26 @@ class ScheduleBrowser extends StatefulWidget {
 class _BrowserState extends State<ScheduleBrowser> {
   final _open = FocusNode(), _grid = FocusNode(), _exit = FocusNode();
   _ScheduleBloc? _bloc;
+  final _today = FocusNode();
+
+  bool _back() {
+    if (_bloc == null) return false;
+    if (_grid.hasFocus && _today.context != null) {
+      _today.requestFocus();
+    } else {
+      _close();
+    }
+    return true;
+  }
 
   void _show() {
+    widget.navigation._back = _back;
     setState(() => _bloc = _ScheduleBloc(widget.window));
     GcFocus.afterLayout(_grid);
   }
 
   void _close() {
+    widget.navigation._back = null;
     _bloc?.close();
     setState(() => _bloc = null);
     GcFocus.afterLayout(_open);
@@ -147,10 +169,12 @@ class _BrowserState extends State<ScheduleBrowser> {
 
   @override
   void dispose() {
+    widget.navigation._back = null;
     _bloc?.close();
     _open.dispose();
     _grid.dispose();
     _exit.dispose();
+    _today.dispose();
     super.dispose();
   }
 
@@ -159,7 +183,7 @@ class _BrowserState extends State<ScheduleBrowser> {
     final label = view.current?.label ?? '';
     return show == null
         ? '$label · No listings · ${view.date}'
-        : '$label · ${show.title} · ${view.date} · ${show.localTime}';
+        : '$label · ${show.title} · ${show.datedTime}';
   }
 
   void _activate(ScheduleView view) {
@@ -187,128 +211,125 @@ class _BrowserState extends State<ScheduleBrowser> {
           GcButton(label: 'Open TV guide', focusNode: _open, onPressed: _show),
         ],
       );
-    return GcBack(
-      onBack: _close,
-      child: BlocBuilder<_ScheduleBloc, _GridState>(
-        bloc: bloc,
-        builder: (_, state) {
-          final view = state.view;
-          void move(GuideDirection direction) {
-            bloc.add(_Move(direction));
-            GcFocus.afterLayout(_grid);
-          }
+    return BlocBuilder<_ScheduleBloc, _GridState>(
+      bloc: bloc,
+      builder: (_, state) {
+        final view = state.view;
+        void move(GuideDirection direction) {
+          bloc.add(_Move(direction));
+          GcFocus.afterLayout(_grid);
+        }
 
-          final current = view?.current;
-          if (current == null) {
-            if (state.failed || view != null) GcFocus.afterLayout(_exit);
-            return GcForm(
-              children: [
-                GcStatus(
-                  message: state.failed
-                      ? 'Guide unavailable. Return to the channel list.'
-                      : 'No visible channels in this group.',
-                ),
-                GcButton(
-                  label: 'Channel list',
-                  onPressed: _close,
-                  focusNode: _exit,
-                ),
-              ],
-            );
-          }
-          final data = view!;
-          final previous = data.above || current.id != data.channels.first.id;
-          final next = data.below || current.id != data.channels.last.id;
-          final description = _detail(data);
-          return GcSectionsList(
+        final current = view?.current;
+        if (current == null) {
+          if (state.failed || view != null) GcFocus.afterLayout(_exit);
+          return GcForm(
             children: [
-              GcStatus(message: description),
-              GcTimeline(
-                focusNode: _grid,
-                start: data.from,
-                end: data.until,
-                now: data.now,
-                description: description,
-                up: previous ? () => move(GuideDirection.up) : null,
-                down: next ? () => move(GuideDirection.down) : null,
-                earlier: () => move(GuideDirection.earlier),
-                later: () => move(GuideDirection.later),
-                activate: () => _activate(data),
-                rows: [
-                  for (final row in data.channels)
-                    GcTimeRow(
-                      label: row.label,
-                      logo: state.logos[row.id],
-                      cells: [
-                        for (final slot in row.slots)
-                          GcTimeCell(
-                            from: slot.from,
-                            until: slot.until,
-                            title: slot.show?.title ?? 'No listings',
-                            selected:
-                                row.id == data.channel &&
-                                slot.contains(data.anchor),
-                            unscheduled: slot.show == null,
-                            choose: () => bloc.add(
-                              _Point(
-                                row.id,
-                                slot.contains(data.now) ? data.now : slot.from,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                ],
-              ),
-              GcShelf(
-                title: 'Guide controls',
-                fallback: _grid,
-                children: [
-                  GcButton(
-                    key: const ValueKey('earlier'),
-                    label: 'Earlier',
-                    kind: GcButtonKind.secondary,
-                    onPressed: () => move(GuideDirection.earlier),
-                  ),
-                  GcButton(
-                    key: const ValueKey('now'),
-                    label: 'Today / Now',
-                    onPressed: () => move(GuideDirection.now),
-                  ),
-                  GcButton(
-                    key: const ValueKey('later'),
-                    label: 'Later',
-                    kind: GcButtonKind.secondary,
-                    onPressed: () => move(GuideDirection.later),
-                  ),
-                  GcButton(
-                    key: const ValueKey('up'),
-                    label: 'Previous channel',
-                    kind: GcButtonKind.secondary,
-                    onPressed: previous ? () => move(GuideDirection.up) : null,
-                  ),
-                  GcButton(
-                    key: const ValueKey('activate'),
-                    label: data.live ? 'Watch channel' : 'Programme details',
-                    onPressed: () => _activate(data),
-                  ),
-                  GcButton(
-                    key: const ValueKey('down'),
-                    label: 'Next channel',
-                    kind: GcButtonKind.secondary,
-                    onPressed: next ? () => move(GuideDirection.down) : null,
-                  ),
-                ],
+              GcStatus(
+                message: state.failed
+                    ? 'Guide unavailable. Return to the channel list.'
+                    : 'No visible channels in this group.',
               ),
               GcButton(
                 label: 'Channel list',
-                focusNode: _exit,
                 onPressed: _close,
+                focusNode: _exit,
               ),
             ],
           );
-        },
-      ),
+        }
+        final data = view!;
+        final previous = data.above || current.id != data.channels.first.id;
+        final next = data.below || current.id != data.channels.last.id;
+        final description = _detail(data);
+        return GcSectionsList(
+          children: [
+            GcTimeline(
+              focusNode: _grid,
+              start: data.from,
+              end: data.until,
+              now: data.now,
+              description: description,
+              up: previous ? () => move(GuideDirection.up) : null,
+              down: next ? () => move(GuideDirection.down) : null,
+              earlier: () => move(GuideDirection.earlier),
+              later: () => move(GuideDirection.later),
+              activate: () => _activate(data),
+              rows: [
+                for (final row in data.channels)
+                  GcTimeRow(
+                    label: row.label,
+                    logo: state.logos[row.id],
+                    cells: [
+                      for (final slot in row.slots)
+                        GcTimeCell(
+                          from: slot.from,
+                          until: slot.until,
+                          title: slot.show?.title ?? 'No listings',
+                          selected:
+                              row.id == data.channel &&
+                              slot.contains(data.anchor),
+                          unscheduled: slot.show == null,
+                          choose: () => bloc.add(
+                            _Point(
+                              row.id,
+                              slot.contains(data.now) ? data.now : slot.from,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+            GcShelf(
+              title: 'Guide controls · Back to reach Today / Now',
+              fallback: _grid,
+              children: [
+                GcButton(
+                  key: const ValueKey('earlier'),
+                  label: 'Earlier',
+                  kind: GcButtonKind.secondary,
+                  onPressed: () => move(GuideDirection.earlier),
+                ),
+                GcButton(
+                  key: const ValueKey('now'),
+                  label: 'Today / Now',
+                  focusNode: _today,
+                  onPressed: () => move(GuideDirection.now),
+                ),
+                GcButton(
+                  key: const ValueKey('later'),
+                  label: 'Later',
+                  kind: GcButtonKind.secondary,
+                  onPressed: () => move(GuideDirection.later),
+                ),
+                GcButton(
+                  key: const ValueKey('up'),
+                  label: 'Previous channel',
+                  kind: GcButtonKind.secondary,
+                  onPressed: previous ? () => move(GuideDirection.up) : null,
+                ),
+                GcButton(
+                  key: const ValueKey('activate'),
+                  label: data.live ? 'Watch channel' : 'Programme details',
+                  onPressed: () => _activate(data),
+                ),
+                GcButton(
+                  key: const ValueKey('down'),
+                  label: 'Next channel',
+                  kind: GcButtonKind.secondary,
+                  onPressed: next ? () => move(GuideDirection.down) : null,
+                ),
+              ],
+            ),
+            GcButton(
+              label: 'Channel list',
+              focusNode: _exit,
+              onPressed: _close,
+            ),
+          ],
+        );
+      },
     );
   }
 }
