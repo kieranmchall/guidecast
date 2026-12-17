@@ -830,7 +830,9 @@ class _EditorState extends State<_GroupEditor> {
                         _reveal();
                       },
                     },
-                    child: SingleChildScrollView(child: widget.menu),
+                    child: SingleChildScrollView(
+                      child: FocusRing.retainActionFocus(widget.menu),
+                    ),
                   ),
                 ),
               ],

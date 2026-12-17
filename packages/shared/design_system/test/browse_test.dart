@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:design_system/design_system.dart';
+import 'package:design_system/src/focus.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +49,63 @@ class _Posters extends _Feed implements GcPosterFeed {
 }
 
 void main() {
+  testWidgets(
+    'the group editor keeps the ring after replacing a focused action',
+    (tester) async {
+      final node = FocusNode();
+      addTearDown(node.dispose);
+      Future<void> show(String action) async {
+        await tester.pumpWidget(
+          GcApp(
+            tv: true,
+            home: Scaffold(
+              body: GcGroupsPane.editor(
+                title: 'Groups',
+                selected: 'g0',
+                groups: _Feed(),
+                select: (_) {},
+                menuFocus: node,
+                menu: GcForm(
+                  key: ValueKey(action),
+                  children: [
+                    GcButton(label: action, focusNode: node, onPressed: () {}),
+                    GcButton(label: 'Done', onPressed: () {}),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      bool outlined() {
+        final ring = find
+            .descendant(
+              of: find.byType(FocusRing).first,
+              matching: find.byType(AnimatedContainer),
+            )
+            .first;
+        final decoration =
+            tester.widget<AnimatedContainer>(ring).foregroundDecoration!
+                as BoxDecoration;
+        return decoration.border != null;
+      }
+
+      await show('Hide');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(outlined(), isTrue);
+      await show('Restore');
+      expect(node.hasPrimaryFocus, isTrue);
+      expect(outlined(), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(node.hasFocus, isFalse);
+      expect(outlined(), isFalse);
+    },
+  );
+
   testWidgets(
     'decode a poster once across hover and keep the missing image fallback',
     (tester) async {

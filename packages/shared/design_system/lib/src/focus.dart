@@ -2,18 +2,30 @@ import 'package:material_ui/material_ui.dart';
 
 import 'foundations.dart';
 
+/// A menu can replace keyed actions while keeping their focus handles.
+/// Only these actions need to recover an existing focus after attachment.
+class _RetainActionFocus extends InheritedWidget {
+  const _RetainActionFocus({required super.child});
+
+  @override
+  bool updateShouldNotify(_RetainActionFocus oldWidget) => false;
+}
+
 /// Paint the ring over the edge so focusing never changes layout. A second,
 /// dark stroke keeps it legible against light buttons and bright video.
 class FocusRing extends StatefulWidget {
   const FocusRing({super.key, required this.child});
   final Widget child;
 
+  static Widget retainActionFocus(Widget menu) =>
+      _RetainActionFocus(child: menu);
+
   @override
   State<FocusRing> createState() => _FocusRingState();
 }
 
 class _FocusRingState extends State<FocusRing> {
-  final _observer = FocusNode(canRequestFocus: false);
+  FocusNode? _observer;
   bool focused = false;
 
   @override
@@ -21,16 +33,17 @@ class _FocusRingState extends State<FocusRing> {
     super.initState();
     // A keyed replacement can adopt the primary focus without generating
     // another focus event. Check the actual subtree once after attachment.
-    if (FocusManager.instance.primaryFocus != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _changed(_observer.hasFocus);
-      });
-    }
+    if (context.getInheritedWidgetOfExactType<_RetainActionFocus>() == null)
+      return;
+    final observer = _observer = FocusNode(canRequestFocus: false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _changed(observer.hasFocus);
+    });
   }
 
   @override
   void dispose() {
-    _observer.dispose();
+    _observer?.dispose();
     super.dispose();
   }
 
