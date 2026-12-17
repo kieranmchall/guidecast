@@ -34,10 +34,13 @@ NetworkResponse _reply(List<int> bytes) =>
 
 class _Groups implements GcGroupFeed {
   @override
-  List<({String id, String label, bool locked})> Function(int, int) get rows =>
+  int get editingIndex => 0;
+  @override
+  List<({String id, String label, bool locked, bool hidden})> Function(int, int)
+  get rows =>
       (offset, limit) => const [
-        (id: 'g', label: 'Region', locked: false),
-        (id: 'h', label: 'More', locked: false),
+        (id: 'g', label: 'Region', locked: false, hidden: false),
+        (id: 'h', label: 'More', locked: false, hidden: false),
       ].skip(offset).take(limit).toList();
 }
 
