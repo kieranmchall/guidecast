@@ -181,6 +181,7 @@ class _BrowserState extends State<ScheduleBrowser> {
   }
 
   void _show() {
+    widget.window.returnToNow();
     widget.navigation._back = _back;
     setState(() => _bloc = _ScheduleBloc(widget.window, _activate));
     GcFocus.afterLayout(_grid);

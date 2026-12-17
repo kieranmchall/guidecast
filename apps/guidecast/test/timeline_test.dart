@@ -231,8 +231,13 @@ void main() {
         await tap('World News');
         expect(selections, ['3', '2', '2']);
         expect(find.text('Open TV guide'), findsOneWidget);
-        now = at(5);
+        now = at(305);
         await tap('Open TV guide');
+        final reopened = tester.widget<GcTimeline>(find.byType(GcTimeline));
+        expect(reopened.start.isBefore(now), isTrue);
+        expect(reopened.end.isAfter(now), isTrue);
+        expect(find.textContaining('World News · No listings'), findsOneWidget);
+        now = at(5);
         await tap('Today / Now');
         await tap('Later');
         await tap('Programme details');

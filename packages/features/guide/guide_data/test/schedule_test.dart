@@ -54,6 +54,7 @@ void main() {
         ListingRow(
           '2',
           'Movies',
+          guideId: 'movies',
           groups: ['g'],
           artwork: 'https://other.invalid/remote.png',
         ),
@@ -75,6 +76,14 @@ void main() {
         GuideInterval('news', start, end, 'Headlines'),
       ])
       ..commit(start);
+    db.beginGuide(GuideSource.extra)
+      ..stage([
+        GuideStation('news'),
+        GuideStation('movies'),
+        GuideInterval('news', start, end, 'Other bulletin'),
+        GuideInterval('movies', start, end, 'Extra film'),
+      ])
+      ..commit(start);
     final data = LocalSchedule(
       db,
       ProviderGuide(db, client, store),
@@ -86,6 +95,7 @@ void main() {
     final rows = data.readWindow('g', 0, 5, start, end);
     expect(rows, hasLength(4));
     expect(rows.first.slots.single.show?.title, 'Headlines');
+    expect(rows[1].slots.single.show?.title, 'Extra film');
     expect(rows.last.slots.single.show, isNull);
     expect(transport.requests, 0);
     expect(await data.logo('1'), [1, 2, 3]);
@@ -94,7 +104,13 @@ void main() {
       expect(await data.logo(id), isNull);
     }
     expect(transport.requests, 2);
-    db.changeGroup(LibraryKey(LibraryKind.live, 'g'), GroupChange.hide);
+    final group = LibraryKey(LibraryKind.live, 'g');
+    db.setProtected(group, enabled: true);
+    expect(await data.logo('1'), isNull);
+    expect(data.readWindow('g', 0, 5, start, end), isEmpty);
+    expect(transport.requests, 2);
+    db.setProtected(group, enabled: false);
+    db.changeGroup(group, GroupChange.hide);
     expect(data.readWindow('g', 0, 5, start, end), isEmpty);
   });
 }

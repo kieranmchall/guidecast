@@ -153,6 +153,13 @@ final class WatchGuideWindow {
     stamp.minute ~/ _halfHour.inMinutes * _halfHour.inMinutes,
   );
 
+  /// Start each explicit visit at the current time without losing the
+  /// selected channel, group or vertical position.
+  void returnToNow() {
+    _from = null;
+    _anchor = null;
+  }
+
   ScheduleView read() {
     final now = _clock().toUtc(), anchor = _anchor ??= now;
     if (_from == null ||
@@ -191,8 +198,7 @@ final class WatchGuideWindow {
 
   ScheduleView move(ScheduleView view, GuideDirection direction) {
     if (direction == GuideDirection.now) {
-      _from = null;
-      _anchor = null;
+      returnToNow();
       return read();
     }
     final selected = view.selected;
