@@ -394,10 +394,9 @@ void main() {
         // Reach the earliest programme through an empty interval, then
         // remain there while held and after release.
         await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
-        for (var step = 0; step < 8; step++) {
-          await tester.pump(Duration(milliseconds: step == 0 ? 500 : 200));
-          await tester.pump();
-        }
+        // Several repeats can run before Flutter paints another frame.
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pumpAndSettle();
         expect(timeline().description, contains('Earlier broadcast'));
         final limit = timeline().start;
         await tester.pump(const Duration(seconds: 2));

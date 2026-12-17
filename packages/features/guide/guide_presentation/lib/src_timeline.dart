@@ -369,7 +369,11 @@ class _BrowserState extends State<ScheduleBrowser> {
           details: () => bloc._send(_Activate(epoch, watch: false)),
           up: previous ? () => move(GuideDirection.up) : null,
           down: next ? () => move(GuideDirection.down) : null,
-          canMoveEarlier: () => widget.window.canMoveEarlier(data),
+          canMoveEarlier: () {
+            // Repeats can advance the selection between rendered frames.
+            final latest = bloc.state.view;
+            return latest != null && widget.window.canMoveEarlier(latest);
+          },
           earlier: () => move(GuideDirection.earlier),
           later: () => move(GuideDirection.later),
           activate: activate,
