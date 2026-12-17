@@ -55,6 +55,8 @@ Start **two independent reviews in parallel** on the same exact head. Neither re
 | Outcome | Verify the requested behaviour, including rendered desktop and TV captures, focus and interactions where applicable. Request and inspect the private evidence below for playback changes. |
 | Code | Inspect implementation, boundaries, regressions, tests, security and relevant integration risks. Review any provider harness and candidate before real inputs are allowed. |
 
+Apply the [diagnostic code contract](ARCHITECTURE.md#diagnostic-codes) to new or changed error paths. The code reviewer verifies tests for stable mappings, propagation, fallback and redaction, plus verifier schema compatibility where applicable. The outcome reviewer confirms distinct causes retain distinct codes and checks the user explanation and available recovery action. Keep normal playback free of diagnostics.
+
 Collect both results, address all findings, recheck changed behaviour and obtain both clearances on the final SHA. Record redacted evidence against that SHA. A changed head needs fresh clearance.
 
 - **Documentation only.** Check content, links and consistency against current `main` and live project records. Keep required GitHub statuses.
