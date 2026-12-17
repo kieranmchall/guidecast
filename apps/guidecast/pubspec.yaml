@@ -20,6 +20,7 @@ dependencies:
   playback_application: any
   playback_domain: any
   playback_data: any
+  playback_presentation: any
   player_core: any
   player_mpv: any
   navigation_presentation: any

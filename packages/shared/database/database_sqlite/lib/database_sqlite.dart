@@ -397,13 +397,20 @@ final class _SqliteStore implements LocalDatabase {
   List<ListingRow> listings(LibraryPage page) {
     _check();
     return _storage(() {
+      final group = page.group;
+      final slice = group == null
+          ? 'SELECT * FROM channels WHERE kind=? AND position>? ORDER BY position LIMIT ?'
+          : 'SELECT c.* FROM channels c JOIN memberships g ON c.kind=g.kind AND c.id=g.id '
+                'WHERE c.kind=? AND g.group_id=? ORDER BY c.position LIMIT ? OFFSET ?';
       final rows = _db.select(
         '''
-        WITH slice AS (SELECT * FROM channels WHERE kind=? AND position>? ORDER BY position LIMIT ?)
+        WITH slice AS ($slice)
         SELECT s.*,m.group_id FROM slice s LEFT JOIN memberships m
         ON s.kind=m.kind AND s.id=m.id ORDER BY s.position,m.position
       ''',
-        [page.kind.name, page.offset, page.limit],
+        group == null
+            ? [page.kind.name, page.offset, page.limit]
+            : [page.kind.name, group, page.limit, page.offset],
       );
       final result = <String, Row>{};
       final groups = <String, List<String>>{};

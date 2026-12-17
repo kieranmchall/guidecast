@@ -18,6 +18,7 @@ class GcVideoSlot extends StatefulWidget {
     required this.label,
     required this.onPressed,
     this.controls,
+    this.focusNode,
     this.fullScreen = false,
   });
 
@@ -25,6 +26,7 @@ class GcVideoSlot extends StatefulWidget {
   final String label;
   final VoidCallback onPressed;
   final Widget? controls;
+  final FocusNode? focusNode;
   final bool fullScreen;
 
   @override
@@ -56,7 +58,10 @@ class _SlotState extends State<GcVideoSlot> {
             child: FocusRing(
               child: Material(
                 type: MaterialType.transparency,
-                child: InkWell(onTap: widget.onPressed),
+                child: InkWell(
+                  focusNode: widget.focusNode,
+                  onTap: widget.onPressed,
+                ),
               ),
             ),
           ),

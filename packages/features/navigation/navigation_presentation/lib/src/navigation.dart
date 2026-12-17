@@ -36,7 +36,8 @@ class GuidecastNavigation extends StatefulWidget {
     this.series,
   });
   final Widget? status;
-  final Widget Function(FocusNode)? live, movies, series;
+  final Widget Function(FocusNode, void Function())? live;
+  final Widget Function(FocusNode)? movies, series;
   @override
   State<GuidecastNavigation> createState() => _NavigationState();
 }
@@ -102,7 +103,17 @@ class _NavigationState extends State<GuidecastNavigation> {
                   body: switch (state.section) {
                     Section.home => _home(),
                     Section.settings => _settings(state),
-                    Section.live => _library(Section.live, widget.live),
+                    Section.live => _library(
+                      Section.live,
+                      widget.live == null
+                          ? null
+                          : (back) => widget.live!(
+                              back,
+                              () => _bloc.add(
+                                const OpenSection(Section.settings),
+                              ),
+                            ),
+                    ),
                     Section.movies => _library(Section.movies, widget.movies),
                     Section.series => _library(Section.series, widget.series),
                     Section.search => _empty(state.section),

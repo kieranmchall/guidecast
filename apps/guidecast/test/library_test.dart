@@ -12,6 +12,7 @@ import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
@@ -87,9 +88,11 @@ void main() {
             tv: tv,
             home: SignedInLibrary(
               now: () => now,
+              surface: (_) => const GcStatus(message: 'Synthetic picture'),
               openSession: () => GuidecastSession(
                 OriginPolicy(),
                 account: account,
+                createPlayer: (_) => ScriptedPlayer(),
                 databasePath: 'unused',
                 openDatabase: (_) => db,
                 openVault: vault.open,
@@ -139,10 +142,8 @@ void main() {
         expect(db.lastSuccess(LibraryKind.live), saved);
         expect(FocusManager.instance.primaryFocus, same(focus));
         await key(choose);
-        expect(
-          find.textContaining('Playback requires a connection'),
-          findsOneWidget,
-        );
+        expect(find.text('Playing live'), findsOneWidget);
+        expect(find.text('Synthetic picture'), findsOneWidget);
         await key(choose);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
         await tester.pump(const Duration(days: 2));

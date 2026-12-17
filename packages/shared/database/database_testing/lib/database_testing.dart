@@ -44,6 +44,7 @@ final class MemoryDatabase implements LocalDatabase {
     _check();
     return List<ListingRow>.unmodifiable(
       (_rows[page.kind] ?? const <ListingRow>[])
+          .where((row) => page.group == null || row.groups.contains(page.group))
           .skip(page.offset)
           .take(page.limit),
     );
@@ -183,6 +184,23 @@ void databaseContract(LocalDatabase Function() open) {
     events = [];
     final subscription = db.changes.listen(events.add);
     addTearDown(subscription.cancel);
+  });
+
+  test('membership filtering precedes paging and retains all groups', () {
+    const live = LibraryKind.live;
+    db.beginSection(live)
+      ..stage([
+        ListingRow('first', 'One'),
+        ListingRow('next', 'Two', groups: ['news']),
+        ListingRow('last', 'Three', groups: ['news', 'regional']),
+      ])
+      ..commit();
+    final result = db.listings(
+      LibraryPage(live, group: 'news', offset: 1, limit: 1),
+    );
+    expect(result.single.id, 'last');
+    expect(result.single.groups, ['news', 'regional']);
+    expect(db.listings(LibraryPage(live, group: 'other')), isEmpty);
   });
 
   test('namespaces, memberships, order, empty snapshots and reset', () async {

@@ -15,15 +15,22 @@ import 'package:flutter/widgets.dart'
         Widget;
 import 'package:navigation_presentation/navigation_presentation.dart';
 
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_data/playback_data.dart';
+import 'package:playback_presentation/playback_presentation.dart';
+
 import 'guidecast.dart';
+import 'video.dart';
 
 class SignedInLibrary extends StatefulWidget {
   const SignedInLibrary({
     super.key,
     required this.openSession,
     this.now = DateTime.now,
+    this.surface,
   });
   final DateTime Function() now;
+  final GcVideoSurface? surface;
   final GuidecastSession Function() openSession;
   @override
   State<SignedInLibrary> createState() => _LibraryState();
@@ -32,6 +39,7 @@ class SignedInLibrary extends StatefulWidget {
 class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
+  late GcVideoSurface _surface;
   @override
   void initState() {
     super.initState();
@@ -42,6 +50,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   void _open() {
     try {
       final session = _session = widget.openSession();
+      _surface = widget.surface ?? GuidecastVideo(session).surface;
       final repository = XtreamCatalogue(
         session.database,
         session.network,
@@ -59,6 +68,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _session?.playback.stop();
+    }
     if (state == AppLifecycleState.resumed) _bloc?.add(ResumeLibrary());
   }
 
@@ -96,7 +109,19 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         (back) => CatalogueList(bloc: bloc, shelf: shelf, back: back);
     return GuidecastNavigation(
       status: LibraryProgress(bloc: bloc),
-      live: section(Shelf.live),
+      live: (back, settings) => LiveBrowser(
+        session: _session!.playback,
+        browse: BrowseLive(LocalChannels(_session!.database)),
+        surface: _surface,
+        back: back,
+        openSettings: settings,
+        allChannels: (play) => CatalogueList(
+          bloc: bloc,
+          shelf: Shelf.live,
+          back: back,
+          onPlay: play,
+        ),
+      ),
       movies: section(Shelf.movies),
       series: section(Shelf.series),
     );

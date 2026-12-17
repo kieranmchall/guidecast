@@ -31,7 +31,16 @@ const playbackRoot = 'packages/features/playback';
 const _playbackDependencies = {
   'playback_domain': <String>{},
   'playback_application': {'playback_domain'},
+  'playback_presentation': {
+    'playback_application',
+    'playback_domain',
+    'bloc',
+    'flutter_bloc',
+    'design_system',
+    'flutter',
+  },
   'playback_data': {
+    'database_core',
     'playback_domain',
     'network_core',
     'player_core',

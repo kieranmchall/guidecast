@@ -166,11 +166,19 @@ final class LibraryKey {
 }
 
 final class LibraryPage {
-  LibraryPage(this.kind, {this.offset = 0, this.limit = ChannelPage.maximum}) {
+  LibraryPage(
+    this.kind, {
+    this.group,
+    this.offset = 0,
+    this.limit = ChannelPage.maximum,
+  }) {
     if (offset < 0 || limit <= 0 || limit > ChannelPage.maximum)
       throw DatabaseFailure.invalid;
   }
   final LibraryKind kind;
+
+  /// Filter listings by an exact provider membership before paging.
+  final String? group;
   final int offset, limit;
 }
 

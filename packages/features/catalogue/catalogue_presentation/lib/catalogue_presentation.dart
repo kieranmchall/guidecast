@@ -200,10 +200,12 @@ class CatalogueList extends StatelessWidget {
     required this.bloc,
     required this.shelf,
     required this.back,
+    this.onPlay,
   });
   final CatalogueBloc bloc;
   final Shelf shelf;
   final FocusNode back;
+  final void Function(String)? onPlay;
 
   @override
   Widget build(
@@ -276,12 +278,14 @@ class CatalogueList extends StatelessWidget {
                           Shelf.movies => 'Movie',
                           Shelf.series => 'Series',
                         },
-                    onPressed: () => GcConfirmation.ask(
-                      context,
-                      title: item.title,
-                      message: 'Playback requires a connection to your provider. Your saved listings are available offline.',
-                      cancel: 'Close',
-                    ),
+                    onPressed: onPlay != null
+                        ? () => onPlay!(item.id.providerId)
+                        : () => GcConfirmation.ask(
+                            context,
+                            title: item.title,
+                            message: 'Playback requires a connection to your provider. Your saved listings are available offline.',
+                            cancel: 'Close',
+                          ),
                   ),
               ],
             ),
