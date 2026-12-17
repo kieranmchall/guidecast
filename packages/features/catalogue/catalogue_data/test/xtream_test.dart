@@ -113,7 +113,7 @@ void main() {
   );
 
   test('redact encoded login echoes before normalising spaced titles', () {
-    const user = 'test+user';
+    const user = 'test+user+';
     const password = 'synthetic &+é';
     final mapper = XtreamMapper(
       Shelf.live,
@@ -122,6 +122,7 @@ void main() {
     );
     for (final echo in [
       Uri.encodeQueryComponent(user),
+      '${Uri.encodeComponent(user)}%FF',
       Uri.encodeComponent(password),
       Uri.encodeQueryComponent(password),
       Uri.encodeQueryComponent(password).toLowerCase(),

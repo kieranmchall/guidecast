@@ -38,11 +38,11 @@ final class XtreamMapper {
     ]) {
       final decoded = candidate.replaceAllMapped(_escape, (match) {
         final run = match.group(0)!;
-        try {
-          return Uri.decodeComponent(run);
-        } on FormatException {
-          return run;
-        }
+        // A malformed byte adjacent to a valid escape must not hide it.
+        return utf8.decode([
+          for (var i = 0; i < run.length; i += 3)
+            int.parse(run.substring(i + 1, i + 3), radix: 16),
+        ], allowMalformed: true);
       });
       if (decoded != value && _containsCredential(decoded)) return true;
     }
