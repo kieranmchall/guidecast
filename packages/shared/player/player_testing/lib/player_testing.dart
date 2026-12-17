@@ -38,6 +38,7 @@ final class ScriptedPlayer extends SessionPlayer {
 
   void stall() =>
       publish(PhaseChanged(_tune!.generation, PlaybackPhase.buffering));
+  void finish() => ended(_tune!);
   void interrupt(PlayerFailure reason) => this.fail(_tune!, reason);
 
   @override

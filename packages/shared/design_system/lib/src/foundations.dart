@@ -13,6 +13,7 @@ const _minimumColumns = 1;
 const _maximumColumns = 3;
 const _tileWidth = 232.0;
 const _artExtent = 108.0;
+const _transportOpacity = 0.76;
 const _artOpacity = 0.24;
 const _outline = 2.0;
 const _dialogLimit = 480.0;
@@ -83,6 +84,7 @@ class Roles extends ThemeExtension<Roles> {
   Color get focus => scheme.primary;
   Color get selected => scheme.secondaryContainer;
   Color get scrim => scheme.scrim;
+  double get transportOpacity => _transportOpacity;
   Color get muted => scheme.onSurfaceVariant;
 
   static Roles of(BuildContext context) =>
