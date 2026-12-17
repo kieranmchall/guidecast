@@ -105,6 +105,14 @@ class GcTimeline extends StatefulWidget {
 class _TimeState extends State<GcTimeline> {
   bool _focused = false;
   final _selected = GlobalKey();
+  final _favourite = FocusNode();
+
+  @override
+  void dispose() {
+    _favourite.dispose();
+    super.dispose();
+  }
+
   void _reveal() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !widget.focusNode.hasFocus) return;
@@ -127,9 +135,22 @@ class _TimeState extends State<GcTimeline> {
   }
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
-    if (!node.hasPrimaryFocus || event is KeyUpEvent)
-      return KeyEventResult.ignored;
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    // The header action is inside the grid's focus bounds. Directional
+    // traversal alone cannot reliably get back to the selected programme.
+    if (_favourite.hasFocus && key == LogicalKeyboardKey.arrowDown) {
+      node.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (!node.hasPrimaryFocus) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.arrowUp && widget.up == null) {
+      final star = _favourite.traversalDescendants.firstOrNull;
+      if (star != null) {
+        star.requestFocus();
+        return KeyEventResult.handled;
+      }
+    }
     final action =
         key == LogicalKeyboardKey.home || key == LogicalKeyboardKey.keyN
         ? widget.returnToNow
@@ -213,8 +234,8 @@ class _TimeState extends State<GcTimeline> {
         canRequestFocus: widget.detailsPanel == null,
         onKeyEvent: widget.detailsPanel == null ? _key : null,
         onFocusChange: (focus) {
-          setState(() => _focused = focus);
-          if (focus) _reveal();
+          setState(() => _focused = widget.focusNode.hasPrimaryFocus);
+          if (_focused) _reveal();
         },
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -315,8 +336,13 @@ class _TimeState extends State<GcTimeline> {
                                   ),
                                 ),
                         ),
-                        if (widget.detailsPanel == null && widget.favourite != null)
-                          widget.favourite!,
+                        if (widget.detailsPanel == null &&
+                            widget.favourite != null)
+                          Focus(
+                            canRequestFocus: false,
+                            focusNode: _favourite,
+                            child: widget.favourite!,
+                          ),
                       ],
                     ),
                   ),

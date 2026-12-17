@@ -17,6 +17,7 @@ class _Groups implements GroupRepository {
 
   @override
   int? index(String id, {required bool includeHidden}) {
+    expect(id, isNot('@favourites'));
     final at = rows.indexWhere((g) => g.id == id);
     return at < 0 ? null : at;
   }
@@ -32,6 +33,26 @@ class _Groups implements GroupRepository {
 }
 
 void main() {
+  test(
+    'the editor skips the virtual favourites filter and restores it on exit',
+    () {
+      final groups = _Groups();
+      final use = OrganiseGroups(groups, favouritesGroup: '@favourites')
+        ..select('15');
+      expect(use.read().selected, '15');
+      use.select('@favourites');
+      expect(use.read().selected, '@favourites');
+      use.manage();
+      use.select('@favourites');
+      expect(use.read().editing?.id, '0');
+      use.manage();
+      expect(use.read().selected, '@favourites');
+      groups.rows.clear();
+      use.manage();
+      use.select('@favourites');
+      expect(use.read().editing, isNull);
+    },
+  );
   test('collapse several pages to the final visible neighbour', () {
     final store = _Groups();
     final use = OrganiseGroups(store)

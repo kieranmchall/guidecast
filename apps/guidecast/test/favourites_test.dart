@@ -142,13 +142,31 @@ void main() {
       }
 
       await tap('Live TV');
-      await tap('Add to favourites');
+      if (tv) {
+        final grid = tester
+            .widget<GcTimeline>(find.byType(GcTimeline))
+            .focusNode;
+        await key(LogicalKeyboardKey.arrowRight);
+        expect(grid.hasPrimaryFocus, isTrue);
+        await key(LogicalKeyboardKey.arrowUp);
+        expect(grid.hasPrimaryFocus, isFalse);
+        await key(choose);
+        expect(savedIn(LibraryKind.live), isTrue);
+        await key(LogicalKeyboardKey.arrowDown);
+        expect(grid.hasPrimaryFocus, isTrue);
+      } else {
+        await tap('Add to favourites · Shore TV');
+      }
       expect(savedIn(LibraryKind.live), isTrue);
       await tap('Favourites');
       expect(find.text('Other'), findsNothing);
       expect(find.text('Shore TV'), findsWidgets);
-      await tap('Later');
-      await tap('Programme details');
+      await tap('Manage groups');
+      expect(find.text('Favourites'), findsNothing);
+      await tap('Done');
+      expect(find.text('Other'), findsNothing);
+      await key(LogicalKeyboardKey.arrowRight);
+      await key(LogicalKeyboardKey.keyI);
       await key(LogicalKeyboardKey.arrowUp);
       expect(focused('Remove from favourites'), isTrue);
       await capture('favourites_live');
@@ -156,7 +174,7 @@ void main() {
       expect(savedIn(LibraryKind.live), isFalse);
       expect(focused('All visible'), isTrue);
       await key(choose);
-      await tap('Add to favourites');
+      await tap('Add to favourites · Shore TV');
       for (final entry in [
         (LibraryKind.movies, 'Movies', 'River'),
         (LibraryKind.series, 'Series', 'Hill'),
@@ -208,8 +226,11 @@ void main() {
       expect(savedIn(LibraryKind.movies), isFalse);
       expect(savedIn(LibraryKind.live), isTrue);
       await tap('Live TV');
-      expect(find.text('Remove from favourites'), findsOneWidget);
-      await tap('Remove from favourites');
+      expect(
+        find.byTooltip('Remove from favourites · Shore TV'),
+        findsOneWidget,
+      );
+      await tap('Remove from favourites · Shore TV');
       expect(LibraryKind.values.where(savedIn), isEmpty);
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Exit')));
       await tester.pumpAndSettle();

@@ -420,10 +420,9 @@ final class _SqliteStore implements LocalDatabase {
   @override
   bool visibleSeries(String id, String title) {
     _check();
-    final filter = '($_allowed) AND (($_visible) OR ($_saved))';
     return _storage(
       () => _db.select(
-        "SELECT 1 FROM channels c WHERE c.kind='series' AND c.id=? AND c.title=? AND ($filter)",
+        "SELECT 1 FROM channels c WHERE c.kind='series' AND c.id=? AND c.title=? AND $_playable",
         [id, title],
       ).isNotEmpty,
     );
@@ -507,10 +506,9 @@ final class _SqliteStore implements LocalDatabase {
   @override
   bool visibleMovie(String id, String title) {
     _check();
-    final filter = '($_allowed) AND (($_visible) OR ($_saved))';
     return _storage(
       () => _db.select(
-        "SELECT 1 FROM channels c WHERE c.kind='movies' AND c.id=? AND c.title=? AND ($filter)",
+        "SELECT 1 FROM channels c WHERE c.kind='movies' AND c.id=? AND c.title=? AND $_playable",
         [id, title],
       ).isNotEmpty,
     );
@@ -1140,6 +1138,10 @@ final class _SqliteStore implements LocalDatabase {
   static const _saved =
       'EXISTS(SELECT 1 FROM favourites f WHERE f.kind=c.kind AND f.id=c.id)';
 
+  // Hidden groups leave normal browsing, but their saved entries can still
+  // be opened. A PIN lock or a pending reset always wins.
+  static const _playable = '($_allowed) AND (($_visible) OR ($_saved))';
+
   String _filter(LibraryPage page) {
     final filter = _visibility(page);
     return hasProtection || resetPending ? '($_allowed) AND ($filter)' : filter;
@@ -1238,7 +1240,7 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     return _storage(
       () => _db.select(
-        'SELECT 1 FROM channels c WHERE c.kind=? AND c.id=? AND $_visible AND $_allowed',
+        'SELECT 1 FROM channels c WHERE c.kind=? AND c.id=? AND $_playable',
         [key.kind.name, key.id],
       ).isNotEmpty,
     );

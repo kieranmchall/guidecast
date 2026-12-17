@@ -170,7 +170,8 @@ class ScheduleBrowser extends StatefulWidget {
   final GcVideoSurface? preview;
   final CorrectSchedule? corrections;
   final bool Function(String id) allowed;
-  final Widget Function(String id, String title, {required bool compact})? favourite;
+  final Widget Function(String id, String title, {required bool compact})?
+  favourite;
   final ScheduleNavigation navigation;
   final String? notice;
   final void Function(String id, String label) onTune;
@@ -357,7 +358,11 @@ class _BrowserState extends State<ScheduleBrowser> {
           synopsis: data.selected?.show?.description,
           notice: widget.notice,
           preview: widget.preview,
-          favourite: widget.favourite?.call(current.id, current.label, compact: true),
+          favourite: widget.favourite?.call(
+            current.id,
+            current.label,
+            compact: true,
+          ),
           detailsPanel: details,
           returnToNow: () => move(GuideDirection.now),
           details: () => bloc._send(_Activate(epoch, watch: false)),

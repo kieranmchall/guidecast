@@ -33,7 +33,10 @@ final class OrganiseGroups {
 
   void select(String? id) {
     if (_managing) {
-      _editing = id;
+      // Favourites is a filter, never a provider group the editor may mutate.
+      _editing = id != null && id == favouritesGroup
+          ? editable(0, 1).firstOrNull?.id
+          : id;
     } else {
       _selected = id;
     }

@@ -300,7 +300,8 @@ final class MemoryDatabase implements LocalDatabase {
   @override
   bool containsListing(LibraryKey key) {
     _check();
-    return _visible(LibraryPage(key.kind)).any((item) => item.id == key.id);
+    return _visible(LibraryPage(key.kind, includeHidden: isSaved(key)))
+        .any((item) => item.id == key.id);
   }
 
   @override
@@ -822,6 +823,7 @@ void databaseContract(LocalDatabase Function() open) {
           '2',
         );
         expect(db.visibleCount(kind, group: LibraryPage.favourites), 2);
+        expect(db.containsListing(item), isTrue);
         expect(db.listings(LibraryPage(kind)).map((e) => e.id), ['x', '2']);
         if (kind == LibraryKind.movies)
           expect(db.visibleMovie('1', 'Shared'), isTrue);
@@ -830,6 +832,7 @@ void databaseContract(LocalDatabase Function() open) {
         db.setProtected(group, enabled: true);
         expect(db.listings(saved).single.id, '2');
         expect(db.visibleCount(kind, group: LibraryPage.favourites), 1);
+        expect(db.containsListing(item), isFalse);
         if (kind == LibraryKind.movies)
           expect(db.visibleMovie('1', 'Shared'), isFalse);
         if (kind == LibraryKind.series)
@@ -838,6 +841,7 @@ void databaseContract(LocalDatabase Function() open) {
         expect(db.listings(saved).single.id, '1');
         db.save(item, enabled: false);
         db.save(item, enabled: false);
+        expect(db.containsListing(item), isFalse);
         expect(db.listings(saved).single.id, '2');
       }
       await Future<void>.delayed(Duration.zero);
