@@ -1,21 +1,23 @@
 import 'package:playback_domain/playback_domain.dart';
 
 /// Detail retrieval is independent of playback eligibility.
-final class WatchMovie {
-  WatchMovie(this._session);
-  final MovieSession _session;
+final class WatchOnDemand {
+  WatchOnDemand(this._session);
+  final OnDemandSession _session;
   static const skip = Duration(seconds: 10);
 
-  Stream<MovieProgress> start(MovieTarget item, bool Function() allowed) =>
-      _session.play(item, allowed);
-  void toggle(MovieProgress progress) {
-    if (progress.phase == MoviePhase.playing ||
-        progress.phase == MoviePhase.paused) {
-      _session.pause(progress.phase == MoviePhase.playing);
+  Stream<OnDemandProgress> start(
+    OnDemandTarget item,
+    bool Function() allowed,
+  ) => _session.play(item, allowed);
+  void toggle(OnDemandProgress progress) {
+    if (progress.phase == OnDemandPhase.playing ||
+        progress.phase == OnDemandPhase.paused) {
+      _session.pause(progress.phase == OnDemandPhase.playing);
     }
   }
 
-  void jump(MovieProgress progress, bool forward) {
+  void jump(OnDemandProgress progress, bool forward) {
     if (!progress.seek) return;
     final target = forward
         ? progress.position + skip

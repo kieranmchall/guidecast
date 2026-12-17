@@ -8,26 +8,36 @@ import 'package:vault_core/vault_core.dart';
 
 /// One app-scoped session. Subscription lifetime and generation both have to
 /// match before a driver event is allowed to update the viewer.
-final class XtreamMovieSession implements MovieSession {
-  XtreamMovieSession(this._engine, this._db, this._vault, this._policy);
+final class XtreamOnDemandSession implements OnDemandSession {
+  XtreamOnDemandSession(this._engine, this._db, this._vault, this._policy);
   final PlayerEngine _engine;
   final LocalDatabase _db;
   final CredentialVault _vault;
   final OriginPolicy _policy;
   StreamSubscription<DatabaseChange>? _library;
   StreamSubscription<PlayerEvent>? _events;
-  StreamController<MovieProgress>? _output;
+  StreamController<OnDemandProgress>? _output;
 
   @override
-  Stream<MovieProgress> play(MovieTarget item, bool Function() allowed) {
+  Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
     stop();
-    final out = _output = StreamController<MovieProgress>();
+    final out = _output = StreamController<OnDemandProgress>();
     bool permitted() {
       try {
-        return !out.isClosed &&
-            allowed() &&
-            item.supported &&
-            _db.visibleMovie(item.providerId, item.title);
+        if (out.isClosed || !allowed() || !item.supported) return false;
+        final episode = item.episode;
+        if (episode == null)
+          return _db.visibleMovie(item.providerId, item.title);
+        final saved = _db.seriesDetails(item.providerId, item.title);
+        return saved != null &&
+            saved.rows.any(
+              (row) =>
+                  row.id == episode.id &&
+                  row.title == episode.title &&
+                  row.season == episode.season &&
+                  row.number == episode.number &&
+                  row.format == item.format,
+            );
       } catch (_) {
         return false;
       }
@@ -36,14 +46,14 @@ final class XtreamMovieSession implements MovieSession {
     int? generation;
     var seek = false;
     var position = Duration.zero;
-    var phase = MoviePhase.loading;
-    void report(MoviePhase next) {
+    var phase = OnDemandPhase.loading;
+    void report(OnDemandPhase next) {
       if (out.isClosed) return;
       phase = next;
       out.add((phase: phase, position: position, seek: seek));
-      if (phase == MoviePhase.ended ||
-          phase == MoviePhase.failed ||
-          phase == MoviePhase.denied) {
+      if (phase == OnDemandPhase.ended ||
+          phase == OnDemandPhase.failed ||
+          phase == OnDemandPhase.denied) {
         _release();
       }
     }
@@ -53,13 +63,13 @@ final class XtreamMovieSession implements MovieSession {
         reason == PlayerFailure.authentication ||
                 reason == PlayerFailure.refused ||
                 reason == PlayerFailure.cancelled
-            ? MoviePhase.denied
-            : MoviePhase.failed,
+            ? OnDemandPhase.denied
+            : OnDemandPhase.failed,
       );
     }
 
     _library = _db.changes.listen((_) {
-      if (!permitted()) report(MoviePhase.denied);
+      if (!permitted()) report(OnDemandPhase.denied);
     });
     _events = _engine.events.listen((event) {
       if (out.isClosed || event.generation != generation) return;
@@ -68,11 +78,11 @@ final class XtreamMovieSession implements MovieSession {
           failure(reason);
         case PhaseChanged(:final phase):
           report(switch (phase) {
-            PlaybackPhase.playing => MoviePhase.playing,
-            PlaybackPhase.paused => MoviePhase.paused,
-            PlaybackPhase.buffering => MoviePhase.buffering,
-            PlaybackPhase.opening => MoviePhase.loading,
-            PlaybackPhase.ended || PlaybackPhase.stopped => MoviePhase.ended,
+            PlaybackPhase.playing => OnDemandPhase.playing,
+            PlaybackPhase.paused => OnDemandPhase.paused,
+            PlaybackPhase.buffering => OnDemandPhase.buffering,
+            PlaybackPhase.opening => OnDemandPhase.loading,
+            PlaybackPhase.ended || PlaybackPhase.stopped => OnDemandPhase.ended,
           });
         case PositionChanged(position: final current):
           position = current;
@@ -106,9 +116,9 @@ final class XtreamMovieSession implements MovieSession {
           final uri = base.replace(
             pathSegments: [
               ...base.pathSegments.where((s) => s.isNotEmpty),
-              'movie',
+              item.episode == null ? 'movie' : 'series',
               ...parts,
-              '${item.providerId}.$ext',
+              '${item.streamId}.$ext',
             ],
           );
           if (!_policy.allowsForwarding(base, uri)) throw PlayerFailure.refused;
@@ -142,7 +152,7 @@ final class XtreamMovieSession implements MovieSession {
   @override
   void stop() {
     _output?.add((
-      phase: MoviePhase.denied,
+      phase: OnDemandPhase.denied,
       position: Duration.zero,
       seek: false,
     ));

@@ -324,6 +324,8 @@ class CatalogueList extends StatelessWidget {
     this.details = const {},
     this.localDetail,
     this.playMovie,
+    this.canPlayEpisode,
+    this.playEpisode,
     this.canPlay,
     this.statusOnly = false,
     this.footer,
@@ -336,6 +338,9 @@ class CatalogueList extends StatelessWidget {
   final Future<void> Function(BuildContext, Listing, bool Function())?
   playMovie;
   final bool Function(Listing)? canPlay;
+  final bool Function(Listing, Episode)? canPlayEpisode;
+  final Future<void> Function(BuildContext, Listing, Episode, bool Function())?
+  playEpisode;
   final String? Function(String)? localDetail;
   final bool statusOnly;
   final Widget? footer;
@@ -434,6 +439,23 @@ class CatalogueList extends StatelessWidget {
                       return _SeriesView(
                         key: ValueKey(state.details?.seasons),
                         item: item,
+                        supports: (episode) =>
+                            canPlayEpisode?.call(item, episode) == true,
+                        play: (episode) async {
+                          bool allowed() =>
+                              !info.revoked &&
+                              !bloc.isClosed &&
+                              accessible(item) &&
+                              titles.visible(item);
+                          if (allowed() && episode.id.series == item.id) {
+                            await playEpisode?.call(
+                              dialog,
+                              item,
+                              episode,
+                              allowed,
+                            );
+                          }
+                        },
                         info: state,
                         refresh: () => info.add(_TitleAction.refresh),
                       );

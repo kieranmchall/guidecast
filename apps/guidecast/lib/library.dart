@@ -55,7 +55,7 @@ class SignedInLibrary extends StatefulWidget {
 class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
-  WatchMovie? _watch;
+  WatchOnDemand? _watch;
   GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
   GuideBloc? _guide;
@@ -81,8 +81,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _resetJob = _erase();
         return;
       }
-      _watch = WatchMovie(
-        XtreamMovieSession(
+      _watch = WatchOnDemand(
+        XtreamOnDemandSession(
           session.player,
           session.database,
           session.vault,
@@ -386,8 +386,20 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       }
     }
 
-    MovieTarget target(Listing item) =>
-        MovieTarget(item.id.providerId, item.title, format: item.format);
+    OnDemandTarget target(Listing item) =>
+        OnDemandTarget(item.id.providerId, item.title, format: item.format);
+    OnDemandTarget episodeTarget(Listing show, Episode episode) =>
+        OnDemandTarget(
+          show.id.providerId,
+          show.title,
+          format: episode.format,
+          episode: (
+            id: episode.id.providerId,
+            title: episode.title,
+            season: episode.season,
+            number: episode.number,
+          ),
+        );
     Widget Function(FocusNode) section(Shelf shelf) =>
         (back) => groups(
           shelf,
@@ -397,10 +409,21 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             shelf: shelf,
             back: back,
             allowed: allowed,
+            canPlayEpisode: (show, episode) =>
+                show.id.shelf == Shelf.series &&
+                episode.id.series == show.id &&
+                episodeTarget(show, episode).supported,
+            playEpisode: (context, show, episode, allowed) => showOnDemand(
+              context,
+              _watch!,
+              episodeTarget(show, episode),
+              _video!,
+              allowed,
+            ),
             canPlay: (item) =>
                 item.id.shelf == Shelf.movies && target(item).supported,
             playMovie: (context, item, allowed) =>
-                showMovie(context, _watch!, target(item), _video!, allowed),
+                showOnDemand(context, _watch!, target(item), _video!, allowed),
           ),
         );
     return ProtectionGate(
