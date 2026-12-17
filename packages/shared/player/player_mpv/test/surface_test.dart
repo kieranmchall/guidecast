@@ -66,6 +66,23 @@ void main() {
             await selected.timeout(const Duration(seconds: 5));
           });
           final video = events.whereType<VideoChanged>().last.video;
+          // Enabling a subtitle track can itself prime the demuxer on MKV.
+          // Start measuring transitions once that operation has settled.
+          await tester.runAsync(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+          });
+          final initial = events
+              .whereType<PhaseChanged>()
+              .map((e) => e.phase)
+              .toList();
+          expect(initial.first, PlaybackPhase.opening);
+          expect(initial.last, PlaybackPhase.playing);
+          expect(
+            initial.skip(1),
+            everyElement(
+              isIn([PlaybackPhase.playing, PlaybackPhase.buffering]),
+            ),
+          );
           final positions = <Duration>[];
           final snapshots = <Uint8List>[];
           for (final step in ['preview', 'full', 'return']) {
@@ -173,10 +190,7 @@ void main() {
             video,
           });
           expect(events.every((event) => event.generation == id), isTrue);
-          expect(events.whereType<PhaseChanged>().map((e) => e.phase), [
-            PlaybackPhase.opening,
-            PlaybackPhase.playing,
-          ]);
+          expect(events.whereType<PhaseChanged>().map((e) => e.phase), initial);
           expect(
             events.whereType<TracksChanged>().map((e) => e.audio).toSet(),
             {1},
