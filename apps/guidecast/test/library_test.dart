@@ -255,7 +255,10 @@ void main() {
         expect(FocusManager.instance.primaryFocus, same(opener));
         await tester.tap(find.text('Live TV').first);
         await tester.pumpAndSettle();
-        expect(find.textContaining('no Live TV listings'), findsOneWidget);
+        expect(
+          find.textContaining('No visible Live TV listings'),
+          findsOneWidget,
+        );
         await tester.tap(find.text('Series').first);
         await tester.pumpAndSettle();
         expect(find.text('Retry Series'), findsOneWidget);

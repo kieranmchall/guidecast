@@ -1,0 +1,23 @@
+enum GroupFamily { live, movies, series }
+
+enum GroupAction { up, down, hide, restore }
+
+enum GroupFailure implements Exception { unavailable }
+
+typedef Group = ({String id, String title, bool hidden});
+
+/// The selection uses identity, never a label. A vanished selection falls
+/// forward at the same position or back to the last remaining item.
+Group? neighbour(List<Group> visible, String? id, int previous) {
+  if (id == null || visible.isEmpty) return null;
+  return visible.where((g) => g.id == id).firstOrNull ??
+      visible[previous.clamp(0, visible.length - 1)];
+}
+
+abstract interface class GroupRepository {
+  Stream<void> get changes;
+  List<Group> read(int offset, int limit, {required bool includeHidden});
+  int? index(String id, {required bool includeHidden});
+  void change(String id, GroupAction action);
+  void reset();
+}

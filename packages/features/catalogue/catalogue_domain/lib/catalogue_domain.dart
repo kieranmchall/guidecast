@@ -56,7 +56,7 @@ final class ListingPage {
 
 abstract interface class CatalogueRepository {
   Stream<void> get changes;
-  ListingPage read(Shelf shelf, int offset, int limit);
+  ListingPage read(Shelf shelf, int offset, int limit, {String? group});
   Stream<int> importSection(Shelf shelf);
   void cancel();
 }

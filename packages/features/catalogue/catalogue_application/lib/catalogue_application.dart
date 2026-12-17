@@ -13,14 +13,16 @@ typedef ImportProgress = ({
 final class ImportCatalogue {
   const ImportCatalogue(this._repository);
   final CatalogueRepository _repository;
+  ListingPage first(Shelf shelf, String? group) => read(shelf, 0, group);
   static const _recordsPerPage = 12;
-  ListingPage read(Shelf shelf, [int offset = 0]) =>
-      _repository.read(shelf, offset, _recordsPerPage);
-  ListingPage next(ListingPage page, {required bool forward}) {
+  ListingPage read(Shelf shelf, [int offset = 0, String? group]) =>
+      _repository.read(shelf, offset, _recordsPerPage, group: group);
+  ListingPage next(ListingPage page, {required bool forward, String? group}) {
     if (forward ? !page.hasMore : !page.hasPrevious) return page;
     return read(
       page.shelf,
       page.offset + (forward ? _recordsPerPage : -_recordsPerPage),
+      group,
     );
   }
 
