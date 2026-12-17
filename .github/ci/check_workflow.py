@@ -1,6 +1,7 @@
 """Exercise the checked-in gates with synthetic outcomes, without an app build."""
 
 import ast
+from itertools import combinations
 import os
 from pathlib import Path
 import subprocess
@@ -9,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from select_mac import CI, plan
+from select_mac import ALL, CI, plan
 
 
 def require(ok, reason):
@@ -54,6 +55,17 @@ def check_workflow():
     require(jobs["linux"]["if"] == "needs.mac-plan.outputs.suites != 'ci'", "Linux condition")
     require(jobs["mac"]["if"] == "needs.mac-plan.outputs.suites != 'none' && "
             "needs.mac-plan.outputs.suites != 'ci'", "Mac condition")
+    mac_steps = jobs["mac"]["steps"]
+    conditions = {step["id"]: step["if"] for step in mac_steps if "id" in step}
+    for name in (*ALL, "interruption"):
+        suite = "vault" if name == "interruption" else name
+        require(conditions[name] == f"contains(needs.mac-plan.outputs.suites, '{suite}')",
+                "Unexpected native suite condition")
+    installs = {s["run"]: s["if"] for s in mac_steps if s.get("run", "").startswith("brew ")}
+    require(installs == {
+        "brew install mpv ffmpeg": conditions["player"],
+        "brew install mpv": conditions["host"] + " && !" + conditions["player"],
+    }, "Native dependency installation")
     for name in ("verify", "keychain"):
         require(jobs[name]["if"] == "always()", "Missing result gate")
     if "concurrency" in workflow:
@@ -128,7 +140,11 @@ def exercise(jobs):
             for path, expected in [
                 (".github/ci/select_mac.py", "ci"),
                 ("README.md", "none"),
-                ("apps/guidecast/lib/library.dart", "host,player,sqlite,vault"),
+                ("apps/guidecast/lib/library.dart", "none"),
+                ("packages/shared/vault/vault_platform/src/keychain.m", "vault"),
+                ("packages/shared/player/player_mpv/lib/src/transport.dart", "player"),
+                ("packages/shared/database/database_sqlite/lib/src/load.dart", "sqlite"),
+                ("pubspec.lock", "host,player,sqlite,vault"),
             ]:
                 head = commit(path)
                 selected, _ = plan(base, head)
@@ -142,6 +158,23 @@ def exercise(jobs):
                 base = head
         finally:
             os.chdir(here)
+    for count in range(1, len(ALL) + 1):
+        for names in combinations(sorted(ALL), count):
+            selected = ",".join(names)
+            steps = {name.upper(): "success" if name in names else "skipped" for name in ALL}
+            steps["INTERRUPTION"] = steps["VAULT"]
+            outcome(linux, True, SUITES=selected)
+            outcome(mac, True, SUITES=selected, **steps)
+            for step in steps:
+                if steps[step] == "success":
+                    outcome(mac, False, SUITES=selected, **{**steps, step: "skipped"})
+            if count != len(ALL):
+                for gate in (linux, mac):
+                    outcome(gate, False, SUITES=selected, GITHUB_EVENT_NAME="schedule")
+    for malformed in ("host,", "vault,player", "player,player", ",sqlite", "ci,vault", "none,host"):
+        for gate in (linux, mac):
+            outcome(gate, False, SUITES=malformed)
+    print("All 15 nonempty native subsets and required step outcomes passed")
     for gate in (linux, mac):
         outcome(gate, True, GITHUB_EVENT_NAME="schedule")
         outcome(gate, False, GITHUB_EVENT_NAME="schedule", SUITES="ci", RESULT="skipped", FOCUSED="success")
