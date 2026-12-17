@@ -122,14 +122,22 @@ final class RefreshCatalogue {
   }
 
   Future<void> _run(Shelf shelf) async {
+    ImportProgress? result;
     try {
       await for (final progress in library(retry: shelf)) {
         if (_closed) return;
-        _updates.add(progress);
+        if (progress.complete || progress.failure != null) {
+          result = progress;
+        } else {
+          _updates.add(progress);
+        }
       }
     } finally {
       _attempted[shelf] = _now().toUtc();
       _active = null;
+      // A listener can immediately retry a reported failure. Release the
+      // writer first so its retry never joins work that has already ended.
+      if (!_closed && result != null) _updates.add(result);
       _start();
     }
   }

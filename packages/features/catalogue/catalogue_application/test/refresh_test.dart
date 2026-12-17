@@ -46,6 +46,34 @@ class _Source implements CatalogueRepository {
 void main() {
   final epoch = DateTime.utc(2026, 2, 3, 11, 11);
   const day = Duration(days: 1);
+  test('retry directly from a terminal progress listener is not lost', () {
+    fakeAsync((clock) {
+      final source = _Source(() => epoch)..fail = true;
+      for (final shelf in Shelf.values) {
+        source.dates[shelf] = epoch;
+      }
+      final refresh = RefreshCatalogue(
+        ImportCatalogue(source),
+        now: () => epoch,
+      );
+      final results = <bool>[];
+      refresh.progress.listen((event) {
+        if (event.failure != null) {
+          results.add(false);
+          source.fail = false;
+          refresh.request(retry: event.shelf);
+          refresh.request(retry: event.shelf);
+        } else if (event.complete) {
+          results.add(true);
+        }
+      });
+      refresh.request(retry: Shelf.movies);
+      clock.flushMicrotasks();
+      expect(results, [false, true]);
+      expect(source.calls, [Shelf.movies, Shelf.movies]);
+      refresh.dispose();
+    });
+  });
   test(
     'launch, elapsed day, resume and manual requests share a serial queue',
     () {
