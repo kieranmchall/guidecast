@@ -10,6 +10,7 @@ import 'package:vault_core/vault_core.dart';
 import 'package:xml/xml_events.dart';
 
 part 'src/xmltv.dart';
+part 'src/extra.dart';
 
 final class ProviderGuide implements GuideRepository {
   ProviderGuide(
@@ -35,9 +36,11 @@ final class ProviderGuide implements GuideRepository {
     try {
       final id = _db.guideIdFor(channel);
       if (id == null) return const [];
+      // Never splice extra programmes into a gap in a matched station.
+      final source = _db.hasStation(_source, id) ? _source : GuideSource.extra;
       return List.unmodifiable(
         _db
-            .programmes(GuideWindow(_source, id, from.toUtc(), until.toUtc()))
+            .programmes(GuideWindow(source, id, from.toUtc(), until.toUtc()))
             .map((row) => Programme(row.title, row.start, row.end)),
       );
     } on DatabaseFailure {
@@ -98,9 +101,6 @@ final class GuideTransfer {
     ProviderCredentials credentials,
     BatchLoad<GuideEntry> tx,
   ) async {
-    _check();
-    if (_call != null) throw GuideFailure.unavailable;
-    _problem = null;
     try {
       final base = Uri.parse(credentials.server);
       final uri = base.replace(
@@ -110,12 +110,31 @@ final class GuideTransfer {
           'password': credentials.password,
         },
       );
+      return await _fetch(
+        uri,
+        SecretEchoCheck([credentials.username, credentials.password]),
+        tx,
+      );
+    } on FormatException {
+      throw GuideFailure.invalid;
+    }
+  }
+
+  Future<void> _fetch(
+    Uri uri,
+    SecretEchoCheck echoes,
+    BatchLoad<GuideEntry> tx,
+  ) async {
+    _check();
+    if (_call != null) throw GuideFailure.unavailable;
+    _problem = null;
+    try {
       final call = _call = _network.send(NetworkRequest(uri));
       final response = await call.response;
       if (response.status == 401 || response.status == 403)
         throw GuideFailure.denied;
       if (response.status != 200) throw GuideFailure.unavailable;
-      await _parse(response.bytes, credentials, tx);
+      await _parse(response.bytes, echoes, tx);
       _check();
     } on GuideDataProblem catch (problem) {
       if (_closed) throw GuideFailure.cancelled;

@@ -48,6 +48,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   late GcVideoSurface _surface;
   late Map<Shelf, OrganiseGroups> _groups;
   GuideBloc? _guide;
+  ExtraGuideBloc? _extra;
   @override
   void initState() {
     super.initState();
@@ -98,6 +99,17 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
               ],
             ),
       );
+      _extra = ExtraGuideBloc(
+        ManageExtraGuide(
+          ExtraGuide(
+            session.database,
+            session.network,
+            session.vault,
+            now: widget.now,
+          ),
+        ),
+        () => _guide?.add(RecalculateListings()),
+      );
       catalogue.add(OpenLibrary());
     } catch (_) {
       _session?.close();
@@ -122,9 +134,18 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _extra?.close();
     _guide?.close();
     _bloc?.close();
-    _session?.close();
+    // A native vault write may complete after cancellation. Keep both
+    // stores open until the repository finishes or restores the old URL.
+    final session = _session;
+    final pending = _extra?.pending;
+    if (pending == null) {
+      session?.close();
+    } else {
+      pending.whenComplete(() => session?.close());
+    }
     super.dispose();
   }
 
@@ -165,6 +186,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         );
     return GuidecastNavigation(
       status: LibraryProgress(bloc: bloc),
+      extraGuide: ExtraGuideSettings(bloc: _extra!),
       leavePlayback: () {
         final session = _session!.playback;
         if (session.status == LiveStatus.idle) return false;

@@ -31,12 +31,14 @@ class GuidecastNavigation extends StatefulWidget {
   const GuidecastNavigation({
     super.key,
     this.status,
+    this.extraGuide,
     this.live,
     this.leavePlayback,
     this.account,
     this.movies,
     this.series,
   });
+  final Widget? extraGuide;
   final Widget? status, account;
   final bool Function()? leavePlayback;
   final Widget Function(FocusNode, Widget, void Function())? live;
@@ -240,6 +242,7 @@ class _NavigationState extends State<GuidecastNavigation> {
           kind: GcButtonKind.secondary,
           onPressed: _confirmReset,
         ),
+        if (widget.extraGuide case final extra?) extra,
         _return(),
       ],
     ),

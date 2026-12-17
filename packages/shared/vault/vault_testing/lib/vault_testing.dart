@@ -9,6 +9,10 @@ final class FakeVaultStore {
   final _pending = <String>{};
   VaultFailure? failure;
 
+  /// Model a dispatched native mutation that is visible to storage before
+  /// the OS acknowledges completion. No sensitive values leave the vault.
+  Future<void> Function()? afterMutation;
+
   CredentialVault open(VaultAccount account) => _FakeVault(this, account.id);
 }
 
@@ -40,12 +44,14 @@ final class _FakeVault implements CredentialVault {
   Future<void> replace(VaultSecret candidate) async {
     _check();
     (store._accounts[id] ??= {})[candidate.key] = candidate;
+    if (store.afterMutation case final acknowledge?) await acknowledge();
   }
 
   @override
   Future<void> delete(VaultKey<VaultSecret> key) async {
     _check();
     store._accounts[id]?.remove(key);
+    if (store.afterMutation case final acknowledge?) await acknowledge();
   }
 
   @override

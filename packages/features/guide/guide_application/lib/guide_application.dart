@@ -85,3 +85,24 @@ final class RefreshGuide {
     _changes.close();
   }
 }
+
+enum ExtraAction { save, refresh, remove }
+
+final class ManageExtraGuide {
+  ManageExtraGuide(this._repository);
+  final ExtraGuideRepository _repository;
+  DateTime? get saved => _repository.saved;
+  Future<void> run(ExtraAction action, {String? input}) async {
+    switch (action) {
+      case ExtraAction.save:
+        if (input == null || input.trim().isEmpty) throw GuideFailure.invalid;
+        await _repository.replace(input);
+      case ExtraAction.refresh:
+        await _repository.refresh();
+      case ExtraAction.remove:
+        await _repository.remove();
+    }
+  }
+
+  void dispose() => _repository.cancel();
+}
