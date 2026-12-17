@@ -42,6 +42,7 @@ class GcVideoSlot extends StatefulWidget {
 class _SlotState extends State<GcVideoSlot> {
   // Reparent the same video subtree, including its focused action.
   final _frameKey = GlobalKey();
+  final _inputKey = GlobalKey();
 
   Object? _activate(Intent intent) {
     widget.onPressed();
@@ -52,6 +53,24 @@ class _SlotState extends State<GcVideoSlot> {
   Widget build(BuildContext context) {
     final fullScreen = widget.fullScreen;
     final roles = Roles.of(context);
+    // Keep focus and activation when moving in or out of the preview
+    // ring. Ink would tint the picture on hover, focus and press.
+    final input = FocusableActionDetector(
+      key: _inputKey,
+      focusNode: widget.focusNode,
+      autofocus: widget.focusNode != null,
+      mouseCursor: SystemMouseCursors.click,
+      actions: {
+        ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: _activate),
+        ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
+          onInvoke: _activate,
+        ),
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onPressed,
+      ),
+    );
     final frame = Material(
       key: _frameKey,
       color: roles.scrim,
@@ -68,27 +87,12 @@ class _SlotState extends State<GcVideoSlot> {
             child: Semantics(
               label: widget.label,
               button: true,
-              child: FocusRing(
-                // Keep activation independent from paint. An InkWell would
-                // draw focus, hover and press ink across the actual picture.
-                child: FocusableActionDetector(
-                  focusNode: widget.focusNode,
-                  autofocus: widget.focusNode != null,
-                  mouseCursor: SystemMouseCursors.click,
-                  actions: {
-                    ActivateIntent: CallbackAction<ActivateIntent>(
-                      onInvoke: _activate,
-                    ),
-                    ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
-                      onInvoke: _activate,
-                    ),
-                  },
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: widget.onPressed,
-                  ),
-                ),
-              ),
+              // The preview is an actionable tile. In full screen only
+              // the controls should draw a ring over the picture.
+              // On return the keyed input can already own focus.
+              child: fullScreen
+                  ? input
+                  : FocusRing.retainActionFocus(FocusRing(child: input)),
             ),
           ),
           if (widget.information case final info?)
