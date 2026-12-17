@@ -21,6 +21,22 @@ Serialise all provider work across jobs. Keep the usual private home and its sha
 
 The command imports only the selected section in memory, checks catalogue visibility and group access and uses the application's production session, resolver and libmpv with silent audio. An explicitly configured HTTP provider grants consent for that origin alone. TLS, destination validation, DNS pinning and isolation stay in the player. The check accepts only new native video frames, at least two seconds of advancing playback and a selected audio track. An on-demand case also requires a seek to 90 seconds, another successful range response, fresh video and renewed advancement. A short or fully cached item cannot establish this evidence. Hardware picture, speakers and A/V sync require separate verification.
 
+### Authentication and account activity
+
+The fixed `result` identifies where verification stopped. A failed sign-in ends the run immediately. The second idle check occurs only after successful initial authentication and catalogue selection. Never retry a rejection to diagnose it.
+
+| Result | Stage |
+| --- | --- |
+| `configuration` or `invalidConfiguration` | A required local setting is missing or the login failed local validation. No authentication request was made. |
+| `initialLoginRejected`, `initialLoginMalformed` and other `initialLogin` results | The first sign-in failed before import. |
+| `preTuneLoginRejected`, `preTuneLoginMalformed` and other `preTuneLogin` results | The second sign-in failed before the player opened a stream. |
+| `busy` | The lock was unavailable or the account did not confirm zero active connections. |
+| `playerAuthentication` | The player reported an authentication failure after both idle checks. This alone cannot establish why playback was denied. |
+
+Both login stages use only the fixed suffixes `Rejected`, `Expired`, `Unreachable`, `Certificate`, `Redirect`, `Malformed`, `Storage`, `AccessDenied`, `DifferentAccount` and `Cancelled`. Keep all response data, exception text and account details out of the record.
+
+### Seek checks
+
 The 40-second playback deadline covers initial playback, late native seek capability, one seek and playback after the seek. An opening range never counts as the later range. All of these results block review.
 
 | Result | Evidence |

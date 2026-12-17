@@ -45,12 +45,28 @@ void main() {
         final path = request.uri.path;
         if (path == '/player_api.php') {
           final action = request.uri.queryParameters['action'];
-          if (action == null) auth++;
+          if (action == null) {
+            auth++;
+            if (mode == 'unreachable') reply.statusCode = 503;
+            if (mode == 'loginRedirect' ||
+                mode == 'preTuneRedirect' && auth == 2) {
+              reply.statusCode = 302;
+              reply.headers.set('location', '/fixture-redirect');
+            }
+            if (mode == 'preTuneDenied' && auth == 2) reply.statusCode = 401;
+          }
           reply.write(switch (action) {
+            null
+                when mode == 'malformed' ||
+                    mode == 'preTuneMalformed' && auth == 2 =>
+              'fixture-invalid-body',
             null => jsonEncode({
+              'message': 'fixture-auth-message',
               'user_info': {
-                'auth': mode == 'reject' ? 0 : 1,
-                'status': 'Active',
+                'auth': mode == 'reject' || mode == 'preTuneReject' && auth == 2
+                    ? 0
+                    : 1,
+                'status': mode == 'expired' ? 'Expired' : 'Active',
                 if (mode != 'unknown')
                   'active_cons':
                       (mode == 'busy' || mode == 'becameBusy' && auth == 2)
@@ -180,6 +196,10 @@ void main() {
       'fixture-',
       '127.0.0.1',
       'player_api',
+      'user_info',
+      'active_cons',
+      'SignInFailure',
+      'FormatException',
     ]) {
       expect(line.contains(marker) || stderr.contains(marker), isFalse);
     }
@@ -200,10 +220,10 @@ void main() {
     expect(data['case'], env['GUIDECAST_PLAYBACK_CASE']);
     expect(data['result'], expected.name);
     expect(data['cleanup'], isTrue);
-    if (expected == Outcome.passed) {
-      for (final key in ['decoded', 'advanced', 'audio']) {
-        expect(data[key], isTrue);
-      }
+    for (final key in ['decoded', 'advanced', 'audio']) {
+      expect(data[key], isA<bool>());
+      if (expected == Outcome.passed) expect(data[key], isTrue);
+      if (streams == 0) expect(data[key], isFalse);
     }
     expect(code, status);
   }
@@ -213,6 +233,7 @@ void main() {
     'GITHUB_ACTIONS',
     'stale',
     'missing',
+    'invalid',
     'http_proxy',
     'HTTPS_PROXY',
   ]) {
@@ -221,12 +242,15 @@ void main() {
         env['GUIDECAST_REVIEW_HEAD'] = '1' * 40;
       } else if (scenario == 'missing') {
         env.remove('XTREAM_PASSWORD');
+      } else if (scenario == 'invalid') {
+        env['XTREAM_BASE_URL'] = "${env['XTREAM_BASE_URL']}?fixture-invalid";
       } else {
         env[scenario] = 'true';
       }
       final (code, reason) = switch (scenario) {
         'stale' => (64, Outcome.stale),
         'missing' => (77, Outcome.configuration),
+        'invalid' => (77, Outcome.invalidConfiguration),
         'http_proxy' || 'HTTPS_PROXY' => (77, Outcome.routing),
         _ => (64, Outcome.refused),
       };
@@ -234,11 +258,29 @@ void main() {
       expect(hits, 0);
     });
   }
-  for (final scenario in ['reject', 'unknown', 'busy', 'becameBusy', 'empty']) {
+  for (final (scenario, attempts, reason) in [
+    ('reject', 1, Outcome.initialLoginRejected),
+    ('expired', 1, Outcome.initialLoginExpired),
+    ('malformed', 1, Outcome.initialLoginMalformed),
+    ('unreachable', 1, Outcome.initialLoginUnreachable),
+    ('loginRedirect', 1, Outcome.initialLoginRedirect),
+    ('preTuneRedirect', 2, Outcome.preTuneLoginRedirect),
+    ('preTuneReject', 2, Outcome.preTuneLoginRejected),
+    ('preTuneDenied', 2, Outcome.preTuneLoginRejected),
+    ('preTuneMalformed', 2, Outcome.preTuneLoginMalformed),
+  ]) {
+    test('stops at the failed login on $scenario', () async {
+      mode = scenario;
+      await verify(await start(), 1, reason);
+      expect(auth, attempts);
+      if (attempts == 1) expect(hits, 1);
+      expect(streams, 0);
+    });
+  }
+  for (final scenario in ['unknown', 'busy', 'becameBusy', 'empty']) {
     test('no stream on $scenario', () async {
       mode = scenario;
-      await verify(await start(), mode == 'reject' ? 1 : 77, switch (mode) {
-        'reject' => Outcome.authentication,
+      await verify(await start(), 77, switch (mode) {
         'empty' => Outcome.missingMedia,
         _ => Outcome.busy,
       });
@@ -252,9 +294,10 @@ void main() {
       await verify(await start(), 1, switch (mode) {
         'redirect' => Outcome.blockedRedirect,
         'limit' => Outcome.backoff,
-        'denied' => Outcome.authentication,
+        'denied' => Outcome.playerAuthentication,
         _ => Outcome.transport,
       });
+      expect(auth, 2);
       expect(streams, 1);
     });
   }

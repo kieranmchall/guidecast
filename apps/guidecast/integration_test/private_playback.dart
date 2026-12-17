@@ -46,7 +46,28 @@ enum Outcome {
   routing,
   configuration,
   busy,
-  authentication,
+  invalidConfiguration,
+  initialLoginRejected,
+  initialLoginExpired,
+  initialLoginUnreachable,
+  initialLoginCertificate,
+  initialLoginRedirect,
+  initialLoginMalformed,
+  initialLoginStorage,
+  initialLoginAccessDenied,
+  initialLoginDifferentAccount,
+  initialLoginCancelled,
+  preTuneLoginRejected,
+  preTuneLoginExpired,
+  preTuneLoginUnreachable,
+  preTuneLoginCertificate,
+  preTuneLoginRedirect,
+  preTuneLoginMalformed,
+  preTuneLoginStorage,
+  preTuneLoginAccessDenied,
+  preTuneLoginDifferentAccount,
+  preTuneLoginCancelled,
+  playerAuthentication,
   catalogue,
   missingMedia,
   blockedRedirect,
@@ -201,11 +222,16 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
     }
 
     final home = requiredValue('HOME');
-    final login = Login(
-      requiredValue('XTREAM_BASE_URL'),
-      requiredValue('XTREAM_USERNAME'),
-      requiredValue('XTREAM_PASSWORD'),
-    ).validate();
+    final ProviderLogin login;
+    try {
+      login = Login(
+        requiredValue('XTREAM_BASE_URL'),
+        requiredValue('XTREAM_USERNAME'),
+        requiredValue('XTREAM_PASSWORD'),
+      ).validate();
+    } on SignInFailure {
+      throw Outcome.invalidConfiguration;
+    }
     if (HttpClient.findProxyFromEnvironment(login.server) != 'DIRECT') {
       throw Outcome.routing;
     }
@@ -223,8 +249,6 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
     outcome = await check.run(login, selected);
   } on Outcome catch (reason) {
     outcome = reason;
-  } on SignInFailure {
-    outcome = Outcome.authentication;
   } on ImportFailure {
     outcome = Outcome.catalogue;
   } catch (_) {
@@ -251,6 +275,7 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
       Outcome.routing ||
       Outcome.busy ||
       Outcome.configuration ||
+      Outcome.invalidConfiguration ||
       Outcome.missingMedia => 77,
       _ => 1,
     };
@@ -313,12 +338,65 @@ final class _Check {
     if (aborted case final reason?) throw reason;
   }
 
-  Future<void> _idle(ProviderLogin login) async {
+  Future<OriginPolicy> _idle(
+    ProviderLogin login, {
+    required bool preTune,
+  }) async {
     _active();
-    await account.authenticate(login, approvedOrigin: login.insecureOrigin);
-    _active();
-    if (!account.reportedConnections || account.connectionInUse != false) {
-      throw Outcome.busy;
+    try {
+      await account.authenticate(login, approvedOrigin: login.insecureOrigin);
+      _active();
+      if (!account.reportedConnections || account.connectionInUse != false) {
+        throw Outcome.busy;
+      }
+      return account.activePolicy;
+    } on SignInFailure catch (failure) {
+      // Only fixed stage and reason combinations may leave the verifier.
+      final (initial, repeat) = switch (failure) {
+        SignInFailure.address ||
+        SignInFailure.fields => throw Outcome.invalidConfiguration,
+        SignInFailure.rejected => (
+          Outcome.initialLoginRejected,
+          Outcome.preTuneLoginRejected,
+        ),
+        SignInFailure.expired => (
+          Outcome.initialLoginExpired,
+          Outcome.preTuneLoginExpired,
+        ),
+        SignInFailure.unreachable => (
+          Outcome.initialLoginUnreachable,
+          Outcome.preTuneLoginUnreachable,
+        ),
+        SignInFailure.certificate => (
+          Outcome.initialLoginCertificate,
+          Outcome.preTuneLoginCertificate,
+        ),
+        SignInFailure.redirect => (
+          Outcome.initialLoginRedirect,
+          Outcome.preTuneLoginRedirect,
+        ),
+        SignInFailure.malformed => (
+          Outcome.initialLoginMalformed,
+          Outcome.preTuneLoginMalformed,
+        ),
+        SignInFailure.storage => (
+          Outcome.initialLoginStorage,
+          Outcome.preTuneLoginStorage,
+        ),
+        SignInFailure.accessDenied => (
+          Outcome.initialLoginAccessDenied,
+          Outcome.preTuneLoginAccessDenied,
+        ),
+        SignInFailure.differentAccount => (
+          Outcome.initialLoginDifferentAccount,
+          Outcome.preTuneLoginDifferentAccount,
+        ),
+        SignInFailure.cancelled => (
+          Outcome.initialLoginCancelled,
+          Outcome.preTuneLoginCancelled,
+        ),
+      };
+      throw preTune ? repeat : initial;
     }
   }
 
@@ -387,8 +465,7 @@ final class _Check {
 
   Future<Outcome> run(ProviderLogin login, PlaybackCase which) async {
     _deadline = Timer(const Duration(minutes: 3), () => abort(Outcome.timeout));
-    await _idle(login);
-    final policy = account.activePolicy;
+    final policy = await _idle(login, preTune: false);
     final network = _network = connect(policy);
     final titles = _titles = XtreamTitles(db, network, vault, policy);
     final catalogue = _catalogue = XtreamCatalogue(
@@ -399,7 +476,7 @@ final class _Check {
     );
     final (item, target) = await select(which, catalogue, titles);
     // Import may take minutes. Authorise again immediately before one tune.
-    await _idle(login);
+    await _idle(login, preTune: true);
     if (!allowed(item)) throw Outcome.refused;
     final player = _player = createMpvPlayer(
       policy,
@@ -425,7 +502,7 @@ final class _Check {
             _complete(switch (failure) {
               PlayerFailure.decode when diagnostics.seekAccepted == false =>
                 Outcome.seekCommand,
-              PlayerFailure.authentication => Outcome.authentication,
+              PlayerFailure.authentication => Outcome.playerAuthentication,
               // #101 adds a distinct refusal that is absent on standalone main.
               _ when failure.name == 'serverRejected' => Outcome.refused,
               PlayerFailure.redirectBlocked => Outcome.blockedRedirect,
