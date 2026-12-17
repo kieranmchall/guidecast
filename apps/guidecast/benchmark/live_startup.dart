@@ -27,9 +27,9 @@ class _Binding extends AutomatedTestWidgetsFlutterBinding {
 }
 
 final class _LocalOnly extends IOOverrides {
-  _LocalOnly(this.port);
+  _LocalOnly(this.port, [this.sample]);
   final int port;
-  late _Sample current;
+  final _Sample? sample;
 
   @override
   Future<ConnectionTask<Socket>> socketStartConnect(
@@ -44,7 +44,7 @@ final class _LocalOnly extends IOOverrides {
     if (host != InternetAddress.loopbackIPv4.address || port != this.port) {
       throw StateError('Non-fixture connection refused');
     }
-    current.mark('connect');
+    sample?.mark('connect');
     return super.socketStartConnect(InternetAddress.loopbackIPv4, port);
   }
 }
@@ -53,12 +53,12 @@ enum _Profile { fast, delayed, jitter }
 
 // Observe the engine boundary without changing the player or its transport.
 final class _TimedPlayer implements PlayerEngine {
-  _TimedPlayer(this.player, this.guard);
+  _TimedPlayer(this.player, this.server);
   final PlayerEngine player;
-  final _LocalOnly guard;
+  final _Server server;
   @override
   Future<int> open(MediaKind kind, ResolveSource resolve) {
-    final sample = guard.current;
+    final sample = server.current;
     final prefix = sample.marks.containsKey('open') ? 'fallback' : '';
     sample.mark('${prefix}open');
     return player.open(kind, (tune) async {
@@ -73,7 +73,7 @@ final class _TimedPlayer implements PlayerEngine {
   Stream<PlayerEvent> get events => player.events;
   @override
   void stop() {
-    final sample = guard.current;
+    final sample = server.current;
     sample.mark('stop');
     player.stop();
     sample.mark('stopped');
@@ -125,9 +125,15 @@ class _Sample {
 // so a stale frame from the previous tune can never count as the new picture.
 class _Server {
   late HttpServer http;
-  late _LocalOnly guard;
+  late _Sample current;
+  int pair = 0;
   final media = <(int, int), List<Uint8List>>{};
-  Uri get origin => Uri.http('127.0.0.1:${http.port}', '/');
+  Uri get origin => Uri(
+    scheme: 'http',
+    host: InternetAddress.loopbackIPv4.address,
+    port: http.port,
+    path: '/run$pair/',
+  );
 
   Future<void> start() async {
     final dir = await Directory.systemTemp.createTemp('guidecast-timing-');
@@ -179,17 +185,38 @@ class _Server {
       await dir.delete(recursive: true);
     }
     http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    guard = _LocalOnly(http.port);
+
     http.listen(_serve);
   }
 
   Future<void> _serve(HttpRequest request) async {
-    final sample = guard.current;
+    final sample = current;
     final response = request.response;
+    // The pair and channel are carried in every route. Never count a late
+    // request from a cancelled tune as work for its replacement.
+    final path = request.uri.path;
+    final base = origin.path;
+    final channel = sample.channel;
+    final live = '${base}live/fixture/fixture/$channel';
+    final segments = [
+      for (var i = 0; i < 3; i++) '${base}segments/$channel/p$i.ts',
+    ];
+    final index = segments.indexOf(path);
+    final manifest = path == '$live.m3u8';
+    final direct = sample.ts && path == '$live.ts';
+    final segment = !sample.ts && index >= 0;
+    if (request.method != 'GET' ||
+        request.uri.hasQuery ||
+        (!manifest && !direct && !segment) ||
+        (!manifest && !sample.marks.containsKey('manifestReply'))) {
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+      return;
+    }
     sample.requests++;
     sample.mark('request');
     try {
-      if (request.uri.path.endsWith('.m3u8')) {
+      if (manifest) {
         sample.mark('manifest');
         if (sample.ts) {
           response.statusCode = 415;
@@ -197,17 +224,17 @@ class _Server {
           if (sample.profile == _Profile.delayed) {
             await Future<void>.delayed(const Duration(milliseconds: 120));
           }
-          response.write(
-            '#EXTM3U\n#EXT-X-TARGETDURATION:2\n'
-            '#EXTINF:2,\n/p0.ts\n#EXTINF:2,\n/p1.ts\n#EXTINF:2,\n/p2.ts\n#EXT-X-ENDLIST\n',
-          );
+          response.write('#EXTM3U\n#EXT-X-TARGETDURATION:2\n');
+          for (final segment in segments) {
+            response.write('#EXTINF:2,\n$segment\n');
+          }
+          response.write('#EXT-X-ENDLIST\n');
         }
         sample.mark('manifestReply');
       } else {
         sample.mark('mediaRequest');
         final parts = media[(sample.gop, sample.channel)]!;
-        final index = ['/p0.ts', '/p1.ts', '/p2.ts'].indexOf(request.uri.path);
-        final selected = index < 0 ? parts : [parts[index]];
+        final selected = direct ? parts : [parts[index]];
         if (sample.profile == _Profile.delayed) {
           await Future<void>.delayed(const Duration(milliseconds: 120));
         }
@@ -216,10 +243,13 @@ class _Server {
         for (final part in selected) {
           const chunk = 16384;
           for (var offset = 0; offset < part.length; offset += chunk) {
-            if (sample != guard.current) return;
             if (sample.profile == _Profile.jitter) {
               final gap = [4, 12, 6, 22][(offset ~/ chunk) % 4];
               await Future<void>.delayed(Duration(milliseconds: gap));
+            }
+            if (sample != current) {
+              await response.close();
+              return;
             }
             final packet = Uint8List.sublistView(
               part,
@@ -283,6 +313,7 @@ Future<void> _pair(
   _Profile profile,
   int gop,
 ) async {
+  server.pair++;
   final policy = OriginPolicy(consentedHttp: [server.origin]);
   final vault = FakeVaultStore().open(VaultAccount.generate());
   await vault.replace(
@@ -297,16 +328,14 @@ Future<void> _pair(
   final player = createMpvPlayer(policy, silent: true);
   final session = PlaybackSession(
     XtreamLive(
-      _TimedPlayer(player, server.guard),
+      _TimedPlayer(player, server),
       vault,
       policy,
       db,
       interactive: true,
     ),
   );
-  final events = player.events.listen(
-    (event) => server.guard.current.event(event),
-  );
+  final events = player.events.listen((event) => server.current.event(event));
   late void Function(String, String) select;
   await tester.pumpWidget(
     GcApp(
@@ -330,7 +359,7 @@ Future<void> _pair(
   );
   try {
     for (final channel in [1, 2]) {
-      final sample = server.guard.current = _Sample(
+      final sample = server.current = _Sample(
         ts,
         profile,
         gop,
@@ -342,7 +371,7 @@ Future<void> _pair(
           sample.watch.start();
           select('$channel', 'Fixture');
           sample.mark('dispatch');
-        }, server.guard);
+        }, _LocalOnly(server.http.port, sample));
       });
       expect(session.channelId, '$channel');
       await _visible(tester, sample, 'picture');
@@ -367,6 +396,8 @@ Future<void> _pair(
       expect(sample.openings, openings);
       expect(openings, ts ? 2 : 1);
       expect(session.status, LiveStatus.playing);
+      expect(sample.marks.containsKey('media'), isTrue);
+      expect(sample.marks.containsKey('playing'), isTrue);
       expect(sample.marks.containsKey('audioTrack'), isTrue);
       final result = <String, Object>{
         'format': ts ? 'ts' : 'hls',
@@ -396,6 +427,44 @@ void main() {
   setUpAll(server.start);
   tearDownAll(() async {
     await server.http.close(force: true);
+  });
+  test('stale and unexpected fixture requests do not affect timings', () async {
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
+    try {
+      await IOOverrides.runWithIOOverrides(() async {
+        for (final ts in [false, true]) {
+          final sample = server.current = _Sample(
+            ts,
+            _Profile.fast,
+            12,
+            true,
+            2,
+          );
+          sample.mark('manifestReply');
+          for (final path in [
+            'live/fixture/fixture/1.m3u8',
+            'live/fixture/fixture/1.ts',
+            'segments/1/p0.ts',
+            'segments/2/p3.ts',
+            'segments/2/p0.ts?extra',
+            'other.m3u8',
+            'p0.ts',
+            '/old/segments/2/p0.ts',
+            if (ts) 'segments/2/p0.ts' else 'live/fixture/fixture/2.ts',
+          ]) {
+            final request = await client.getUrl(server.origin.resolve(path));
+            final response = await request.close();
+            await response.drain<void>();
+            expect(response.statusCode, HttpStatus.notFound);
+          }
+          expect(sample.requests, 0);
+          expect(sample.bytes, 0);
+          expect(sample.marks.keys, ['manifestReply']);
+        }
+      }, _LocalOnly(server.http.port));
+    } finally {
+      client.close(force: true);
+    }
   });
   testWidgets('synthetic startup timing', (tester) async {
     tester.view.devicePixelRatio = 1;
