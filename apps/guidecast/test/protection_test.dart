@@ -100,7 +100,9 @@ void main() {
         );
         await tester.pumpAndSettle();
         Future<void> tap(String label) async {
-          final f = find.text(label).last;
+          final f = find.byTooltip(label).evaluate().isNotEmpty
+              ? find.byTooltip(label)
+              : find.text(label).last;
           await tester.ensureVisible(f);
           await tester.pumpAndSettle();
           await tester.tap(f);
@@ -174,7 +176,7 @@ void main() {
         expect(find.text('Private programme'), findsNothing);
         expect(find.text('Public programme'), findsOneWidget);
         await key(LogicalKeyboardKey.arrowUp);
-        if (focused('All visible')) await key(LogicalKeyboardKey.arrowRight);
+        if (focused('Travel')) await key(LogicalKeyboardKey.arrowUp);
         expect(focused('Drama'), isTrue);
         await capture('locked');
         await key(tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter);
@@ -188,7 +190,7 @@ void main() {
         await submit('Unlock group');
         expect(find.text('Private programme'), findsOneWidget);
         expect(find.text('Public programme'), findsNothing);
-        expect(focused('Back to Home'), isTrue);
+        expect(focused('All visible'), isTrue);
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
         now = now.add(const Duration(minutes: 5));
         if (tv) await tester.pump(const Duration(minutes: 5));

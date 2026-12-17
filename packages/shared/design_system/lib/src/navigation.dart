@@ -1,4 +1,3 @@
-import 'package:flutter/gestures.dart' show GestureBinding, PointerScrollEvent;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -6,6 +5,8 @@ import 'controls.dart';
 import 'focus.dart';
 import 'foundations.dart';
 import 'layout.dart';
+
+part 'browse.dart';
 
 /// Native Back uses the route's pop protocol. Escape and remote key events
 /// only reach this layer when it owns focus. A dialog gets first refusal.
@@ -98,7 +99,6 @@ class GcNavigationItem extends StatelessWidget {
     super.key,
     required this.label,
     required this.symbol,
-    this.compact = false,
     required this.selected,
     required this.onPressed,
     this.focusNode,
@@ -106,7 +106,7 @@ class GcNavigationItem extends StatelessWidget {
   });
   final String label;
   final GcSymbol symbol;
-  final bool selected, autofocus, compact;
+  final bool selected, autofocus;
   final FocusNode? focusNode;
   final VoidCallback onPressed;
 
@@ -130,26 +130,14 @@ class GcNavigationItem extends StatelessWidget {
                 ? scheme.onSecondaryContainer
                 : roles.muted,
           ),
-          child: compact
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(symbol.glyph),
-                    Text(
-                      label,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.labelMedium,
-                    ),
-                  ],
-                )
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: roles.iconGap,
-                  children: [
-                    Icon(selected ? Icons.check : symbol.glyph),
-                    Flexible(child: Text(label)),
-                  ],
-                ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: roles.iconGap,
+            children: [
+              Icon(selected ? Icons.check : symbol.glyph),
+              Flexible(child: Text(label)),
+            ],
+          ),
         ),
       ),
     );
@@ -457,131 +445,6 @@ class GcScreenCheck extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-/// Navigation stays put while either side of the browser scrolls.
-class GcBrowsePage extends StatelessWidget {
-  const GcBrowsePage({
-    super.key,
-    required this.destinations,
-    required this.body,
-  });
-  final List<Widget> destinations;
-  final Widget body;
-  @override
-  Widget build(BuildContext context) {
-    final roles = Roles.of(context);
-    return Scaffold(
-      body: SafeArea(
-        minimum: roles.pageInsets,
-        child: Row(
-          spacing: roles.cardGap,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              width: roles.railExtent,
-              child: SingleChildScrollView(
-                primary: false,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: roles.controlGap,
-                  children: destinations,
-                ),
-              ),
-            ),
-            Expanded(child: body),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Group rows use a stable set of focus slots. Shift the bounded window
-/// by one row at either edge without moving the content selection.
-class GcBrowsePanes extends StatelessWidget {
-  const GcBrowsePanes({
-    super.key,
-    required this.groups,
-    required this.content,
-    required this.before,
-    required this.after,
-    this.all,
-    this.manage,
-  });
-  final List<Widget> groups;
-  final Widget content;
-  final Widget? all, manage;
-  final VoidCallback? before, after;
-
-  @override
-  Widget build(BuildContext context) {
-    final roles = Roles.of(context);
-    return LayoutBuilder(
-      builder: (context, box) {
-        final column = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: roles.controlGap,
-          children: [
-            if (all case final item?) item,
-            for (final group in groups)
-              Focus(
-                canRequestFocus: false,
-                onKeyEvent: (_, event) {
-                  if (event is KeyUpEvent) return KeyEventResult.ignored;
-                  final action =
-                      group == groups.first &&
-                          event.logicalKey == LogicalKeyboardKey.arrowUp
-                      ? before
-                      : group == groups.last &&
-                            event.logicalKey == LogicalKeyboardKey.arrowDown
-                      ? after
-                      : null;
-                  if (action == null) return KeyEventResult.ignored;
-                  action();
-                  return KeyEventResult.handled;
-                },
-                child: group,
-              ),
-            if (manage case final button?) button,
-          ],
-        );
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: roles.cardGap,
-          children: [
-            if (all != null || groups.isNotEmpty || manage != null)
-              SizedBox(
-                width: roles.groupExtent(box.maxWidth),
-                child: SingleChildScrollView(
-                  primary: false,
-                  child: Listener(
-                    behavior: HitTestBehavior.opaque,
-                    onPointerSignal: (event) {
-                      if (event is! PointerScrollEvent ||
-                          event.scrollDelta.dy == Offset.zero.dy)
-                        return;
-                      final action = event.scrollDelta.dy.isNegative
-                          ? before
-                          : after;
-                      if (action != null)
-                        GestureBinding.instance.pointerSignalResolver.register(
-                          event,
-                          (_) => action(),
-                        );
-                    },
-                    child: column,
-                  ),
-                ),
-              ),
-            Expanded(
-              child: SingleChildScrollView(primary: false, child: content),
-            ),
-          ],
-        );
-      },
     );
   }
 }

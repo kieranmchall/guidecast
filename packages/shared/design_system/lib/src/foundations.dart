@@ -16,7 +16,6 @@ const _artExtent = 108.0;
 const _artOpacity = 0.24;
 const _outline = 2.0;
 const _dialogLimit = 480.0;
-const _groupShare = 0.24;
 const _previewWidth = 184.0;
 const _wideLayout = 800.0;
 const _baseFont = 16.0;
@@ -56,9 +55,6 @@ class Roles extends ThemeExtension<Roles> {
     return (available + cardGap) / columns - cardGap;
   }
 
-  double get railExtent => _artExtent;
-  double groupExtent(double available) =>
-      (available * _groupShare).clamp(_artExtent, _tileWidth);
   double get previewWidth => _previewWidth;
   double get summaryWidth => _tileWidth;
   int get clockDigits => _compactDivisions;
@@ -136,3 +132,26 @@ class Roles extends ThemeExtension<Roles> {
     );
   }
 }
+
+// Shared proportions for the browsing rail and the two independent panes.
+const browse = (
+  rail: 76.0,
+  minViewport: 720.0,
+  groupWidth: 264.0,
+  groupMin: 160.0,
+  groupShare: .235,
+  groupRows: 32,
+  cache: 4,
+  first: 0,
+  step: 1,
+  labelLines: 2,
+);
+final cinema = (
+  background: scheme.surface,
+  nav: scheme.surfaceContainer,
+  groups: scheme.surfaceContainerHigh,
+  active: scheme.secondaryContainer,
+  accent: scheme.primary,
+  muted: scheme.onSurfaceVariant,
+  highlight: scheme.onSurface,
+);

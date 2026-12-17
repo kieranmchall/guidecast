@@ -5,6 +5,15 @@ import 'package:material_ui/material_ui.dart';
 
 import 'foundations.dart';
 
+/// A bounded guide with optional status messages below its controls.
+class GcScrollablePane extends StatelessWidget {
+  const GcScrollablePane({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) =>
+      SingleChildScrollView(primary: false, child: child);
+}
+
 /// A clipped time interval. The original programme times are separate
 /// detail content. Consumers never calculate pixels or choose colours.
 final class GcTimeCell {
@@ -174,20 +183,23 @@ class _TimeState extends State<GcTimeline> {
                     child: Material(
                       color: scheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.all(roles.corner),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.live_tv,
-                            color: roles.muted,
-                            size: roles.symbolExtent,
-                          ),
-                          Text(
-                            'Preview unavailable',
-                            style: font.labelMedium,
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.live_tv,
+                              color: roles.muted,
+                              size: roles.symbolExtent,
+                            ),
+                            Text(
+                              'Preview unavailable',
+                              style: font.labelMedium,
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -235,7 +247,7 @@ class _TimeState extends State<GcTimeline> {
                                 spacing: roles.iconGap,
                                 children: [
                                   if (lane >=
-                                      roles.brandExtent + roles.railExtent)
+                                      roles.brandExtent + roles.artExtent)
                                     logo(row),
                                   Expanded(
                                     child: Text(

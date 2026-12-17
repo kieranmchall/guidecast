@@ -23,6 +23,9 @@ final class OrganiseGroups {
   String? _selected, _editing;
   bool _managing = false;
 
+  List<Group> visible(int offset, int limit) =>
+      _store.read(offset, limit, includeHidden: false);
+
   void select(String? id) {
     if (_managing) {
       _editing = id;
@@ -37,16 +40,6 @@ final class OrganiseGroups {
     _offset = 0;
     if (!_managing && _selected != null)
       _offset = _selectedIndex ~/ _step * _step;
-  }
-
-  void slide(bool forward) {
-    if (_managing) return;
-    if (forward) {
-      if (_store.read(_offset + _step, 1, includeHidden: false).isNotEmpty)
-        _offset++;
-    } else if (_offset > 0) {
-      _offset--;
-    }
   }
 
   void page(bool forward) {
@@ -93,9 +86,7 @@ final class OrganiseGroups {
     if (selected != null) {
       final index = _store.index(selected, includeHidden: false);
       if (index != null) {
-        if (!_managing &&
-            index != _selectedIndex &&
-            _selectedIndex ~/ _step == _offset ~/ _step)
+        if (!_managing && _selectedIndex ~/ _step == _offset ~/ _step)
           _offset = index ~/ _step * _step;
         _selectedIndex = index;
       } else {

@@ -1,0 +1,1 @@
+void render(Stream<double> updates) {}

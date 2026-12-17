@@ -49,14 +49,26 @@ class GuidecastNavigation extends StatefulWidget {
 
 class _NavigationState extends State<GuidecastNavigation> {
   final _bloc = NavigationBloc();
+  final _memories = {for (final s in Section.values) s: GcBrowseMemory()};
+  Widget Function(FocusNode)? _browser(Section s) => switch (s) {
+    Section.live => widget.live,
+    Section.movies => widget.movies,
+    Section.series => widget.series,
+    _ => null,
+  };
   final _focus = {for (final target in Anchor.values) target: FocusNode()};
   late final StreamSubscription<Anchor> _requests;
   @override
   void initState() {
     super.initState();
-    _requests = _bloc.requests.listen(
-      (anchor) => GcFocus.afterLayout(_focus[anchor]!),
-    );
+    _requests = _bloc.requests.listen((anchor) {
+      final section = _bloc.state.section;
+      if (anchor == Anchor.back && _browser(section) != null) {
+        _memories[section]!.restore(_focus[anchor]!);
+      } else {
+        GcFocus.afterLayout(_focus[anchor]!);
+      }
+    });
   }
 
   @override
@@ -81,6 +93,7 @@ class _NavigationState extends State<GuidecastNavigation> {
     if (_bloc.state.section == Section.live &&
         widget.leaveGuide?.call() == true)
       return;
+    if (_memories[_bloc.state.section]!.back()) return;
     _bloc.add(const NavigationAction(ActionKind.back));
   }
 
@@ -99,28 +112,21 @@ class _NavigationState extends State<GuidecastNavigation> {
                   exitLabel: 'Exit full screen',
                   onExit: _back,
                 )
-              : state.section == Section.live && widget.live != null
-              ? GcBrowsePage(
-                  destinations: [
-                    for (final section in Section.values)
-                      GcNavigationItem(
-                        label: section == Section.home
-                            ? 'Back to Home'
-                            : section.label,
-                        symbol: section.symbol,
-                        compact: true,
-                        selected: state.section == section,
-                        focusNode: section == Section.home
-                            ? _focus[Anchor.back]
-                            : null,
-                        onPressed: () => _bloc.add(
-                          section == Section.home
-                              ? const NavigationAction(ActionKind.back)
-                              : OpenSection(section),
-                        ),
+              : _browser(state.section) != null
+              ? GcBrowseShell(
+                  key: ValueKey(state.section),
+                  section: state.section.symbol,
+                  memory: _memories[state.section]!,
+                  items: [
+                    for (final s in Section.values)
+                      (
+                        label: s.label,
+                        icon: s.symbol,
+                        open: () => _bloc.add(OpenSection(s)),
+                        focus: s == Section.home ? _focus[Anchor.home] : null,
                       ),
                   ],
-                  body: widget.live!(_focus[Anchor.back]!),
+                  child: _browser(state.section)!(_focus[Anchor.back]!),
                 )
               : GcPage(
                   navigation: GcNavigationBar(
@@ -146,9 +152,9 @@ class _NavigationState extends State<GuidecastNavigation> {
                   body: switch (state.section) {
                     Section.home => _home(),
                     Section.settings => _settings(state),
-                    Section.live => _library(Section.live, widget.live),
-                    Section.movies => _library(Section.movies, widget.movies),
-                    Section.series => _library(Section.series, widget.series),
+                    Section.live => _empty(Section.live),
+                    Section.movies => _empty(Section.movies),
+                    Section.series => _empty(Section.series),
                     Section.search => _empty(state.section),
                   },
                 ),
@@ -169,10 +175,6 @@ class _NavigationState extends State<GuidecastNavigation> {
     onPressed: () => _bloc.add(OpenSection(target, origin: anchor)),
   );
 
-  Widget _library(Section section, Widget Function(FocusNode)? builder) =>
-      builder == null
-      ? _empty(section)
-      : GcSectionsList(children: [_return(), builder(_focus[Anchor.back]!)]);
   Widget _home() => GcSectionsList(
     children: [
       if (widget.status case final status?) status,
@@ -221,7 +223,7 @@ class _NavigationState extends State<GuidecastNavigation> {
   Widget _return() => GcButton(
     label: 'Back to Home',
     focusNode: _focus[Anchor.back],
-    onPressed: () => _bloc.add(const NavigationAction(ActionKind.back)),
+    onPressed: _back,
   );
 
   Widget _empty(Section section) => GcForm(

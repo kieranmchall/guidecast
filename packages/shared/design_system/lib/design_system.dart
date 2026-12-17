@@ -15,8 +15,12 @@ export 'src/layout.dart' show GcApp, GcForm, GcPage, GcPanel, GcSections;
 export 'src/navigation.dart'
     show
         GcBack,
-        GcBrowsePage,
-        GcBrowsePanes,
+        GcGroupFeed,
+        GcListingFeed,
+        GcBrowseShell,
+        GcBrowseMemory,
+        GcGroupsPane,
+        GcCollection,
         GcNavigationBar,
         GcNavigationItem,
         GcShelf,
@@ -25,6 +29,6 @@ export 'src/navigation.dart'
         GcScreenCheck,
         GcSectionsList;
 export 'src/timeline.dart'
-    show GcGuideActions, GcTimeline, GcTimeRow, GcTimeCell;
+    show GcGuideActions, GcTimeline, GcTimeRow, GcTimeCell, GcScrollablePane;
 export 'src/video.dart'
     show GcVideoSlot, GcVideoSurface, GcVideoPicture, GcVideoFeed;

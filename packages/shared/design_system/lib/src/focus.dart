@@ -70,9 +70,10 @@ class _FocusRingState extends State<FocusRing> {
 abstract final class GcFocus {
   static void afterLayout(FocusNode node) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (node.context?.mounted == true && node.canRequestFocus) {
+      final target = node.context;
+      if (target != null && target.mounted && node.canRequestFocus) {
         node.requestFocus();
-        node.context!.findRenderObject()?.showOnScreen();
+        target.findRenderObject()?.showOnScreen();
       }
     });
   }

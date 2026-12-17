@@ -1,0 +1,114 @@
+import 'package:design_system/design_system.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _Feed implements GcGroupFeed, GcListingFeed {
+  int activations = 0;
+  String prefix = "i";
+  @override
+  int get count => 500;
+  @override
+  get itemAt =>
+      (int i) => (
+        id: '$prefix$i',
+        label: 'Item $i',
+        detail: null,
+        activate: () {
+          activations++;
+        },
+      );
+  @override
+  get rows => (int start, int limit) {
+    expect(limit, lessThanOrEqualTo(48));
+    return [
+      for (var i = start; i < start + limit && i < 100; i++)
+        (id: 'g$i', label: 'Group $i', locked: false),
+    ];
+  };
+}
+
+void main() {
+  for (final tv in [false, true]) {
+    testWidgets('wheel, trackpad, hover and remote move independently tv=$tv', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 720);
+      addTearDown(tester.view.reset);
+      final feed = _Feed();
+      final back = FocusNode(), manage = FocusNode();
+      addTearDown(back.dispose);
+      addTearDown(manage.dispose);
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: GcBrowseShell(
+            section: GcSymbol.movies,
+            memory: GcBrowseMemory(),
+            items: const [],
+            child: GcGroupsPane(
+              title: 'Movies',
+              selected: null,
+              back: back,
+              groups: feed,
+              manage: () {},
+              manageFocus: manage,
+              select: (_) {},
+              child: GcCollection(section: GcSymbol.movies, feed: feed),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final first = tester.getTopLeft(find.text('Item 0'));
+      final point = tester.getCenter(find.text('Group 2'));
+      await tester.sendEventToBinding(
+        PointerScrollEvent(position: point, scrollDelta: const Offset(0, 130)),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text('Item 0')), first);
+      final group = tester.getTopLeft(find.text('Group 4'));
+      expect(group.dy, lessThan(point.dy + 50));
+      final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+      final item = tester.getCenter(find.text('Item 2'));
+      final before = tester.getTopLeft(find.text('Item 5')).dy;
+      await pad.panZoomStart(item);
+      await pad.panZoomUpdate(item, pan: const Offset(0, -40));
+      await pad.panZoomUpdate(item, pan: const Offset(0, -160));
+      await pad.panZoomEnd();
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.text('Group 4')), group);
+      expect(tester.getTopLeft(find.text('Item 5')).dy, lessThan(before));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: item);
+      await mouse.moveTo(item);
+      await tester.pumpAndSettle();
+      expect(feed.activations, 0);
+      await mouse.removePointer();
+      final pending = await tester.startGesture(
+        tester.getCenter(find.text('Item 5')),
+      );
+      feed.prefix = 'changed';
+      tester.element(find.byType(GcCollection)).markNeedsBuild();
+      await tester.pump();
+      await pending.up();
+      await tester.pumpAndSettle();
+      expect(feed.activations, 0);
+      await tester.tap(find.text('Item 5'));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 23; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Item 28').hitTestable(), findsOneWidget);
+      expect(feed.activations, 1);
+      await tester.sendKeyEvent(
+        tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+      );
+      await tester.pumpAndSettle();
+      expect(feed.activations, 2);
+    });
+  }
+}

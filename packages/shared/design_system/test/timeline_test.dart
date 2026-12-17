@@ -8,58 +8,6 @@ import 'package:material_ui/material_ui.dart';
 
 void main() {
   for (final tv in [false, true]) {
-    testWidgets(
-      'group edges scroll independently of programme focus (tv=$tv)',
-      (tester) async {
-        tester.view.physicalSize = const Size(1280, 720);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
-        final edges = <String>[];
-        final node = FocusNode();
-        addTearDown(node.dispose);
-        await tester.pumpWidget(
-          GcApp(
-            tv: tv,
-            home: GcBrowsePage(
-              destinations: [
-                GcNavigationItem(
-                  label: 'Live TV',
-                  symbol: GcSymbol.live,
-                  compact: true,
-                  selected: true,
-                  onPressed: () {},
-                ),
-              ],
-              body: GcBrowsePanes(
-                before: () => edges.add('before'),
-                after: () => edges.add('after'),
-                groups: [
-                  GcButton(
-                    label: 'Station group',
-                    focusNode: node,
-                    autofocus: true,
-                    onPressed: () => edges.add('select'),
-                  ),
-                ],
-                content: const GcStatus(message: 'Guide'),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-        await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: tester.getCenter(find.text('Station group')),
-            scrollDelta: const Offset(0, 20),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(edges, ['before', 'after', 'after']);
-        expect(node.hasFocus, isTrue);
-      },
-    );
     testWidgets('time proportions, wheel, select and focus (tv=$tv)', (
       tester,
     ) async {

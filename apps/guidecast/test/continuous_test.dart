@@ -1,0 +1,291 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:database_core/database_core.dart';
+import 'package:database_testing/database_testing.dart';
+import 'package:design_system/design_system.dart';
+import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
+import 'package:flutter/widgets.dart' show Size, Scrollable, FocusManager;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guidecast/guidecast.dart';
+import 'package:guidecast/library.dart';
+import 'package:network_core/network_core.dart';
+import 'package:network_testing/network_testing.dart';
+
+import 'package:player_testing/player_testing.dart';
+import 'package:vault_core/vault_core.dart';
+import 'package:vault_testing/vault_testing.dart';
+
+Future<ByteData> font(String name) async {
+  final file = File(
+    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/$name',
+  );
+  return ByteData.sublistView(await file.readAsBytes());
+}
+
+void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    await (FontLoader('Roboto')
+          ..addFont(font('Roboto-Regular.ttf'))
+          ..addFont(font('Roboto-Medium.ttf')))
+        .load();
+    await (FontLoader(
+      'MaterialIcons',
+    )..addFont(font('MaterialIcons-Regular.otf'))).load();
+  });
+
+  for (final tv in [false, true]) {
+    final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform continuous browsing keeps group and listing controls together',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final saved = DateTime.utc(2026, 12, 17, 12);
+        final now = saved;
+        final db = MemoryDatabase();
+        db.beginGuide(GuideSource.provider)
+          ..stage([
+            GuideStation('a'),
+            GuideStation('b'),
+            GuideInterval(
+              'b',
+              saved,
+              saved.add(const Duration(hours: 1)),
+              'Deep window news',
+            ),
+            GuideInterval(
+              'a',
+              saved,
+              saved.add(const Duration(hours: 1)),
+              'Evening news',
+            ),
+          ])
+          ..commit(saved);
+        for (final kind in LibraryKind.values) {
+          final tx = db.beginSection(kind);
+          tx.stage([
+            for (var i = 1; i <= 100; i++)
+              GroupRow(
+                'g$i',
+                i == 1
+                    ? 'Documentaries'
+                    : i == 3
+                    ? 'A very long group name that should wrap and stay inside the column'
+                    : 'Group $i',
+              ),
+          ]);
+          for (var batch = 0; batch < 4; batch++) {
+            tx.stage([
+              for (var i = batch * 130 + 1; i <= (batch + 1) * 130; i++)
+                ListingRow(
+                  '$i',
+                  '${kind == LibraryKind.live
+                      ? "Channel"
+                      : kind == LibraryKind.movies
+                      ? "Movie"
+                      : "Show"} $i',
+                  groups: [i.isEven ? 'g1' : 'g2'],
+                  guideId: i == 2
+                      ? 'a'
+                      : i == 440
+                      ? 'b'
+                      : null,
+                ),
+            ]);
+          }
+          tx.commit(success: saved);
+        }
+        final account = VaultAccount.generate();
+        final vault = FakeVaultStore();
+        final handle = vault.open(account);
+        await handle.replace(
+          ProviderCredentials(
+            'https://provider.invalid',
+            'test-user',
+            'test-password',
+          ),
+        );
+        handle.close();
+        final player = ScriptedPlayer();
+        final network = FakeNetworkTransport(
+          (_, _) => throw NetworkFailure.offline,
+        );
+        Future<void> capture(String name) async {
+          if (Platform.isLinux)
+            await expectLater(
+              find.byType(GcApp),
+              matchesGoldenFile('goldens/shell_${platform}_$name.png'),
+            );
+        }
+
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: SignedInLibrary(
+              now: () => now,
+              openSession: () => GuidecastSession(
+                OriginPolicy(),
+                account: account,
+                createPlayer: (_) => player,
+                databasePath: 'unused',
+                openDatabase: (_) => db,
+                openVault: vault.open,
+                connect: (policy) => ScopedNetworkClient(
+                  network,
+                  policy,
+                  NetworkLimits(maxRetries: 0),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        for (final label in ['Live TV', 'Movies', 'Series']) {
+          await tester.tap(
+            label == 'Live TV' ? find.text(label).first : find.byTooltip(label),
+          );
+          await tester.pumpAndSettle();
+          final name = label == 'Live TV'
+              ? 'Channel'
+              : label == 'Movies'
+              ? 'Movie'
+              : 'Show';
+          expect(find.text('Documentaries'), findsOneWidget);
+          expect(find.text('$name 1'), findsWidgets);
+          expect(find.text('More groups'), findsNothing);
+          await tester.tap(find.text('Documentaries'));
+          await tester.pumpAndSettle();
+          expect(find.text('$name 1'), findsNothing);
+          expect(find.text('$name 2'), findsWidgets);
+          await capture(name);
+          if (label == 'Live TV')
+            expect(find.textContaining('Evening news'), findsWidgets);
+          if (label == 'Live TV') {
+            await tester.tap(find.text('Today / Now'));
+            await tester.pumpAndSettle();
+            for (var i = 1; i < 220; i++) {
+              await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+              await tester.pump();
+            }
+            await tester.pumpAndSettle();
+          } else {
+            await tester.scrollUntilVisible(
+              find.text('$name 440'),
+              420,
+              maxScrolls: 60,
+              scrollable: find
+                  .descendant(
+                    of: find.byType(GcCollection),
+                    matching: find.byType(Scrollable),
+                  )
+                  .first,
+            );
+            await tester.pumpAndSettle();
+          }
+          if (label == 'Live TV') {
+            expect(find.text('Deep window news'), findsOneWidget);
+            expect(
+              find.textContaining('Channel 440 · Deep window news'),
+              findsOneWidget,
+            );
+            await tester.sendKeyEvent(
+              tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+            );
+          } else {
+            await tester.tap(find.text('$name 440'));
+          }
+          await tester.pumpAndSettle();
+          expect(find.text('Playback unavailable'), findsOneWidget);
+          await tester.tap(find.text('Close'));
+          await tester.pumpAndSettle();
+          expect(find.text('$name 440'), findsOneWidget);
+          await tester.scrollUntilVisible(
+            find.text('Group 72'),
+            350,
+            maxScrolls: 40,
+            scrollable: find
+                .descendant(
+                  of: find.byType(GcGroupsPane),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Documentaries'), findsNothing);
+          expect(find.text('All visible'), findsOneWidget);
+          expect(find.text('$name 440'), findsOneWidget);
+          await capture('${name}_scroll');
+        }
+        await tester.tap(find.byTooltip('Movies'));
+        await tester.pumpAndSettle();
+        expect(find.text('Group 72'), findsOneWidget);
+        expect(find.text('Movie 440'), findsOneWidget);
+        bool focused(String label) {
+          final c = FocusManager.instance.primaryFocus?.context;
+          return c != null &&
+              find
+                  .descendant(
+                    of: find.byWidget(c.widget),
+                    matching: find.text(label),
+                  )
+                  .evaluate()
+                  .isNotEmpty;
+        }
+
+        expect(focused('Movie 440'), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(focused('Movie 442'), isTrue);
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Playback unavailable'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(focused('Movie 442'), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(focused('All visible'), isTrue);
+        await tester.tap(find.text('Group 72'));
+        await tester.pumpAndSettle();
+        expect(focused('Group 72'), isTrue);
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
+        await tester.pumpAndSettle();
+        expect(focused('Group 72'), isTrue);
+        expect(find.text('No visible Movies listings.'), findsOneWidget);
+        await tester.tap(find.text('All visible'));
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('Movie 440'),
+          420,
+          maxScrolls: 90,
+          scrollable: find
+              .descendant(
+                of: find.byType(GcCollection),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        tester.view.physicalSize = const Size(360, 640);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        db.setProtected(LibraryKey(LibraryKind.movies, 'g1'), enabled: true);
+        await tester.pumpAndSettle();
+        expect(find.text('Movie 440'), findsNothing);
+        expect(player.commands.where((c) => c == 'open'), isEmpty);
+        expect(network.requests, 0);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      },
+    );
+  }
+}

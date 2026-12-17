@@ -6,7 +6,7 @@ import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/gestures.dart' show PointerScrollEvent, Offset;
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size, ValueKey;
+import 'package:flutter/widgets.dart' show Size, ValueKey, Scrollable;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -154,10 +154,12 @@ void main() {
 
         expect(find.text('More groups'), findsNothing);
         expect(find.text('Next page'), findsNothing);
-        await key(LogicalKeyboardKey.arrowRight);
         for (var i = 0; i < 13; i++) {
           await key(LogicalKeyboardKey.arrowDown);
         }
+        await key(choose);
+        expect(find.text('Station 0'), findsOneWidget);
+        // Repeated selection must keep the same group, even across windows.
         await key(choose);
         expect(find.text('Station 0'), findsOneWidget);
         expect(find.text('Station 4'), findsNothing);
@@ -169,9 +171,17 @@ void main() {
         expect(find.text('Region 10'), findsOneWidget);
         expect(selections, isEmpty);
         await capture('timeline_scroll');
-        for (var i = 0; i < 7; i++) {
-          await wheel('Region ${10 - i}', -40);
-        }
+        await tester.scrollUntilVisible(
+          find.text('Freeview'),
+          -240,
+          scrollable: find
+              .descendant(
+                of: find.byType(GcGroupsPane),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
         expect(find.text('Station 14'), findsOneWidget);
         expect(find.text('Freeview'), findsOneWidget);
         await tap('Freeview');
@@ -283,10 +293,19 @@ void main() {
         expect(selections, ['3', '2']);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
-        if (find.byType(GcTimeline).evaluate().isNotEmpty) {
+        if (tester
+            .widget<GcButton>(find.byKey(const ValueKey('now')))
+            .focusNode!
+            .hasFocus) {
           await tester.binding.handlePopRoute();
           await tester.pumpAndSettle();
         }
+        expect(
+          tester.widget<GcGroupsPane>(find.byType(GcGroupsPane)).back.hasFocus,
+          isTrue,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
         expect(find.text('Explore'), findsOneWidget);
         now = at(305);
         await tap('Live TV');
@@ -339,7 +358,8 @@ void main() {
         expect(selections, ['3', '2', '2', '2']);
         await key(choose);
         expect(selections, ['3', '2', '2', '2', 'station0']);
-        await tap('Back to Home');
+        await tester.tap(find.byTooltip('Home'));
+        await tester.pumpAndSettle();
         expect(find.byType(GcTimeline), findsNothing);
         expect(find.text('Explore'), findsOneWidget);
         expect(network.requests, 0);

@@ -58,6 +58,18 @@ final class GuideBloc extends Bloc<GuideIntent, GuideState> {
     add(CheckGuide());
   }
   final RefreshGuide _refresh;
+
+  /// A lazily built row can be well beyond the first catalogue window.
+  String? localDetail(String id) {
+    if (_closed) return null;
+    try {
+      final show = _refresh.current([id])[id];
+      return show == null ? null : '${show.localTime} · ${show.title}';
+    } on GuideFailure {
+      return null;
+    }
+  }
+
   late final StreamSubscription<List<String>> _channels;
   late final StreamSubscription<GuideStatus> _changes;
   Timer? _clock;

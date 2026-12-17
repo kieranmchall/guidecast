@@ -316,7 +316,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     Widget groups(Shelf shelf, FocusNode back, Widget child) => LibraryGroups(
       key: ValueKey(shelf),
       groups: _groups[shelf]!,
-      browse: shelf == Shelf.live,
+      sidebarTitle: switch (shelf) {
+        Shelf.live => 'Live TV',
+        Shelf.movies => 'Movies',
+        Shelf.series => 'Series',
+      },
       locked: (id) => protection.policy.access(key(shelf, id)) == Access.locked,
       unlock: (id) => protection.ask(Action.unlock, key(shelf, id)),
       protection: (id) {
@@ -375,20 +379,22 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         live: (back) => groups(
           Shelf.live,
           back,
-          ScheduleBrowser(
-            navigation: _navigation,
-            window: _window!,
-            onTune: tune,
-            allowed: available,
-            status: GuideListings(
-              bloc: _guide!,
-              builder: (_, footer) => CatalogueList(
-                bloc: bloc,
-                shelf: Shelf.live,
-                allowed: allowed,
-                back: back,
-                statusOnly: true,
-                footer: footer,
+          GcScrollablePane(
+            child: ScheduleBrowser(
+              navigation: _navigation,
+              window: _window!,
+              onTune: tune,
+              allowed: available,
+              status: GuideListings(
+                bloc: _guide!,
+                builder: (_, footer) => CatalogueList(
+                  bloc: bloc,
+                  shelf: Shelf.live,
+                  allowed: allowed,
+                  back: back,
+                  statusOnly: true,
+                  footer: footer,
+                ),
               ),
             ),
           ),

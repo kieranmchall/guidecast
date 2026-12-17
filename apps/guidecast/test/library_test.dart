@@ -254,7 +254,7 @@ void main() {
         await press(LogicalKeyboardKey.arrowRight);
         await press(choose);
         expect(find.text('City Lights'), findsNWidgets(2));
-        await press(LogicalKeyboardKey.arrowDown);
+        await press(LogicalKeyboardKey.arrowRight);
         final opener = FocusManager.instance.primaryFocus!;
         await capture('list');
         await press(choose);
@@ -265,13 +265,13 @@ void main() {
         await capture('offline');
         await press(choose);
         expect(FocusManager.instance.primaryFocus, same(opener));
-        await tester.tap(find.text('Live TV').first);
+        await tester.tap(find.byTooltip('Live TV'));
         await tester.pumpAndSettle();
         expect(
           find.textContaining('No visible Live TV listings'),
           findsOneWidget,
         );
-        await tester.tap(find.text('Series').first);
+        await tester.tap(find.byTooltip('Series'));
         await tester.pumpAndSettle();
         expect(find.text('Retry Series'), findsOneWidget);
         expect(network.requests, 0);
