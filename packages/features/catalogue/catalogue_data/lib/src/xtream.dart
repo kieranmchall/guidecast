@@ -22,8 +22,34 @@ final class XtreamMapper {
   }
 
   static final _letterOrDigit = RegExp('[a-zA-Z0-9]');
+  static final _separator = RegExp(r' +// +');
+  static final _address = RegExp(r'^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//');
+
+  static final _escape = RegExp(r'(?:%[0-9a-fA-F]{2})+');
 
   bool _private(String value) {
+    if (_containsCredential(value)) return true;
+    if (!value.contains('%') && !value.contains('+')) return false;
+    // Test both component and form encoding without changing the label.
+    // Decode runs separately so an unrelated literal % cannot mask an echo.
+    for (final candidate in [
+      value,
+      if (value.contains('+')) value.replaceAll('+', ' '),
+    ]) {
+      final decoded = candidate.replaceAllMapped(_escape, (match) {
+        final run = match.group(0)!;
+        // A malformed byte adjacent to a valid escape must not hide it.
+        return utf8.decode([
+          for (var i = 0; i < run.length; i += 3)
+            int.parse(run.substring(i + 1, i + 3), radix: 16),
+        ], allowMalformed: true);
+      });
+      if (decoded != value && _containsCredential(decoded)) return true;
+    }
+    return false;
+  }
+
+  bool _containsCredential(String value) {
     for (final credential in [_login.username, _login.password]) {
       final secret = credential.trim();
       if (secret.isEmpty) continue;
@@ -49,13 +75,17 @@ final class XtreamMapper {
     try {
       final json = jsonDecode(source);
       if (json is! Map<String, dynamic>) throw ImportFailure.malformed;
-      String? field(String name) {
+      String? field(String name, {bool title = false}) {
         final value = json[name];
         if (value is! String && value is! num) return null;
-        final text = value.toString().trim();
+        final raw = value.toString().trim();
+        if (raw.length > 1024 || _private(raw)) return null;
+        // Some providers separate the channel and programme with " // ".
+        final text = title && raw.contains(' // ')
+            ? raw.replaceAll(_separator, ' / ')
+            : raw;
         if (text.isEmpty ||
-            text.length > 1024 ||
-            _private(text) ||
+            (text != raw && _private(text)) ||
             RegExp(
               r'[\x00-\x1f]|://|//|[?&][^\s=]+=|(?:password|username|signature|token)\s*=',
               caseSensitive: false,
@@ -79,17 +109,18 @@ final class XtreamMapper {
         }
       }
       final art = json[shelf == Shelf.series ? 'cover' : 'stream_icon'];
-      // A coincidental match in a station name must not discard the
-      // entire section or put a secret into display state.
-      final name = json['name'] ?? json['title'];
-      final title =
-          field('name') ??
-          field('title') ??
-          (name is String && _private(name) ? 'Listing $id' : null);
-      if (title == null) throw ImportFailure.malformed;
+      final title = field('name', title: true) ?? field('title', title: true);
+      if (title == null) {
+        // Reject missing names and standalone addresses. Keep the identity of
+        // a blank, oversized or redacted label without retaining its content.
+        final name = json['name'] ?? json['title'];
+        if (name is! String || _address.hasMatch(name.trim())) {
+          throw ImportFailure.malformed;
+        }
+      }
       return ListingRow(
         id,
-        title,
+        title ?? 'Listing $id',
         groups: groups,
         artwork:
             art is String && ListingRow.publicArtwork(art) && !_private(art)

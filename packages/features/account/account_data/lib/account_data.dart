@@ -18,6 +18,11 @@ final class XtreamAccounts implements AccountRepository {
   VaultAccount? _library;
   VaultAccount? get library => _library;
   bool _writing = false;
+
+  /// From the last successful authentication. A malformed count is unknown.
+  /// Normal app sign-in does not depend on the optional connection field.
+  bool? get connectionInUse => _connectionInUse;
+  bool? _connectionInUse;
   OriginPolicy get activePolicy => _active ?? (throw SignInFailure.storage);
 
   OriginPolicy _policy(ProviderLogin login) => OriginPolicy(
@@ -65,6 +70,7 @@ final class XtreamAccounts implements AccountRepository {
           'password': login.password,
         },
       );
+      final bool? inUse;
       final call = client.send(NetworkRequest(target));
       try {
         final reply = await call.response;
@@ -77,7 +83,7 @@ final class XtreamAccounts implements AccountRepository {
             throw SignInFailure.malformed;
           body.add(bytes);
         }
-        _validate(body.takeBytes());
+        inUse = _validate(body.takeBytes());
       } finally {
         call.cancel();
       }
@@ -95,6 +101,7 @@ final class XtreamAccounts implements AccountRepository {
         );
         _active = policy;
         _library = library;
+        _connectionInUse = inUse;
       } catch (_) {
         throw SignInFailure.storage;
       } finally {
@@ -125,7 +132,7 @@ final class XtreamAccounts implements AccountRepository {
 
   static const _accountLimit = 1024 * 1024;
 
-  void _validate(List<int> bytes) {
+  bool? _validate(List<int> bytes) {
     try {
       final response = jsonDecode(utf8.decode(bytes));
       if (response is! Map || response['user_info'] is! Map)
@@ -152,6 +159,12 @@ final class XtreamAccounts implements AccountRepository {
           throw SignInFailure.expired;
         }
       }
+      if (!info.containsKey('active_cons')) return false;
+      final count = num.tryParse(info['active_cons'].toString());
+      if (count == null || !count.isFinite || count < 0 || count % 1 != 0) {
+        return null;
+      }
+      return count > 0;
     } on SignInFailure {
       rethrow;
     } catch (_) {
