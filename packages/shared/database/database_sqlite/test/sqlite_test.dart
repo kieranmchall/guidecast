@@ -28,6 +28,34 @@ void main() {
       ChannelRecord(ChannelId(id), ChannelGroupId(1), 'Station $id');
   final first = ChannelPage(limit: 1);
 
+  test('guide snapshot and UTC freshness survive an offline restart', () {
+    const source = GuideSource.provider;
+    final time = DateTime.utc(2026);
+    final db = open();
+    db.beginGuide(source)
+      ..stage([
+        GuideStation('a'),
+        GuideInterval('a', time, time.add(const Duration(hours: 1)), 'News'),
+      ])
+      ..commit(time);
+    db.close();
+    final restored = open();
+    expect(restored.guideSuccess(source), time);
+    expect(
+      restored
+          .programmes(
+            GuideWindow(
+              source,
+              'a',
+              time,
+              time.add(const Duration(minutes: 5)),
+            ),
+          )
+          .single
+          .title,
+      'News',
+    );
+  });
   test(
     'only committed rows and personal data survive reopen, reset persists',
     () {
@@ -113,6 +141,13 @@ void main() {
         'CREATE TABLE favourites(id INTEGER PRIMARY KEY CHECK(id>0))',
       );
       legacy.execute('INSERT INTO favourites VALUES(3)');
+      for (final table in [
+        'guide_sources',
+        'guide_stations',
+        'guide_entries',
+      ]) {
+        legacy.execute('DROP TABLE $table');
+      }
       legacy.userVersion = 3;
       legacy.close();
       final restored = open();
@@ -231,11 +266,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 5;
+    final fixture = sqlite3.open(path)..userVersion = 6;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 5);
+    expect(original.userVersion, 6);
     original.close();
   });
 

@@ -9,21 +9,30 @@ final class _Commit {
 
 /// Each writer owns its connection, including the temporary tables. Pass
 /// only validated records and acknowledgements across the isolate boundary.
-Future<void> _write(String path, LibraryKind kind, SendPort replies) =>
+Future<void> _write(String path, Enum kind, SendPort replies) =>
     Isolate.run(() async {
-      final store = _connect(path, writer: true);
+      final store = _connect(path, writer: true, guide: kind is GuideSource);
       final commands = ReceivePort();
       try {
-        final tx = store.beginSection(kind);
+        final BatchLoad<Object> tx = switch (kind) {
+          LibraryKind() => store.beginSection(kind),
+          GuideSource() => store.beginGuide(kind),
+          _ => throw DatabaseFailure.invalid,
+        };
         replies.send(commands.sendPort);
         await for (final message in commands) {
           switch (message) {
             case _Commit(:final success):
-              tx.commit(success: success);
+              await tx.finish(success: success);
               return;
             case _Command.abort:
               return;
             case List<LibraryRow>():
+              if (tx is! SectionTransaction) throw DatabaseFailure.invalid;
+              tx.stage(message);
+              replies.send(true);
+            case List<GuideEntry>():
+              if (tx is! GuideLoad) throw DatabaseFailure.invalid;
               tx.stage(message);
               replies.send(true);
             default:
@@ -36,8 +45,8 @@ Future<void> _write(String path, LibraryKind kind, SendPort replies) =>
       }
     });
 
-final class _BackgroundLoad implements SectionLoad {
-  _BackgroundLoad(String path, LibraryKind kind, this._release) {
+final class _BackgroundLoad<T> implements BatchLoad<T> {
+  _BackgroundLoad(String path, Enum kind, this._release) {
     _replies.listen((message) {
       if (message is SendPort) {
         _port = message;
@@ -75,11 +84,13 @@ final class _BackgroundLoad implements SectionLoad {
   }
 
   @override
-  Future<void> add(List<LibraryRow> rows) async {
+  Future<void> add(List<T> rows) async {
     await _ready.future;
     try {
       _check();
-      if (rows.isEmpty || rows.length > ChannelBatch.maximum)
+      if (rows.isEmpty ||
+          rows.length >
+              (T == GuideEntry ? GuideLoad.maximum : ChannelBatch.maximum))
         throw DatabaseFailure.invalid;
       final ack = _ack = Completer<void>();
       _port!.send(rows);

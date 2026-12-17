@@ -1,3 +1,7 @@
+import 'guide.dart';
+
+export 'guide.dart';
+
 enum DatabaseFailure implements Exception {
   invalid,
   busy,
@@ -7,7 +11,7 @@ enum DatabaseFailure implements Exception {
   migration,
 }
 
-enum DatabaseChange { catalogue, favourites, reset }
+enum DatabaseChange { catalogue, favourites, guide, reset }
 
 final class ChannelId {
   ChannelId(this.value) {
@@ -127,6 +131,11 @@ final class CatalogueTransaction {
 /// One app-private database for the current installation. Changes are
 /// non-replaying invalidations. Re-read a bounded page after each commit.
 abstract interface class LocalDatabase {
+  String? guideIdFor(String liveId);
+  GuideLoad beginGuide(GuideSource source);
+  BatchLoad<GuideEntry> beginGuideLoad(GuideSource source);
+  DateTime? guideSuccess(GuideSource source);
+  List<GuideInterval> programmes(GuideWindow window);
   List<ChannelView> channels(ChannelPage page);
   Stream<DatabaseChange> get changes;
   CatalogueTransaction beginCatalogue();
@@ -251,8 +260,10 @@ final class ListingRow extends LibraryRow {
   }
 }
 
-abstract interface class SectionLoad {
-  Future<void> add(List<LibraryRow> rows);
+typedef SectionLoad = BatchLoad<LibraryRow>;
+
+abstract interface class BatchLoad<T> {
+  Future<void> add(List<T> rows);
   Future<void> finish({DateTime? success});
   void rollback();
 }

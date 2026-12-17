@@ -13,6 +13,9 @@ import 'package:flutter/widgets.dart'
         State,
         StatefulWidget,
         Widget;
+import 'package:guide_application/guide_application.dart';
+import 'package:guide_data/guide_data.dart';
+import 'package:guide_presentation/guide_presentation.dart';
 import 'package:navigation_presentation/navigation_presentation.dart';
 
 import 'package:playback_application/playback_application.dart';
@@ -40,6 +43,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
   late GcVideoSurface _surface;
+  GuideBloc? _guide;
   @override
   void initState() {
     super.initState();
@@ -57,9 +61,30 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         session.vault,
         now: widget.now,
       );
-      _bloc = CatalogueBloc(
+      final catalogue = _bloc = CatalogueBloc(
         RefreshCatalogue(ImportCatalogue(repository), now: widget.now),
-      )..add(OpenLibrary());
+      );
+      _guide = GuideBloc(
+        RefreshGuide(
+          ProviderGuide(
+            session.database,
+            session.network,
+            session.vault,
+            now: widget.now,
+          ),
+          now: widget.now,
+        ),
+        catalogue.stream
+            .map((state) => state[Shelf.live]?.page)
+            .distinct()
+            .map(
+              (page) => [
+                if (page != null)
+                  for (final item in page.items) item.id.providerId,
+              ],
+            ),
+      );
+      catalogue.add(OpenLibrary());
     } catch (_) {
       _session?.close();
       _session = null;
@@ -72,12 +97,18 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         state == AppLifecycleState.hidden) {
       _session?.playback.stop();
     }
-    if (state == AppLifecycleState.resumed) _bloc?.add(ResumeLibrary());
+    if (state == AppLifecycleState.resumed) {
+      _bloc?.add(ResumeLibrary());
+      _guide?.add(CheckGuide());
+    } else {
+      _guide?.add(PauseGuide());
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _guide?.close();
     _bloc?.close();
     _session?.close();
     super.dispose();
@@ -128,11 +159,16 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         surface: _surface,
         back: back,
         openSettings: settings,
-        allChannels: (play) => CatalogueList(
-          bloc: bloc,
-          shelf: Shelf.live,
-          back: back,
-          onPlay: play,
+        allChannels: (play) => GuideListings(
+          bloc: _guide!,
+          builder: (details, footer) => CatalogueList(
+            bloc: bloc,
+            shelf: Shelf.live,
+            back: back,
+            onPlay: play,
+            details: details,
+            footer: footer,
+          ),
         ),
       ),
       movies: section(Shelf.movies),

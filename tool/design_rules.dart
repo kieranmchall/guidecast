@@ -124,6 +124,18 @@ class DesignRules extends GeneralizingAstVisitor<void> {
           }.contains(uri.path)) {
         fail('catalogue-layer', node, raw);
       }
+      if (!test &&
+          package.path.startsWith('$guideRoot/') &&
+          !{
+            'core',
+            'async',
+            'collection',
+            if (package.name == 'guide_data') ...['convert', 'isolate'],
+          }.contains(uri.path) &&
+          !(package.name == 'guide_data' &&
+              node.toSource() == "import 'dart:io' show gzip;")) {
+        fail('guide-layer', node, raw);
+      }
       if (uri.path == 'ffi') {
         if (!nativeAdapters.contains(package.path)) fail('vendor', node, raw);
         if (node is ExportDirective) fail('vendor-api', node, raw);

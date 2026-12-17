@@ -47,6 +47,26 @@ const _playbackDependencies = {
     'vault_core',
   },
 };
+const guideRoot = 'packages/features/guide';
+const _guideDependencies = {
+  'guide_domain': <String>{},
+  'guide_application': {'guide_domain'},
+  'guide_data': {
+    'guide_domain',
+    'network_core',
+    'vault_core',
+    'database_core',
+    'xml',
+  },
+  'guide_presentation': {
+    'guide_application',
+    'guide_domain',
+    'design_system',
+    'flutter',
+    'bloc',
+    'flutter_bloc',
+  },
+};
 const catalogueRoot = 'packages/features/catalogue';
 const _catalogueDependencies = {
   'catalogue_domain': <String>{},
@@ -145,6 +165,13 @@ String? infrastructureBoundary(
           dependency != entry.key &&
           !entry.value.contains(dependency)) {
         return 'catalogue-layer';
+      }
+    }
+    for (final entry in _guideDependencies.entries) {
+      if (path == '$guideRoot/${entry.key}' &&
+          dependency != entry.key &&
+          !entry.value.contains(dependency)) {
+        return 'guide-layer';
       }
     }
     for (final entry in _accountDependencies.entries) {

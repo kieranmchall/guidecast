@@ -30,6 +30,10 @@ workspace:
   - packages/features/playback/playback_application
   - packages/features/playback/playback_data
   - packages/features/playback/playback_presentation
+  - packages/features/guide/guide_application
+  - packages/features/guide/guide_data
+  - packages/features/guide/guide_domain
+  - packages/features/guide/guide_presentation
   - apps/guidecast
 dev_dependencies:
   analyzer: ^14.0.0

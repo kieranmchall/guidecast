@@ -140,3 +140,53 @@ final class PinVerifier extends VaultSecret {
   @override
   VaultKey<PinVerifier> get key => VaultKey.verifier;
 }
+
+/// Detect credential echoes in provider metadata before publication.
+extension ProviderEchoCheck on ProviderCredentials {
+  static final _letterOrDigit = RegExp('[a-zA-Z0-9]');
+  static final _escape = RegExp(r'(?:%[0-9a-fA-F]{2})+');
+
+  bool containsCredential(String value) {
+    if (_containsCredential(value)) return true;
+    if (!value.contains('%') && !value.contains('+')) return false;
+    // Test both component and form encoding without changing the label.
+    // Decode runs separately so an unrelated literal % cannot mask an echo.
+    for (final candidate in [
+      value,
+      if (value.contains('+')) value.replaceAll('+', ' '),
+    ]) {
+      final decoded = candidate.replaceAllMapped(_escape, (match) {
+        final run = match.group(0)!;
+        // A malformed byte adjacent to a valid escape must not hide it.
+        return utf8.decode([
+          for (var i = 0; i < run.length; i += 3)
+            int.parse(run.substring(i + 1, i + 3), radix: 16),
+        ], allowMalformed: true);
+      });
+      if (decoded != value && _containsCredential(decoded)) return true;
+    }
+    return false;
+  }
+
+  bool _containsCredential(String value) {
+    for (final credential in [username, password]) {
+      final secret = credential.trim();
+      if (secret.isEmpty) continue;
+      if (secret.length >= 4) {
+        if (value.contains(secret)) return true;
+        continue;
+      }
+      // One-letter logins must not mask every matching letter in a title.
+      // Match short tokens at word, path and filename boundaries.
+      var start = value.indexOf(secret);
+      while (start >= 0) {
+        final end = start + secret.length;
+        if ((start == 0 || !_letterOrDigit.hasMatch(value[start - 1])) &&
+            (end == value.length || !_letterOrDigit.hasMatch(value[end])))
+          return true;
+        start = value.indexOf(secret, start + 1);
+      }
+    }
+    return false;
+  }
+}
