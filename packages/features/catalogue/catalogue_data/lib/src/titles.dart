@@ -2,22 +2,35 @@ part of '../catalogue_data.dart';
 
 /// Artwork references stay in data. Neither endpoint nor login enters UI state.
 final class XtreamTitles implements TitleRepository {
-  XtreamTitles(this._db, this._network, this._vault, this._policy);
+  XtreamTitles(this._db, this._network, this._vault, this._policy) {
+    _changes = _db.changes.listen((change) {
+      if (change == DatabaseChange.groups ||
+          change == DatabaseChange.reset ||
+          change == DatabaseChange.catalogue) {
+        _generation++;
+        if (change != DatabaseChange.groups) _references = Expando<String>();
+        for (final call in _images.toList()) {
+          call.cancel();
+        }
+        _art.clear();
+      }
+    });
+  }
+  late final StreamSubscription<DatabaseChange> _changes;
+  int _generation = 0;
   final LocalDatabase _db;
   final NetworkClient _network;
   final CredentialVault _vault;
   final OriginPolicy _policy;
-  final _references = <(ListingId, String), String>{};
-  final _art = <(ListingId, String), Future<Uint8List?>>{};
+  // A long browse can evict the first page's paths while the UI still owns
+  // those listings. Associate paths with their projections until released.
+  var _references = Expando<String>();
+  final _art = <(ListingId, String, String), Future<Uint8List?>>{};
   final _active = <NetworkCall>{};
+  final _images = <NetworkCall>{};
   bool _closed = false;
-  void remember(Shelf shelf, List<ListingRow> rows) {
-    for (final row in rows) {
-      final key = ((shelf: shelf, providerId: row.id), row.title);
-      if (_references.remove(key) != row.artwork) _art.remove(key);
-      if (row.artwork case final path?) _references[key] = path;
-      if (_references.length > 120) _references.remove(_references.keys.first);
-    }
+  void _remember(Listing item, String? path) {
+    if (path != null) _references[item] = path;
   }
 
   @override
@@ -59,9 +72,19 @@ final class XtreamTitles implements TitleRepository {
     }
   }
 
-  Future<Uint8List> _read(Listing item, Uri uri) async {
+  Future<Uint8List> _read(
+    Listing item,
+    NetworkRequest request, {
+    bool artwork = false,
+  }) async {
     if (!visible(item)) throw ImportFailure.blocked;
-    final call = _network.send(NetworkRequest(uri, allowRedirects: false));
+    if (artwork && _images.length >= 32) {
+      final oldest = _images.first;
+      _images.remove(oldest);
+      oldest.cancel();
+    }
+    final call = _network.send(request);
+    if (artwork) _images.add(call);
     _active.add(call);
     try {
       final response = await call.response;
@@ -76,6 +99,7 @@ final class XtreamTitles implements TitleRepository {
       return result.takeBytes();
     } finally {
       _active.remove(call);
+      _images.remove(call);
       call.cancel();
     }
   }
@@ -111,7 +135,11 @@ final class XtreamTitles implements TitleRepository {
         },
       );
       if (!_policy.allowsForwarding(base, target)) throw ImportFailure.blocked;
-      final body = jsonDecode(utf8.decode(await _read(item, target)));
+      final body = jsonDecode(
+        utf8.decode(
+          await _read(item, NetworkRequest(target, allowRedirects: false)),
+        ),
+      );
       if (body is! Map || (!series && body['info'] is! Map))
         throw ImportFailure.malformed;
       final info = body['info'] is Map
@@ -197,26 +225,30 @@ final class XtreamTitles implements TitleRepository {
 
   @override
   Future<Uint8List?> poster(Listing item) async {
-    final key = (item.id, item.title);
-    final path = _references[key];
+    final path = _references[item];
     if (path == null || !visible(item)) return null;
-    final pending = _art[key] ??= _load(item, path);
+    final key = (item.id, item.title, path);
+    final generation = _generation;
+    final pending = _art.remove(key) ?? _load(item, path, generation);
+    _art[key] = pending;
     if (_art.length > 32) _art.remove(_art.keys.first);
     final bytes = await pending;
-    return visible(item) && _references[key] == path ? bytes : null;
+    if (bytes == null && identical(_art[key], pending)) _art.remove(key);
+    return generation == _generation && visible(item) ? bytes : null;
   }
 
-  Future<Uint8List?> _load(Listing item, String path) async {
+  Future<Uint8List?> _load(Listing item, String path, int generation) async {
     try {
       final login = await _vault.read(VaultKey.login);
       final base = Uri.parse(login.server);
       final target = base.resolve(path);
-      if (!ListingRow.publicArtwork(path) ||
+      if (generation != _generation ||
+          !ListingRow.publicArtwork(path) ||
           login.containsCredential(path) ||
-          !_policy.allowsForwarding(base, target) ||
-          _active.length >= 32)
+          login.containsCredential(target.toString()))
         return null;
-      return await _read(item, target);
+      final request = _policy.artwork(base, target);
+      return await _read(item, request, artwork: true);
     } catch (_) {
       return null;
     }
@@ -225,11 +257,12 @@ final class XtreamTitles implements TitleRepository {
   @override
   void dispose() {
     _closed = true;
+    _changes.cancel();
     for (final call in _active.toList()) {
       call.cancel();
     }
     _pending.clear();
     _art.clear();
-    _references.clear();
+    _images.clear();
   }
 }

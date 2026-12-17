@@ -24,6 +24,21 @@ final class XtreamMapper {
   static final _separator = RegExp(r' +// +');
   static final _address = RegExp(r'^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//');
 
+  String? _artwork(Object? value) {
+    if (value is! String || value.isEmpty || _login.containsCredential(value))
+      return null;
+    if (ListingRow.publicArtwork(value)) return value;
+    // Root-relative and absolute paths retain their original semantics.
+    // Check bare paths before resolving to avoid normalising away traversal.
+    if (value.startsWith('/') || !ListingRow.publicArtwork('/$value'))
+      return null;
+    final base = Uri.parse(_login.server);
+    final path = '${base.path.replaceFirst(RegExp(r'/+$'), '')}/$value';
+    return ListingRow.publicArtwork(path) && !_login.containsCredential(path)
+        ? path
+        : null;
+  }
+
   LibraryRow parse(String source) {
     try {
       final json = jsonDecode(source);
@@ -77,12 +92,7 @@ final class XtreamMapper {
         id,
         title ?? 'Listing $id',
         groups: groups,
-        artwork:
-            art is String &&
-                ListingRow.publicArtwork(art) &&
-                !_login.containsCredential(art)
-            ? art
-            : null,
+        artwork: _artwork(art),
         summary: field('plot') ?? field('genre'),
         rating: field('rating') ?? field('rating_5based'),
         added: field('added') ?? field('last_modified'),

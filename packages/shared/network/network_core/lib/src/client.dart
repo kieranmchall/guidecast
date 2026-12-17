@@ -119,7 +119,10 @@ class _Call implements NetworkCall {
   Future<void> _attempt(NetworkRequest request) async {
     if (_finished) return;
     try {
-      if (!client._policy.allows(request.uri)) throw NetworkFailure.refused;
+      if (!client._policy.allows(request.uri) ||
+          request.publicArtwork &&
+              !client._policy.allowsPublicArtwork(request.uri))
+        throw NetworkFailure.refused;
       final abort = _abort = Completer<void>();
       final reply = await client._transport.dispatch(request, abort.future);
       if (_finished) return;
