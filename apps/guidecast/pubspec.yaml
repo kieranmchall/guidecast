@@ -6,12 +6,22 @@ environment:
 dependencies:
   database_core: any
   database_sqlite: any
+  design_system: any
+  flutter:
+    sdk: flutter
+  player_core: any
+  player_mpv: any
   network_core: any
   network_dio: any
   vault_core: any
   vault_platform: any
 dev_dependencies:
   database_testing: any
+  player_testing: any
+  flutter_test:
+    sdk: flutter
   vault_testing: any
   network_testing: any
   test: ^1.32.0
+flutter:
+  uses-material-design: true

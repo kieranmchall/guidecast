@@ -3,6 +3,11 @@ import 'package:analyzer/dart/element/type.dart';
 
 import 'workspace.dart';
 
+const playerAdapter = 'packages/shared/player/player_mpv';
+const playerCore = 'packages/shared/player/player_core';
+const playerTesting = 'packages/shared/player/player_testing';
+const playerVendors = {'media_kit', 'media_kit_video', 'libmpv', 'mpv_dart'};
+const nativeAdapters = {vaultAdapter, playerAdapter};
 const databaseAdapter = 'packages/shared/database/database_sqlite';
 const databaseCore = 'packages/shared/database/database_core';
 const databaseTesting = 'packages/shared/database/database_testing';
@@ -11,7 +16,6 @@ const vaultAdapter = 'packages/shared/vault/vault_platform';
 const vaultCore = 'packages/shared/vault/vault_core';
 const vaultTesting = 'packages/shared/vault/vault_testing';
 const vaultVendors = {
-  'ffi',
   'flutter_secure_storage',
   'flutter_secure_storage_macos',
   'flutter_keychain',
@@ -28,6 +32,15 @@ String? infrastructureBoundary(
   String dependency, {
   required bool test,
 }) {
+  if (dependency == 'ffi' && !nativeAdapters.contains(path)) return 'vendor';
+  if (playerVendors.contains(dependency) && path != playerAdapter)
+    return 'vendor';
+  if (dependency == 'player_mpv' && path != playerAdapter && path != hostPath)
+    return 'adapter';
+  if (!test && dependency == 'player_testing' && path != playerTesting)
+    return 'test-only';
+  if (path == playerCore && !test && dependency != 'player_core')
+    return 'pure-core';
   if (databaseVendors.contains(dependency) && path != databaseAdapter)
     return 'vendor';
   if (dependency == 'database_sqlite' &&
@@ -76,11 +89,22 @@ bool isDio(Element? element) {
   return uri?.scheme == 'package' && uri!.pathSegments.first == 'dio';
 }
 
-bool isVaultVendor(Element? element) {
+bool isPlayerVendor(Element? element) {
+  final uri = element?.library?.uri;
+  return uri?.scheme == 'package' &&
+      playerVendors.contains(uri!.pathSegments.first);
+}
+
+bool isFfi(Element? element) {
   final uri = element?.library?.uri;
   return uri?.toString() == 'dart:ffi' ||
-      (uri?.scheme == 'package' &&
-          vaultVendors.contains(uri!.pathSegments.first));
+      (uri?.scheme == 'package' && uri!.pathSegments.first == 'ffi');
+}
+
+bool isVaultVendor(Element? element) {
+  final uri = element?.library?.uri;
+  return uri?.scheme == 'package' &&
+      vaultVendors.contains(uri!.pathSegments.first);
 }
 
 bool isDatabaseVendor(Element? element) {
@@ -90,7 +114,11 @@ bool isDatabaseVendor(Element? element) {
 }
 
 bool _vendor(Element? element) =>
-    isDio(element) || isVaultVendor(element) || isDatabaseVendor(element);
+    isDio(element) ||
+    isPlayerVendor(element) ||
+    isFfi(element) ||
+    isVaultVendor(element) ||
+    isDatabaseVendor(element);
 
 /// Inspect the resolved public surface, including inferred returns, typedefs,
 /// nested generics and barrels. A private implementation may use its vendor.

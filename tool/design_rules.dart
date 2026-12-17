@@ -92,11 +92,16 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     }
     if (uri.scheme == 'dart') {
       if (uri.path == 'ffi') {
-        if (package.path != vaultAdapter) fail('vendor', node, raw);
+        if (!nativeAdapters.contains(package.path)) fail('vendor', node, raw);
         if (node is ExportDirective) fail('vendor-api', node, raw);
       }
       if (!test &&
-          {corePath, vaultCore, databaseCore}.contains(package.path) &&
+          {
+            corePath,
+            vaultCore,
+            databaseCore,
+            playerCore,
+          }.contains(package.path) &&
           !{
             'async',
             'collection',
@@ -128,6 +133,8 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     if (violation != null) fail(violation, node, raw);
     if (node is ExportDirective &&
         (name == 'dio' ||
+            name == 'ffi' ||
+            playerVendors.contains(name) ||
             vaultVendors.contains(name) ||
             databaseVendors.contains(name)))
       fail('vendor-api', node, raw);
@@ -174,11 +181,21 @@ class DesignRules extends GeneralizingAstVisitor<void> {
   // A prefix or barrel changes the spelling but not the declaring library.
   void checkElement(AstNode node, Element? element) {
     if (element == null) return;
+    if (!nativeAdapters.contains(package.path) && isFfi(element)) {
+      fail(
+        'vendor-symbol',
+        node,
+        'Native handles belong inside native adapters',
+      );
+    }
+    if (package.path != playerAdapter && isPlayerVendor(element)) {
+      fail('vendor-symbol', node, 'Player plugins belong to player_mpv');
+    }
     if (package.path != databaseAdapter && isDatabaseVendor(element)) {
       fail('vendor-symbol', node, 'SQLite belongs to database_sqlite');
     }
     if (package.path != vaultAdapter && isVaultVendor(element)) {
-      fail('vendor-symbol', node, 'Keychain and FFI belong to vault_platform');
+      fail('vendor-symbol', node, 'Keychain belongs to vault_platform');
     }
     if (package.path != adapterPath && isDio(element)) {
       fail('vendor-symbol', node, 'Dio belongs to network_dio');
@@ -196,6 +213,13 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     }
     final name = root.name;
     if (name == null) return;
+    // Tests may read and dispose captures, never construct images.
+    if (test &&
+        owner == 'dart:ui' &&
+        name == 'Image' &&
+        element is MethodElement &&
+        {'toByteData', 'dispose'}.contains(element.name))
+      return;
     if (const {
           'Color',
           'HSLColor',
@@ -311,6 +335,9 @@ class DesignRules extends GeneralizingAstVisitor<void> {
         'FocusNode',
       }.contains(element.name);
     }
+    if (uri.toString() == 'package:design_system/src/video.dart' &&
+        element.name == 'GcVideoFeed')
+      return true;
     return element is EnumElement &&
         element.isPublic &&
         uri.pathSegments.first == 'design_system';
@@ -353,6 +380,7 @@ class DesignRules extends GeneralizingAstVisitor<void> {
             adapterPath,
             vaultAdapter,
             databaseAdapter,
+            playerAdapter,
           }.contains(package.path),
         )) {
       fail(

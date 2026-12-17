@@ -5,6 +5,8 @@ import 'package:database_testing/database_testing.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:player_core/player_core.dart';
+import 'package:player_testing/player_testing.dart';
 import 'package:test/test.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
@@ -26,6 +28,36 @@ void main() {
     addTearDown(() => directory.deleteSync(recursive: true));
     path = '${directory.path}/library.sqlite';
   });
+
+  for (final fake in [true, false]) {
+    test(
+      'one session engine, replaceable binding and disposal with fake=$fake',
+      () async {
+        final account = VaultAccount.generate();
+        final session = fake
+            ? GuidecastSession(
+                OriginPolicy(),
+                account: account,
+                databasePath: path,
+                createPlayer: (_) => ScriptedPlayer(),
+              )
+            : GuidecastSession(
+                OriginPolicy(),
+                account: account,
+                databasePath: path,
+              );
+        addTearDown(session.close);
+        Future<int> open(PlayerEngine player) => player.open(
+          MediaKind.live,
+          (_) async => throw StateError('private failure'),
+        );
+        expect(session.player, same(session.player));
+        await expectLater(open(session.player), throwsA(PlayerFailure.source));
+        session.close();
+        await expectLater(open(session.player), throwsA(PlayerFailure.closed));
+      },
+    );
+  }
 
   for (final fake in [true, false]) {
     test('session supplies a single owned database with fake=$fake', () {

@@ -1,0 +1,186 @@
+part of 'engine.dart';
+
+const _timeout = Duration(seconds: 15);
+const _manifestLimit = 1024 * 1024;
+
+typedef _Page = ({
+  int sequence,
+  List<Uri> segments,
+  bool end,
+  Duration refresh,
+});
+
+/// A per-tune, non-Dio media transport. No environment proxies, cookies,
+/// automatic redirects, certificate overrides or forwarded provider headers.
+final class _MediaInput {
+  _MediaInput(this.policy, this._source) {
+    _client = HttpClient()
+      ..findProxy = ((_) => 'DIRECT')
+      ..autoUncompress = false
+      ..connectionTimeout = _timeout;
+  }
+
+  final OriginPolicy policy;
+  MediaSource? _source;
+  MediaSource get source => _source ?? (throw PlayerFailure.cancelled);
+  Completer<void>? _refresh;
+  late final HttpClient _client;
+  bool _closed = false;
+  int length = -1;
+  StreamIterator<List<int>>? _iterator;
+
+  void close() {
+    _closed = true;
+    _source = null;
+    _refresh?.complete();
+    _client.close(force: true);
+    unawaited(_iterator?.cancel().catchError((Object _) {}));
+    _iterator = null;
+  }
+
+  Future<({Uri uri, HttpClientResponse response})> _get(
+    Uri start, [
+    int offset = 0,
+  ]) async {
+    var uri = start;
+    for (var hop = 0; hop <= 5; hop++) {
+      if (_closed) throw PlayerFailure.cancelled;
+      if (!policy.allowsForwarding(source.uri, uri))
+        throw PlayerFailure.refused;
+      final request = await _client.getUrl(uri).timeout(_timeout);
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      if (offset > 0)
+        request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
+      final response = await request.close().timeout(_timeout);
+      if ([301, 302, 303, 307, 308].contains(response.statusCode)) {
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        await response.listen(null).cancel();
+        if (location == null) throw PlayerFailure.refused;
+        try {
+          uri = policy.redirect(uri, location);
+        } catch (_) {
+          throw PlayerFailure.refused;
+        }
+        continue;
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw PlayerFailure.authentication;
+      }
+      if (response.statusCode != (offset > 0 ? 206 : 200))
+        throw PlayerFailure.transport;
+      if (offset > 0 &&
+          response.headers.value(HttpHeaders.contentRangeHeader) !=
+              'bytes $offset-${length - 1}/$length')
+        throw PlayerFailure.transport;
+      return (uri: uri, response: response);
+    }
+    throw PlayerFailure.refused;
+  }
+
+  Future<void> start() async {
+    if (source.format == StreamFormat.hls) {
+      final page = await _page();
+      _iterator = StreamIterator(_hls(page));
+    } else {
+      final reply = await _get(source.uri);
+      if (source.format == StreamFormat.mp4 &&
+          reply.response.headers.value(HttpHeaders.acceptRangesHeader) ==
+              'bytes' &&
+          reply.response.contentLength > 0) {
+        length = reply.response.contentLength;
+      }
+      _iterator = StreamIterator(reply.response.timeout(_timeout));
+    }
+  }
+
+  Future<void> reposition(int offset) async {
+    if (length <= 0) throw PlayerFailure.unsupported;
+    await _iterator?.cancel();
+    final reply = await _get(source.uri, offset);
+    _iterator = StreamIterator(reply.response.timeout(_timeout));
+  }
+
+  Future<List<int>?> next() async {
+    final it = _iterator!;
+    return await it.moveNext() ? it.current : null;
+  }
+
+  // Parse the entire bounded media playlist before dispatching any segment.
+  // Fail closed on master playlists, keys, alternate renditions, byte ranges
+  // and every unknown tag. No playlist syntax reaches the native demuxer.
+  Future<_Page> _page() async {
+    final reply = await _get(source.uri);
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in reply.response.timeout(_timeout)) {
+      if (bytes.length + chunk.length > _manifestLimit)
+        throw PlayerFailure.unsupported;
+      bytes.add(chunk);
+    }
+    final lines = const LineSplitter().convert(utf8.decode(bytes.takeBytes()));
+    if (lines.isEmpty || lines.first != '#EXTM3U')
+      throw PlayerFailure.unsupported;
+    final segments = <Uri>[];
+    var sequence = 0, target = 2;
+    var end = false, pending = false;
+    for (final line in lines.skip(1)) {
+      if (line.isEmpty) continue;
+      if (line.startsWith('#EXTINF:')) {
+        if (pending) throw PlayerFailure.unsupported;
+        pending = true;
+      } else if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+        sequence = int.parse(line.split(':').last);
+      } else if (line.startsWith('#EXT-X-TARGETDURATION:')) {
+        target = int.parse(line.split(':').last);
+      } else if (line == '#EXT-X-ENDLIST') {
+        end = true;
+      } else if (line.startsWith('#EXT-X-VERSION:') ||
+          line.startsWith('#EXT-X-PLAYLIST-TYPE:') ||
+          line == '#EXT-X-INDEPENDENT-SEGMENTS') {
+        continue;
+      } else if (line.startsWith('#') || !pending || end) {
+        throw PlayerFailure.unsupported;
+      } else {
+        final segment = reply.uri.resolve(line);
+        if (!policy.allowsForwarding(source.uri, segment))
+          throw PlayerFailure.refused;
+        segments.add(segment);
+        pending = false;
+      }
+    }
+    if (segments.isEmpty ||
+        pending ||
+        target <= 0 ||
+        target > 120 ||
+        sequence < 0) {
+      throw PlayerFailure.unsupported;
+    }
+    return (
+      sequence: sequence,
+      segments: segments,
+      end: end,
+      refresh: Duration(milliseconds: target * 500),
+    );
+  }
+
+  Stream<List<int>> _hls(_Page page) async* {
+    var next = page.sequence;
+    while (!_closed) {
+      if (next < page.sequence) throw PlayerFailure.transport;
+      while (next - page.sequence < page.segments.length) {
+        final reply = await _get(page.segments[next++ - page.sequence]);
+        yield* reply.response.timeout(_timeout);
+      }
+      if (page.end || _closed) return;
+      final waiting = _refresh = Completer<void>();
+      final timer = Timer(page.refresh, () {
+        if (!waiting.isCompleted) waiting.complete();
+      });
+      await waiting.future;
+      timer.cancel();
+      _refresh = null;
+      if (_closed) return;
+      page = await _page();
+    }
+  }
+}

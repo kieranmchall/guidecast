@@ -1,0 +1,23 @@
+import 'package:code_assets/code_assets.dart';
+import 'package:hooks/hooks.dart';
+import 'package:native_toolchain_c/native_toolchain_c.dart';
+
+Future<void> main(List<String> args) => build(args, (input, output) async {
+  if (!input.config.buildCodeAssets) return;
+  final os = input.config.code.targetOS;
+  if (os != OS.macOS && os != OS.linux) return;
+  await CBuilder.library(
+    name: 'guidecast_mpv',
+    assetName: 'src/engine.dart',
+    sources: ['src/bridge.c'],
+    flags: [
+      if (os == OS.macOS) ...[
+        '-I/opt/homebrew/include',
+        '-I/usr/local/include',
+        '-L/opt/homebrew/lib',
+        '-L/usr/local/lib',
+      ],
+    ],
+    libraries: ['mpv'],
+  ).run(input: input, output: output);
+});

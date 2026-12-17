@@ -1,0 +1,284 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart';
+import 'package:network_core/network_core.dart';
+import 'package:player_core/player_core.dart';
+
+part 'native.dart';
+part 'transport.dart';
+
+PlayerEngine createMpvPlayer(OriginPolicy policy, {bool silent = false}) =>
+    _Engine(policy, silent);
+
+typedef Frame = ({Uint8List rgba, int columns, int rows});
+
+/// Private to this package. Only the Flutter bridge subscribes to frames.
+Stream<Frame?> framesFor(PlayerEngine player) {
+  final engine = player as _Engine;
+  return Stream<Frame?>.multi((controller) {
+    controller.add(engine._latest);
+    final subscription = engine._frames.stream.listen(
+      controller.add,
+      onDone: controller.close,
+    );
+    controller.onCancel = subscription.cancel;
+  });
+}
+
+const _chunk = 65536;
+const _poll = Duration(milliseconds: 8);
+
+final class _Engine extends SessionPlayer {
+  _Engine(this._policy, this._silent);
+  final OriginPolicy _policy;
+  final bool _silent;
+  final _frames = StreamController<Frame?>.broadcast();
+  Frame? _latest;
+  _Playback? _currentPlayback;
+
+  @override
+  void load(Tune tune, MediaSource source) {
+    if (!_policy.allows(source.uri)) throw PlayerFailure.refused;
+    final playback = _currentPlayback = _Playback(
+      this,
+      tune,
+      _MediaInput(_policy, source),
+    );
+    unawaited(playback.start());
+  }
+
+  @override
+  void release() {
+    _currentPlayback?.close();
+    _currentPlayback = null;
+    _latest = null;
+    _frames.add(null);
+  }
+
+  @override
+  void dispose() {
+    super.dispose();
+    _frames.close();
+  }
+
+  void _send(int op, int value) {
+    if (_command(_currentPlayback!.handle, op, value) < 0)
+      throw PlayerFailure.unsupported;
+  }
+
+  @override
+  void setPaused(bool paused) => _send(0, paused ? 1 : 0);
+  @override
+  void setPosition(Duration position) => _send(1, position.inMilliseconds);
+  @override
+  void setTrack(TrackKind kind, int? id) =>
+      _send(kind == TrackKind.audio ? 2 : 3, id ?? 0);
+}
+
+final class _Playback {
+  _Playback(this.engine, this.tune, this.input);
+  final _Engine engine;
+  final Tune tune;
+  final _MediaInput input;
+  Pointer<Void> handle = nullptr;
+  Pointer<Uint8> _buffer = nullptr, _pixels = nullptr;
+  int _pixelBytes = 0;
+  Timer? _clock, _deadline;
+  bool _pumping = false, _started = false, _ready = false;
+  int _offset = 0, _consumed = 0;
+  List<int> _pending = const [];
+  int get id => tune.generation;
+
+  Future<void> start() async {
+    try {
+      await input.start().timeout(_timeout);
+      if (!tune.active) return;
+      _buffer = malloc<Uint8>(_chunk);
+      handle = _create(
+        input.source.format == StreamFormat.mp4 ? 1 : 0,
+        tune.kind == MediaKind.live ? -1 : input.length,
+        engine._silent ? 1 : 0,
+      );
+      if (handle == nullptr) throw PlayerFailure.unavailable;
+      _deadline = Timer(
+        _timeout,
+        () => engine.fail(tune, PlayerFailure.decode),
+      );
+      _clock = Timer.periodic(_poll, _tick);
+    } catch (error) {
+      _failure(error);
+    }
+  }
+
+  void _failure(Object error) {
+    if (tune.active)
+      engine.fail(
+        tune,
+        error is PlayerFailure
+            ? error
+            : error is HandshakeException
+            ? PlayerFailure.refused
+            : PlayerFailure.transport,
+      );
+  }
+
+  Future<void> _pump() async {
+    _pumping = true;
+    try {
+      while (tune.active) {
+        final requested = _want(handle);
+        if (requested < 0) return;
+        if (requested == input.length) {
+          _feed(handle, requested, _buffer, 0);
+          return;
+        }
+        if (requested != _offset) {
+          await input.reposition(requested);
+          _pending = const [];
+          _offset = requested;
+          _consumed = 0;
+          continue;
+        }
+        if (_consumed == _pending.length) {
+          final bytes = await input.next();
+          if (!tune.active) return;
+          if (bytes == null) {
+            _feed(handle, requested, _buffer, 0);
+            return;
+          }
+          _pending = bytes;
+          _consumed = 0;
+          continue;
+        }
+        final count = min(_chunk, _pending.length - _consumed);
+        _buffer.asTypedList(count).setRange(0, count, _pending, _consumed);
+        final accepted = _feed(handle, requested, _buffer, count);
+        if (accepted == 0) return;
+        _offset += accepted;
+        _consumed += accepted;
+      }
+    } catch (error) {
+      _failure(error);
+    } finally {
+      _pumping = false;
+    }
+  }
+
+  void _tick(Timer timer) {
+    if (!tune.active) return;
+    try {
+      if (!_pumping) unawaited(_pump());
+      if (!tune.active) return;
+      while (true) {
+        final event = _event(handle);
+        if (event == 0) break;
+        if (event == 1 && !_started) {
+          _started = true;
+        } else if (event == 2) {
+          if (!_ready) {
+            _ready = true;
+            _observe();
+          }
+        } else if (event == 3) {
+          return engine.ended(tune);
+        } else {
+          throw PlayerFailure.decode;
+        }
+      }
+      if (_ready) {
+        if (timer.tick % 10 == 0) _observe();
+        _render();
+      }
+    } catch (_) {
+      engine.fail(tune, PlayerFailure.decode);
+    }
+  }
+
+  int? _selected(int key) {
+    final value = _status(handle, key);
+    return value <= 0 ? null : value;
+  }
+
+  PlaybackPhase? _phase;
+  int? _lastPosition;
+  String? _lastTracks;
+
+  void _observe() {
+    final count = _status(handle, 8);
+    if (count > 256) throw PlayerFailure.unsupported;
+    final audio = <int>[], subtitles = <int>[];
+    for (var i = 0; i < count; i++) {
+      final track = _track(handle, i);
+      if (track > 0) audio.add(track);
+      if (track < 0) subtitles.add(-track);
+    }
+    final PlayerCapabilities caps = (
+      seek:
+          tune.kind == MediaKind.onDemand &&
+          input.length > 0 &&
+          _status(handle, 4) == 1,
+      hardwareDecoding: _status(handle, 5) == 1,
+      audio: List.unmodifiable(audio),
+      subtitles: List.unmodifiable(subtitles),
+    );
+    final aid = _selected(2), sid = _selected(3);
+    final fingerprint = '$caps/$aid/$sid';
+    if (fingerprint != _lastTracks) {
+      _lastTracks = fingerprint;
+      engine.publish(TracksChanged(id, caps, aid, sid));
+    }
+    final phase = switch (_status(handle, 1)) {
+      1 => PlaybackPhase.paused,
+      2 => PlaybackPhase.buffering,
+      _ => PlaybackPhase.playing,
+    };
+    if (phase == PlaybackPhase.playing) _deadline?.cancel();
+    if (_phase != phase) {
+      _phase = phase;
+      engine.publish(PhaseChanged(id, phase));
+    }
+    final position = _status(handle, 0);
+    if (position >= 0 && position != _lastPosition) {
+      _lastPosition = position;
+      engine.publish(PositionChanged(id, Duration(milliseconds: position)));
+    }
+  }
+
+  void _render() {
+    final w = _status(handle, 6), h = _status(handle, 7);
+    if (w <= 0 || h <= 0) return;
+    if (w > 8192 || h > 8192 || w * h > 4096 * 2160)
+      throw PlayerFailure.unsupported;
+    final length = w * h * 4;
+    if (length != _pixelBytes) {
+      if (_pixels != nullptr) malloc.free(_pixels);
+      _pixels = nullptr;
+      _pixels = malloc<Uint8>(length);
+      _pixelBytes = length;
+    }
+    final result = _draw(handle, w, h, _pixels);
+    if (result < 0) throw PlayerFailure.decode;
+    if (result == 1) {
+      engine._latest = (
+        rgba: Uint8List.fromList(_pixels.asTypedList(length)),
+        columns: w,
+        rows: h,
+      );
+      if (engine._frames.hasListener) engine._frames.add(engine._latest);
+    }
+  }
+
+  void close() {
+    _clock?.cancel();
+    _deadline?.cancel();
+    input.close();
+    if (handle != nullptr) _destroy(handle);
+    if (_buffer != nullptr) malloc.free(_buffer);
+    if (_pixels != nullptr) malloc.free(_pixels);
+  }
+}
