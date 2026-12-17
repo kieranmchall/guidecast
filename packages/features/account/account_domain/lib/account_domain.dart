@@ -75,6 +75,8 @@ enum SignInFailure implements Exception {
   redirect,
   malformed,
   storage,
+  accessDenied,
+  differentAccount,
   cancelled,
 }
 

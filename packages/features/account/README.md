@@ -8,6 +8,17 @@ The domain normalises the base address and defaults to HTTPS. The use case asks 
 
 Only successful validation replaces the vault record. A saved HTTP login records the consent inherent in that specific approved address. An offline relaunch restores the policy for its exact origin from the vault. No provider request or new approval is needed to restore. The host starts [library import](../catalogue/README.md) after sign-in. Each new validated login has an opaque library identifier stored alongside it in the vault. Restoring a login reuses that identifier. Older records without one use the installation handle.
 
+## Signing in again
+
+If secure storage denies access to the saved login, **Try again** retries offline.
+**Sign in again** opens an empty provider form. Back discards the draft and
+returns to recovery. Keychain access must still be allowed. Guidecast checks
+the saved server and username before making a request and rechecks the
+saved record after validation. A different identity, unreadable record or
+failed validation leaves the library locked. A successful recovery retains
+the original library identifier, guide and PIN protections. No private
+keychain password is requested by the form.
+
 ## Verification
 
 Run `./tool/check.sh`. The host uses a loopback simulator and synthetic input with the production Dio client. The macOS job also exercises the flow with an isolated Keychain account, checks the metadata, reopens the host offline and deletes the synthetic account. The vault suite separately checks process restart. The Linux job exercises the same flow with a memory vault and runs widget tests. Desktop and TV captures use simulated viewports with SDK fonts. They contain no credentials. Review intentional changes to the form and dialog by running `flutter test --update-goldens` in account_presentation on pinned Linux, then rerun normal checks.

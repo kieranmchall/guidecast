@@ -59,7 +59,8 @@ class _SignInPageState extends State<SignInPage> {
   Widget build(BuildContext context) => BlocConsumer<AccountBloc, AccountState>(
     bloc: widget.bloc,
     listener: (_, state) {
-      if (state.phase == AccountPhase.ready)
+      if (state.phase == AccountPhase.ready ||
+          state.phase == AccountPhase.recovery)
         _address = _username = _password = '';
     },
     builder: (_, state) => switch (state.phase) {
@@ -76,7 +77,7 @@ class _SignInPageState extends State<SignInPage> {
           children: [
             GcStatus(
               kind: GcStatusKind.error,
-              message: _message(SignInFailure.storage),
+              message: _message(state.failure ?? SignInFailure.storage),
             ),
             GcButton(
               label: 'Try again',
@@ -84,6 +85,11 @@ class _SignInPageState extends State<SignInPage> {
               focusNode: _nodes[AccountFocus.submit],
               onPressed: () => widget.bloc.add(Restore()),
             ),
+            if (state.failure == SignInFailure.accessDenied)
+              GcButton(
+                label: 'Sign in again',
+                onPressed: () => widget.bloc.add(SignInAgain()),
+              ),
           ],
         ),
       ),
@@ -93,6 +99,10 @@ class _SignInPageState extends State<SignInPage> {
               title: 'Guidecast',
               body: GcStatus(message: 'Signed in on this device.'),
             ),
+      _ when state.recovering => GcBack(
+        onBack: () => widget.bloc.add(BackToRecovery()),
+        child: _form(state),
+      ),
       _ => _form(state),
     },
   );
@@ -100,8 +110,10 @@ class _SignInPageState extends State<SignInPage> {
   Widget _form(AccountState state) {
     final editable = state.phase == AccountPhase.editing;
     return GcPage(
-      title: 'Sign in to Guidecast',
-      description: 'Use the Xtream Codes login from your TV provider.',
+      title: state.recovering ? 'Sign in again' : 'Sign in to Guidecast',
+      description: state.recovering
+          ? 'Use the same TV provider, server and username to reopen your saved library.'
+          : 'Use the Xtream Codes login from your TV provider.',
       body: GcSections(
         primary: GcPanel(
           title: 'Provider details',
@@ -132,6 +144,13 @@ class _SignInPageState extends State<SignInPage> {
                       )
                     : null,
               ),
+              if (state.recovering)
+                GcButton(
+                  label: 'Back',
+                  onPressed: editable
+                      ? () => widget.bloc.add(BackToRecovery())
+                      : null,
+                ),
               if (state.failure case final reason?)
                 GcStatus(kind: GcStatusKind.error, message: _message(reason)),
               if (state.phase == AccountPhase.checking)
@@ -174,6 +193,9 @@ String _message(SignInFailure reason) => switch (reason) {
   SignInFailure.redirect => 'Unsafe redirect blocked. Ask your provider for the correct secure address.',
   SignInFailure.malformed =>
     'Unexpected server response. Check the Xtream Codes address.',
+  SignInFailure.accessDenied => 'Guidecast can’t read your saved login. Allow Keychain access and try again, or sign in again with your TV provider. Your library is still saved.',
+  SignInFailure.differentAccount =>
+    'Use the same server and username as your saved account.',
   SignInFailure.storage => 'Guidecast can’t access secure storage. Unlock your login keychain and check that you’re using a trusted version of Guidecast. Then try again.',
   SignInFailure.cancelled => 'Sign-in cancelled. Try again.',
 };

@@ -31,6 +31,8 @@ final class SignIn {
       return await _repository.restore()
           ? const SignedIn()
           : const NeedsSetup();
+    } on SignInFailure catch (failure) {
+      return SignInFailed(failure);
     } catch (_) {
       return const SignInFailed(SignInFailure.storage);
     }
