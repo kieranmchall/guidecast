@@ -64,8 +64,7 @@ final class GcTimeRow {
   final List<GcTimeCell> cells;
 }
 
-/// One keyboard stop for the grid. At the first and last available channels
-/// vertical traversal returns to the surrounding page controls.
+/// One keyboard stop for the grid. Down stays on the last channel.
 class GcTimeline extends StatefulWidget {
   const GcTimeline({
     super.key,
@@ -209,6 +208,10 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     if (!node.hasPrimaryFocus) return KeyEventResult.ignored;
+    // Do not let directional traversal pick a lower control in another pane.
+    if (key == LogicalKeyboardKey.arrowDown && widget.down == null) {
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.arrowUp && widget.up == null) {
       final star = _favourite.traversalDescendants.firstOrNull;
       if (star != null) {
@@ -248,8 +251,10 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     final action = delta.dx.abs() > delta.dy.abs()
         ? (delta.dx.isNegative ? widget.earlier : widget.later)
         : (delta.dy.isNegative ? widget.up : widget.down);
-    if (action == null) return;
+    if (action == null && delta.dy.isNegative) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      // Absorb remaining downward wheel momentum at the channel boundary.
+      if (action == null) return;
       widget.focusNode.requestFocus();
       action();
     });
