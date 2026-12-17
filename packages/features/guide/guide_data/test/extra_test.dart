@@ -167,6 +167,43 @@ void main() {
       expect(repository.read('2', now, end).single.title, 'Programme');
     }
   });
+  for (final operation in ['add', 'replace', 'remove']) {
+    test(
+      'cancellation during a dispatched vault $operation restores the previous pair',
+      () async {
+        if (operation != 'add') await extra.replace(url);
+        final started = Completer<void>();
+        final release = Completer<void>();
+        store.afterMutation = () {
+          store.afterMutation = null;
+          started.complete();
+          return release.future;
+        };
+        body = feed('Pending');
+        final result = expectLater(
+          operation == 'remove' ? extra.remove() : extra.replace(replacement),
+          throwsA(GuideFailure.cancelled),
+        );
+        await started.future;
+        extra.cancel();
+        release.complete();
+        await result;
+        if (operation == 'add') {
+          await expectLater(
+            vault.read(VaultKey.guide),
+            throwsA(VaultFailure.missing),
+          );
+          expect(extra.saved, isNull);
+        } else {
+          expect((await vault.read(VaultKey.guide)).url == url, isTrue);
+          expect(repository.read('2', now, end).single.title, 'Extra station');
+          expect(extra.saved, now);
+        }
+        expect(repository.read('1', now, end).single.title, 'Original');
+        db.beginGuide(GuideSource.extra).rollback();
+      },
+    );
+  }
   test('serialize changes and cancel without publishing', () async {
     final first = extra.replace(url);
     await expectLater(extra.remove(), throwsA(GuideFailure.unavailable));

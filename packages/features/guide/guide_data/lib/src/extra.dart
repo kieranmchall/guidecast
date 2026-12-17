@@ -56,6 +56,7 @@ final class ExtraGuide implements ExtraGuideRepository {
       if (remove) {
         if (old != null) await _store(null);
         try {
+          if (_closed) throw GuideFailure.cancelled;
           _db.removeExtraGuide();
         } catch (_) {
           if (old != null) await _store(old);

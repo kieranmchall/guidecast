@@ -93,7 +93,7 @@ class ExtraGuideSettings extends StatefulWidget {
 }
 
 class _SettingsState extends State<ExtraGuideSettings> {
-  final _input = FocusNode();
+  FocusNode _input = FocusNode();
   String? _candidate;
   @override
   void dispose() {
@@ -136,6 +136,12 @@ class _SettingsState extends State<ExtraGuideSettings> {
       BlocConsumer<ExtraGuideBloc, ExtraState>(
         bloc: widget.bloc,
         listener: (_, state) {
+          // A fast failure can skip the loading frame. Replace the editable
+          // field even when Flutter coalesces both state changes.
+          if (_candidate != null) {
+            _input.dispose();
+            _input = FocusNode();
+          }
           _candidate = null;
           if (!state.busy) GcFocus.afterLayout(_input);
         },
@@ -153,6 +159,7 @@ class _SettingsState extends State<ExtraGuideSettings> {
               ),
               if (!state.busy) ...[
                 GcPasswordField(
+                  key: ValueKey(_input),
                   label: 'Private XMLTV address',
                   focusNode: _input,
                   onChanged: (value) => _candidate = value,

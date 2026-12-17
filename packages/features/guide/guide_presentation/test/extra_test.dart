@@ -136,6 +136,28 @@ void main() {
         expect(find.textContaining('refused access'), findsOneWidget);
         expect(changes, 1);
         await capture('error');
+        final before = tester
+            .widget<GcPasswordField>(find.byType(GcPasswordField))
+            .key;
+        await tester.enterText(
+          find.byType(GcPasswordField),
+          'invalid-candidate',
+        );
+        await tap('Replace guide');
+        expect(find.textContaining('Check the HTTPS'), findsOneWidget);
+        expect(
+          tester.widget<GcPasswordField>(find.byType(GcPasswordField)).key,
+          isNot(before),
+        );
+        expect(find.textContaining('invalid-candidate'), findsNothing);
+        expect(
+          tester
+              .widget<GcPasswordField>(find.byType(GcPasswordField))
+              .focusNode!
+              .hasFocus,
+          isTrue,
+        );
+        expect(changes, 1);
         await tap('Remove extra guide');
         await tap('Cancel');
         expect(store.saved, isNotNull);
