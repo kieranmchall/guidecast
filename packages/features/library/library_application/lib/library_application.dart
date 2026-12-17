@@ -23,6 +23,9 @@ final class OrganiseGroups {
   String? _selected, _editing;
   bool _managing = false;
 
+  List<Group> visible(int offset, int limit) =>
+      _store.read(offset, limit, includeHidden: false);
+
   void select(String? id) {
     if (_managing) {
       _editing = id;

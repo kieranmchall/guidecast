@@ -6,6 +6,8 @@ import 'focus.dart';
 import 'foundations.dart';
 import 'layout.dart';
 
+part 'browse.dart';
+
 /// Native Back uses the route's pop protocol. Escape and remote key events
 /// only reach this layer when it owns focus. A dialog gets first refusal.
 class GcBack extends StatelessWidget {

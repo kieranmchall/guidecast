@@ -1,0 +1,455 @@
+part of 'navigation.dart';
+
+typedef _Group = ({String id, String label, bool locked});
+typedef _Nav = ({
+  String label,
+  GcSymbol icon,
+  VoidCallback open,
+  FocusNode? focus,
+});
+
+/// A windowed source of group labels and restrictions.
+abstract interface class GcGroupFeed {
+  List<_Group> Function(int offset, int limit) get rows;
+}
+
+typedef _Entry = ({
+  String id,
+  String label,
+  String? detail,
+  VoidCallback activate,
+});
+
+abstract interface class GcListingFeed {
+  int get count;
+  _Entry? Function(int index) get itemAt;
+}
+
+typedef _Anchor = ({bool group, String? id});
+
+/// One per section, owned by navigation. Never keep titles or media here.
+final class GcBrowseMemory {
+  _Anchor? _last;
+  final _nodes = <_Anchor, FocusNode>{};
+  bool _inside = false;
+  FocusNode? _groups;
+  bool back() {
+    if (!_inside || _groups?.context?.mounted != true) return false;
+    _groups!.requestFocus();
+    return true;
+  }
+
+  void restore(FocusNode fallback) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final node = _nodes[_last];
+      if (node?.context?.mounted == true && node!.canRequestFocus) {
+        node.requestFocus();
+      } else if (fallback.context?.mounted == true &&
+          fallback.canRequestFocus) {
+        fallback.requestFocus();
+      }
+    });
+  }
+}
+
+class _Scope extends InheritedWidget {
+  const _Scope(this.memory, {required super.child});
+  final GcBrowseMemory memory;
+  static GcBrowseMemory? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_Scope>()?.memory;
+  @override
+  bool updateShouldNotify(_Scope oldWidget) => memory != oldWidget.memory;
+}
+
+class GcBrowseShell extends StatelessWidget {
+  const GcBrowseShell({
+    super.key,
+    required this.section,
+    required this.items,
+    required this.memory,
+    required this.child,
+  });
+  final GcSymbol section;
+  final List<_Nav> items;
+  final GcBrowseMemory memory;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final r = Roles.of(context);
+    return Scaffold(
+      body: SafeArea(
+        minimum: r.pageInsets,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final shell = Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: browse.rail,
+                  child: ColoredBox(
+                    color: cinema.nav,
+                    child: Center(
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: Column(
+                          spacing: r.controlGap,
+                          children: [
+                            for (final item in items)
+                              FocusRing(
+                                child: IconButton(
+                                  tooltip: item.label,
+                                  focusNode: item.focus,
+                                  isSelected: item.icon == section,
+                                  icon: Icon(item.icon.glyph),
+                                  iconSize: r.symbolExtent,
+                                  color: item.icon == section
+                                      ? cinema.accent
+                                      : cinema.muted,
+                                  style: IconButton.styleFrom(
+                                    minimumSize: Size.square(r.target),
+                                    backgroundColor: item.icon == section
+                                        ? cinema.active
+                                        : null,
+                                  ),
+                                  onPressed: item.open,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(child: _Scope(memory, child: child)),
+              ],
+            );
+            return SingleChildScrollView(
+              primary: false,
+              scrollDirection: Axis.horizontal,
+              child: SizedBox(
+                width: box.maxWidth.clamp(browse.minViewport, double.infinity),
+                height: box.maxHeight,
+                child: shell,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class GcGroupsPane extends StatelessWidget {
+  const GcGroupsPane({
+    super.key,
+    required this.title,
+    required this.selected,
+    required this.back,
+    required this.groups,
+    required this.select,
+    required this.manage,
+    required this.manageFocus,
+    this.failure,
+    required this.child,
+  });
+  final String title;
+  final String? selected;
+  final FocusNode back;
+  final GcGroupFeed groups;
+  final void Function(String?) select;
+  final VoidCallback manage;
+  final FocusNode manageFocus;
+  final Widget? failure;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final r = Roles.of(context);
+    final styles = Theme.of(context).textTheme;
+    final memory = _Scope.of(context);
+    final previous = memory?._last;
+    if (previous != null &&
+        previous.group &&
+        previous.id != selected &&
+        memory?._nodes[previous]?.hasFocus == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted ||
+            memory?._last != previous ||
+            memory?._nodes[previous] != null)
+          return;
+        final target = memory?._nodes[(group: true, id: selected)] ?? back;
+        if (target.context?.mounted == true) target.requestFocus();
+      });
+    }
+    final pages = <int, List<_Group>>{};
+    Widget? group(BuildContext context, int index) {
+      final first = index == browse.first;
+      _Group? g;
+      if (!first) {
+        final pos = index - browse.step;
+        final offset = pos ~/ browse.groupRows * browse.groupRows;
+        final batch = pages[offset] ??= groups.rows(offset, browse.groupRows);
+        if (pages.length > browse.cache) pages.remove(pages.keys.first);
+        if (pos - offset >= batch.length) return null;
+        g = batch[pos - offset];
+      }
+      final label = g?.label ?? 'All visible';
+      final active = selected == g?.id;
+      return _Choice(
+        focus: first ? back : null,
+        identity: (group: true, id: g?.id),
+        selected: active,
+        press: () => select(g?.id),
+        builder: (focused) => Container(
+          constraints: BoxConstraints(minHeight: r.target),
+          padding: EdgeInsets.symmetric(
+            horizontal: r.panelInset,
+            vertical: r.controlGap,
+          ),
+          decoration: BoxDecoration(
+            color: focused
+                ? cinema.highlight
+                : active
+                ? cinema.active
+                : null,
+            borderRadius: BorderRadius.all(r.corner),
+          ),
+          child: Row(
+            spacing: r.iconGap,
+            children: [
+              if (g?.locked == true)
+                Icon(
+                  Icons.lock_outline,
+                  size: r.cardGap,
+                  color: focused ? cinema.background : cinema.muted,
+                ),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: browse.labelLines,
+                  overflow: TextOverflow.ellipsis,
+                  style: styles.titleMedium?.copyWith(
+                    color: focused
+                        ? cinema.background
+                        : active
+                        ? cinema.accent
+                        : cinema.highlight,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (_, box) => Row(
+        children: [
+          Container(
+            width: (box.maxWidth * browse.groupShare).clamp(
+              browse.groupMin,
+              browse.groupWidth,
+            ),
+            color: cinema.groups,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: EdgeInsets.all(r.panelInset),
+                  child: Text(
+                    title,
+                    style: styles.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                if (failure case final status?)
+                  Expanded(child: SingleChildScrollView(child: status))
+                else ...[
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: r.controlGap),
+                    child: group(context, browse.first),
+                  ),
+                  Expanded(
+                    child: ListView.builder(
+                      key: PageStorageKey((title, 'groups')),
+                      primary: false,
+                      padding: EdgeInsets.symmetric(horizontal: r.controlGap),
+                      itemBuilder: (context, index) =>
+                          group(context, index + browse.step),
+                    ),
+                  ),
+                ],
+                TextButton.icon(
+                  focusNode: manageFocus,
+                  onPressed: manage,
+                  icon: const Icon(Icons.tune),
+                  label: const Text('Manage groups'),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: r.cardGap),
+              child: Focus(
+                canRequestFocus: false,
+                onFocusChange: (value) => memory?._inside = value,
+                child: child,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Choice extends StatefulWidget {
+  const _Choice({
+    this.focus,
+    required this.identity,
+    required this.selected,
+    required this.press,
+    required this.builder,
+  });
+  final _Anchor identity;
+  final Widget Function(bool) builder;
+  final FocusNode? focus;
+  final VoidCallback press;
+  final bool selected;
+  @override
+  State<_Choice> createState() => _ChoiceState();
+}
+
+class _ChoiceState extends State<_Choice> {
+  final _own = FocusNode();
+  FocusNode get node => widget.focus ?? _own;
+  GcBrowseMemory? memory;
+  bool focused = false;
+  void attach() {
+    memory?._nodes[widget.identity] = node;
+    if (widget.focus != null) memory?._groups = node;
+  }
+
+  void detach(_Choice old) {
+    if (memory?._nodes[old.identity] == (old.focus ?? _own))
+      memory?._nodes.remove(old.identity);
+    if (old.focus != null && memory?._groups == old.focus)
+      memory?._groups = null;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    detach(widget);
+    memory = _Scope.of(context);
+    attach();
+  }
+
+  @override
+  void didUpdateWidget(_Choice old) {
+    super.didUpdateWidget(old);
+    detach(old);
+    attach();
+    if (focused) memory?._last = widget.identity;
+  }
+
+  @override
+  void dispose() {
+    detach(widget);
+    _own.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    selected: widget.selected,
+    child: FocusRing(
+      child: InkWell(
+        focusNode: node,
+        onTap: () {
+          node.requestFocus();
+          widget.press();
+        },
+        onFocusChange: (value) {
+          if (!mounted) return;
+          setState(() => focused = value);
+          if (value) memory?._last = widget.identity;
+        },
+        child: widget.builder(focused),
+      ),
+    ),
+  );
+}
+
+class GcCollection extends StatelessWidget {
+  const GcCollection({
+    super.key,
+    required this.section,
+    required this.feed,
+    this.group,
+    this.header,
+    this.footer,
+  });
+  final GcSymbol section;
+  final String? group;
+  final GcListingFeed feed;
+  final Widget? header, footer;
+  @override
+  Widget build(BuildContext context) {
+    final roles = Roles.of(context);
+    return ListView.builder(
+      primary: false,
+      key: PageStorageKey((section, group)),
+      itemCount: feed.count + browse.step + browse.step,
+      itemBuilder: (context, index) {
+        if (index == browse.first) return header ?? const SizedBox.shrink();
+        final offset = index - browse.step;
+        if (offset == feed.count) return footer ?? const SizedBox.shrink();
+        final entry = feed.itemAt(offset);
+        if (entry == null) return SizedBox(height: roles.target);
+        return _Choice(
+          identity: (group: false, id: entry.id),
+          selected: false,
+          press: entry.activate,
+          builder: (focus) => Container(
+            constraints: BoxConstraints(minHeight: roles.target),
+            padding: EdgeInsets.all(roles.controlGap),
+            decoration: BoxDecoration(
+              color: focus ? cinema.active : null,
+              borderRadius: BorderRadius.all(roles.corner),
+            ),
+            child: Row(
+              spacing: roles.iconGap,
+              children: [
+                Icon(section.glyph, color: cinema.accent),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        entry.label,
+                        maxLines: browse.labelLines,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      if (entry.detail case final text?)
+                        Text(
+                          text,
+                          maxLines: browse.labelLines,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

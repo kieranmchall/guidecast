@@ -5,7 +5,7 @@ import 'package:catalogue_application/catalogue_application.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, FocusNode, StatelessWidget, ValueKey, Widget;
+    show BuildContext, FocusNode, StatelessWidget, Widget;
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder, BlocSelector;
 
 sealed class CatalogueIntent {}
@@ -21,12 +21,6 @@ final class SelectGroup extends CatalogueIntent {
   SelectGroup(this.shelf, this.id);
   final Shelf shelf;
   final String? id;
-}
-
-final class TurnPage extends CatalogueIntent {
-  TurnPage(this.shelf, {required this.forward});
-  final Shelf shelf;
-  final bool forward;
 }
 
 final class _Changed extends CatalogueIntent {}
@@ -61,6 +55,29 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   StreamSubscription<void>? _changes;
   StreamSubscription<ImportProgress>? _work;
 
+  final _windows = <(Shelf, String?, int), ListingPage>{};
+
+  String? selectedGroup(Shelf shelf) => _groups[shelf];
+  Listing? listing(ListingPage page, int index) {
+    if (index < page.offset ||
+        index >= (page.total ?? page.items.length) ||
+        page.items.isEmpty)
+      return null;
+    if (index < page.items.length) return page.items[index];
+    final offset = index ~/ page.items.length * page.items.length;
+    final key = (page.shelf, _groups[page.shelf], offset);
+    try {
+      final window = _windows[key] ??= _import.read(page.shelf, offset, key.$2);
+      if (_windows.length > ImportCatalogue.cachedWindows)
+        _windows.remove(_windows.keys.first);
+      if (window.offset != offset || index - offset >= window.items.length)
+        return null;
+      return window.items[index - offset];
+    } on ImportFailure {
+      return null;
+    }
+  }
+
   final _groups = <Shelf, String?>{};
   bool _closed = false;
 
@@ -68,16 +85,11 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
     if (!_closed) add(event);
   }
 
-  SectionView _read(Shelf shelf, {bool? forward, bool reset = false}) {
+  SectionView _read(Shelf shelf) {
+    _windows.removeWhere((key, _) => key.$1 == shelf);
     final old = state[shelf];
-    final page = reset ? null : old?.page;
-    final group = _groups[shelf];
     try {
-      final next = page == null
-          ? _import.first(shelf, group)
-          : forward == null
-          ? _import.read(shelf, page.offset, group)
-          : _import.next(page, forward: forward, group: group);
+      final next = _import.first(shelf, _groups[shelf]);
       return (page: next, failure: old?.failure, staged: old?.staged);
     } on ImportFailure catch (error) {
       // A failed re-read may follow a restriction change.
@@ -129,9 +141,7 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
       case SelectGroup(:final shelf, :final id):
         if (_groups[shelf] == id) return;
         _groups[shelf] = id;
-        next[shelf] = _read(shelf, reset: true);
-      case TurnPage(:final shelf, :final forward):
-        next[shelf] = _read(shelf, forward: forward);
+        next[shelf] = _read(shelf);
     }
     emit(Map.unmodifiable(next));
   }
@@ -207,6 +217,16 @@ class LibraryProgress extends StatelessWidget {
       );
 }
 
+final class _Listings implements GcListingFeed {
+  _Listings(this.count, this.itemAt);
+  @override
+  final int count;
+  @override
+  final ({String id, String label, String? detail, void Function() activate})?
+  Function(int)
+  itemAt;
+}
+
 class CatalogueList extends StatelessWidget {
   const CatalogueList({
     super.key,
@@ -238,12 +258,7 @@ class CatalogueList extends StatelessWidget {
         // The in-memory page may predate the latest synchronous relock.
         return const GcStatus(message: 'Updating visible listings…');
       }
-      void navigate(bool forward) {
-        bloc.add(TurnPage(shelf, forward: forward));
-        GcFocus.afterLayout(back);
-      }
-
-      return GcSectionsList(
+      final header = GcForm(
         children: [
           if (error != null)
             GcForm(
@@ -282,55 +297,36 @@ class CatalogueList extends StatelessWidget {
             )
           else if (page!.items.isEmpty)
             GcStatus(message: 'No visible ${shelf.label} listings.'),
-          if (page != null && page.items.isNotEmpty) ...[
-            GcShelf(
-              key: ValueKey(shelf),
-              title: page.range,
-              fallback: back,
-              children: [
-                for (final item in page.items)
-                  GcTile(
-                    key: ValueKey(item.id),
-                    label: item.title,
-                    symbol: shelf.symbol,
-                    detail:
-                        details[item.id.providerId] ??
-                        item.subtitle ??
-                        switch (shelf) {
-                          Shelf.live => 'Live channel',
-                          Shelf.movies => 'Movie',
-                          Shelf.series => 'Series',
-                        },
-                    onPressed: () {
-                      if (!accessible(item)) return;
-                      GcConfirmation.ask(
-                        context,
-                        title: 'Playback unavailable',
-                        message: 'Playback requires a connection to your provider. Your saved listings are available offline.',
-                        cancel: 'Close',
-                      );
-                    },
-                  ),
-              ],
-            ),
-            if (page.hasPrevious || page.hasMore)
-              GcForm(
-                children: [
-                  if (page.hasPrevious)
-                    GcButton(
-                      label: 'Previous page',
-                      onPressed: () => navigate(false),
-                    ),
-                  if (page.hasMore)
-                    GcButton(
-                      label: 'Next page',
-                      onPressed: () => navigate(true),
-                    ),
-                ],
-              ),
-          ],
-          if (footer case final Widget component) component,
         ],
+      );
+      return GcCollection(
+        section: shelf.symbol,
+        group: bloc.selectedGroup(shelf),
+        header: header,
+        footer: footer,
+        feed: _Listings(
+          page?.total ?? page?.items.length ?? ImportCatalogue.firstOffset,
+          (index) {
+            if (page == null || page != bloc.state[shelf]?.page) return null;
+            final item = bloc.listing(page, index);
+            if (item == null || !accessible(item)) return null;
+            return (
+              id: item.id.providerId,
+              label: item.title,
+              detail: details[item.id.providerId] ?? item.subtitle,
+              activate: () {
+                if (bloc.state[shelf]?.page != page || !accessible(item))
+                  return;
+                GcConfirmation.ask(
+                  context,
+                  title: 'Playback unavailable',
+                  message: 'Playback requires a connection to your provider. Your saved listings are available offline.',
+                  cancel: 'Close',
+                );
+              },
+            );
+          },
+        ),
       );
     },
   );

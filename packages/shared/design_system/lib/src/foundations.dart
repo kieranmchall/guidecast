@@ -114,3 +114,26 @@ class Roles extends ThemeExtension<Roles> {
     );
   }
 }
+
+// Shared proportions for the browsing rail and the two independent panes.
+const browse = (
+  rail: 76.0,
+  minViewport: 720.0,
+  groupWidth: 264.0,
+  groupMin: 160.0,
+  groupShare: .235,
+  groupRows: 32,
+  cache: 4,
+  first: 0,
+  step: 1,
+  labelLines: 2,
+);
+final cinema = (
+  background: scheme.surface,
+  nav: scheme.surfaceContainer,
+  groups: scheme.surfaceContainerHigh,
+  active: scheme.secondaryContainer,
+  accent: scheme.primary,
+  muted: scheme.onSurfaceVariant,
+  highlight: scheme.onSurface,
+);
