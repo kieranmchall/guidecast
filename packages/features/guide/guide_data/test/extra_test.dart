@@ -106,12 +106,24 @@ void main() {
   );
   test('interrupted, empty, denied or unwritable replacement preserves both sources and vault', () async {
     await extra.replace(url);
-    for (final invalid in ['<tv>', '<tv/>', '<tv><channel id="a"/></tv>']) {
+    for (final invalid in [
+      '<tv>',
+      '<tv/>',
+      '<tv><channel id="a"/></tv>',
+      feed('Orphan')
+          .replaceAll('channel="a"', 'channel="unknown"')
+          .replaceAll('channel="b"', 'channel="unknown"'),
+      feed('Duplicate')
+          .replaceFirst('</tv>', '<channel id="a"/><channel id="b"/></tv>'),
+    ]) {
       body = invalid;
       await expectLater(
         extra.replace(replacement),
         throwsA(GuideFailure.invalid),
       );
+      expect(extra.saved, now);
+      expect((await vault.read(VaultKey.guide)).url == url, isTrue);
+      expect(repository.read('2', now, end).single.title, 'Extra station');
     }
     body = feed('Changed');
     code = 403;

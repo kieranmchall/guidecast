@@ -117,12 +117,24 @@ final class ExtraGuide implements ExtraGuideRepository {
 final class _CheckedBatch implements BatchLoad<GuideEntry> {
   _CheckedBatch(this._tx);
   final BatchLoad<GuideEntry> _tx;
-  bool _station = false, _show = false;
-  bool get valid => _station && _show;
+  // Track distinct IDs only. A programme can precede its station or a
+  // later duplicate can invalidate what initially appeared to be a match.
+  static const _maxIds = 100000;
+  final _stations = <String, int>{};
+  final _shows = <String>{};
+  bool get valid => _shows.any((id) => _stations[id] == 1);
   @override
   Future<void> add(List<GuideEntry> rows) {
-    _station |= rows.any((entry) => entry is GuideStation);
-    _show |= rows.any((entry) => entry is GuideInterval);
+    for (final row in rows) {
+      final id = row.channel;
+      if (row is GuideStation) {
+        _stations[id] = (_stations[id] ?? 0) + 1;
+      } else {
+        _shows.add(id);
+      }
+      if (_shows.length > _maxIds || _stations.length > _maxIds)
+        throw GuideFailure.invalid;
+    }
     return _tx.add(rows);
   }
 
