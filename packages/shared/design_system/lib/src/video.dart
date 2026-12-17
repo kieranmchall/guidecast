@@ -71,15 +71,13 @@ class _SlotState extends State<GcVideoSlot> {
       ),
     );
     if (fullScreen) return frame;
-    final viewport = context.dependOnInheritedWidgetOfExactType<PageViewport>();
+    final viewport = pageViewportExtent(context);
     final preview = AspectRatio(aspectRatio: roles.videoRatio, child: frame);
     if (viewport == null) return preview;
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: roles.previewLimit(viewport.extent),
-        ),
+        constraints: BoxConstraints(maxHeight: roles.previewLimit(viewport)),
         child: preview,
       ),
     );

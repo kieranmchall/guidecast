@@ -32,13 +32,17 @@ class GcApp extends StatelessWidget {
 
 /// The scroll view gives its children unbounded height. Preserve its actual
 /// visible extent so a focused preview can always fit inside the safe area.
-class PageViewport extends InheritedWidget {
-  const PageViewport._({required this.extent, required super.child});
+class _PageViewport extends InheritedWidget {
+  const _PageViewport({required this.extent, required super.child});
   final double extent;
 
   @override
-  bool updateShouldNotify(PageViewport oldWidget) => extent != oldWidget.extent;
+  bool updateShouldNotify(_PageViewport oldWidget) =>
+      extent != oldWidget.extent;
 }
+
+double? pageViewportExtent(BuildContext context) =>
+    context.dependOnInheritedWidgetOfExactType<_PageViewport>()?.extent;
 
 class GcPage extends StatelessWidget {
   const GcPage({
@@ -59,7 +63,7 @@ class GcPage extends StatelessWidget {
       body: SafeArea(
         minimum: roles.pageInsets,
         child: LayoutBuilder(
-          builder: (context, constraints) => PageViewport._(
+          builder: (context, constraints) => _PageViewport(
             extent: constraints.maxHeight,
             child: SingleChildScrollView(
               child: Column(
