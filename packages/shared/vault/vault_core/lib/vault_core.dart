@@ -143,6 +143,18 @@ final class PinVerifier extends VaultSecret {
 
 /// Detect credential echoes in provider metadata before publication.
 extension ProviderEchoCheck on ProviderCredentials {
+  bool containsCredential(String value) =>
+      SecretEchoCheck([username, password]).containsCredential(value);
+}
+
+/// Compare untrusted labels against decoded address components without
+/// passing the original URL to the background parser or to UI state.
+final class SecretEchoCheck {
+  SecretEchoCheck(Iterable<String> parts) : _parts = List.unmodifiable(parts);
+  final List<String> _parts;
+  @override
+  String toString() => '[redacted]';
+
   static final _letterOrDigit = RegExp('[a-zA-Z0-9]');
   static final _escape = RegExp(r'(?:%[0-9a-fA-F]{2})+');
 
@@ -169,7 +181,7 @@ extension ProviderEchoCheck on ProviderCredentials {
   }
 
   bool _containsCredential(String value) {
-    for (final credential in [username, password]) {
+    for (final credential in _parts) {
       final secret = credential.trim();
       if (secret.isEmpty) continue;
       if (secret.length >= 4) {

@@ -341,6 +341,32 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
+  bool hasStation(GuideSource source, String channel) {
+    _check();
+    return _storage(
+      () => _db.select(
+        'SELECT 1 FROM guide_stations WHERE source=? AND channel=? AND occurrences=1',
+        [source.name, channel],
+      ).isNotEmpty,
+    );
+  }
+
+  @override
+  void removeExtraGuide() {
+    _check();
+    if (_guide != null) throw DatabaseFailure.busy;
+    final args = [GuideSource.extra.name];
+    _storage(
+      () => _atomic(_db, () {
+        _db.execute('DELETE FROM guide_entries WHERE source=?', args);
+        _db.execute('DELETE FROM guide_stations WHERE source=?', args);
+        _db.execute('DELETE FROM guide_sources WHERE source=?', args);
+      }),
+    );
+    _events.add(DatabaseChange.guide);
+  }
+
+  @override
   List<GuideInterval> programmes(GuideWindow window) {
     _check();
     return _storage(
