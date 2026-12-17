@@ -191,6 +191,37 @@ void main() {
       expect(restored.hasStation(GuideSource.extra, 'a'), isFalse);
     },
   );
+  test('saved IDs survive rename, disappearance, restoration and file reopen independently', () {
+    final db = open();
+    void publish(LocalDatabase store, LibraryKind kind, String? title) {
+      store.beginSection(kind)
+        ..stage([
+          if (title != null) ListingRow('7', title),
+          ListingRow('8', 'Other'),
+        ])
+        ..commit();
+    }
+
+    for (final kind in LibraryKind.values) {
+      publish(db, kind, 'Initial');
+      db.save(LibraryKey(kind, '7'), enabled: true);
+    }
+    publish(db, LibraryKind.movies, 'Renamed');
+    publish(db, LibraryKind.series, null);
+    db.close();
+    final restored = open();
+    List<String> saved(LibraryKind kind) => restored
+        .listings(LibraryPage(kind, group: LibraryPage.favourites))
+        .map((e) => e.title)
+        .toList();
+    expect(saved(LibraryKind.movies), ['Renamed']);
+    expect(saved(LibraryKind.series), isEmpty);
+    publish(restored, LibraryKind.series, 'Returned');
+    restored.save(LibraryKey(LibraryKind.live, '7'), enabled: false);
+    expect(saved(LibraryKind.live), isEmpty);
+    expect(saved(LibraryKind.movies), ['Renamed']);
+    expect(saved(LibraryKind.series), ['Returned']);
+  });
   test('v8 library reopens episodes and specials offline', () {
     final old = open();
     old.beginSection(LibraryKind.series)

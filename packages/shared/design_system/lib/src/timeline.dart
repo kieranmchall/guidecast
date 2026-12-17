@@ -80,6 +80,7 @@ class GcTimeline extends StatefulWidget {
     required this.description,
     this.synopsis,
     this.preview,
+    this.favourite,
     this.returnToNow,
     this.details,
     this.detailsPanel,
@@ -93,6 +94,7 @@ class GcTimeline extends StatefulWidget {
   final String description;
   final String? synopsis;
   final GcVideoSurface? preview;
+  final Widget? favourite;
   final VoidCallback? returnToNow, details;
   final String? notice;
   final Widget? detailsPanel;
@@ -313,6 +315,8 @@ class _TimeState extends State<GcTimeline> {
                                   ),
                                 ),
                         ),
+                        if (widget.detailsPanel == null && widget.favourite != null)
+                          widget.favourite!,
                       ],
                     ),
                   ),

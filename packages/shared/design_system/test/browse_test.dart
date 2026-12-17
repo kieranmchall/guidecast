@@ -107,6 +107,50 @@ void main() {
   );
 
   testWidgets(
+    'poster stars accept pointer and keyboard without opening the title',
+    (tester) async {
+      final feed = _Posters();
+      final changed = <String>[];
+      await tester.pumpWidget(
+        GcApp(
+          tv: true,
+          home: Scaffold(
+            body: GcCollection(
+              section: GcSymbol.movies,
+              feed: feed,
+              favourite: (id, label) => GcFavourite(
+                title: label,
+                compact: true,
+                saved: id == 'i1',
+                failed: false,
+                onPressed: () => changed.add(id),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Remove from favourites · Item 1'), findsOneWidget);
+      await tester.tap(find.byTooltip('Add to favourites · Item 0'));
+      await tester.pumpAndSettle();
+      expect(changed, ['i0']);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 4; i++) {
+        final context = FocusManager.instance.primaryFocus?.context;
+        if (context != null &&
+            context.findAncestorWidgetOfExactType<GcFavourite>() != null)
+          break;
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(changed, hasLength(2));
+      expect(feed.activations, 0);
+    },
+  );
+  testWidgets(
     'decode a poster once across hover and keep the missing image fallback',
     (tester) async {
       final feed = _Posters();

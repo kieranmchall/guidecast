@@ -420,7 +420,7 @@ final class _SqliteStore implements LocalDatabase {
   @override
   bool visibleSeries(String id, String title) {
     _check();
-    final filter = _filter(LibraryPage(LibraryKind.series));
+    final filter = '($_allowed) AND (($_visible) OR ($_saved))';
     return _storage(
       () => _db.select(
         "SELECT 1 FROM channels c WHERE c.kind='series' AND c.id=? AND c.title=? AND ($filter)",
@@ -507,7 +507,7 @@ final class _SqliteStore implements LocalDatabase {
   @override
   bool visibleMovie(String id, String title) {
     _check();
-    final filter = _filter(LibraryPage(LibraryKind.movies));
+    final filter = '($_allowed) AND (($_visible) OR ($_saved))';
     return _storage(
       () => _db.select(
         "SELECT 1 FROM channels c WHERE c.kind='movies' AND c.id=? AND c.title=? AND ($filter)",
@@ -1137,12 +1137,16 @@ final class _SqliteStore implements LocalDatabase {
     (NOT EXISTS(SELECT 1 FROM memberships m WHERE m.kind=c.kind AND m.id=c.id)
       OR EXISTS(SELECT 1 FROM memberships m LEFT JOIN group_preferences p
       ON p.kind=m.kind AND p.id=m.group_id WHERE m.kind=c.kind AND m.id=c.id AND COALESCE(p.hidden,0)=0))''';
+  static const _saved =
+      'EXISTS(SELECT 1 FROM favourites f WHERE f.kind=c.kind AND f.id=c.id)';
+
   String _filter(LibraryPage page) {
     final filter = _visibility(page);
     return hasProtection || resetPending ? '($_allowed) AND ($filter)' : filter;
   }
 
   String _visibility(LibraryPage page) {
+    if (page.group == LibraryPage.favourites) return _saved;
     if (page.group != null)
       return '''EXISTS(SELECT 1 FROM memberships m LEFT JOIN group_preferences p
       ON p.kind=m.kind AND p.id=m.group_id WHERE m.kind=c.kind AND m.id=c.id AND m.group_id=?
@@ -1159,7 +1163,10 @@ final class _SqliteStore implements LocalDatabase {
       if (where == '1') return total;
       return _db.select(
             'SELECT COUNT(*) n FROM channels c WHERE c.kind=? AND $where',
-            [kind.name, if (group != null) group],
+            [
+              kind.name,
+              if (group != null && group != LibraryPage.favourites) group,
+            ],
           ).single['n']
           as int;
     });
@@ -1177,7 +1184,8 @@ final class _SqliteStore implements LocalDatabase {
       ''',
         [
           page.kind.name,
-          if (page.group != null) page.group,
+          if (page.group != null && page.group != LibraryPage.favourites)
+            page.group,
           page.limit,
           page.offset,
         ],

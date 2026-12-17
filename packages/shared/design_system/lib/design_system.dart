@@ -4,6 +4,7 @@ library;
 export 'src/controls.dart'
     show
         GcButton,
+        GcFavourite,
         GcDetails,
         GcChoices,
         GcConfirmation,

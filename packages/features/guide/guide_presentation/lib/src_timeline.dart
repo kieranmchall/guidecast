@@ -164,11 +164,13 @@ class ScheduleBrowser extends StatefulWidget {
     this.notice,
     required this.onTune,
     required this.allowed,
+    this.favourite,
   });
   final WatchGuideWindow window;
   final GcVideoSurface? preview;
   final CorrectSchedule? corrections;
   final bool Function(String id) allowed;
+  final Widget Function(String id, String title, {required bool compact})? favourite;
   final ScheduleNavigation navigation;
   final String? notice;
   final void Function(String id, String label) onTune;
@@ -325,6 +327,8 @@ class _BrowserState extends State<ScheduleBrowser> {
                           }
                         },
                       ),
+                    if (widget.favourite case final save?)
+                      save(current.id, current.label, compact: false),
                     GcButton(
                       label: 'Close',
                       focusNode: _closeDetails,
@@ -353,6 +357,7 @@ class _BrowserState extends State<ScheduleBrowser> {
           synopsis: data.selected?.show?.description,
           notice: widget.notice,
           preview: widget.preview,
+          favourite: widget.favourite?.call(current.id, current.label, compact: true),
           detailsPanel: details,
           returnToNow: () => move(GuideDirection.now),
           details: () => bloc._send(_Activate(epoch, watch: false)),

@@ -62,6 +62,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   WatchOnDemand? _watch;
   GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
+  late ManageFavourites _favourites;
   GuideBloc? _guide;
   WatchGuideWindow? _window;
   CorrectSchedule? _corrections;
@@ -105,6 +106,16 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           now: widget.now,
         ),
       );
+      _favourites = ManageFavourites(
+        StoredFavourites(session.database),
+        (item) =>
+            !_resetting &&
+            !_lockedOut &&
+            _protection!.policy.mayOpen((
+              family: Family.values.byName(item.family.name),
+              id: item.id,
+            ), const []),
+      );
       _groups = {
         for (final shelf in Shelf.values)
           shelf: OrganiseGroups(
@@ -113,6 +124,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
               Shelf.movies => GroupFamily.movies,
               Shelf.series => GroupFamily.series,
             }),
+            favouritesGroup: StoredFavourites.group,
           ),
       };
       final titles = XtreamTitles(
@@ -400,6 +412,27 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             number: episode.number,
           ),
         );
+    Widget favourite(
+      Shelf shelf,
+      FocusNode back,
+      String id,
+      String title, {
+      bool compact = false,
+      void Function()? afterRemoval,
+    }) => FavouriteAction(
+      library: _favourites,
+      item: (family: GroupFamily.values.byName(shelf.name), id: id),
+      title: title,
+      compact: compact,
+      onRemoved: () {
+        if (bloc.selectedGroup(shelf) != StoredFavourites.group) return;
+        if (afterRemoval != null) {
+          afterRemoval();
+        } else {
+          GcFocus.afterLayout(back);
+        }
+      },
+    );
     Widget Function(FocusNode) section(Shelf shelf) =>
         (back) => groups(
           shelf,
@@ -409,6 +442,15 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             shelf: shelf,
             back: back,
             allowed: allowed,
+            favourite: (id, title, {required compact, afterRemoval}) =>
+                favourite(
+                  shelf,
+                  back,
+                  id,
+                  title,
+                  compact: compact,
+                  afterRemoval: afterRemoval,
+                ),
             canPlayEpisode: (show, episode) =>
                 show.id.shelf == Shelf.series &&
                 episode.id.series == show.id &&
@@ -467,6 +509,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                   navigation: _navigation,
                   window: _window!,
                   corrections: _corrections,
+                  favourite: (id, title, {required compact}) =>
+                      favourite(Shelf.live, back, id, title, compact: compact),
                   onTune: (id, label) {
                     if (!available(id)) return;
                     final onTune = widget.onTune;

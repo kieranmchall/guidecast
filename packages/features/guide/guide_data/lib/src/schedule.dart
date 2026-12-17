@@ -22,11 +22,10 @@ final class LocalSchedule implements ScheduleSource {
   bool _reading = false;
   static const _maxBytes = 256 * 1024;
   @override
-  Stream<void> get changes => _db.changes
-      .where((e) => e != DatabaseChange.favourites)
-      .map<void>((event) {
-        if (event != DatabaseChange.guide) cancelLogos();
-      });
+  Stream<void> get changes => _db.changes.map<void>((event) {
+    if (event != DatabaseChange.guide && event != DatabaseChange.favourites)
+      cancelLogos();
+  });
 
   @override
   List<GuideChannel> readWindow(

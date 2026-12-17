@@ -94,9 +94,12 @@ final class MemoryDatabase implements LocalDatabase {
 
   final _episodes = <(String, String), SeriesCache>{};
   @override
-  bool visibleSeries(String id, String title) =>
-      _visible(LibraryPage(LibraryKind.series))
-          .any((row) => row.id == id && row.title == title);
+  bool visibleSeries(String id, String title) => _visible(
+    LibraryPage(
+      LibraryKind.series,
+      includeHidden: isSaved(LibraryKey(LibraryKind.series, id)),
+    ),
+  ).any((row) => row.id == id && row.title == title);
   @override
   SeriesCache? seriesDetails(String id, String title) =>
       visibleSeries(id, title) ? _episodes[(id, title)] : null;
@@ -118,9 +121,12 @@ final class MemoryDatabase implements LocalDatabase {
 
   final _extras = <(String, String), TitleExtras>{};
   @override
-  bool visibleMovie(String id, String title) =>
-      _visible(LibraryPage(LibraryKind.movies))
-          .any((row) => row.id == id && row.title == title);
+  bool visibleMovie(String id, String title) => _visible(
+    LibraryPage(
+      LibraryKind.movies,
+      includeHidden: isSaved(LibraryKey(LibraryKind.movies, id)),
+    ),
+  ).any((row) => row.id == id && row.title == title);
   @override
   TitleExtras? movieExtras(String id, String title) =>
       visibleMovie(id, title) ? _extras[(id, title)] : null;
@@ -392,6 +398,8 @@ final class MemoryDatabase implements LocalDatabase {
     final kind = page.kind;
     return (_rows[kind] ?? const <ListingRow>[]).where((row) {
       if (!_allowed(kind, row)) return false;
+      if (page.group == LibraryPage.favourites)
+        return _favourites.contains(LibraryKey(kind, row.id));
       if (page.group case final String id) {
         return row.groups.contains(id) &&
             (page.includeHidden || !_hidden.contains(LibraryKey(kind, id)));
@@ -771,6 +779,69 @@ void databaseContract(LocalDatabase Function() open) {
       db.reset();
       publish(movie, ['c', 'b', 'a']);
       expect(ids(movie), ['c', 'b', 'a']);
+    },
+  );
+
+  test(
+    'typed favourites filter before paging and never override locks',
+    () async {
+      final changes = <DatabaseChange>[];
+      final subscription = db.changes
+          .where((e) => e == DatabaseChange.favourites)
+          .listen(changes.add);
+      addTearDown(subscription.cancel);
+      for (final kind in LibraryKind.values) {
+        final item = LibraryKey(kind, '1');
+        final group = LibraryKey(kind, 'g');
+        final saved = LibraryPage(
+          kind,
+          group: LibraryPage.favourites,
+          limit: 1,
+        );
+        db.beginSection(kind)
+          ..stage([
+            GroupRow('g', 'Hidden'),
+            ListingRow('x', 'Other'),
+            ListingRow('1', 'Shared', groups: ['g']),
+            ListingRow('2', 'Next'),
+          ])
+          ..commit();
+        expect(db.listings(saved), isEmpty);
+        db.save(item, enabled: true);
+        db.save(item, enabled: true);
+        db.save(LibraryKey(kind, '2'), enabled: true);
+        db.changeGroup(group, GroupChange.hide);
+        expect(db.listings(saved).single.id, '1');
+        expect(
+          db
+              .listings(
+                LibraryPage(kind, group: LibraryPage.favourites, offset: 1),
+              )
+              .single
+              .id,
+          '2',
+        );
+        expect(db.visibleCount(kind, group: LibraryPage.favourites), 2);
+        expect(db.listings(LibraryPage(kind)).map((e) => e.id), ['x', '2']);
+        if (kind == LibraryKind.movies)
+          expect(db.visibleMovie('1', 'Shared'), isTrue);
+        if (kind == LibraryKind.series)
+          expect(db.visibleSeries('1', 'Shared'), isTrue);
+        db.setProtected(group, enabled: true);
+        expect(db.listings(saved).single.id, '2');
+        expect(db.visibleCount(kind, group: LibraryPage.favourites), 1);
+        if (kind == LibraryKind.movies)
+          expect(db.visibleMovie('1', 'Shared'), isFalse);
+        if (kind == LibraryKind.series)
+          expect(db.visibleSeries('1', 'Shared'), isFalse);
+        db.unlockGroup(group);
+        expect(db.listings(saved).single.id, '1');
+        db.save(item, enabled: false);
+        db.save(item, enabled: false);
+        expect(db.listings(saved).single.id, '2');
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(changes, hasLength(9));
     },
   );
 
