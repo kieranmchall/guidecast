@@ -1,0 +1,70 @@
+name: Guidecast verified downloads
+description: Restore only pinned archives and install a fresh toolchain
+inputs:
+  version:
+    required: true
+    description: Flutter stable version
+  sha256:
+    required: true
+    description: SHA-256 of the platform archive
+runs:
+  using: composite
+  steps:
+    - id: keys
+      shell: bash
+      env:
+        SDK_VERSION: ${{ inputs.version }}
+        SDK_SHA256: ${{ inputs.sha256 }}
+        LOCK_SHA256: ${{ hashFiles('pubspec.lock') }}
+        # GitHub also scopes PR cache writes to that PR's merge ref.
+        # A fork or an outside contributor only gets restore steps.
+        SAVE: >-
+          ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' ||
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.event.pull_request.user.login == github.repository_owner &&
+              github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
+      run: |
+        test -n "$LOCK_SHA256"
+        id="v1-$RUNNER_OS-$RUNNER_ARCH-$SDK_VERSION-$SDK_SHA256"
+        echo "sdk=guidecast-sdk-$id" >> "$GITHUB_OUTPUT"
+        echo "pub=guidecast-pub-$id-$LOCK_SHA256" >> "$GITHUB_OUTPUT"
+        echo "save=$SAVE" >> "$GITHUB_OUTPUT"
+    - name: Restore Flutter archive
+      id: sdk
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/guidecast-sdk.archive
+        key: ${{ steps.keys.outputs.sdk }}
+    - name: Verify and install Flutter
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        SDK_VERSION: ${{ inputs.version }}
+        SDK_SHA256: ${{ inputs.sha256 }}
+      run: |
+        bash "$GITHUB_ACTION_PATH/flutter.sh"
+    - name: Save verified Flutter archive
+      if: steps.keys.outputs.save == 'true' && steps.sdk.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/guidecast-sdk.archive
+        key: ${{ steps.keys.outputs.sdk }}
+    - name: Restore public package archives
+      id: pub
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/guidecast-packages
+        key: ${{ steps.keys.outputs.pub }}
+    - name: Verify packages against the workspace lockfile
+      shell: bash
+      run: |
+        export PUB_CACHE="$RUNNER_TEMP/guidecast-pub"
+        echo "PUB_CACHE=$PUB_CACHE" >> "$GITHUB_ENV"
+        python3 "$GITHUB_ACTION_PATH/packages.py"
+    - name: Save verified public package archives
+      if: steps.keys.outputs.save == 'true' && steps.pub.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/guidecast-packages
+        key: ${{ steps.keys.outputs.pub }}
