@@ -53,7 +53,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
   late final Timer _tick;
   bool _closed = false;
   Object _epoch = Object();
-  final _pending = <String>{};
+  final _pending = <String, Object>{};
   void _send(_Intent event) {
     if (!_closed) add(event);
   }
@@ -81,7 +81,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
       return;
     final previous = state.view;
     if (event is _Badge) {
-      if (event.epoch != _epoch) return;
+      if (event.epoch != _pending[event.id]) return;
       _pending.remove(event.id);
       if (previous == null ||
           !previous.channels.any((row) => row.id == event.id))
@@ -102,13 +102,18 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
         _Point(:final id, :final at) => _window.point(id, at),
         _ => _window.read(),
       };
+      final visible = view.channels.map((channel) => channel.id).toSet();
+      _pending.removeWhere((id, _) => !visible.contains(id));
       final logos = <String, Uint8List?>{};
       for (final channel in view.channels) {
         final id = channel.id;
         if (event is! _Refresh && state.logos.containsKey(id)) {
           logos[id] = state.logos[id];
-        } else if (_pending.add(id)) {
-          unawaited(_logo(id, _epoch));
+        } else if (!_pending.containsKey(id)) {
+          // Returning to a recently evicted channel must not accept its
+          // original, cancelled image request.
+          final request = _pending[id] = Object();
+          unawaited(_logo(id, request));
         }
       }
       emit((view: view, logos: Map.unmodifiable(logos), failed: false));

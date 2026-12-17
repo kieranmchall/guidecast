@@ -44,7 +44,12 @@ final class LocalSchedule implements ScheduleSource {
           limit: limit,
         ),
       );
-      final ids = rows.map((row) => row.id).toSet();
+      final current = {for (final row in rows) row.id: row.artwork};
+      // A catalogue refresh can replace or remove an image without
+      // changing the channel ID. Cancel before exposing the new window.
+      final ids = _references.keys
+          .where((id) => current[id] == _references[id])
+          .toSet();
       _references.removeWhere((id, _) => !ids.contains(id));
       _cache.removeWhere((id, _) => !ids.contains(id));
       for (final id in _loading.keys.toList()) {
@@ -105,6 +110,7 @@ final class LocalSchedule implements ScheduleSource {
       if (bytes.isNotEmpty &&
           generation == _generation &&
           _loading[id] == call &&
+          _references[id] == reference &&
           allowed()) {
         image = bytes.takeBytes();
         return image;

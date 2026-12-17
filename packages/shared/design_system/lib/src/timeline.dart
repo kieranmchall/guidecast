@@ -344,9 +344,10 @@ class _TimeState extends State<GcTimeline> {
                                 child: Row(
                                   spacing: roles.iconGap,
                                   children: [
-                                    if (lane >=
-                                        roles.brandExtent + roles.artExtent)
-                                      logo(row),
+                                    SizedBox.square(
+                                      dimension: roles.symbolExtent,
+                                      child: logo(row),
+                                    ),
                                     Expanded(
                                       child: Text(
                                         row.label,

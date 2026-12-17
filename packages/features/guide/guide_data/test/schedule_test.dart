@@ -104,6 +104,16 @@ void main() {
       expect(await data.logo(id), isNull);
     }
     expect(transport.requests, 2);
+    // When an import removes an icon, even a reused channel ID must
+    // lose the previous image before an invalidation is processed.
+    db.beginSection(LibraryKind.live)
+      ..stage([
+        GroupRow('g', 'Stations'),
+        ListingRow('1', 'News', groups: ['g']),
+      ])
+      ..commit();
+    data.readWindow('g', 0, 5, start, end);
+    expect(await data.logo('1'), isNull);
     final group = LibraryKey(LibraryKind.live, 'g');
     db.setProtected(group, enabled: true);
     expect(await data.logo('1'), isNull);
