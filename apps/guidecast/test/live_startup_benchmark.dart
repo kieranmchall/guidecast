@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -12,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:network_core/network_core.dart';
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_data/playback_data.dart';
+import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
@@ -89,8 +91,70 @@ final class _TimedPlayer implements PlayerEngine {
   void dispose() => player.dispose();
 }
 
+// Bound the clock experiment to synchronous delivery of a synthetic 415.
+// The production session still owns cancellation, retry limits and the switch
+// to TS. The native player and transport receive no special instructions.
+final class _ObservedLive implements LiveTransport {
+  _ObservedLive(this.live, this.server);
+  final LiveTransport live;
+  final _Server server;
+
+  @override
+  PlaybackInformation? get information => live.information;
+  @override
+  void stop() => live.stop();
+
+  @override
+  Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
+    final sample = server.current;
+    return live
+        .start(channel, format)
+        .transform(
+          StreamTransformer<LiveEvent, LiveEvent>.fromHandlers(
+            handleData: (event, sink) =>
+                sample.deliver(format, event, sink.add),
+          ),
+        );
+  }
+}
+
 class _Sample {
-  _Sample(this.ts, this.profile, this.gop, this.warm, this.channel);
+  _Sample(
+    this.ts,
+    this.profile,
+    this.gop,
+    this.warm,
+    this.channel, {
+    this.immediate = false,
+  });
+  final bool immediate;
+  bool _mismatch = false;
+  void deliver(
+    LiveFormat format,
+    LiveEvent event,
+    void Function(LiveEvent) forward,
+  ) {
+    _mismatch =
+        format == LiveFormat.hls &&
+        event == LiveEvent.incompatible &&
+        ts &&
+        marks.containsKey('manifestReply');
+    try {
+      forward(event);
+    } finally {
+      _mismatch = false;
+    }
+  }
+
+  Duration timerDelay(Duration requested) {
+    if (!_mismatch || requested != const Duration(seconds: 1)) return requested;
+    if (marks.containsKey('fallbackTimer')) {
+      throw StateError('Ambiguous fallback timing');
+    }
+    mark('fallbackTimer');
+    return immediate ? Duration.zero : requested;
+  }
+
   final bool ts, warm;
   final int gop, channel;
   final _Profile profile;
@@ -187,6 +251,23 @@ class _Server {
     http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
 
     http.listen(_serve);
+  }
+
+  void dispatch(_Sample sample, void Function() select) {
+    current = sample;
+    IOOverrides.runWithIOOverrides(() {
+      runZoned(
+        () {
+          sample.watch.start();
+          select();
+          sample.mark('dispatch');
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, requested, callback) =>
+              parent.createTimer(zone, sample.timerDelay(requested), callback),
+        ),
+      );
+    }, _LocalOnly(http.port, sample));
   }
 
   Future<void> _serve(HttpRequest request) async {
@@ -311,13 +392,8 @@ Future<void> _visible(WidgetTester tester, _Sample sample, String label) async {
   throw StateError('No matching picture within the observation window');
 }
 
-Future<void> _pair(
-  WidgetTester tester,
-  _Server server,
-  bool ts,
-  _Profile profile,
-  int gop,
-) async {
+Future<({PlayerEngine player, PlaybackSession session, void Function() close})>
+_fixture(_Server server) async {
   server.pair++;
   final policy = OriginPolicy(consentedHttp: [server.origin]);
   final vault = FakeVaultStore().open(VaultAccount.generate());
@@ -332,14 +408,41 @@ Future<void> _pair(
     ..commit();
   final player = createMpvPlayer(policy, silent: true);
   final session = PlaybackSession(
-    XtreamLive(
-      _TimedPlayer(player, server),
-      vault,
-      policy,
-      db,
-      interactive: true,
+    _ObservedLive(
+      XtreamLive(
+        _TimedPlayer(player, server),
+        vault,
+        policy,
+        db,
+        interactive: true,
+      ),
+      server,
     ),
   );
+  return (
+    player: player,
+    session: session,
+    close: () {
+      session.dispose();
+      player.dispose();
+      vault.close();
+      db.close();
+    },
+  );
+}
+
+Future<void> _pair(
+  WidgetTester tester,
+  _Server server,
+  bool ts,
+  _Profile profile,
+  int gop,
+  int round, {
+  bool immediate = false,
+}) async {
+  final fixture = await _fixture(server);
+  final player = fixture.player;
+  final session = fixture.session;
   final events = player.events.listen((event) => server.current.event(event));
   late void Function(String, String) select;
   await tester.pumpWidget(
@@ -364,19 +467,16 @@ Future<void> _pair(
   );
   try {
     for (final channel in [1, 2]) {
-      final sample = server.current = _Sample(
+      final sample = _Sample(
         ts,
         profile,
         gop,
         channel == 2,
         channel,
+        immediate: immediate,
       );
       await tester.runAsync(() async {
-        IOOverrides.runWithIOOverrides(() {
-          sample.watch.start();
-          select('$channel', 'Fixture');
-          sample.mark('dispatch');
-        }, _LocalOnly(server.http.port, sample));
+        server.dispatch(sample, () => select('$channel', 'Fixture'));
       });
       expect(session.channelId, '$channel');
       await _visible(tester, sample, 'picture');
@@ -404,7 +504,18 @@ Future<void> _pair(
       expect(sample.marks.containsKey('media'), isTrue);
       expect(sample.marks.containsKey('playing'), isTrue);
       expect(sample.marks.containsKey('audioTrack'), isTrue);
+      expect(sample.marks.containsKey('fallbackTimer'), ts);
+      if (ts) {
+        expect(sample.requests, 2);
+        expect(sample.marks.containsKey('unsupported'), isTrue);
+        expect(
+          sample.marks['fallbackopen']!,
+          greaterThanOrEqualTo(sample.marks['fallbackTimer']!),
+        );
+      }
       final result = <String, Object>{
+        'round': round,
+        'immediate': immediate,
         'format': ts ? 'ts' : 'hls',
         'profile': profile.name,
         'gop': gop,
@@ -419,10 +530,7 @@ Future<void> _pair(
   } finally {
     await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Done')));
     await tester.runAsync(events.cancel);
-    session.dispose();
-    player.dispose();
-    vault.close();
-    db.close();
+    fixture.close();
   }
 }
 
@@ -471,6 +579,68 @@ void main() {
       client.close(force: true);
     }
   });
+  test('only the synthetic HLS mismatch timer is eligible', () {
+    const one = Duration(seconds: 1);
+    for (final ts in [false, true]) {
+      for (final format in LiveFormat.values) {
+        for (final event in LiveEvent.values) {
+          final sample = _Sample(
+            ts,
+            _Profile.fast,
+            12,
+            false,
+            1,
+            immediate: true,
+          );
+          sample.deliver(
+            format,
+            event,
+            (_) => expect(sample.timerDelay(one), one),
+          );
+          sample.mark('manifestReply');
+          sample.deliver(format, event, (received) {
+            expect(received, event);
+            const two = Duration(seconds: 2);
+            expect(sample.timerDelay(two), two);
+            final eligible =
+                ts &&
+                format == LiveFormat.hls &&
+                event == LiveEvent.incompatible;
+            expect(sample.timerDelay(one), eligible ? Duration.zero : one);
+          });
+          expect(sample.timerDelay(one), one);
+        }
+      }
+    }
+  });
+  test(
+    'a switch cancels even the zero-delay fallback before it opens TS',
+    () async {
+      final fixture = await _fixture(server);
+      addTearDown(fixture.close);
+      final session = fixture.session;
+      final first = _Sample(true, _Profile.fast, 12, false, 1, immediate: true);
+      final replacing = _Sample(false, _Profile.fast, 12, true, 2);
+      // State notifications are microtasks. Supersede the first selection
+      // before the next event-loop turn without waiting on a wall-clock race.
+      final queued = session.states.firstWhere(
+        (s) => s == LiveStatus.reconnecting,
+      );
+      server.dispatch(first, () => session.tune(LiveChannel('1')));
+      await queued.timeout(const Duration(seconds: 5));
+      expect(first.marks.containsKey('fallbackTimer'), isTrue);
+      final playing = session.states.firstWhere((s) => s == LiveStatus.playing);
+      server.dispatch(replacing, () => session.tune(LiveChannel('2')));
+      await playing.timeout(const Duration(seconds: 5));
+      expect(session.channelId, '2');
+      expect(first.requests, 1);
+      expect(first.bytes, 0);
+      expect(replacing.marks.containsKey('media'), isTrue);
+      expect(first.marks.containsKey('fallbackopen'), isFalse);
+      expect(replacing.marks.containsKey('fallbackopen'), isFalse);
+    },
+  );
+
   testWidgets('synthetic startup timing', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(640, 400);
@@ -478,11 +648,23 @@ void main() {
     for (var run = 0; run < 3; run++) {
       for (final profile in _Profile.values) {
         for (final gop in [12, 48]) {
-          for (final ts in [false, true]) {
-            await _pair(tester, server, ts, profile, gop);
+          await _pair(tester, server, false, profile, gop, run);
+          // Matched pairs share the same synthetic bytes. Alternate the
+          // order so neither TS condition systematically runs first.
+          final first = (run + profile.index + (gop == 12 ? 0 : 1)).isOdd;
+          for (final immediate in [first, !first]) {
+            await _pair(
+              tester,
+              server,
+              true,
+              profile,
+              gop,
+              run,
+              immediate: immediate,
+            );
           }
         }
       }
     }
-  }, timeout: const Timeout(Duration(minutes: 5)));
+  }, timeout: const Timeout(Duration(minutes: 7)));
 }
