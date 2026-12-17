@@ -40,6 +40,7 @@ class SignedInLibrary extends StatefulWidget {
 class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
+  late Map<Shelf, OrganiseGroups> _groups;
   GuideBloc? _guide;
   @override
   void initState() {
@@ -51,6 +52,16 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   void _open() {
     try {
       final session = _session = widget.openSession();
+      _groups = {
+        for (final shelf in Shelf.values)
+          shelf: OrganiseGroups(
+            StoredGroups(session.database, switch (shelf) {
+              Shelf.live => GroupFamily.live,
+              Shelf.movies => GroupFamily.movies,
+              Shelf.series => GroupFamily.series,
+            }),
+          ),
+      };
       final repository = XtreamCatalogue(
         session.database,
         session.network,
@@ -130,13 +141,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     }
     Widget groups(Shelf shelf, FocusNode back, Widget child) => LibraryGroups(
       key: ValueKey(shelf),
-      groups: OrganiseGroups(
-        StoredGroups(_session!.database, switch (shelf) {
-          Shelf.live => GroupFamily.live,
-          Shelf.movies => GroupFamily.movies,
-          Shelf.series => GroupFamily.series,
-        }),
-      ),
+      groups: _groups[shelf]!,
       back: back,
       select: (id) => bloc.add(SelectGroup(shelf, id)),
       child: child,

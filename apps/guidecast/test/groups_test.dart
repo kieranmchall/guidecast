@@ -136,12 +136,14 @@ void main() {
 
       bool focused(String label) {
         final focus = FocusManager.instance.primaryFocus?.context;
-        var found = false;
-        tester.element(find.text(label).first).visitAncestorElements((element) {
-          found = element == focus;
-          return !found;
-        });
-        return found;
+        return focus != null &&
+            find
+                .descendant(
+                  of: find.byWidget(focus.widget),
+                  matching: find.text(label),
+                )
+                .evaluate()
+                .isNotEmpty;
       }
 
       await tap('Movies');
@@ -208,6 +210,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('F film'), findsOneWidget);
       expect(focused('F'), isTrue);
+      await tap('Home');
+      expect(find.textContaining('Movies · 6 saved'), findsOneWidget);
       expect(network.requests, 0);
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
     });

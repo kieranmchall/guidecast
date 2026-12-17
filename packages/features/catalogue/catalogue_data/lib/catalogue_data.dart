@@ -79,6 +79,7 @@ final class XtreamCatalogue implements CatalogueRepository {
             rating: row.rating,
           ),
         ),
+        savedTotal: _database.count(kind),
         lastSuccess: _database.lastSuccess(kind),
       );
     } on DatabaseFailure {

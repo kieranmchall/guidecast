@@ -161,7 +161,7 @@ extension on Shelf {
 }
 
 String _progress(Shelf shelf, SectionView? view) {
-  final total = view?.page?.total;
+  final total = view?.page?.savedTotal;
   final count = view?.staged;
   final status = view?.failure != null
       ? 'Open to retry'

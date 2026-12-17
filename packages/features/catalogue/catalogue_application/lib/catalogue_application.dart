@@ -31,14 +31,14 @@ final class ImportCatalogue {
   Stream<ImportProgress> call({Shelf? retry}) async* {
     for (final shelf in retry == null ? Shelf.values : [retry]) {
       try {
-        if (retry == null && read(shelf).total != null) continue;
+        if (retry == null && read(shelf).savedTotal != null) continue;
         yield (shelf: shelf, staged: 0, failure: null, complete: false);
         await for (final count in _repository.importSection(shelf)) {
           yield (shelf: shelf, staged: count, failure: null, complete: false);
         }
         yield (
           shelf: shelf,
-          staged: read(shelf).total!,
+          staged: read(shelf).savedTotal!,
           failure: null,
           complete: true,
         );
