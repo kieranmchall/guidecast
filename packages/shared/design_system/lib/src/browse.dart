@@ -583,9 +583,13 @@ class _PosterState extends State<_Poster> {
       builder: (_, snapshot) {
         final bytes = snapshot.data;
         if (bytes == null || bytes.isEmpty) return fallback();
-        return Image.memory(
-          bytes,
-          cacheWidth: browse.posterPixels,
+        return Image(
+          image: ResizeImage(
+            MemoryImage(bytes),
+            width: browse.posterPixels,
+            height: browse.posterHeightPixels,
+            policy: ResizeImagePolicy.fit,
+          ),
           fit: BoxFit.cover,
           excludeFromSemantics: true,
           errorBuilder: (_, _, _) => fallback(),

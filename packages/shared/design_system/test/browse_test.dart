@@ -40,7 +40,7 @@ class _Posters extends _Feed implements GcPosterFeed {
     if (index != 0) return null;
     loads++;
     return base64Decode(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'iVBORw0KGgoAAAANSUhEUgAAABQAAAPoCAAAAAD7WoEuAAAAK0lEQVR4nO3BMQEAAADCoPVPbQsvoAAAAAAAAAAAAAAAAAAAAAAAAAAAeBhSCAABkK6C0gAAAABJRU5ErkJggg==',
     );
   };
 }
@@ -64,7 +64,9 @@ void main() {
         await precacheImage(image.image, tester.element(find.byType(Image)));
       });
       await tester.pumpAndSettle();
-      expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
+      final decoded = tester.widget<RawImage>(find.byType(RawImage)).image!;
+      expect(decoded.height, lessThanOrEqualTo(480));
+      expect(decoded.width, lessThanOrEqualTo(10));
       expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer();

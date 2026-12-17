@@ -145,6 +145,7 @@ const browse = (
   posterRatio: 2 / 3,
   posterCaption: 96.0,
   posterPixels: 320,
+  posterHeightPixels: 480,
   maxPosters: 8,
   minPosters: 2,
   cache: 4,
