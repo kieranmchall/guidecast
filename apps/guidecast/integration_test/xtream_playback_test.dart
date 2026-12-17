@@ -64,6 +64,10 @@ void main() {
             response.statusCode = 503;
           } else if (mode == 'unavailable') {
             response.statusCode = 404;
+          } else if (mode == 'redirect302' || mode == 'redirect307') {
+            response.statusCode = mode == 'redirect302' ? 302 : 307;
+            response.headers.set(HttpHeaders.locationHeader, request.uri.path);
+            response.headers.set(HttpHeaders.retryAfterHeader, '30');
           } else if (mode == 'busyStream') {
             response.statusCode = 503;
             response.headers.set(HttpHeaders.retryAfterHeader, '30');
@@ -154,7 +158,12 @@ void main() {
       expect(streams, 1);
     });
   }
-  for (final scenario in ['busyStream', 'restricted']) {
+  for (final scenario in [
+    'busyStream',
+    'restricted',
+    'redirect302',
+    'redirect307',
+  ]) {
     test('a refused stream stops after one request for $scenario', () async {
       mode = scenario;
       await verify(await launch(), 77, 'not run (refused)');
