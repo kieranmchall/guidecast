@@ -64,10 +64,14 @@ void composeFor(PlayerEngine player, double? ratio) {
   engine._currentPlayback?._resized = true;
 }
 
+// Match the sub-pos option in gc_create. Keep the default TV clearance on
+// the first frame, then move higher if wrapping or insets require more room.
+const _captionBottom = 78;
+
 void positionCaptionsFor(PlayerEngine player, double? bottom) {
   (player as _Engine)._captionPosition = bottom == null
-      ? 100
-      : (bottom * 100).floor().clamp(0, 100);
+      ? _captionBottom
+      : (bottom * 100).floor().clamp(0, _captionBottom);
 }
 
 /// Private to this package. Only the Flutter bridge subscribes to frames.
@@ -100,7 +104,7 @@ final class _Engine extends SessionPlayer {
   final _frames = StreamController<Frame?>.broadcast();
   Frame? _latest;
   double? _ratio;
-  int _captionPosition = 100;
+  int _captionPosition = _captionBottom;
   _Playback? _currentPlayback;
 
   @override
@@ -161,7 +165,7 @@ final class _Playback {
   Pointer<Uint8> _buffer = nullptr, _pixels = nullptr;
   int _pixelBytes = 0;
   bool _resized = false;
-  int _captionPosition = 100;
+  int _captionPosition = _captionBottom;
   Timer? _clock, _deadline;
   bool _pumping = false, _started = false, _ready = false;
   int _offset = 0, _consumed = 0;

@@ -22,6 +22,8 @@ class _Binding extends AutomatedTestWidgetsFlutterBinding {
 // be round in Auto, and the red registration marks touch all four corners.
 Future<void> _card(Directory directory, bool wide) async {
   final name = wide ? 'wide' : 'square';
+  // Keep the centreline clear of the caption's outline in every shape.
+  const radius = 90;
   final pixels = BytesBuilder();
   pixels.add('P6\n640 480\n255\n'.codeUnits);
   for (var y = 0; y < 480; y++) {
@@ -32,7 +34,7 @@ Future<void> _card(Directory directory, bool wide) async {
       pixels.add(
         corner
             ? const [230, 20, 20]
-            : dx * dx + dy * dy <= 100 * 100
+            : dx * dx + dy * dy <= radius * radius
             ? const [20, 220, 55]
             : const [16, 32, 64],
       );
@@ -294,6 +296,7 @@ void main() {
             );
           }
 
+          int? initialBottom;
           double? caption;
           int? started;
           for (final mode in [
@@ -374,6 +377,7 @@ void main() {
             final width = size.width.toInt();
             final height = size.height.toInt();
             final bare = _captionBounds(pixels, width, height);
+            initialBottom ??= bare.bottom;
             late Uint8List combined;
             for (var attempt = 0; attempt < 15; attempt++) {
               await tester.runAsync(
@@ -448,6 +452,42 @@ void main() {
                 PlaybackPhase.paused,
           );
           final position = events.whereType<PositionChanged>().last.position;
+          // Check the initial unoccluded position as well as repeated
+          // dismissals. The native startup option and Dart's restored value
+          // must agree, including when no new decoder frame is arriving.
+          Future<int> pausedBottom(bool controls) async {
+            // A deep safe inset requires more clearance than the normal bar.
+            tester.view.padding = FakeViewPadding(bottom: controls ? 180 : 0);
+            await show(GcPictureShape.automatic, controls: controls);
+            await tester.pump();
+            final size = tester.view.physicalSize;
+            final bottom = controls
+                ? tester.getTopLeft(find.byType(GcTransportBar)).dy.floor()
+                : size.height.toInt();
+            var y = 0;
+            for (var i = 0; i < 30; i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 50)),
+              );
+              await tester.pump();
+              final rendered = await capture();
+              final bounds = _captionBounds(
+                rendered,
+                size.width.toInt(),
+                bottom,
+              );
+              y = bounds.bottom;
+              if (bounds.width > 50 &&
+                  (controls ? y < initialBottom! : y == initialBottom)) {
+                break;
+              }
+            }
+            return y;
+          }
+
+          expect(await pausedBottom(false), initialBottom);
+          expect(await pausedBottom(true), inExclusiveRange(0, initialBottom!));
+          expect(await pausedBottom(false), initialBottom);
           await show(GcPictureShape.cinema);
           await waitFor(
             () => (last!.columns / last!.rows - 2.39).abs() < 0.005,
