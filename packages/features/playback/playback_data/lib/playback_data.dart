@@ -90,6 +90,23 @@ final class XtreamLive implements LiveTransport {
           return MediaSource(
             uri,
             hls ? StreamFormat.hls : StreamFormat.transportStream,
+            permitsHandoff: (target) {
+              // Only an opaque provider-issued path, never a copied login.
+              // Reject nested escapes, query parameters and credential echoes.
+              if (target.hasQuery || target.path.isEmpty || target.path == '/')
+                return false;
+              final decoded = Uri.decodeComponent(target.toString());
+              if (decoded.contains('%')) return false;
+              for (final field in [
+                credentials.username,
+                credentials.password,
+              ]) {
+                if (decoded.contains(field) ||
+                    target.toString().contains(field))
+                  return false;
+              }
+              return true;
+            },
           );
         });
         if (!events.isClosed) events.add(LiveEvent.playing);

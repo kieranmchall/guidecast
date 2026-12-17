@@ -31,6 +31,17 @@ final class OriginPolicy {
       allows(destination) &&
       source.origin == destination.origin;
 
+  /// Validate the shape of a *candidate* stream destination. This does not
+  /// approve a request or change the HTTP consent of any other client.
+  bool isMediaCandidate(Uri source, Uri target) =>
+      allows(source) &&
+      _valid(target) &&
+      !target.authority.contains('@') &&
+      !target.hasQuery &&
+      target.origin != source.origin &&
+      (source.scheme != 'https' || target.scheme == 'https') &&
+      RegExp(r'^[a-zA-Z0-9.-]+$').hasMatch(target.host);
+
   Uri redirect(Uri source, String location) {
     if (location.trim().isEmpty) throw NetworkFailure.refused;
     try {

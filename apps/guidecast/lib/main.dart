@@ -4,8 +4,16 @@ import 'package:account_application/account_application.dart';
 import 'package:account_presentation/account_presentation.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, State, StatefulWidget, Widget, VoidCallback, runApp;
+    show
+        StatelessWidget,
+        BuildContext,
+        State,
+        StatefulWidget,
+        Widget,
+        VoidCallback,
+        runApp;
 import 'package:navigation_presentation/navigation_presentation.dart';
+import 'package:player_mpv/player_mpv.dart';
 
 import 'account.dart';
 import 'guidecast.dart';
@@ -19,19 +27,7 @@ void main() {
     }
     final folder = Directory('$home/Library/Application Support/Guidecast');
     final host = AccountHost(folder);
-    runApp(
-      GcApp(
-        home: GuidecastRoot(
-          signIn: host.signIn,
-          onClose: host.close,
-          openSession: () => GuidecastSession(
-            host.activePolicy,
-            account: host.account,
-            databasePath: '${folder.path}/${host.libraryId}.sqlite',
-          ),
-        ),
-      ),
-    );
+    runApp(GcApp(home: _MacHost(host, folder)));
   } catch (_) {
     runApp(
       const GcApp(
@@ -88,5 +84,37 @@ class _SetupState extends State<GuidecastRoot> {
             now: widget.now,
             onReset: () => _bloc.add(LocalResetCompleted()),
           ),
+  );
+}
+
+class _MacHost extends StatelessWidget {
+  const _MacHost(this.host, this.folder);
+  final AccountHost host;
+  final Directory folder;
+  @override
+  Widget build(BuildContext context) => GuidecastRoot(
+    signIn: host.signIn,
+    onClose: host.close,
+    openSession: () => GuidecastSession(
+      host.activePolicy,
+      createPlayer: (policy) => createMpvPlayer(
+        policy,
+        approveMediaOrigin: (origin) async {
+          if (!context.mounted) return false;
+          return GcConfirmation.ask(
+            context,
+            title: 'Allow this media server?',
+            message:
+                'Your provider sent playback to $origin. '
+                '${origin.startsWith("http://") ? "HTTP exposes the stream and its access link in transit. " : ""}'
+                'Only allow a server you trust. Permission lasts until you leave this account or quit.',
+            cancel: 'Cancel',
+            confirm: 'Allow playback',
+          );
+        },
+      ),
+      account: host.account,
+      databasePath: '${folder.path}/${host.libraryId}.sqlite',
+    ),
   );
 }

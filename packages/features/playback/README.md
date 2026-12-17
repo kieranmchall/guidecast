@@ -48,3 +48,14 @@ transfer (`stream`) and early end of playback (`ended`). These labels
 describe where playback stopped. They do not identify the cause or change
 app retry behaviour. A skip (exit 77) is not a pass. Record only the
 revision and redacted outcome.
+
+### Playback on a separate media host
+
+For live playback, a provider may issue a media path on another host. The
+desktop host asks for consent for that exact media origin, showing only
+the origin. Consent lasts for the signed-in player session. A delegated
+request carries no login, cookies or provider headers. Reject a downgrade,
+user information, a copied login, a query, an unsolicited playlist host or
+a further change of origin. Relative HLS segments stay on the approved
+manifest origin. Metadata, artwork and the default unattended command keep
+their existing policy. A client without a consent callback fails closed.

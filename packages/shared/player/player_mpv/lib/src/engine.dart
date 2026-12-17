@@ -25,8 +25,15 @@ PlayerEngine createMpvPlayer(
   OriginPolicy policy, {
   bool silent = false,
   MpvDiagnostics? diagnostics,
+  Future<bool> Function(String origin)? approveMediaOrigin,
   bool useEnvironmentProxy = false,
-}) => _Engine(policy, silent, diagnostics, useEnvironmentProxy);
+}) => _Engine(
+  policy,
+  silent,
+  diagnostics,
+  useEnvironmentProxy,
+  approveMediaOrigin,
+);
 
 typedef Frame = ({Uint8List rgba, int columns, int rows});
 
@@ -52,7 +59,11 @@ final class _Engine extends SessionPlayer {
     this._silent,
     this._diagnostics,
     this._useEnvironmentProxy,
+    this._approve,
   );
+  final Future<bool> Function(String)? _approve;
+  // One engine per signed-in session. Never store stream paths or tokens.
+  final _approved = <(String, String)>{};
   final bool _useEnvironmentProxy;
   final MpvDiagnostics? _diagnostics;
   final OriginPolicy _policy;
@@ -68,7 +79,13 @@ final class _Engine extends SessionPlayer {
     final playback = _currentPlayback = _Playback(
       this,
       tune,
-      _MediaInput(_policy, source, useEnvironmentProxy: _useEnvironmentProxy),
+      _MediaInput(
+        _policy,
+        source,
+        useEnvironmentProxy: _useEnvironmentProxy,
+        approve: _approve,
+        approved: _approved,
+      ),
     );
     unawaited(playback.start());
   }
@@ -117,7 +134,9 @@ final class _Playback {
 
   Future<void> start() async {
     try {
-      await input.start().timeout(_timeout);
+      // The user can take time to decide. Bound network I/O separately so
+      // waiting for consent cannot trigger a retry or a second tune.
+      await input.start();
       if (!tune.active) return;
       _buffer = malloc<Uint8>(_chunk);
       handle = _create(

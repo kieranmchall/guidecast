@@ -13,7 +13,13 @@ typedef _Page = ({
 /// A per-tune, non-Dio media transport. No cookies, automatic redirects,
 /// certificate overrides or forwarded provider headers.
 final class _MediaInput {
-  _MediaInput(this.policy, this._source, {required bool useEnvironmentProxy}) {
+  _MediaInput(
+    this.policy,
+    this._source, {
+    required bool useEnvironmentProxy,
+    required this.approve,
+    required this.approved,
+  }) {
     _client = HttpClient()
       ..autoUncompress = false
       ..connectionTimeout = _timeout;
@@ -23,6 +29,55 @@ final class _MediaInput {
   }
 
   final OriginPolicy policy;
+  final Future<bool> Function(String)? approve;
+  final Set<(String, String)> approved;
+  String? _mediaOrigin;
+
+  bool _permitted(Uri uri) =>
+      policy.allowsForwarding(source.uri, uri) ||
+      (_mediaOrigin != null &&
+          uri.hasAuthority &&
+          uri.origin == _mediaOrigin &&
+          policy.isMediaCandidate(source.uri, uri) &&
+          source.permitsHandoff?.call(uri) == true);
+
+  Future<Uri> _redirect(Uri from, String location, {required bool root}) async {
+    if (location.trim().isEmpty ||
+        location.contains(r'\') ||
+        location.contains(RegExp(r'[\x00-\x20\x7f]')))
+      throw PlayerFailure.refused;
+    final target = from.resolve(location);
+    if (policy.allowsForwarding(source.uri, from) &&
+        policy.allowsForwarding(from, target))
+      return target;
+
+    // A delegated host cannot refer us back to the login origin or to a
+    // third server. Follow only its own clean same-origin paths.
+    if (from.origin == _mediaOrigin) {
+      if (target.hasAuthority &&
+          target.origin == _mediaOrigin &&
+          _permitted(target))
+        return target;
+      throw PlayerFailure.refused;
+    }
+    final ask = approve;
+    if (ask == null ||
+        !root ||
+        from.origin != source.uri.origin ||
+        !policy.isMediaCandidate(source.uri, target) ||
+        source.permitsHandoff?.call(target) != true ||
+        (_mediaOrigin != null && target.origin != _mediaOrigin)) {
+      throw PlayerFailure.refused;
+    }
+    final grant = (source.uri.origin, target.origin);
+    if (!approved.contains(grant)) {
+      if (!await ask(target.origin) || _closed) throw PlayerFailure.refused;
+      approved.add(grant);
+    }
+    _mediaOrigin = target.origin;
+    return target;
+  }
+
   MediaSource? _source;
   MediaSource get source => _source ?? (throw PlayerFailure.cancelled);
   Completer<void>? _refresh;
@@ -48,8 +103,7 @@ final class _MediaInput {
     var uri = start;
     for (var hop = 0; hop <= 5; hop++) {
       if (_closed) throw PlayerFailure.cancelled;
-      if (!policy.allowsForwarding(source.uri, uri))
-        throw PlayerFailure.refused;
+      if (!_permitted(uri)) throw PlayerFailure.refused;
       stage = MediaStage.connection;
       final request = await _client.getUrl(uri).timeout(_timeout);
       request.followRedirects = false;
@@ -68,11 +122,16 @@ final class _MediaInput {
         throw PlayerFailure.refused;
       }
       if ([301, 302, 303, 307, 308].contains(status)) {
-        final location = response.headers.value(HttpHeaders.locationHeader);
+        final locations = response.headers[HttpHeaders.locationHeader];
         await response.listen(null).cancel();
-        if (location == null) throw PlayerFailure.refused;
+        if (locations == null || locations.length != 1 || hop == 5)
+          throw PlayerFailure.refused;
         try {
-          uri = policy.redirect(uri, location);
+          uri = await _redirect(
+            uri,
+            locations.single,
+            root: start == source.uri,
+          );
         } catch (_) {
           throw PlayerFailure.refused;
         }
@@ -178,7 +237,9 @@ final class _MediaInput {
         throw PlayerFailure.unsupported;
       } else {
         final segment = uri.resolve(line);
-        if (!policy.allowsForwarding(source.uri, segment))
+        if (!segment.hasAuthority ||
+            segment.origin != uri.origin ||
+            !_permitted(segment))
           throw PlayerFailure.refused;
         segments.add(segment);
         pending = false;

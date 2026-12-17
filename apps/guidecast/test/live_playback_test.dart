@@ -22,6 +22,7 @@ void main() {
   late CredentialVault vault;
   late MemoryDatabase db;
   late List<String> requests;
+  String? redirect;
   late int? rejection;
   late int? firstSegmentError;
   late String? incompatible;
@@ -70,6 +71,7 @@ void main() {
       ProviderCredentials(base.toString(), 'test', 'synthetic'),
     );
     requests = [];
+    redirect = null;
     rejection = null;
     firstSegmentError = null;
     incompatible = null;
@@ -78,7 +80,10 @@ void main() {
       try {
         final path = request.uri.path;
         requests.add(path);
-        if (rejection case final code? when path.endsWith('.m3u8')) {
+        if (redirect != null) {
+          response.statusCode = 302;
+          response.headers.set('location', redirect!);
+        } else if (rejection case final code? when path.endsWith('.m3u8')) {
           response.statusCode = code;
         } else if (path.endsWith('.m3u8')) {
           response.write(
@@ -114,6 +119,116 @@ void main() {
     session.tune(LiveChannel(id));
     return result.timeout(const Duration(seconds: 15));
   }
+
+  for (final format in LiveFormat.values) {
+    test(
+      'explicit approval allows only clean delegated ${format.name} media',
+      () async {
+        final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => other.close(force: true));
+        final target = Uri.http('127.0.0.1:${other.port}', '/ticket');
+        redirect = target.toString();
+        final asked = <String>[], hits = <String>[];
+        other.listen((request) async {
+          hits.add(request.uri.path);
+          expect(request.headers['authorization'], isNull);
+          expect(request.headers['cookie'], isNull);
+          expect(request.headers['referer'], isNull);
+          final res = request.response;
+          try {
+            if (format == LiveFormat.hls && request.uri.path == '/ticket') {
+              res.write(
+                '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\npart.ts\n#EXT-X-ENDLIST\n',
+              );
+            } else {
+              await res.addStream(
+                File('${directory.path}/stream.ts').openRead(),
+              );
+            }
+            await res.close();
+          } on IOException {
+            /* stopped tune */
+          }
+        });
+        final engine = createMpvPlayer(
+          policy,
+          silent: true,
+          approveMediaOrigin: (origin) async {
+            asked.add(origin);
+            return true;
+          },
+        );
+        addTearDown(engine.dispose);
+        final live = XtreamLive(engine, vault, policy, db);
+        addTearDown(live.stop);
+        for (final id in ['1', '2']) {
+          expect(
+            await live
+                .start(LiveChannel(id), format)
+                .firstWhere((e) => e != LiveEvent.buffering),
+            LiveEvent.playing,
+          );
+          live.stop();
+        }
+        expect(asked, [target.origin]);
+        expect(hits, [
+          for (final _ in ['1', '2']) ...[
+            '/ticket',
+            if (format == LiveFormat.hls) '/part.ts',
+          ],
+        ]);
+        expect(policy.allows(target), isFalse);
+      },
+    );
+  }
+  test(
+    'denial, copied login, queries and onward redirects fail closed',
+    () async {
+      final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => other.close(force: true));
+      final third = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => third.close(force: true));
+      final target = Uri.http('127.0.0.1:${other.port}', '/ticket');
+      int prompts = 0, hits = 0, leaks = 0;
+      other.listen((req) {
+        hits++;
+        req.response.statusCode = 302;
+        req.response.headers.set(
+          'location',
+          'http://127.0.0.1:${third.port}/next',
+        );
+        req.response.close();
+      });
+      third.listen((req) {
+        leaks++;
+        req.response.close();
+      });
+      final player = createMpvPlayer(
+        policy,
+        silent: true,
+        approveMediaOrigin: (_) async => ++prompts > 1,
+      );
+      final session = create(player);
+      for (final suffix in [
+        '/test',
+        '/synthetic',
+        '/%2573ynthetic',
+        '?token=x',
+        '#fragment',
+      ]) {
+        redirect = '$target$suffix';
+        expect(await start(session, '1'), LiveStatus.blocked);
+      }
+      expect(prompts, 0);
+      redirect = target.toString();
+      expect(await start(session, '1'), LiveStatus.blocked);
+      expect(hits, 0);
+      expect(await start(session, '1'), LiveStatus.blocked);
+      expect(prompts, 2);
+      expect(hits, 1);
+      expect(leaks, 0);
+    },
+  );
 
   for (final native in [false, true]) {
     test('switch releases the previous channel, native=$native', () async {

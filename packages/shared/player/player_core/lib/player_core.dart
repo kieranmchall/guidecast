@@ -22,7 +22,11 @@ enum PlaybackPhase { opening, playing, buffering, paused, ended, stopped }
 
 /// Short-lived data-layer input. Never place it in an event or UI state.
 final class MediaSource {
-  MediaSource(this.uri, this.format);
+  MediaSource(this.uri, this.format, {this.permitsHandoff});
+
+  /// Optional provider-specific check for a separately approved media URL.
+  /// This cannot grant consent, and is absent for ordinary sources.
+  final bool Function(Uri target)? permitsHandoff;
   final Uri uri;
   final StreamFormat format;
   @override
