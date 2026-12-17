@@ -71,6 +71,70 @@ void main() {
       },
     );
 
+    testWidgets('$platform keeps focus visible after hints move the controls', (
+      tester,
+    ) async {
+      await open(tester);
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(540, 480);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      await tester.pumpAndSettle();
+      final margin = tv ? 48 : 24;
+      void visible(Finder target) {
+        expect(
+          tester.widget<GcButton>(target).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
+        final rect = tester.getRect(target);
+        expect(rect.top, greaterThanOrEqualTo(margin - 0.01));
+        expect(rect.bottom, lessThanOrEqualTo(480 - margin + 0.01));
+      }
+
+      final buttons = find.byType(GcButton);
+      visible(buttons.first);
+      await key(tester, activate);
+      expect(find.text('Control hints on'), findsOneWidget);
+      visible(buttons.first);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, activate);
+      expect(find.text('Reset navigation?'), findsOneWidget);
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      await key(tester, activate);
+      expect(find.text('Control hints off'), findsOneWidget);
+      visible(buttons.at(2));
+    });
+    testWidgets(
+      '$platform restores the dialog opener after resize under a modal',
+      (tester) async {
+        await open(tester);
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        await key(tester, activate);
+        await key(tester, LogicalKeyboardKey.arrowDown);
+        await key(tester, LogicalKeyboardKey.arrowDown);
+        await key(tester, activate);
+        expect(find.text('Reset navigation?'), findsOneWidget);
+        tester.view.physicalSize = const Size(540, 480);
+        tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+        await tester.pumpAndSettle();
+        await key(tester, back);
+        final target = find.byType(GcButton).at(2);
+        final margin = tv ? 48 : 24;
+        expect(
+          tester.widget<GcButton>(target).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
+        expect(tester.getRect(target).top, greaterThanOrEqualTo(margin - 0.01));
+        expect(
+          tester.getRect(target).bottom,
+          lessThanOrEqualTo(480 - margin + 0.01),
+        );
+        await key(tester, activate);
+        expect(find.text('Reset navigation?'), findsOneWidget);
+      },
+    );
     for (final large in [false, true]) {
       testWidgets('$platform large=$large captures, focus and return', (
         tester,

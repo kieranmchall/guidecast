@@ -198,6 +198,7 @@ class _NavigationState extends State<GuidecastNavigation> {
         ),
         GcButton(
           label: 'Reset navigation',
+          focusNode: _focus[Anchor.reset],
           kind: GcButtonKind.secondary,
           onPressed: _confirmReset,
         ),

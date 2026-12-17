@@ -13,6 +13,7 @@ enum Anchor {
   settings,
   display,
   hints,
+  reset,
   settingsDisplay,
   back,
 }
