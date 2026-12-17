@@ -60,6 +60,137 @@ void main() {
       expect(open().programmes(window).single.description, 'Synopsis');
     },
   );
+
+  for (final legacyShape in ['v9', 'v10 descriptions', 'v10 corrections']) {
+    test(
+      '$legacyShape preserves stations and reopens mappings and descriptions at v11',
+      () {
+        final labels = legacyShape == 'v10 corrections';
+        final descriptions = legacyShape == 'v10 descriptions';
+        final old = open();
+        final at = DateTime.utc(2027);
+        old.beginSection(LibraryKind.live)
+          ..stage([ListingRow('1', 'News', guideId: 'a')])
+          ..commit();
+        void publish(LocalDatabase db, String name) {
+          db.beginGuide(GuideSource.provider)
+            ..stage([
+              GuideStation('a', name),
+              GuideInterval(
+                'a',
+                at,
+                at.add(const Duration(hours: 1)),
+                'Report',
+                description: 'Summary',
+              ),
+            ])
+            ..commit(at);
+        }
+
+        const settings = GuideSettings(
+          manual: (source: GuideSource.provider, id: 'a'),
+          provider: 60,
+          extra: -90,
+          channel: -15,
+        );
+        publish(old, 'Old');
+        if (labels) old.saveGuideSettings('1', settings);
+        old.close();
+        final legacy = sqlite3.open(path);
+        if (!labels) {
+          legacy.execute('DROP TABLE guide_mapping');
+          legacy.execute('DROP TABLE guide_offsets');
+          legacy.execute('ALTER TABLE guide_stations DROP COLUMN label');
+        }
+        if (!descriptions)
+          legacy.execute('ALTER TABLE guide_entries DROP COLUMN description');
+        legacy.userVersion = legacyShape == 'v9' ? 9 : 10;
+        legacy.close();
+        final db = open();
+        final window = GuideWindow(
+          GuideSource.provider,
+          'a',
+          at,
+          at.add(const Duration(hours: 1)),
+        );
+        expect(
+          db.programmes(window).single.description,
+          descriptions ? 'Summary' : null,
+        );
+        expect(db.findStations('a', 0).single.name, labels ? 'Old' : null);
+        if (labels) {
+          expect(db.guideSettings('1')!.manual, settings.manual);
+          expect(db.guideSettings('1')!.channel, -15);
+        } else {
+          db.saveGuideSettings('1', settings);
+        }
+        publish(db, 'Regional');
+        db.close();
+        final upgraded = sqlite3.open(path);
+        expect(upgraded.userVersion, 11);
+        upgraded.close();
+        final restored = open();
+        expect(restored.programmes(window).single.description, 'Summary');
+        expect(restored.findStations('Reg', 0).single.key, settings.manual);
+        final actual = restored.guideSettings('1')!;
+        expect(
+          [actual.provider, actual.extra, actual.channel, actual.manual],
+          [60, -90, -15, settings.manual],
+        );
+      },
+    );
+  }
+  test(
+    'removing the extra guide clears only its mappings, even after reopening',
+    () {
+      final db = open();
+      final start = DateTime.utc(2027);
+      db.beginSection(LibraryKind.live)
+        ..stage([ListingRow('1', 'One', guideId: 'a'), ListingRow('2', 'Two')])
+        ..commit();
+      for (final feed in GuideSource.values) {
+        db.beginGuide(feed)
+          ..stage([
+            GuideStation('a'),
+            GuideInterval(
+              'a',
+              start,
+              start.add(const Duration(hours: 1)),
+              'News',
+            ),
+          ])
+          ..commit(start);
+      }
+      const provider = (source: GuideSource.provider, id: 'a');
+      db.saveGuideSettings(
+        '1',
+        const GuideSettings(
+          manual: (source: GuideSource.extra, id: 'a'),
+          channel: -15,
+        ),
+      );
+      db.saveGuideSettings(
+        '2',
+        const GuideSettings(
+          manual: provider,
+          channel: 20,
+          provider: 60,
+          extra: -90,
+        ),
+      );
+      db.removeExtraGuide();
+      db.close();
+      final restored = open();
+      expect(restored.guideSettings('1')!.manual, isNull);
+      expect(restored.guideSettings('1')!.channel, -15);
+      expect(restored.guideSettings('1')!.provider, 60);
+      expect(restored.guideSettings('1')!.extra, -90);
+      expect(restored.guideSettings('2')!.manual, provider);
+      expect(restored.guideSettings('2')!.channel, 20);
+      expect(restored.hasStation(GuideSource.provider, 'a'), isTrue);
+      expect(restored.hasStation(GuideSource.extra, 'a'), isFalse);
+    },
+  );
   test('v8 library reopens episodes and specials offline', () {
     final old = open();
     old.beginSection(LibraryKind.series)
@@ -422,11 +553,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 11;
+    final fixture = sqlite3.open(path)..userVersion = 12;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 11);
+    expect(original.userVersion, 12);
     original.close();
   });
 

@@ -52,24 +52,28 @@ void main() {
         final saved = DateTime.utc(2026, 12, 17, 12);
         var now = saved;
         final db = MemoryDatabase();
-        db.beginGuide(GuideSource.provider)
-          ..stage([
-            GuideStation('a'),
-            GuideStation('b'),
-            GuideInterval(
-              'b',
-              saved,
-              saved.add(const Duration(hours: 1)),
-              'Deep window news',
-            ),
-            GuideInterval(
-              'a',
-              saved,
-              saved.add(const Duration(hours: 1)),
-              'Evening news',
-            ),
-          ])
-          ..commit(saved);
+        void publishGuide() {
+          db.beginGuide(GuideSource.provider)
+            ..stage([
+              GuideStation('a', 'News East'),
+              GuideStation('b', 'News West'),
+              GuideInterval(
+                'b',
+                saved,
+                saved.add(const Duration(hours: 1)),
+                'Deep window news',
+              ),
+              GuideInterval(
+                'a',
+                saved,
+                saved.add(const Duration(hours: 1)),
+                'Evening news',
+              ),
+            ])
+            ..commit(saved);
+        }
+
+        publishGuide();
         for (final kind in LibraryKind.values) {
           final tx = db.beginSection(kind);
           tx.stage([
@@ -273,6 +277,92 @@ void main() {
                   .hasFocus,
               isTrue,
             );
+            Future<void> choose(String label) async {
+              final button = find.text(label);
+              await tester.ensureVisible(button);
+              await tester.pumpAndSettle();
+              await tester.tap(button);
+              await tester.pumpAndSettle();
+            }
+
+            await tester.sendKeyEvent(LogicalKeyboardKey.info);
+            await tester.pumpAndSettle();
+            await choose('Correct guide');
+            await tester.enterText(find.byType(GcTextField).first, 'News');
+            await choose('Search both guides');
+            expect(find.textContaining('Evening news'), findsWidgets);
+            expect(find.textContaining('Deep window news'), findsWidgets);
+            expect(
+              tester
+                  .widget<GcButton>(
+                    find.widgetWithText(
+                      GcButton,
+                      'Use News East · Provider · a',
+                    ),
+                  )
+                  .focusNode!
+                  .hasFocus,
+              isTrue,
+            );
+            await tester.ensureVisible(
+              find.text('Use News East · Provider · a'),
+            );
+            await tester.pumpAndSettle();
+            await capture('correction_search');
+            // Replacing a station under a held pointer must not activate
+            // the new first result when the original pointer is released.
+            final held = await tester.startGesture(
+              tester.getCenter(find.text('Use News East · Provider · a')),
+            );
+            await tester.pump();
+            db.beginGuide(GuideSource.provider)
+              ..stage([
+                GuideStation('b', 'News West'),
+                GuideInterval(
+                  'b',
+                  saved,
+                  saved.add(const Duration(hours: 1)),
+                  'Deep window news',
+                ),
+              ])
+              ..commit(saved);
+            await tester.pumpAndSettle();
+            expect(find.text('Use News East · Provider · a'), findsNothing);
+            expect(find.text('Use News West · Provider · b'), findsOneWidget);
+            await held.up();
+            await tester.pumpAndSettle();
+            expect(db.guideSettings('2')!.manual, isNull);
+            await choose('Use News West · Provider · b');
+            await tester.enterText(find.byType(GcTextField).at(1), '+60');
+            await tester.enterText(find.byType(GcTextField).last, '-15');
+            await choose('Apply offsets');
+            expect(find.textContaining('Combined +45 min'), findsOneWidget);
+            await capture('correction_saved');
+            await choose('Done');
+            expect(
+              tester
+                  .widget<GcTimeline>(find.byType(GcTimeline))
+                  .focusNode
+                  .hasFocus,
+              isTrue,
+            );
+            expect(find.text('Deep window news'), findsOneWidget);
+            expect(find.textContaining('Evening news'), findsNothing);
+            await tester.sendKeyEvent(LogicalKeyboardKey.info);
+            await tester.pumpAndSettle();
+            await choose('Correct guide');
+            publishGuide();
+            await tester.pumpAndSettle();
+            await choose('Reset both sources and this channel');
+            await choose('Use automatic match');
+            await choose('Done');
+            expect(
+              tester
+                  .widget<GcTimeline>(find.byType(GcTimeline))
+                  .focusNode
+                  .hasFocus,
+              isTrue,
+            );
             await tester.sendKeyEvent(LogicalKeyboardKey.home);
             await tester.pumpAndSettle();
             for (var i = 1; i < 220; i++) {
@@ -420,6 +510,34 @@ void main() {
           expect(find.text('All visible'), findsOneWidget);
           expect(find.text('$name 440'), findsOneWidget);
           await capture('${name}_scroll');
+          if (label == 'Live TV') {
+            Future<void> open(String label) async {
+              await tester.ensureVisible(find.text(label));
+              await tester.pumpAndSettle();
+              await tester.tap(find.text(label));
+              await tester.pumpAndSettle();
+            }
+
+            await open(
+              tester.widget<GcTimeline>(find.byType(GcTimeline)).description,
+            );
+            await open('Correct guide');
+            await open('Search both guides');
+            final stale = tester
+                .widget<GcButton>(
+                  find.widgetWithText(GcButton, 'Use News East · Provider · a'),
+                )
+                .onPressed!;
+            final key = LibraryKey(LibraryKind.live, 'g1');
+            db.setProtected(key, enabled: true);
+            stale();
+            await tester.pumpAndSettle();
+            expect(find.textContaining('News East'), findsNothing);
+            expect(find.textContaining('Deep window news'), findsNothing);
+            db.setProtected(key, enabled: false);
+            await tester.pumpAndSettle();
+            expect(db.guideSettings('440')!.manual, isNull);
+          }
           if (label == 'Series') {
             await tester.tap(find.text('Show 440'));
             await tester.pumpAndSettle();

@@ -84,6 +84,115 @@ void main() {
     });
   }
 
+  test('manual selection, converted timestamp and combined offset across midnight', () async {
+    final guide = setup(
+      Stream.value(
+        utf8.encode(
+          '<tv><channel id="a"><display-name>Local East</display-name></channel><channel id="other"><display-name>token=unsafe</display-name></channel>$row</tv>',
+        ),
+      ),
+    );
+    await guide.refresh();
+    expect(db.findStations('other', 0).single.name, isNull);
+    final instant = DateTime.utc(2026, 10, 24, 23, 30);
+    db.beginGuide(GuideSource.extra)
+      ..stage([
+        GuideStation('b', 'Local West'),
+        GuideInterval(
+          'b',
+          instant,
+          instant.add(const Duration(minutes: 30)),
+          'West',
+          description: 'Late bulletin',
+        ),
+      ])
+      ..commit(instant);
+    expect(
+      guide.search('1', 'local', 0, instant).map((m) => m.name),
+      unorderedEquals(['Local East', 'Local West']),
+    );
+    const station = (feed: ScheduleFeed.extra, id: 'b');
+    guide.save('1', station, 0, 60, -15);
+    final day = DateTime.utc(2026, 10, 25);
+    final stop = day.add(const Duration(hours: 1));
+    final projected = guide.read('1', day, stop);
+    final slot = scheduleSlots(day, stop, projected)[1];
+    expect(slot.show!.title, 'West');
+    expect(slot.show!.description, 'Late bulletin');
+    expect(
+      guide.search('1', 'West', 0, day).single.programme!.description,
+      'Late bulletin',
+    );
+    expect(slot.from, day.add(const Duration(minutes: 15)));
+    expect(slot.until, day.add(const Duration(minutes: 45)));
+    expect(
+      guide
+          .read('1', slot.from, slot.from.add(const Duration(seconds: 1)))
+          .single
+          .start,
+      slot.from,
+    );
+    expect(guide.read('1', slot.until, stop), isEmpty);
+    db.beginGuide(GuideSource.extra)
+      ..stage([
+        GuideStation('c', 'Replacement'),
+        GuideInterval('c', start, end, 'Replacement programme'),
+      ])
+      ..commit(day);
+    expect(guide.settings('1').missing, isTrue);
+    expect(guide.settings('1').manual, station);
+    expect(guide.read('1', start, end), isEmpty);
+    db.removeExtraGuide();
+    expect(guide.settings('1').missing, isFalse);
+    expect(guide.settings('1').manual, isNull);
+    expect(guide.settings('1').selected, (
+      feed: ScheduleFeed.provider,
+      id: 'a',
+    ));
+    expect(
+      guide.read('1', start, end).single.start,
+      start.subtract(const Duration(minutes: 15)),
+    );
+    guide.save('1', null, 0, 0, 0);
+    expect(guide.read('1', start, end).single.start, start);
+  });
+
+  test(
+    'preview picks the latest overlapping programme just like the timeline',
+    () {
+      final guide = setup(const Stream.empty());
+      final at = start.add(const Duration(minutes: 30));
+      db.beginGuide(GuideSource.provider)
+        ..stage([
+          GuideStation('a', 'Local'),
+          GuideInterval('a', start, end, 'Long programme'),
+          GuideInterval(
+            'a',
+            at,
+            at.add(const Duration(minutes: 10)),
+            'Short bulletin',
+          ),
+        ])
+        ..commit(start);
+      final preview = guide
+          .search('1', 'Local', 0, at.toLocal())
+          .single
+          .programme!;
+      final grid = scheduleSlots(at, end, guide.read('1', at, end));
+      expect(preview.title, 'Short bulletin');
+      expect(preview.title, grid.first.show!.title);
+      expect(preview.start, grid.first.show!.start);
+      expect(
+        guide
+            .search('1', 'Local', 0, start.subtract(const Duration(minutes: 5)))
+            .single
+            .programme!
+            .title,
+        'Long programme',
+      );
+    },
+  );
+
   for (final compressed in [false, true]) {
     test(
       'split bytes, exact IDs and repeated autumn hour, gzip=$compressed',

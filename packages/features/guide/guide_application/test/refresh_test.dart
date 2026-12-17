@@ -29,6 +29,45 @@ class _Store implements GuideRepository {
 }
 
 void main() {
+  test(
+    'adjusted midnight guide agrees with now and next at a half-open boundary',
+    () {
+      final midnight = DateTime.utc(2027);
+      final raw = midnight.subtract(const Duration(minutes: 30));
+      const rule = ScheduleCorrection(
+        manual: (feed: ScheduleFeed.extra, id: 'b'),
+        automatic: null,
+        missing: false,
+        provider: 0,
+        extra: 60,
+        channel: -15,
+      );
+      final shows = [
+        for (final n in [0, 1])
+          rule.project(
+            ScheduleFeed.extra,
+            'Report $n',
+            raw.add(Duration(minutes: 30 * n)),
+            raw.add(Duration(minutes: 30 * (n + 1))),
+          ),
+      ];
+      final end = midnight.add(const Duration(hours: 2));
+      final timeline = scheduleSlots(midnight, end, shows);
+      var now = midnight.add(const Duration(minutes: 15));
+      final job = RefreshGuide(
+        _Store(() => now)..listings = shows,
+        now: () => now,
+      );
+      addTearDown(job.dispose);
+      expect(shows.first.start, now);
+      expect(job.nowNext('1').now, same(timeline[1].show));
+      expect(job.nowNext('1').next, same(timeline[2].show));
+      now = midnight.add(const Duration(minutes: 45));
+      expect(job.nowNext('1').now, same(timeline[2].show));
+      expect(job.current(['1'])['1'], same(timeline[2].show));
+    },
+  );
+
   test('list and timeline select the same latest overlapping show', () {
     final now = DateTime.utc(2027);
     final store = _Store(() => now)
@@ -53,6 +92,8 @@ void main() {
     ).singleWhere((s) => s.contains(now));
     expect(slot.show?.title, 'Highlights');
     expect(job.current(['sport'])['sport'], same(slot.show));
+    expect(job.nowNext('sport').now, same(slot.show));
+    expect(job.nowNext('sport').next?.title, 'Sport');
   });
   test('setup coalesces, active refresh is daily, resume catches up and disposal stops timers', () {
     fakeAsync((async) {

@@ -18,6 +18,7 @@ import 'package:guide_domain/guide_domain.dart';
 
 part 'src_extra.dart';
 part 'src_timeline.dart';
+part 'src_corrections.dart';
 
 sealed class GuideIntent {}
 

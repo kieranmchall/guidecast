@@ -136,7 +136,7 @@ void _validateLegacyRows(Database db) {
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 10 || version < 0) throw DatabaseFailure.migration;
+    if (version > 11 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -222,13 +222,26 @@ void _migrate(Database db) {
       );
       db.userVersion = 9;
     }
-    if (version < 10) {
+    // Both experimental v10 layouts exist. Complete the missing columns
+    // and tables in this same atomic upgrade without replacing saved rows.
+    if (version < 11) {
       if (!db
           .select('PRAGMA table_info(guide_entries)')
           .any((row) => row['name'] == 'description')) {
         db.execute('ALTER TABLE guide_entries ADD COLUMN description TEXT');
       }
-      db.userVersion = 10;
+      if (!db
+          .select('PRAGMA table_info(guide_stations)')
+          .any((row) => row['name'] == 'label')) {
+        db.execute('ALTER TABLE guide_stations ADD COLUMN label TEXT');
+      }
+      db.execute(
+        'CREATE TABLE IF NOT EXISTS guide_mapping(live TEXT PRIMARY KEY,source TEXT,station TEXT,minutes INTEGER NOT NULL)',
+      );
+      db.execute(
+        'CREATE TABLE IF NOT EXISTS guide_offsets(source TEXT PRIMARY KEY,minutes INTEGER NOT NULL)',
+      );
+      db.userVersion = 11;
     }
     db.select(
       'SELECT g.kind,g.id,s.failures,s.retry_us,s.reset_pending FROM protected_groups g,pin_state s LIMIT 0',
@@ -540,6 +553,90 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
+  GuideSettings? guideSettings(String liveId) {
+    if (!canAccessListing(LibraryKey(LibraryKind.live, liveId))) return null;
+    return _storage(() {
+      final row = _db.select('SELECT * FROM guide_mapping WHERE live=?', [
+        liveId,
+      ]).firstOrNull;
+      final offsets = {
+        for (final o in _db.select('SELECT * FROM guide_offsets'))
+          o['source']: o['minutes'] as int,
+      };
+      return GuideSettings(
+        manual: row?['source'] == null
+            ? null
+            : (
+                source: GuideSource.values.byName(row!['source'] as String),
+                id: row['station'] as String,
+              ),
+        channel: row?['minutes'] as int? ?? 0,
+        provider: offsets['provider'] ?? 0,
+        extra: offsets['extra'] ?? 0,
+      );
+    });
+  }
+
+  @override
+  void saveGuideSettings(String liveId, GuideSettings settings) {
+    if (!canAccessListing(LibraryKey(LibraryKind.live, liveId)))
+      throw DatabaseFailure.invalid;
+    settings.validate();
+    _storage(
+      () => _atomic(_db, () {
+        _db.execute('INSERT OR REPLACE INTO guide_mapping VALUES(?,?,?,?)', [
+          liveId,
+          settings.manual?.source.name,
+          settings.manual?.id,
+          settings.channel,
+        ]);
+        for (final source in GuideSource.values) {
+          _db.execute('INSERT OR REPLACE INTO guide_offsets VALUES(?,?)', [
+            source.name,
+            source == GuideSource.provider ? settings.provider : settings.extra,
+          ]);
+        }
+      }),
+    );
+    _events.add(DatabaseChange.guide);
+  }
+
+  static const _visibleStation =
+      '''
+    NOT EXISTS (SELECT 1 FROM pin_state WHERE reset_pending=1)
+    AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.kind='live' AND c.guide_id=s.channel AND NOT ($_allowed))
+    AND NOT EXISTS (SELECT 1 FROM guide_mapping m JOIN channels c ON c.kind='live' AND c.id=m.live
+      WHERE m.station=s.channel AND m.source=s.source AND NOT ($_allowed))''';
+
+  @override
+  List<StationMatch> findStations(String query, int offset) {
+    _check();
+    if (offset < 0 || query.length > 1024) throw DatabaseFailure.invalid;
+    return _storage(
+      () => List.unmodifiable(
+        _db
+            .select(
+              '''
+      SELECT s.* FROM guide_stations s WHERE occurrences=1
+      AND (instr(lower(channel),lower(?))>0 OR instr(lower(label),lower(?))>0)
+      AND $_visibleStation ORDER BY source,channel LIMIT 6 OFFSET ?
+    ''',
+              [query, query, offset],
+            )
+            .map<StationMatch>(
+              (row) => (
+                key: (
+                  source: GuideSource.values.byName(row['source'] as String),
+                  id: row['channel'] as String,
+                ),
+                name: row['label'] as String?,
+              ),
+            ),
+      ),
+    );
+  }
+
+  @override
   String? guideIdFor(String liveId) {
     _check();
     return _storage(
@@ -569,7 +666,7 @@ final class _SqliteStore implements LocalDatabase {
 
     _storage(() {
       _db.execute(
-        'CREATE TEMP TABLE IF NOT EXISTS staging_stations(channel TEXT PRIMARY KEY,occurrences INTEGER)',
+        'CREATE TEMP TABLE IF NOT EXISTS staging_stations(channel TEXT PRIMARY KEY,occurrences INTEGER,label TEXT)',
       );
       _db.execute(
         'CREATE TEMP TABLE IF NOT EXISTS staging_entries(channel TEXT,start INTEGER,stop INTEGER,title TEXT,description TEXT)',
@@ -579,7 +676,7 @@ final class _SqliteStore implements LocalDatabase {
     final tx = GuideLoad(
       (batch) => _storage(() {
         final station = _db.prepare(
-          'INSERT INTO staging_stations VALUES(?,1) ON CONFLICT(channel) DO UPDATE SET occurrences=occurrences+1',
+          'INSERT INTO staging_stations VALUES(?,1,?) ON CONFLICT(channel) DO UPDATE SET occurrences=occurrences+1',
         );
         final interval = _db.prepare(
           'INSERT INTO staging_entries VALUES(?,?,?,?,?)',
@@ -588,7 +685,7 @@ final class _SqliteStore implements LocalDatabase {
           for (final entry in batch) {
             switch (entry) {
               case GuideStation():
-                station.execute([entry.channel]);
+                station.execute([entry.channel, entry.name]);
               case GuideInterval():
                 interval.execute([
                   entry.channel,
@@ -656,7 +753,7 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     return _storage(
       () => _db.select(
-        'SELECT 1 FROM guide_stations WHERE source=? AND channel=? AND occurrences=1',
+        'SELECT 1 FROM guide_stations s WHERE source=? AND channel=? AND occurrences=1 AND $_visibleStation',
         [source.name, channel],
       ).isNotEmpty,
     );
@@ -672,6 +769,12 @@ final class _SqliteStore implements LocalDatabase {
         _db.execute('DELETE FROM guide_entries WHERE source=?', args);
         _db.execute('DELETE FROM guide_stations WHERE source=?', args);
         _db.execute('DELETE FROM guide_sources WHERE source=?', args);
+        // Explicit removal restores automatic matching. A refresh that merely
+        // loses a station instead preserves its selection for repair.
+        _db.execute(
+          'UPDATE guide_mapping SET source=NULL, station=NULL WHERE source=?',
+          args,
+        );
       }),
     );
     _events.add(DatabaseChange.guide);
@@ -688,8 +791,7 @@ final class _SqliteStore implements LocalDatabase {
       SELECT p.start,p.stop,p.title,p.description FROM guide_entries p
       JOIN guide_stations s ON s.source=p.source AND s.channel=p.channel
       WHERE p.source=? AND p.channel=? AND s.occurrences=1
-      AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.kind='live' AND c.guide_id=p.channel AND NOT ($_allowed))
-      AND NOT EXISTS (SELECT 1 FROM pin_state WHERE reset_pending=1)
+      AND $_visibleStation
       AND p.start<? AND p.stop>? ORDER BY p.start,p.rowid LIMIT ?
     ''',
               [
@@ -1166,6 +1268,8 @@ final class _SqliteStore implements LocalDatabase {
           'session_unlocks',
           'protected_groups',
           'pin_state',
+          'guide_mapping',
+          'guide_offsets',
           'guide_stations',
           'guide_entries',
           'guide_sources',

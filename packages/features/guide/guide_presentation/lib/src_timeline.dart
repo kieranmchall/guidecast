@@ -159,6 +159,7 @@ class ScheduleBrowser extends StatefulWidget {
     super.key,
     required this.window,
     this.preview,
+    this.corrections,
     required this.navigation,
     this.notice,
     required this.onTune,
@@ -166,6 +167,7 @@ class ScheduleBrowser extends StatefulWidget {
   });
   final WatchGuideWindow window;
   final GcVideoSurface? preview;
+  final CorrectSchedule? corrections;
   final bool Function(String id) allowed;
   final ScheduleNavigation navigation;
   final String? notice;
@@ -180,12 +182,22 @@ class _BrowserState extends State<ScheduleBrowser> {
   final _closeDetails = FocusNode();
 
   String? _detailChannel;
+  String? _editing;
+  void _closeEditor() {
+    setState(() => _editing = null);
+    GcFocus.afterLayout(_grid);
+  }
+
   void _dismiss() {
     setState(() => _detailChannel = null);
     GcFocus.afterLayout(_grid);
   }
 
   bool _back() {
+    if (_editing != null) {
+      _closeEditor();
+      return true;
+    }
     if (_detailChannel != null) {
       _dismiss();
       return true;
@@ -231,7 +243,10 @@ class _BrowserState extends State<ScheduleBrowser> {
 
   void _activate(ScheduleView view, bool watch) {
     final row = view.current;
-    if (_detailChannel != null || row == null || !widget.allowed(row.id))
+    if (_editing != null ||
+        _detailChannel != null ||
+        row == null ||
+        !widget.allowed(row.id))
       return;
     if (watch) {
       widget.onTune(row.id, row.label);
@@ -249,6 +264,7 @@ class _BrowserState extends State<ScheduleBrowser> {
     return BlocConsumer<_ScheduleBloc, _GridState>(
       bloc: bloc,
       listener: (_, state) {
+        if (_editing != state.view?.channel) _editing = null;
         if (_detailChannel != state.view?.channel) _detailChannel = null;
       },
       builder: (_, state) {
@@ -276,6 +292,16 @@ class _BrowserState extends State<ScheduleBrowser> {
         }
         final data = view!;
         final epoch = bloc._epoch;
+        final corrections = widget.corrections;
+        if (corrections != null && _editing == current.id) {
+          return _CorrectionEditor(
+            key: ValueKey(current.id),
+            channel: current,
+            at: data.anchor,
+            actions: corrections,
+            close: _closeEditor,
+          );
+        }
         void activate() => bloc._send(_Activate(epoch, watch: data.live));
         final details = _detailChannel != current.id
             ? null
@@ -285,6 +311,20 @@ class _BrowserState extends State<ScheduleBrowser> {
                   children: [
                     if (data.selected?.show?.description case final text?)
                       GcStatus(message: text),
+                    if (corrections != null)
+                      GcButton(
+                        key: ValueKey(('correct', current.id)),
+                        label: 'Correct guide',
+                        kind: GcButtonKind.secondary,
+                        onPressed: () {
+                          if (widget.allowed(current.id)) {
+                            setState(() {
+                              _detailChannel = null;
+                              _editing = current.id;
+                            });
+                          }
+                        },
+                      ),
                     GcButton(
                       label: 'Close',
                       focusNode: _closeDetails,
@@ -296,7 +336,14 @@ class _BrowserState extends State<ScheduleBrowser> {
               );
         final previous = data.above || current.id != data.channels.first.id;
         final next = data.below || current.id != data.channels.last.id;
-        final description = _detail(data);
+        var description = _detail(data);
+        try {
+          if (corrections?.read(current.id).missing == true)
+            description =
+                '${current.label} · Mapped station missing. Choose Correct guide.';
+        } catch (_) {
+          return const GcStatus(message: 'Updating visible channels…');
+        }
         return GcTimeline(
           focusNode: _grid,
           start: data.from,

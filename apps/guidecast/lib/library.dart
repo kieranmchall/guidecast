@@ -64,6 +64,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   late Map<Shelf, OrganiseGroups> _groups;
   GuideBloc? _guide;
   WatchGuideWindow? _window;
+  CorrectSchedule? _corrections;
   final _navigation = ScheduleNavigation();
   ExtraGuideBloc? _extra;
   ProtectionBloc? _protection;
@@ -133,6 +134,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         session.network,
         session.vault,
         now: widget.now,
+      );
+      _corrections = CorrectSchedule(
+        guide,
+        () => _guide?.add(RecalculateListings()),
       );
       _window = WatchGuideWindow(
         LocalSchedule(
@@ -460,6 +465,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 preview: widget.livePreview,
                 navigation: _navigation,
                 window: _window!,
+                corrections: _corrections,
                 onTune: tune,
                 allowed: available,
                 notice: notice,

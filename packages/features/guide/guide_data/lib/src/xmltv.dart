@@ -84,8 +84,9 @@ final class _Xmltv {
         }
         if (_path.length == 1 && event.name != 'tv') throw GuideFailure.invalid;
         if (_path.length == 2 && event.name == 'channel') {
-          final id = station('id');
-          if (id != null) pending.add(GuideStation(id));
+          _channel = station('id');
+          _title.clear();
+          _oversized = false;
         }
         if (_path.length == 2 && event.name == 'programme') {
           _channel = station('channel');
@@ -103,8 +104,8 @@ final class _Xmltv {
           _oversized = false;
         }
         if (_path.length == 3 &&
-            _path[1] == 'programme' &&
-            event.name == 'title') {
+            ((_path[1] == 'programme' && event.name == 'title') ||
+                (_path[1] == 'channel' && event.name == 'display-name'))) {
           if (_title.toString().trim().isEmpty) _title.clear();
           _readingTitle = _title.isEmpty && !_oversized;
         }
@@ -130,8 +131,8 @@ final class _Xmltv {
           }
         }
         if (_path.length == 3 &&
-            _path[1] == 'programme' &&
-            _path.last == 'title') {
+            ((_path[1] == 'programme' && _path.last == 'title') ||
+                (_path[1] == 'channel' && _path.last == 'display-name'))) {
           if (_readingTitle) {
             if (_title.length + value.length > 1024) {
               _oversized = true;
@@ -147,6 +148,15 @@ final class _Xmltv {
   }
 
   void _end() {
+    if (_path.length == 2 && _path.last == 'channel' && _channel != null) {
+      final label = _title.toString().trim();
+      pending.add(
+        GuideStation(
+          _channel!,
+          _oversized || label.isEmpty || _unsafe(label) ? null : label,
+        ),
+      );
+    }
     if (_path.length == 2 && _path.last == 'programme' && _channel != null) {
       final title = _title.toString().trim();
       final description = _description.toString().trim();

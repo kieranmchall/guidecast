@@ -133,6 +133,63 @@ final class MemoryDatabase implements LocalDatabase {
   GuideLoad? _guide;
   final _schedules = <GuideSource, List<GuideEntry>>{};
   final _times = <GuideSource, DateTime>{};
+  final _mappings = <String, GuideSettings>{};
+  int _provider = 0, _extra = 0;
+  @override
+  GuideSettings? guideSettings(String liveId) {
+    if (!canAccessListing(LibraryKey(LibraryKind.live, liveId))) return null;
+    final setting = _mappings[liveId];
+    return GuideSettings(
+      manual: setting?.manual,
+      channel: setting?.channel ?? 0,
+      provider: _provider,
+      extra: _extra,
+    );
+  }
+
+  @override
+  void saveGuideSettings(String liveId, GuideSettings settings) {
+    if (guideSettings(liveId) == null) throw DatabaseFailure.invalid;
+    settings.validate();
+    _mappings[liveId] = settings;
+    _provider = settings.provider;
+    _extra = settings.extra;
+    _events.add(DatabaseChange.guide);
+  }
+
+  bool _visibleStation(GuideSource source, String channel) =>
+      !_resetPending &&
+      !(_rows[LibraryKind.live] ?? const <ListingRow>[]).any(
+        (row) =>
+            (row.guideId == channel ||
+                _mappings[row.id]?.manual == (source: source, id: channel)) &&
+            !_allowed(LibraryKind.live, row),
+      );
+
+  @override
+  List<StationMatch> findStations(String query, int offset) {
+    _check();
+    if (offset < 0 || query.length > 1024) throw DatabaseFailure.invalid;
+    final matches =
+        <StationMatch>[
+          for (final source in GuideSource.values.reversed)
+            for (final item
+                in (_schedules[source] ?? const <GuideEntry>[])
+                    .whereType<GuideStation>())
+              if (hasStation(source, item.channel) &&
+                  (item.channel.toLowerCase().contains(query.toLowerCase()) ||
+                      (item.name ?? '').toLowerCase().contains(
+                        query.toLowerCase(),
+                      )))
+                (key: (source: source, id: item.channel), name: item.name),
+        ]..sort(
+          (a, b) => a.key.source == b.key.source
+              ? a.key.id.compareTo(b.key.id)
+              : a.key.source.name.compareTo(b.key.source.name),
+        );
+    return matches.skip(offset).take(6).toList();
+  }
+
   @override
   String? guideIdFor(String liveId) {
     _check();
@@ -175,6 +232,7 @@ final class MemoryDatabase implements LocalDatabase {
   @override
   bool hasStation(GuideSource source, String channel) {
     _check();
+    if (!_visibleStation(source, channel)) return false;
     return (_schedules[source] ?? const <GuideEntry>[])
             .whereType<GuideStation>()
             .where((s) => s.channel == channel)
@@ -188,6 +246,11 @@ final class MemoryDatabase implements LocalDatabase {
     if (_guide != null) throw DatabaseFailure.busy;
     _times.remove(GuideSource.extra);
     _schedules.remove(GuideSource.extra);
+    _mappings.updateAll(
+      (_, setting) => setting.manual?.source == GuideSource.extra
+          ? GuideSettings(channel: setting.channel)
+          : setting,
+    );
     _events.add(DatabaseChange.guide);
   }
 
@@ -446,6 +509,8 @@ final class MemoryDatabase implements LocalDatabase {
     _unlocked.clear();
     _attempts = (failures: 0, retryAfter: null);
     _resetPending = keepPending;
+    _mappings.clear();
+    _provider = _extra = 0;
     _schedules.clear();
     _times.clear();
     _rows.clear();
@@ -469,6 +534,61 @@ final class MemoryDatabase implements LocalDatabase {
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  test('mapping, paging, protection, source offsets and account reset', () {
+    final db = open();
+    const live = LibraryKind.live, feed = GuideSource.extra;
+    final key = LibraryKey(live, '4');
+    final start = DateTime.utc(2027);
+    db.beginSection(live)
+      ..stage([
+        GroupRow('4', 'Group'),
+        ListingRow('1', 'One', groups: ['4']),
+        ListingRow('2', 'Two'),
+      ])
+      ..commit();
+    db.beginGuide(feed)
+      ..stage([
+        for (int i = 0; i < 8; i++) GuideStation('id$i', 'Regional $i'),
+        GuideInterval(
+          'id1',
+          start,
+          start.add(const Duration(hours: 1)),
+          'Report',
+        ),
+      ])
+      ..commit(start);
+    expect(db.findStations('region', 0), hasLength(6));
+    expect(db.findStations('region', 6), hasLength(2));
+    expect(db.findStations('ID1', 0).single.name, 'Regional 1');
+    const value = GuideSettings(
+      manual: (source: feed, id: 'id1'),
+      provider: -5,
+      extra: 60,
+      channel: -15,
+    );
+    db.saveGuideSettings('1', value);
+    expect(db.guideSettings('2')!.extra, 60);
+    expect(db.guideSettings('2')!.channel, 0);
+    db.setProtected(key, enabled: true);
+    db.relockGroups();
+    expect(db.guideSettings('1'), isNull);
+    expect(
+      () => db.saveGuideSettings('1', value),
+      throwsA(DatabaseFailure.invalid),
+    );
+    expect(db.findStations('id1', 0), isEmpty);
+    expect(db.hasStation(feed, 'id1'), isFalse);
+    db.unlockGroup(key);
+    expect(db.guideSettings('1')!.manual, value.manual);
+    expect(db.findStations('id1', 0), hasLength(1));
+    db.reset();
+    db.beginSection(live)
+      ..stage([ListingRow('1', 'New')])
+      ..commit();
+    expect(db.guideSettings('1')!.manual, isNull);
+    expect(db.guideSettings('1')!.extra, 0);
+  });
+
   test(
     'episode metadata respects series identity, relock, replacement and reset',
     () {

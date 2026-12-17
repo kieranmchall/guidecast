@@ -14,7 +14,7 @@ part 'src/xmltv.dart';
 part 'src/schedule.dart';
 part 'src/extra.dart';
 
-final class ProviderGuide implements GuideRepository {
+final class ProviderGuide implements GuideRepository, CorrectionRepository {
   ProviderGuide(
     this._db,
     this._network,
@@ -33,27 +33,125 @@ final class ProviderGuide implements GuideRepository {
   @override
   DateTime? get lastSuccess => _db.guideSuccess(_source);
 
+  Station _station(StationKey key) =>
+      (feed: ScheduleFeed.values.byName(key.source.name), id: key.id);
+  GuideSource _feed(ScheduleFeed feed) => GuideSource.values.byName(feed.name);
+
+  @override
+  ScheduleCorrection settings(String live) {
+    final value = _db.guideSettings(live);
+    if (value == null) throw GuideFailure.denied;
+    final manual = value.manual;
+    final id = _db.guideIdFor(live);
+    // Never fill a gap in an existing station with another feed.
+    final automatic = id == null
+        ? null
+        : _db.hasStation(_source, id)
+        ? (feed: ScheduleFeed.provider, id: id)
+        : _db.hasStation(GuideSource.extra, id)
+        ? (feed: ScheduleFeed.extra, id: id)
+        : null;
+    return ScheduleCorrection(
+      manual: manual == null ? null : _station(manual),
+      automatic: automatic,
+      missing: manual != null && !_db.hasStation(manual.source, manual.id),
+      provider: value.provider,
+      extra: value.extra,
+      channel: value.channel,
+    );
+  }
+
+  @override
+  void save(
+    String live,
+    Station? manual,
+    int provider,
+    int extra,
+    int channel,
+  ) {
+    if (manual != null && !_db.hasStation(_feed(manual.feed), manual.id))
+      throw GuideFailure.unavailable;
+    _db.saveGuideSettings(
+      live,
+      GuideSettings(
+        manual: manual == null
+            ? null
+            : (source: _feed(manual.feed), id: manual.id),
+        provider: provider,
+        extra: extra,
+        channel: channel,
+      ),
+    );
+  }
+
+  List<Programme> _list(
+    ScheduleCorrection rule,
+    Station key,
+    DateTime from,
+    DateTime until,
+  ) {
+    final delta = rule.adjustment(key.feed);
+    final window = GuideWindow(
+      _feed(key.feed),
+      key.id,
+      from.toUtc().subtract(delta),
+      until.toUtc().subtract(delta),
+    );
+    return List.unmodifiable(
+      _db
+          .programmes(window)
+          .map(
+            (p) => rule.project(
+              key.feed,
+              p.title,
+              p.start,
+              p.end,
+              description: p.description,
+            ),
+          ),
+    );
+  }
+
+  @override
+  List<MatchPreview> search(
+    String live,
+    String query,
+    int offset,
+    DateTime at,
+  ) {
+    final rule = settings(live);
+    final from = at.toUtc();
+    final until = from.add(const Duration(days: 1));
+    // Use the same bounded projection as the timeline so overlapping
+    // programmes and gaps have consistent precedence in search results.
+    Programme? preview(Station key) => scheduleSlots(
+      from,
+      until,
+      _list(rule, key, from, until),
+    ).map((slot) => slot.show).whereType<Programme>().firstOrNull;
+
+    return [
+      for (final match in _db.findStations(query, offset))
+        (
+          station: _station(match.key),
+          name: match.name,
+          programme: preview(_station(match.key)),
+        ),
+    ];
+  }
+
   @override
   List<Programme> read(String channel, DateTime from, DateTime until) {
     try {
-      final id = _db.guideIdFor(channel);
-      if (id == null) return const [];
-      // Never splice extra programmes into a gap in a matched station.
-      final source = _db.hasStation(_source, id) ? _source : GuideSource.extra;
-      return List.unmodifiable(
-        _db
-            .programmes(GuideWindow(source, id, from.toUtc(), until.toUtc()))
-            .map(
-              (row) => Programme(
-                row.title,
-                row.start,
-                row.end,
-                description: row.description,
-              ),
-            ),
-      );
+      final rule = settings(channel);
+      final key = rule.selected;
+      if (rule.missing || key == null) return const [];
+      return _list(rule, key, from, until);
     } on DatabaseFailure {
       throw GuideFailure.storage;
+    } on GuideFailure catch (e) {
+      if (e == GuideFailure.denied) return const [];
+      rethrow;
     }
   }
 
