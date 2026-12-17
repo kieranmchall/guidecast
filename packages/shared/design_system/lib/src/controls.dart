@@ -310,9 +310,15 @@ class _ChoicesState extends State<GcChoices> {
         .indexWhere((e) => e.id == widget.restore)
         .clamp(browse.first, widget.entries.length - browse.step);
     if (_scroll == null) {
+      final saved = PageStorage.maybeOf(context)
+          ?.readState(context, identifier: widget.key);
+      final first = switch (saved) {
+        (String id, double start) when id == widget.restore => start,
+        _ => index.toDouble(),
+      };
       _scroll = ScrollController(
         initialScrollOffset:
-            extent * index.clamp(browse.first, widget.entries.length - rows),
+            extent * first.clamp(browse.first, widget.entries.length - rows),
         keepScrollOffset: false,
       );
       GcFocus.afterLayout(_focus);
@@ -331,7 +337,14 @@ class _ChoicesState extends State<GcChoices> {
               child: FilledButton(
                 key: ValueKey(entry.id),
                 focusNode: i == index ? _focus : null,
-                onPressed: entry.choose,
+                onPressed: () {
+                  // Remember the top row per list, scoped to this dialog.
+                  PageStorage.maybeOf(context)?.writeState(context, (
+                    entry.id,
+                    _scroll!.offset / extent,
+                  ), identifier: widget.key);
+                  entry.choose();
+                },
                 child: Text(
                   entry.label,
                   overflow: TextOverflow.ellipsis,

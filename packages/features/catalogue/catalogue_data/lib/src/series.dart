@@ -67,6 +67,7 @@ List<EpisodeRow> _parseEpisodes(
     if (key != null && season != null && key != season)
       throw ImportFailure.malformed;
     final info = value['info'];
+    if (info is Map) check(info);
     rows.add(
       EpisodeRow(
         id,
@@ -101,6 +102,7 @@ List<EpisodeRow> _parseEpisodes(
           add(item, item is Map && item['season'] != null ? null : index);
         }
       } else if (entry is Map && entry.containsKey('episodes')) {
+        check(entry);
         batch(
           entry['episodes'],
           ordinal(entry['season_number'] ?? entry['season']),

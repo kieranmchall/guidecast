@@ -218,6 +218,19 @@ void main() {
       [
         {...first, 'series_id': 9},
       ],
+      [
+        {
+          'series_id': 9,
+          'season_number': 2,
+          'episodes': [first],
+        },
+      ],
+      [
+        {
+          ...first,
+          'info': {'series_id': 9, 'plot': 'Wrong show'},
+        },
+      ],
       {
         '2': [null],
       },

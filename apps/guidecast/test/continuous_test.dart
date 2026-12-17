@@ -135,7 +135,11 @@ void main() {
                             'id': 100 + i,
                             'episode_num': i,
                             'title': 'Journey',
-                            'info': {'plot': 'A day beside the sea.'},
+                            'info': {
+                              'plot': i == 10
+                                  ? 'A day beside the sea.'
+                                  : 'Journey $i',
+                            },
                             'container_extension': 'mkv',
                           },
                       ],
@@ -279,12 +283,15 @@ void main() {
             expect(find.text('Episode 1 · Journey'), findsOneWidget);
             for (var i = 1; i < 10; i++)
               await press(LogicalKeyboardKey.arrowDown);
+            final selected = find.text('Episode 10 · Journey');
+            final prior = tester.getCenter(selected);
             await capture('episodes');
             await press(choose);
             expect(find.text('Episode 10 · Journey'), findsOneWidget);
             expect(find.text('A day beside the sea.'), findsOneWidget);
             await capture('episode_details');
             await press(back);
+            expect(tester.getCenter(selected), prior);
             await press(choose);
             expect(find.text('A day beside the sea.'), findsOneWidget);
             await press(back);
