@@ -25,13 +25,25 @@ previous setting before returning. A denied operation keeps the library closed.
 Use a trusted build, unlock the login keychain and choose **Try again**.
 Never enter a generated password, delete a vault or change item permissions.
 
-The macOS Actions job runs `vault_platform/test/upgrade.m` with a disposable
-login keychain and a random synthetic account. It launches three processes
-to save, reopen and simulate a trusted update, locks the file on reopen and
-injects failures at login-item, private-open, private-unlock and private-item.
-It verifies recovery of all three slots and tests interrupted reset. The
-changed-identity cases model Security framework decisions. They cannot
-identify the cause of a particular installed build’s prompt.
+The macOS Actions job compiles two distinct executables from
+`vault_platform/test/upgrade.m` with Keychain UI disabled. Build A saves and
+reopens three synthetic slots using a disposable login keychain. A read-only
+build B replaces it at the same path. A is then restored to verify all three
+original values, exercise injected failures and interrupted reset, and clean up.
+The harness locks the private file before explicit unlock on every reopen.
+A also simulates an initially interactive login session to check that the
+adapter suppresses private prompts and restores the prior setting after
+success, denial and cleanup. Actual Keychain interaction stays disabled.
+B always observes the native interaction setting directly.
+
+After recovery and cleanup the test reports a single changed-build result.
+`opened private-item` means B read all three slots. `denied` or
+`interaction-required` identifies the first failed native operation at
+`login-item`, `private-open`, `private-unlock` or `private-item`. A refusal
+can demonstrate correct fail-closed handling. It provides no evidence that a
+trusted upgrade succeeded. The runner uses its default compiler settings,
+without selecting a signing identity or changing permissions. A common path
+or matching code requirement alone cannot establish Keychain authorisation.
 
 For installed verification use a disposable Mac profile and synthetic data.
 Save in build A, quit, reopen A, then install B at the same path. Check a

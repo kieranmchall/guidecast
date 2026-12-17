@@ -64,6 +64,25 @@ Feature repositories depend on four small, typed interfaces. Each interface live
 - The host constructs one client, database, vault and engine for the active session, with an app-scoped playback coordinator. Inject clocks, cancellation and configuration explicitly. Cancel work and dispose resources on session replacement or reset. Never construct adapters during a widget build.
 - Each test package imports its contract and exposes a deterministic fake plus reusable contract tests. Include test packages only as development dependencies. Adapter tests supply factories to the same suite. Use integration tests for guarantees a fake cannot establish.
 
+### Diagnostic codes
+
+Apply this contract as error paths are added or changed. Carry the operation, stage and most specific known cause as typed values from the adapter through the domain to presentation and private diagnostics. Give distinct causes or remedies distinct codes. For an unknown cause, preserve the known operation and stage and use an explicit safe fallback. A network failure never establishes password rejection.
+
+Maintain an allowlisted mapping to short codes. Keep each meaning stable across releases and translations. Never derive a code from an enum position or message, or reuse a retired code. Use shared design components to explain the failure in plain language, offer a safe recovery action when known and show the code users can quote. Keep diagnostics out of normal playback.
+
+Use only bounded, allowlisted values in codes, messages, logs and telemetry. Exclude raw exceptions, URLs, hosts, request data, credentials, tokens, identifiers and media. The private playback verifier maps failures to fixed values in its existing `result` field. Preserve all seven fields and every review and evidence requirement.
+
+These illustrative user-facing codes for [#101](https://github.com/kieranmchall/guidecast/issues/101) and [#104](https://github.com/kieranmchall/guidecast/issues/104) describe failures under the existing redirect policy. Keep the verifier’s fixed result values.
+
+| Example UI code | Operation | Stage | Known cause |
+| --- | --- | --- | --- |
+| `P201` | Seek read | Response | The provider changed the media host |
+| `P202` | Seek read | Response | The provider changed only the media port |
+| `P203` | Open | Response | The media host issued an onward redirect |
+| `P204` | Open | Response | The provider supplied an invalid redirect target |
+
+Use focused tests to pin each mapping across layers and locales. Verify distinct causes and the unknown-cause fallback. Inject synthetic markers and assert none appear in output. For UI changes, check the explanation, recovery action and code on desktop and TV.
+
 ### Networking
 
 NetworkClient accepts typed requests and returns status, headers and a cancellable byte stream. Centralise connection reuse, timeout budgets, bounded exponential backoff, connectivity failures, HTTPS checks and sanitised diagnostics. Retry only safe, transient failures within the request budget. Never retry an authentication rejection, a policy refusal or a cancelled operation. Once a consumer has received body bytes, report interruption so the importer can discard staging and explicitly restart. Do not buffer a complete guide in memory.

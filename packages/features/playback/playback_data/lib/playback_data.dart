@@ -77,21 +77,21 @@ final class XtreamOnDemandSession implements OnDemandSession {
         seek: seek,
         information: active ? information : null,
       ));
-      if (phase == OnDemandPhase.ended ||
-          phase == OnDemandPhase.failed ||
-          phase == OnDemandPhase.denied) {
-        _release(ended: phase == OnDemandPhase.ended);
-      }
+      if (phase.terminal) _release(ended: phase == OnDemandPhase.ended);
     }
 
     void failure(Object reason) {
-      report(
-        reason == PlayerFailure.authentication ||
-                reason == PlayerFailure.refused ||
-                reason == PlayerFailure.cancelled
-            ? OnDemandPhase.denied
-            : OnDemandPhase.failed,
-      );
+      if (!permitted()) return report(OnDemandPhase.denied);
+      report(switch (reason) {
+        PlayerFailure.authentication => OnDemandPhase.rejected,
+        PlayerFailure.refused ||
+        PlayerFailure.redirectBlocked => OnDemandPhase.redirectBlocked,
+        PlayerFailure.providerLimit ||
+        PlayerFailure.serverRejected => OnDemandPhase.refused,
+        PlayerFailure.unsupported => OnDemandPhase.unsupported,
+        PlayerFailure.cancelled => OnDemandPhase.cancelled,
+        _ => OnDemandPhase.failed,
+      });
     }
 
     void resumeIfReady() {
@@ -138,7 +138,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
             PlaybackPhase.buffering => OnDemandPhase.buffering,
             PlaybackPhase.opening => OnDemandPhase.loading,
             PlaybackPhase.ended => OnDemandPhase.ended,
-            PlaybackPhase.stopped => OnDemandPhase.denied,
+            PlaybackPhase.stopped => OnDemandPhase.cancelled,
           });
         case PositionChanged(position: final current, :final duration):
           final saved = resume;
@@ -185,8 +185,10 @@ final class XtreamOnDemandSession implements OnDemandSession {
     Future<void> open() async {
       try {
         final ext = item.format?.trim().toLowerCase();
-        if (!permitted() || (ext != 'mp4' && ext != 'mkv'))
-          throw PlayerFailure.refused;
+        if (ext != 'mp4' && ext != 'mkv') {
+          return report(OnDemandPhase.unsupported);
+        }
+        if (!permitted()) return report(OnDemandPhase.denied);
         _history = beginHistory?.call(item);
         resume = _history?.resume;
         await _engine.open(MediaKind.onDemand, (tune) async {
@@ -269,7 +271,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
   @override
   void stop() {
     _output?.add((
-      phase: OnDemandPhase.denied,
+      phase: OnDemandPhase.cancelled,
       position: Duration.zero,
       seek: false,
       information: null,

@@ -241,7 +241,7 @@ void main() {
           expect(phases.last, OnDemandPhase.playing);
           driver.stop();
           await Future<void>.delayed(Duration.zero);
-          expect(phases.last, OnDemandPhase.denied);
+          expect(phases.last, OnDemandPhase.cancelled);
         }
         expect(ended, [false]);
       },
