@@ -45,7 +45,7 @@ DateTime _instant(String text) {
 
 final class _Xmltv {
   _Xmltv(this._login);
-  final ProviderCredentials _login;
+  final SecretEchoCheck _login;
   final pending = <GuideEntry>[];
   final _path = <String>[];
   String? _channel;
@@ -163,7 +163,7 @@ final class _Events implements Sink<List<XmlEvent>> {
   }
 }
 
-Future<void> _decode((SendPort, ProviderCredentials) input) async {
+Future<void> _decode((SendPort, SecretEchoCheck) input) async {
   final (replies, login) = input;
   final commands = ReceivePort();
   try {
@@ -201,7 +201,7 @@ Future<void> _decode((SendPort, ProviderCredentials) input) async {
 
 Future<void> _parse(
   Stream<List<int>> bytes,
-  ProviderCredentials login,
+  SecretEchoCheck login,
   BatchLoad<GuideEntry> tx,
 ) async {
   final port = ReceivePort();

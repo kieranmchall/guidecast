@@ -135,6 +135,10 @@ abstract interface class LocalDatabase {
   GuideLoad beginGuide(GuideSource source);
   BatchLoad<GuideEntry> beginGuideLoad(GuideSource source);
   DateTime? guideSuccess(GuideSource source);
+
+  /// Match a station independently of programmes in a particular time window.
+  bool hasStation(GuideSource source, String channel);
+  void removeExtraGuide();
   List<GuideInterval> programmes(GuideWindow window);
   List<ChannelView> channels(ChannelPage page);
   Stream<DatabaseChange> get changes;

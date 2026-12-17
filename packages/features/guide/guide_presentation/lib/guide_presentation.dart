@@ -3,12 +3,22 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, StatelessWidget, Widget;
-import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder;
+    show
+        BuildContext,
+        StatelessWidget,
+        Widget,
+        State,
+        StatefulWidget,
+        FocusNode;
+import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder, BlocConsumer;
 import 'package:guide_application/guide_application.dart';
 import 'package:guide_domain/guide_domain.dart';
 
+part 'src_extra.dart';
+
 sealed class GuideIntent {}
+
+final class RecalculateListings extends GuideIntent {}
 
 final class CheckGuide extends GuideIntent {}
 
@@ -77,7 +87,7 @@ final class GuideBloc extends Bloc<GuideIntent, GuideState> {
         return;
       case _Visible(:final ids):
         _ids = ids;
-      case _Tick():
+      case _Tick() || RecalculateListings():
         break;
     }
     _publish(status, emit);
