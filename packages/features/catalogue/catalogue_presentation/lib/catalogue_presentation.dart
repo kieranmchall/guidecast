@@ -207,6 +207,15 @@ class LibraryProgress extends StatelessWidget {
 }
 
 class CatalogueList extends StatelessWidget {
+  static void showOffline(BuildContext context, String label) {
+    GcConfirmation.ask(
+      context,
+      title: label,
+      message: 'Playback requires a connection to your provider. Your saved listings are available offline.',
+      cancel: 'Close',
+    );
+  }
+
   const CatalogueList({
     super.key,
     required this.bloc,
@@ -214,12 +223,14 @@ class CatalogueList extends StatelessWidget {
     required this.back,
     this.details = const {},
     this.footer,
+    this.onSelect,
   });
   final CatalogueBloc bloc;
   final Shelf shelf;
   final FocusNode back;
   final Map<String, String> details;
   final Widget? footer;
+  final void Function(String id, String label)? onSelect;
 
   @override
   Widget build(
@@ -293,12 +304,14 @@ class CatalogueList extends StatelessWidget {
                           Shelf.movies => 'Movie',
                           Shelf.series => 'Series',
                         },
-                    onPressed: () => GcConfirmation.ask(
-                      context,
-                      title: item.title,
-                      message: 'Playback requires a connection to your provider. Your saved listings are available offline.',
-                      cancel: 'Close',
-                    ),
+                    onPressed: () {
+                      final select = onSelect;
+                      if (select == null) {
+                        showOffline(context, item.title);
+                      } else {
+                        select(item.id.providerId, item.title);
+                      }
+                    },
                   ),
               ],
             ),

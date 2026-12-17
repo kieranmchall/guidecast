@@ -1,0 +1,87 @@
+import 'dart:typed_data';
+
+import 'package:guide_application/guide_application.dart';
+import 'package:guide_domain/guide_domain.dart';
+import 'package:test/test.dart';
+
+final start = DateTime.utc(2026, 12, 31, 23, 50);
+
+class _Source implements ScheduleSource {
+  int calls = 0;
+  String? group;
+  @override
+  Stream<void> get changes => const Stream.empty();
+  @override
+  List<GuideChannel> readWindow(
+    String? filter,
+    int offset,
+    int limit,
+    DateTime from,
+    DateTime until,
+  ) {
+    group = filter;
+    calls++;
+    expect(limit, lessThanOrEqualTo(5));
+    expect(until.difference(from), const Duration(hours: 2));
+    return [
+      for (var i = offset; i < offset + limit && i < 20000; i++)
+        (
+          id: '$i',
+          label: 'Station $i',
+          slots: scheduleSlots(from, until, [
+            if (i.isEven)
+              Programme(
+                'Late',
+                start.subtract(const Duration(hours: 1)),
+                start.add(const Duration(minutes: 10)),
+              ),
+            if (i.isOdd)
+              Programme(
+                'Morning',
+                start.add(const Duration(minutes: 5)),
+                start.add(const Duration(hours: 1)),
+              ),
+          ]),
+        ),
+    ];
+  }
+
+  @override
+  Future<Uint8List?> logo(String id) async => null;
+  @override
+  void cancelLogos() {}
+}
+
+void main() {
+  test(
+    'retain instant across uneven rows and midnight, now and focus restoration',
+    () {
+      final source = _Source();
+      final guide = WatchGuideWindow(source, now: () => start);
+      addTearDown(guide.dispose);
+      var view = guide.read();
+      expect(view.live, isTrue);
+      expect(view.selected?.show?.title, 'Late');
+      view = guide.move(view, GuideDirection.later);
+      expect(view.anchor, DateTime.utc(2027));
+      expect(view.live, isFalse);
+      view = guide.move(view, GuideDirection.down);
+      expect(view.selected?.show?.title, 'Morning');
+      expect(view.anchor, DateTime.utc(2027));
+      for (var i = 0; i < 100; i++) {
+        view = guide.move(view, GuideDirection.down);
+      }
+      expect(view.channel, '101');
+      expect(view.anchor, DateTime.utc(2027));
+      expect(guide.read().channel, '101');
+      view = guide.move(view, GuideDirection.now);
+      expect(view.anchor, start);
+      expect(view.selected?.show, isNull);
+      expect(view.live, isTrue);
+      guide.selectGroup('news');
+      expect(guide.read().channel, '0');
+      expect(source.group, 'news');
+      expect(source.calls, lessThan(210));
+    },
+  );
+}

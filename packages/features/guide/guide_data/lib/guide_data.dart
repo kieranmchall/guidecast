@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show gzip;
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:database_core/database_core.dart';
 import 'package:guide_domain/guide_domain.dart';
@@ -10,6 +11,7 @@ import 'package:vault_core/vault_core.dart';
 import 'package:xml/xml_events.dart';
 
 part 'src/xmltv.dart';
+part 'src/schedule.dart';
 
 final class ProviderGuide implements GuideRepository {
   ProviderGuide(

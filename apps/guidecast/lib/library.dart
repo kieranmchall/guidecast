@@ -30,8 +30,10 @@ class SignedInLibrary extends StatefulWidget {
     super.key,
     required this.openSession,
     this.now = DateTime.now,
+    this.onTune,
   });
   final DateTime Function() now;
+  final void Function(String id, String label)? onTune;
   final GuidecastSession Function() openSession;
   @override
   State<SignedInLibrary> createState() => _LibraryState();
@@ -42,6 +44,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   CatalogueBloc? _bloc;
   late Map<Shelf, OrganiseGroups> _groups;
   GuideBloc? _guide;
+  WatchGuideWindow? _window;
   @override
   void initState() {
     super.initState();
@@ -71,16 +74,24 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       final catalogue = _bloc = CatalogueBloc(
         RefreshCatalogue(ImportCatalogue(repository), now: widget.now),
       );
-      _guide = GuideBloc(
-        RefreshGuide(
-          ProviderGuide(
-            session.database,
-            session.network,
-            session.vault,
-            now: widget.now,
-          ),
-          now: widget.now,
+      final guide = ProviderGuide(
+        session.database,
+        session.network,
+        session.vault,
+        now: widget.now,
+      );
+      _window = WatchGuideWindow(
+        LocalSchedule(
+          session.database,
+          guide,
+          session.network,
+          session.vault,
+          session.origins,
         ),
+        now: widget.now,
+      );
+      _guide = GuideBloc(
+        RefreshGuide(guide, now: widget.now),
         catalogue.stream
             .map((state) => state[Shelf.live]?.page)
             .distinct()
@@ -111,6 +122,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _window?.dispose();
     _guide?.close();
     _bloc?.close();
     _session?.close();
@@ -143,9 +155,21 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       key: ValueKey(shelf),
       groups: _groups[shelf]!,
       back: back,
-      select: (id) => bloc.add(SelectGroup(shelf, id)),
+      select: (id) {
+        if (shelf == Shelf.live) _window?.selectGroup(id);
+        bloc.add(SelectGroup(shelf, id));
+      },
       child: child,
     );
+    void tune(String id, String label) {
+      final play = widget.onTune;
+      if (play == null) {
+        CatalogueList.showOffline(context, label);
+      } else {
+        play(id, label);
+      }
+    }
+
     Widget Function(FocusNode) section(Shelf shelf) =>
         (back) => groups(
           shelf,
@@ -157,14 +181,19 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       live: (back) => groups(
         Shelf.live,
         back,
-        GuideListings(
-          bloc: _guide!,
-          builder: (details, footer) => CatalogueList(
-            bloc: bloc,
-            shelf: Shelf.live,
-            back: back,
-            details: details,
-            footer: footer,
+        ScheduleBrowser(
+          window: _window!,
+          onTune: tune,
+          list: GuideListings(
+            bloc: _guide!,
+            builder: (details, footer) => CatalogueList(
+              bloc: bloc,
+              shelf: Shelf.live,
+              back: back,
+              onSelect: tune,
+              details: details,
+              footer: footer,
+            ),
           ),
         ),
       ),

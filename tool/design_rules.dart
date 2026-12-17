@@ -125,6 +125,7 @@ class DesignRules extends GeneralizingAstVisitor<void> {
             'core',
             'async',
             'collection',
+            'typed_data',
             if (package.name == 'guide_data') ...['convert', 'isolate'],
           }.contains(uri.path) &&
           !(package.name == 'guide_data' &&
@@ -368,6 +369,15 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     if (type is! InterfaceType) return false;
     final element = type.element;
     final uri = element.library.uri;
+    if (path == '$design/lib/src/timeline.dart') {
+      if (uri.toString() == 'dart:core' && element.name == 'DateTime')
+        return true;
+      if (uri.toString() == 'dart:typed_data' && element.name == 'Uint8List')
+        return true;
+      if (uri.toString() == 'package:design_system/src/timeline.dart' &&
+          {'GcTimeCell', 'GcTimeRow'}.contains(element.name))
+        return true;
+    }
     if (uri.toString() == 'dart:core') {
       return {'String', 'bool', 'List'}.contains(element.name) &&
           type.typeArguments.every(semanticType);

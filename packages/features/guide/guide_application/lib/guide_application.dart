@@ -85,3 +85,146 @@ final class RefreshGuide {
     _changes.close();
   }
 }
+
+enum GuideDirection { earlier, later, up, down, now }
+
+final class ScheduleView {
+  const ScheduleView(
+    this.channels,
+    this.channel,
+    this.anchor,
+    this.from,
+    this.until,
+    this.now,
+    this.above,
+    this.below,
+  );
+  final List<GuideChannel> channels;
+  final String? channel;
+  final DateTime anchor, from, until, now;
+  final bool above, below;
+  GuideChannel? get current =>
+      channels.where((row) => row.id == channel).firstOrNull;
+  GuideSlot? get selected =>
+      current?.slots.where((slot) => slot.contains(anchor)).firstOrNull;
+  bool get live => selected?.contains(now) == true;
+  String get date => anchor.toLocal().toIso8601String().split('T').first;
+}
+
+/// The anchor is an instant, not a column index. Vertical movement never
+/// rounds to another row's start. Rows are read in bounded windows.
+final class WatchGuideWindow {
+  WatchGuideWindow(this.source, {DateTime Function() now = DateTime.now})
+    : _clock = now;
+  final ScheduleSource source;
+  final DateTime Function() _clock;
+  static const visibleRows = 4;
+  static const _halfHour = Duration(minutes: 30);
+  static const _range = Duration(hours: 2);
+  static const _epsilon = Duration(microseconds: 1);
+  int _offset = 0;
+  String? _group, _channel;
+  DateTime? _anchor, _from;
+  final _groups = StreamController<void>.broadcast();
+  Stream<void> get groupChanges => _groups.stream;
+  void selectGroup(String? group) {
+    if (group == _group) return;
+    _group = group;
+    _offset = 0;
+    _channel = null;
+    source.cancelLogos();
+    _groups.add(null);
+  }
+
+  void dispose() {
+    source.cancelLogos();
+    _groups.close();
+  }
+
+  DateTime _floor(DateTime stamp) => DateTime.utc(
+    stamp.year,
+    stamp.month,
+    stamp.day,
+    stamp.hour,
+    stamp.minute ~/ _halfHour.inMinutes * _halfHour.inMinutes,
+  );
+
+  ScheduleView read() {
+    final now = _clock().toUtc(), anchor = _anchor ??= now;
+    if (_from == null ||
+        anchor.isBefore(_from!) ||
+        !anchor.isBefore(_from!.add(_range))) {
+      _from = _floor(anchor).subtract(_halfHour);
+    }
+    final from = _from!, until = from.add(_range);
+    List<GuideChannel> fetch() =>
+        source.readWindow(_group, _offset, visibleRows + 1, from, until);
+    var rows = fetch();
+    if (rows.isEmpty && _offset > 0) {
+      _offset = 0;
+      rows = fetch();
+    }
+    final visible = List<GuideChannel>.unmodifiable(rows.take(visibleRows));
+    if (!visible.any((row) => row.id == _channel))
+      _channel = visible.firstOrNull?.id;
+    return ScheduleView(
+      visible,
+      _channel,
+      anchor,
+      from,
+      until,
+      now,
+      _offset > 0,
+      rows.length > visibleRows,
+    );
+  }
+
+  ScheduleView point(String id, DateTime at) {
+    _channel = id;
+    _anchor = at.toUtc();
+    return read();
+  }
+
+  ScheduleView move(ScheduleView view, GuideDirection direction) {
+    if (direction == GuideDirection.now) {
+      _from = null;
+      _anchor = null;
+      return read();
+    }
+    final selected = view.selected;
+    if (selected == null) return read();
+    switch (direction) {
+      case GuideDirection.up || GuideDirection.down:
+        final down = direction == GuideDirection.down;
+        final index =
+            view.channels.indexWhere((row) => row.id == view.channel) +
+            (down ? 1 : -1);
+        if (index >= 0 && index < view.channels.length) {
+          _channel = view.channels[index].id;
+        } else if (down ? view.below : view.above) {
+          _offset += down ? 1 : -1;
+          final page = read();
+          _channel = down
+              ? page.channels.lastOrNull?.id
+              : page.channels.firstOrNull?.id;
+          return ScheduleView(
+            page.channels,
+            _channel,
+            page.anchor,
+            page.from,
+            page.until,
+            page.now,
+            page.above,
+            page.below,
+          );
+        }
+      case GuideDirection.earlier:
+        _anchor = selected.from.subtract(_epsilon);
+      case GuideDirection.later:
+        _anchor = selected.until;
+      case GuideDirection.now:
+        break;
+    }
+    return read();
+  }
+}
