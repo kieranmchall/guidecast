@@ -28,7 +28,7 @@ void main() {
               description: 'Current selection',
               preview: (_) => GcStatus(message: label),
               openPreview: (
-                generation: generation,
+                key: ValueKey(generation),
                 open: () => opened.add(label),
               ),
               activate: () => fail('Unexpected activation'),

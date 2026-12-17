@@ -351,6 +351,7 @@ class _BrowserState extends State<ScheduleBrowser> {
         } catch (_) {
           return const GcStatus(message: 'Updating visible channels…');
         }
+        final previewAction = widget.openPreview;
         return GcTimeline(
           focusNode: _grid,
           start: data.from,
@@ -360,7 +361,12 @@ class _BrowserState extends State<ScheduleBrowser> {
           synopsis: data.selected?.show?.description,
           notice: widget.notice,
           preview: widget.preview,
-          openPreview: widget.openPreview,
+          openPreview: previewAction == null
+              ? null
+              : (
+                  key: ValueKey(previewAction.generation),
+                  open: previewAction.open,
+                ),
           favourite: widget.favourite?.call(
             current.id,
             current.label,
