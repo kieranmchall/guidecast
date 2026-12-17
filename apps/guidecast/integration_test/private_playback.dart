@@ -1,0 +1,474 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:account_data/account_data.dart';
+import 'package:account_domain/account_domain.dart';
+import 'package:catalogue_data/catalogue_data.dart';
+import 'package:catalogue_domain/catalogue_domain.dart';
+import 'package:database_testing/database_testing.dart';
+import 'package:network_core/network_core.dart';
+import 'package:network_dio/network_dio.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_data/playback_data.dart';
+import 'package:playback_domain/playback_domain.dart';
+import 'package:player_core/player_core.dart';
+import 'package:player_mpv/player_mpv.dart';
+import 'package:protection_application/protection_application.dart';
+import 'package:protection_data/protection_data.dart';
+import 'package:protection_domain/protection_domain.dart';
+import 'package:vault_core/vault_core.dart';
+import 'package:vault_testing/vault_testing.dart';
+
+enum PlaybackCase {
+  liveHls(Shelf.live),
+  liveTs(Shelf.live),
+  movie(Shelf.movies),
+  episode(Shelf.series),
+  movieMp4(Shelf.movies, 'mp4'),
+  movieMkv(Shelf.movies, 'mkv'),
+  episodeMp4(Shelf.series, 'mp4'),
+  episodeMkv(Shelf.series, 'mkv');
+
+  const PlaybackCase(this.shelf, [this.format]);
+  final Shelf shelf;
+  final String? format;
+}
+
+enum Outcome {
+  passed,
+  refused,
+  backoff,
+  stale,
+  routing,
+  configuration,
+  busy,
+  authentication,
+  catalogue,
+  missingMedia,
+  blockedRedirect,
+  transport,
+  unsupported,
+  noFrames,
+  stalled,
+  noAudio,
+  seek,
+  cancelled,
+  timeout,
+  cleanup,
+  failed,
+}
+
+/// Tests and the private executable share the same evidence thresholds.
+/// Never accepts a seek discontinuity as elapsed playback.
+final class Observation {
+  bool frames = false, advanced = false, audio = false;
+  Duration? _first, _last;
+  int _baseline = 0, _startFrames = 0;
+  void reset(int framesBeforeSeek) {
+    _baseline = framesBeforeSeek;
+    frames = advanced = false;
+    _first = _last = null;
+  }
+
+  void sample(Duration position, int decoded) {
+    frames = decoded - _baseline >= 2;
+    if (!frames) return;
+    final last = _last;
+    if (last == null ||
+        position < last ||
+        position - last > const Duration(seconds: 1)) {
+      _first = position;
+      _startFrames = decoded;
+    }
+    _last = position;
+    advanced =
+        decoded > _startFrames &&
+        position - _first! >= const Duration(seconds: 2);
+  }
+
+  Outcome get result => !frames
+      ? Outcome.noFrames
+      : !advanced
+      ? Outcome.stalled
+      : !audio
+      ? Outcome.noAudio
+      : Outcome.passed;
+}
+
+/// Only a reviewed build's generated entry point supplies the revision.
+Future<void> verifyPlayback(List<String> args, String revision) async {
+  exitCode = 1;
+  final env = Platform.environment;
+  final selected = PlaybackCase.values
+      .where((c) => c.name == env['GUIDECAST_PLAYBACK_CASE'])
+      .firstOrNull;
+  final valid = RegExp(r'^[0-9a-f]{40}$').hasMatch(revision);
+  var outcome = Outcome.failed;
+  var clean = true;
+  final check = _Check();
+  RandomAccessFile? lock;
+  final signals = <StreamSubscription<ProcessSignal>>[];
+  try {
+    if (args.isNotEmpty ||
+        env.containsKey('CI') ||
+        env.containsKey('GITHUB_ACTIONS') ||
+        selected == null) {
+      throw Outcome.refused;
+    }
+    if (!valid || revision != env['GUIDECAST_REVIEW_HEAD']) throw Outcome.stale;
+    // The interactive adapter pins the actual public socket. A managed
+    // HTTP proxy cannot provide this guarantee. Fail before authentication,
+    // even with a bypass list, rather than routing around the proxy.
+    const proxies = {'http_proxy', 'https_proxy', 'all_proxy', 'socks_proxy'};
+    if (env.keys.any((k) => proxies.contains(k.toLowerCase()))) {
+      throw Outcome.routing;
+    }
+    String requiredValue(String key) {
+      final value = env[key];
+      if (value == null || value.trim().isEmpty) throw Outcome.configuration;
+      return value;
+    }
+
+    final home = requiredValue('HOME');
+    final login = Login(
+      requiredValue('XTREAM_BASE_URL'),
+      requiredValue('XTREAM_USERNAME'),
+      requiredValue('XTREAM_PASSWORD'),
+    ).validate();
+    if (HttpClient.findProxyFromEnvironment(login.server) != 'DIRECT') {
+      throw Outcome.routing;
+    }
+    // Exact same process lock as the restricted probe. Never unlink it.
+    lock = File('$home/.guidecast-playback.lock')
+        .openSync(mode: FileMode.append);
+    try {
+      lock.lockSync(FileLock.exclusive);
+    } on FileSystemException {
+      throw Outcome.busy;
+    }
+    for (final signal in [ProcessSignal.sigint, ProcessSignal.sigterm]) {
+      signals.add(signal.watch().listen((_) => check.abort(Outcome.cancelled)));
+    }
+    outcome = await check.run(login, selected);
+  } on Outcome catch (reason) {
+    outcome = reason;
+  } on SignInFailure {
+    outcome = Outcome.authentication;
+  } on ImportFailure {
+    outcome = Outcome.catalogue;
+  } catch (_) {
+    outcome = Outcome.failed;
+  } finally {
+    try {
+      await check.close();
+    } catch (_) {
+      clean = false;
+    }
+    try {
+      lock?.closeSync();
+    } catch (_) {
+      clean = false;
+    }
+    for (final signal in signals) {
+      await signal.cancel();
+    }
+    outcome = clean ? check.aborted ?? outcome : Outcome.cleanup;
+    final evidence = check.evidence;
+    exitCode = switch (outcome) {
+      Outcome.passed => 0,
+      Outcome.refused || Outcome.stale => 64,
+      Outcome.routing ||
+      Outcome.busy ||
+      Outcome.configuration ||
+      Outcome.missingMedia => 77,
+      _ => 1,
+    };
+    stdout.writeln(
+      jsonEncode({
+        'revision': valid ? revision : null,
+        'case': selected?.name,
+        'decoded': evidence.frames,
+        'advanced': evidence.advanced,
+        'audio': evidence.audio,
+        'cleanup': clean,
+        'result': outcome.name,
+      }),
+    );
+  }
+}
+
+final class _Check {
+  final db = MemoryDatabase();
+  final vault = FakeVaultStore().open(VaultAccount.generate());
+  final evidence = Observation();
+  final diagnostics = MpvDiagnostics();
+  final _done = Completer<Outcome>();
+  final _stopped = Completer<void>();
+  final _subscriptions = <StreamSubscription<Object?>>[];
+  late final account = XtreamAccounts(vault, connect, now: DateTime.now);
+  late final protection = ManageProtection(
+    SecureProtection(db, vault),
+    stop: () => _player?.stop(),
+  );
+  NetworkClient? _network;
+  XtreamCatalogue? _catalogue;
+  XtreamTitles? _titles;
+  PlayerEngine? _player;
+  void Function()? _stop;
+  Outcome? aborted;
+  Timer? _deadline;
+
+  NetworkClient connect(OriginPolicy policy) => createNetworkClient(
+    policy,
+    limits: NetworkLimits(maxRetries: 0, maxRedirects: 0),
+  );
+
+  void _complete(Outcome value) {
+    if (!_done.isCompleted) _done.complete(value);
+  }
+
+  void abort(Outcome reason) {
+    aborted ??= reason;
+    _complete(reason);
+    account.cancel();
+    _catalogue?.cancel();
+    _titles?.dispose();
+    _titles = null;
+    _player?.stop();
+    _network?.close();
+  }
+
+  void _active() {
+    if (aborted case final reason?) throw reason;
+  }
+
+  Future<void> _idle(ProviderLogin login) async {
+    _active();
+    await account.authenticate(login, approvedOrigin: login.insecureOrigin);
+    _active();
+    if (!account.reportedConnections || account.connectionInUse != false) {
+      throw Outcome.busy;
+    }
+  }
+
+  bool allowed(Listing item) {
+    GroupId key(String id) =>
+        (family: Family.values.byName(item.id.shelf.name), id: id);
+    return aborted == null &&
+        protection.mayOpen(key(item.id.providerId), item.groups.map(key));
+  }
+
+  Future<(Listing, OnDemandTarget?)> select(
+    PlaybackCase which,
+    XtreamCatalogue catalogue,
+    XtreamTitles titles,
+  ) async {
+    final shelf = which.shelf;
+    await catalogue.importSection(shelf).drain<void>();
+    _active();
+    // Bounded browsing. Never probe a second media item or fall back
+    // after a rejected metadata request.
+    var details = 0;
+    for (var offset = 0; ; offset += 50) {
+      final page = catalogue.read(shelf, offset, 50);
+      for (final item in page.items) {
+        if (!allowed(item)) continue;
+        if (shelf == Shelf.live) return (item, null);
+        if (!titles.visible(item)) continue;
+        bool suitable(OnDemandTarget t) =>
+            t.supported &&
+            (which.format == null ||
+                t.format?.trim().toLowerCase() == which.format);
+        if (shelf == Shelf.movies) {
+          final target = OnDemandTarget(
+            item.id.providerId,
+            item.title,
+            format: item.format,
+          );
+          if (suitable(target)) return (item, target);
+        } else {
+          if (++details > 5) throw Outcome.missingMedia;
+          final rows = await titles.refresh(item);
+          _active();
+          for (final season in rows.seasons ?? const <Season>[]) {
+            for (final episode in season.episodes) {
+              if (episode.id.series != item.id) continue;
+              final target = OnDemandTarget(
+                item.id.providerId,
+                item.title,
+                format: episode.format,
+                episode: (
+                  id: episode.id.providerId,
+                  title: episode.title,
+                  season: episode.season,
+                  number: episode.number,
+                ),
+              );
+              if (suitable(target)) return (item, target);
+            }
+          }
+        }
+      }
+      if (!page.hasMore || page.items.isEmpty) break;
+    }
+    throw Outcome.missingMedia;
+  }
+
+  Future<Outcome> run(ProviderLogin login, PlaybackCase which) async {
+    _deadline = Timer(const Duration(minutes: 3), () => abort(Outcome.timeout));
+    await _idle(login);
+    final policy = account.activePolicy;
+    final network = _network = connect(policy);
+    final titles = _titles = XtreamTitles(db, network, vault, policy);
+    final catalogue = _catalogue = XtreamCatalogue(
+      db,
+      network,
+      vault,
+      titles: titles,
+    );
+    final (item, target) = await select(which, catalogue, titles);
+    // Import may take minutes. Authorise again immediately before one tune.
+    await _idle(login);
+    if (!allowed(item)) throw Outcome.refused;
+    final player = _player = createMpvPlayer(
+      policy,
+      silent: true,
+      diagnostics: diagnostics,
+    );
+    XtreamOnDemandSession? session;
+    var playing = false, seekable = false;
+    int? beforeSeek;
+    const destination = Duration(seconds: 90);
+    _subscriptions.add(
+      player.events.listen((event) {
+        if (event is PlaybackFailed ||
+            event is PhaseChanged &&
+                (event.phase == PlaybackPhase.stopped ||
+                    event.phase == PlaybackPhase.ended)) {
+          if (!_stopped.isCompleted) _stopped.complete();
+        }
+        if (_done.isCompleted) return;
+        switch (event) {
+          case PlaybackFailed(:final failure):
+            _complete(switch (failure) {
+              PlayerFailure.authentication => Outcome.authentication,
+              PlayerFailure.redirectBlocked => Outcome.blockedRedirect,
+              PlayerFailure.providerLimit => Outcome.backoff,
+              PlayerFailure.refused => Outcome.refused,
+              PlayerFailure.transport => Outcome.transport,
+              PlayerFailure.unsupported => Outcome.unsupported,
+              PlayerFailure.cancelled => Outcome.cancelled,
+              _ => Outcome.failed,
+            });
+          case PhaseChanged(:final phase):
+            playing = phase == PlaybackPhase.playing;
+            if (phase == PlaybackPhase.stopped ||
+                phase == PlaybackPhase.ended) {
+              _complete(Outcome.failed);
+            }
+          case TracksChanged(:final audio, :final capabilities):
+            evidence.audio =
+                audio != null && capabilities.audio.contains(audio);
+            seekable = capabilities.seek;
+          case PositionChanged(:final position):
+            if (!allowed(item)) return _complete(Outcome.refused);
+            if (!playing) return;
+            if (beforeSeek != null &&
+                (position < destination ||
+                    diagnostics.rangeResponses <= beforeSeek!))
+              return;
+            evidence.sample(position, diagnostics.decodedFrames);
+            if (evidence.result != Outcome.passed) return;
+            if (target == null) {
+              _complete(Outcome.passed);
+            } else if (beforeSeek == null) {
+              if (!seekable) return _complete(Outcome.seek);
+              beforeSeek = diagnostics.rangeResponses;
+              evidence.reset(diagnostics.decodedFrames);
+              try {
+                session!.seek(destination);
+              } catch (_) {
+                _complete(Outcome.seek);
+              }
+            } else {
+              _complete(Outcome.passed);
+            }
+          default:
+            break;
+        }
+      }, onError: (Object _) => _complete(Outcome.failed)),
+    );
+    if (target == null) {
+      final transport = XtreamLive(
+        player,
+        vault,
+        policy,
+        db,
+        interactive: true,
+      );
+      _stop = transport.stop;
+      final stream = transport.start(
+        LiveChannel(item.id.providerId),
+        which == PlaybackCase.liveHls
+            ? LiveFormat.hls
+            : LiveFormat.transportStream,
+      );
+      _subscriptions.add(
+        stream.listen((event) {
+          if (event != LiveEvent.playing && event != LiveEvent.buffering) {
+            _complete(Outcome.failed);
+          }
+        }),
+      );
+    } else {
+      final watch = WatchOnDemand(
+        session = XtreamOnDemandSession(player, db, vault, policy),
+      );
+      _stop = watch.stop;
+      _subscriptions.add(
+        watch
+            .start(target, () => allowed(item))
+            .listen((_) {}, onDone: () => _complete(Outcome.failed)),
+      );
+    }
+    return _done.future.timeout(
+      const Duration(seconds: 40),
+      onTimeout: () => beforeSeek != null
+          ? Outcome.seek
+          : evidence.result == Outcome.passed
+          ? Outcome.timeout
+          : evidence.result,
+    );
+  }
+
+  Future<void> close() async {
+    _deadline?.cancel();
+    var clean = true;
+    Future<void> attempt(FutureOr<void> Function() action) async {
+      try {
+        await action();
+      } catch (_) {
+        clean = false;
+      }
+    }
+
+    await attempt(() => _stop?.call());
+    await attempt(() => _player?.dispose());
+    if (_player != null) {
+      await attempt(() => _stopped.future.timeout(const Duration(seconds: 3)));
+    }
+    for (final sub in _subscriptions) {
+      await attempt(sub.cancel);
+    }
+    await attempt(account.cancel);
+    await attempt(() => _catalogue?.cancel());
+    await attempt(() => _titles?.dispose());
+    await attempt(() => _network?.close());
+    await attempt(protection.close);
+    await attempt(db.close);
+    await attempt(vault.clear);
+    await attempt(vault.close);
+    if (!clean) throw Outcome.cleanup;
+  }
+}

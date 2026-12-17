@@ -34,6 +34,10 @@ enum MediaRefusal {
 
 /// Optional per-engine observation for the trusted single-tune smoke check.
 final class MpvDiagnostics {
+  // Per tune. A redraw, repeat or metadata update is not a decoded picture.
+  int _frames = 0, _ranges = 0;
+  int get decodedFrames => _frames;
+  int get rangeResponses => _ranges;
   MediaRefusal? _refusal;
   MediaRefusal? get refusal => _refusal;
   MediaStage? _failureStage;
@@ -82,6 +86,8 @@ final class _Engine extends SessionPlayer {
 
   @override
   void load(Tune tune, MediaSource source) {
+    _diagnostics?._frames = 0;
+    _diagnostics?._ranges = 0;
     _diagnostics?._failureStage = null;
     _diagnostics?._refusal = null;
     if (!_policy.allows(source.uri)) {
@@ -200,6 +206,8 @@ final class _Playback {
         }
         if (requested != _offset) {
           await input.reposition(requested);
+          if (!tune.active) return;
+          if (requested > 0) engine._diagnostics?._ranges++;
           _pending = const [];
           _offset = requested;
           _consumed = 0;
@@ -352,6 +360,9 @@ final class _Playback {
     final result = _draw(handle, w, h, _pixels);
     if (result < 0) throw PlayerFailure.decode;
     if (result == 1) {
+      if (engine._diagnostics != null && _status(handle, 12) == 1) {
+        engine._diagnostics!._frames++;
+      }
       engine._latest = (
         rgba: Uint8List.fromList(_pixels.asTypedList(length)),
         columns: w,

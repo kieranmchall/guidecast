@@ -19,7 +19,7 @@ typedef struct {
     atomic_bool redraw;
     pthread_mutex_t lock;
     pthread_cond_t ready;
-    int closed, eof, opened;
+    int closed, eof, opened, fresh_frame;
     int64_t length, offset;
     size_t start, count;
     uint8_t bytes[CAPACITY];
@@ -240,6 +240,7 @@ API int64_t gc_status(Player *p, int key) {
     case 9: return number(p, "width");
     case 10: return number(p, "height");
     case 11: return video_codec(p);
+    case 12: return p->fresh_frame;
     default: return -1;
     }
 }
@@ -271,6 +272,11 @@ API int gc_command(Player *p, int op, int64_t value) {
 API int gc_draw(Player *p, int w, int h, uint8_t *pixels) {
     if (!atomic_exchange(&p->redraw, 0)) return 0;
     if (!(mpv_render_context_update(p->render) & MPV_RENDER_UPDATE_FRAME)) return 0;
+    mpv_render_frame_info frame = {0};
+    mpv_render_param info = {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &frame};
+    p->fresh_frame = mpv_render_context_get_info(p->render, info) >= 0 &&
+        (frame.flags & MPV_RENDER_FRAME_INFO_PRESENT) &&
+        !(frame.flags & (MPV_RENDER_FRAME_INFO_REDRAW | MPV_RENDER_FRAME_INFO_REPEAT));
     size_t stride = (size_t)w * 4;
     int size[] = {w, h}, block = 0;
     mpv_render_param params[] = {

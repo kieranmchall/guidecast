@@ -1,0 +1,304 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:test/test.dart';
+
+import 'private_playback.dart';
+
+const _head = '0000000000000000000000000000000000000000';
+
+void main() {
+  final executable = File(
+    '../../build/private-fixture/bundle/bin/private_playback_fixture',
+  ).absolute.path;
+  late Directory home;
+  late Map<String, String> env;
+  late HttpServer server;
+  late String mode;
+  late int auth, hits, streams, ranges;
+  late Completer<void> opened;
+
+  setUp(() async {
+    home = await Directory.systemTemp.createTemp('playback_fixture_');
+    addTearDown(() => home.delete(recursive: true));
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    env = {
+      'HOME': home.path,
+      if (Platform.environment['LD_LIBRARY_PATH'] case final path?)
+        'LD_LIBRARY_PATH': path,
+      'GUIDECAST_PLAYBACK_CASE': 'liveTs',
+      'GUIDECAST_REVIEW_HEAD': _head,
+      'XTREAM_BASE_URL': 'http://127.0.0.1:${server.port}',
+      'XTREAM_USERNAME': 'example-user',
+      'XTREAM_PASSWORD': 'example-secret',
+    };
+    mode = 'normal';
+    auth = hits = streams = ranges = 0;
+    opened = Completer<void>();
+    server.listen((request) async {
+      hits++;
+      final reply = request.response;
+      try {
+        final path = request.uri.path;
+        if (path == '/player_api.php') {
+          final action = request.uri.queryParameters['action'];
+          if (action == null) auth++;
+          reply.write(switch (action) {
+            null => jsonEncode({
+              'user_info': {
+                'auth': mode == 'reject' ? 0 : 1,
+                'status': 'Active',
+                if (mode != 'unknown')
+                  'active_cons':
+                      (mode == 'busy' || mode == 'becameBusy' && auth == 2)
+                      ? 1
+                      : 0,
+              },
+            }),
+            'get_live_streams' =>
+              mode == 'empty'
+                  ? '[]'
+                  : '[{"stream_id":7,"name":"fixture-title"}]',
+            'get_vod_streams' => '[{"stream_id":8,"name":"fixture-film","container_extension":"mp4"}]',
+            'get_series' => '[{"series_id":9,"name":"fixture-show"}]',
+            'get_series_info' => '{"episodes":[{"id":10,"title":"fixture-episode","container_extension":"mkv"}]}',
+            'get_live_categories' ||
+            'get_vod_categories' ||
+            'get_series_categories' => '[]',
+            _ => throw StateError('Unexpected metadata request'),
+          });
+        } else {
+          expect(auth, 2);
+          streams++;
+          if (!opened.isCompleted) opened.complete();
+          if (mode == 'hold') return;
+          if (mode == 'redirect') {
+            reply.statusCode = 302;
+            reply.headers.set('location', 'http://127.0.0.1:1/forbidden');
+          } else if (mode == 'limit' || mode == 'denied' || mode == 'failure') {
+            reply.statusCode = mode == 'limit'
+                ? 429
+                : mode == 'denied'
+                ? 403
+                : 503;
+            reply.write('fixture-body');
+          } else if (path.endsWith('7.m3u8')) {
+            reply.write(
+              '#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXTINF:8,\n/part.ts\n#EXT-X-ENDLIST\n',
+            );
+          } else {
+            final name = switch (path) {
+              '/part.ts' ||
+              '/live/example-user/example-secret/7.ts' => 'fixture.ts',
+              '/movie/example-user/example-secret/8.mp4' => 'fixture.mp4',
+              '/series/example-user/example-secret/10.mkv' => 'fixture.mkv',
+              _ => throw StateError('Unexpected media request'),
+            };
+            final file = File('${home.path}/$name');
+            final length = await file.length();
+            var start = 0;
+            if (request.headers.value('range') case final range?) {
+              ranges++;
+              start = int.parse(range.substring(6, range.length - 1));
+              reply.statusCode = 206;
+              reply.headers.set(
+                'content-range',
+                'bytes $start-${length - 1}/$length',
+              );
+            }
+            reply.contentLength = length - start;
+            reply.headers.set('accept-ranges', 'bytes');
+            await for (final bytes in file.openRead(start)) {
+              reply.add(bytes);
+              await reply.flush();
+              if (!name.endsWith('ts')) {
+                await Future<void>.delayed(const Duration(milliseconds: 80));
+              }
+            }
+          }
+        }
+        await reply.close();
+      } on IOException {
+        // A cancelled stream can close while the fixture is still sending.
+      }
+    });
+  });
+  Future<Process> start() => Process.start(
+    executable,
+    const [],
+    workingDirectory: home.path,
+    environment: env,
+    includeParentEnvironment: false,
+  );
+  Future<void> verify(Process process, int status, Outcome expected) async {
+    final raw = process.stdout.transform(utf8.decoder).join();
+    final errors = process.stderr.transform(utf8.decoder).join();
+    final code = await process.exitCode.timeout(
+      const Duration(seconds: 24),
+      onTimeout: () {
+        process.kill();
+        fail('Did not stop in time');
+      },
+    );
+    final line = await raw;
+    final stderr = await errors;
+    for (final marker in [
+      'example-user',
+      'example-secret',
+      'fixture-',
+      '127.0.0.1',
+      'player_api',
+    ]) {
+      expect(line.contains(marker) || stderr.contains(marker), isFalse);
+    }
+    final data = jsonDecode(line) as Map<String, dynamic>;
+    expect(
+      data.keys,
+      unorderedEquals([
+        'revision',
+        'case',
+        'decoded',
+        'advanced',
+        'audio',
+        'cleanup',
+        'result',
+      ]),
+    );
+    expect(data['revision'], _head);
+    expect(data['case'], env['GUIDECAST_PLAYBACK_CASE']);
+    expect(data['result'], expected.name);
+    expect(data['cleanup'], isTrue);
+    if (expected == Outcome.passed) {
+      for (final key in ['decoded', 'advanced', 'audio']) {
+        expect(data[key], isTrue);
+      }
+    }
+    expect(code, status);
+  }
+
+  for (final scenario in [
+    'CI',
+    'GITHUB_ACTIONS',
+    'stale',
+    'missing',
+    'http_proxy',
+    'HTTPS_PROXY',
+  ]) {
+    test('refuses $scenario before networking', () async {
+      if (scenario == 'stale') {
+        env['GUIDECAST_REVIEW_HEAD'] = '1' * 40;
+      } else if (scenario == 'missing') {
+        env.remove('XTREAM_PASSWORD');
+      } else {
+        env[scenario] = 'true';
+      }
+      final (code, reason) = switch (scenario) {
+        'stale' => (64, Outcome.stale),
+        'missing' => (77, Outcome.configuration),
+        'http_proxy' || 'HTTPS_PROXY' => (77, Outcome.routing),
+        _ => (64, Outcome.refused),
+      };
+      await verify(await start(), code, reason);
+      expect(hits, 0);
+    });
+  }
+  for (final scenario in ['reject', 'unknown', 'busy', 'becameBusy', 'empty']) {
+    test('no stream on $scenario', () async {
+      mode = scenario;
+      await verify(await start(), mode == 'reject' ? 1 : 77, switch (mode) {
+        'reject' => Outcome.authentication,
+        'empty' => Outcome.missingMedia,
+        _ => Outcome.busy,
+      });
+      expect(streams, 0);
+      expect(auth, mode == 'becameBusy' ? 2 : 1);
+    });
+  }
+  for (final scenario in ['redirect', 'limit', 'denied', 'failure']) {
+    test('one attempt on $scenario', () async {
+      mode = scenario;
+      await verify(await start(), 1, switch (mode) {
+        'redirect' => Outcome.blockedRedirect,
+        'limit' => Outcome.backoff,
+        'denied' => Outcome.authentication,
+        _ => Outcome.transport,
+      });
+      expect(streams, 1);
+    });
+  }
+  test('exclusive lock spans cancellation and cleanup', () async {
+    mode = 'hold';
+    final first = await start();
+    addTearDown(() => first.kill());
+    await opened.future.timeout(const Duration(seconds: 8));
+    await verify(await start(), 77, Outcome.busy);
+    expect(streams, 1);
+    first.kill(ProcessSignal.sigterm);
+    await verify(first, 1, Outcome.cancelled);
+    mode = 'limit';
+    auth = 0;
+    await verify(await start(), 1, Outcome.backoff);
+    expect(streams, 2);
+  });
+  test('no frames, stalled time, absent audio and seek jumps cannot pass', () {
+    final result = Observation();
+    result.sample(Duration.zero, 0);
+    result.sample(const Duration(seconds: 3), 0);
+    expect(result.result, Outcome.noFrames);
+    result.sample(const Duration(seconds: 3), 2);
+    result.sample(const Duration(seconds: 3), 4);
+    expect(result.result, Outcome.stalled);
+    result.sample(const Duration(seconds: 90), 8);
+    expect(result.result, Outcome.stalled);
+    result.sample(const Duration(seconds: 91), 9);
+    result.sample(const Duration(seconds: 92), 10);
+    expect(result.result, Outcome.noAudio);
+    result.audio = true;
+    expect(result.result, Outcome.passed);
+    result.reset(10);
+    result.sample(const Duration(seconds: 95), 10);
+    expect(result.result, Outcome.noFrames);
+  });
+  for (final which in ['liveHls', 'liveTs', 'movie', 'episode']) {
+    test('real decode and advancement using a synthetic $which', () async {
+      env['GUIDECAST_PLAYBACK_CASE'] = which;
+      final live = which.startsWith('live');
+      final duration = live ? 8 : 100;
+      final fixture = await Process.run('ffmpeg', [
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=320x180:rate=15:duration=$duration',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=330:duration=$duration',
+        '-c:v',
+        live ? 'mpeg2video' : 'mpeg4',
+        '-c:a',
+        live ? 'mp2' : 'aac',
+        if (live) ...[
+          '-f',
+          'mpegts',
+          'fixture.ts',
+        ] else if (which == 'movie') ...[
+          '-movflags',
+          '+faststart',
+          'fixture.mp4',
+        ] else
+          'fixture.mkv',
+      ], workingDirectory: home.path);
+      expect(fixture.exitCode, 0);
+      await verify(await start(), 0, Outcome.passed);
+      if (live) {
+        expect(streams, which == 'liveHls' ? 2 : 1);
+      } else {
+        expect(ranges, greaterThan(0));
+      }
+    });
+  }
+}
