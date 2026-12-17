@@ -300,6 +300,15 @@ class _BrowserState extends State<ScheduleBrowser> {
                     cells: [
                       for (final slot in row.slots)
                         GcTimeCell(
+                          key: ValueKey((
+                            epoch,
+                            row.id,
+                            slot.from,
+                            slot.until,
+                            row.id == data.channel &&
+                                slot.contains(data.anchor),
+                            slot.contains(data.now),
+                          )),
                           from: slot.from,
                           until: slot.until,
                           title: slot.show?.title ?? 'No listings',
@@ -340,7 +349,13 @@ class _BrowserState extends State<ScheduleBrowser> {
                   onPressed: () => move(GuideDirection.later),
                 ),
                 GcButton(
-                  key: const ValueKey('activate'),
+                  key: ValueKey((
+                    epoch,
+                    data.channel,
+                    data.selected?.from,
+                    data.selected?.until,
+                    data.live,
+                  )),
                   label: data.live ? 'Watch channel' : 'Programme details',
                   onPressed: activate,
                 ),

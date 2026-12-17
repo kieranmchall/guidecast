@@ -349,10 +349,18 @@ void main() {
         final oldAction = tester
             .widget<GcTimeline>(find.byType(GcTimeline))
             .activate;
+        final held = await tester.startGesture(
+          tester.getCenter(
+            tv ? find.text('Watch channel') : find.text('No listings').first,
+          ),
+        );
+        await tester.pump();
         db.setProtected(LibraryKey(LibraryKind.live, 'h'), enabled: true);
         await tester.pumpAndSettle();
         expect(find.text('Separate'), findsNothing);
         expect(find.text('Station 0'), findsOneWidget);
+        await held.up();
+        await tester.pumpAndSettle();
         oldAction();
         await tester.pumpAndSettle();
         expect(selections, ['3', '2', '2', '2']);

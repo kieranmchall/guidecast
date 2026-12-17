@@ -18,6 +18,7 @@ class GcScrollablePane extends StatelessWidget {
 /// detail content. Consumers never calculate pixels or choose colours.
 final class GcTimeCell {
   const GcTimeCell({
+    this.key,
     required this.from,
     required this.until,
     required this.title,
@@ -25,6 +26,7 @@ final class GcTimeCell {
     required this.choose,
     required this.unscheduled,
   });
+  final Key? key;
   final DateTime from, until;
   final String title;
   final bool selected, unscheduled;
@@ -304,6 +306,9 @@ class _TimeState extends State<GcTimeline> {
                                         ),
                                         clipBehavior: Clip.antiAlias,
                                         child: InkWell(
+                                          // The selection highlight can move while a pointer is down.
+                                          // Never carry that gesture onto the replacement cell.
+                                          key: cell.key,
                                           canRequestFocus: false,
                                           onTap: () {
                                             widget.focusNode.requestFocus();
