@@ -30,6 +30,8 @@ See [account setup](packages/features/account/README.md) for sign-in, consent, o
 
 See [signed-in navigation](packages/features/navigation/README.md) for input mapping, focus restoration and the desktop and TV captures.
 
+See [catalogue import](packages/features/catalogue/README.md) for setup, section retries, offline browsing and simulated desktop and TV evidence.
+
 ## Story index
 
 The order below is a suggested sequence. Each issue links to its actual prerequisites. Track progress on the issues.

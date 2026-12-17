@@ -222,7 +222,7 @@ abstract final class GcConfirmation {
     required String title,
     required String message,
     required String cancel,
-    required String confirm,
+    String? confirm,
   }) async =>
       await showDialog<bool>(
         context: context,
@@ -239,11 +239,12 @@ abstract final class GcConfirmation {
                     autofocus: true,
                     onPressed: () => Navigator.of(context).pop(false),
                   ),
-                  GcButton(
-                    label: confirm,
-                    kind: GcButtonKind.secondary,
-                    onPressed: () => Navigator.of(context).pop(true),
-                  ),
+                  if (confirm != null)
+                    GcButton(
+                      label: confirm,
+                      kind: GcButtonKind.secondary,
+                      onPressed: () => Navigator.of(context).pop(true),
+                    ),
                 ],
               ),
             ),

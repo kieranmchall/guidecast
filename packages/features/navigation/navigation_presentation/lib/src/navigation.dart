@@ -28,7 +28,15 @@ extension on Section {
 }
 
 class GuidecastNavigation extends StatefulWidget {
-  const GuidecastNavigation({super.key});
+  const GuidecastNavigation({
+    super.key,
+    this.status,
+    this.live,
+    this.movies,
+    this.series,
+  });
+  final Widget? status;
+  final Widget Function(FocusNode)? live, movies, series;
   @override
   State<GuidecastNavigation> createState() => _NavigationState();
 }
@@ -94,7 +102,10 @@ class _NavigationState extends State<GuidecastNavigation> {
                   body: switch (state.section) {
                     Section.home => _home(),
                     Section.settings => _settings(state),
-                    _ => _empty(state.section),
+                    Section.live => _library(Section.live, widget.live),
+                    Section.movies => _library(Section.movies, widget.movies),
+                    Section.series => _library(Section.series, widget.series),
+                    Section.search => _empty(state.section),
                   },
                 ),
         ),
@@ -114,8 +125,13 @@ class _NavigationState extends State<GuidecastNavigation> {
     onPressed: () => _bloc.add(OpenSection(target, origin: anchor)),
   );
 
+  Widget _library(Section section, Widget Function(FocusNode)? builder) =>
+      builder == null
+      ? _empty(section)
+      : GcSectionsList(children: [_return(), builder(_focus[Anchor.back]!)]);
   Widget _home() => GcSectionsList(
     children: [
+      if (widget.status case final status?) status,
       GcShelf(
         title: 'Watch',
         fallback: _focus[Anchor.home]!,

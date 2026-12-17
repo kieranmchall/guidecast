@@ -83,11 +83,19 @@ void _validateAddress(String address) {
 }
 
 final class ProviderCredentials extends VaultSecret {
-  ProviderCredentials(this.server, this.username, this.password) {
+  ProviderCredentials(
+    this.server,
+    this.username,
+    this.password, {
+    this.library,
+  }) {
     _validateAddress(server);
     if (username.trim().isEmpty || password.isEmpty) throw VaultFailure.invalid;
   }
 
+  /// Opaque library scope, persisted atomically with a newly validated login.
+  /// Records from before library import use the existing installation handle.
+  final VaultAccount? library;
   final String server;
   final String username;
   final String password;

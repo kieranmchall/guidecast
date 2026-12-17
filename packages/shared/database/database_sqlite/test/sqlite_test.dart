@@ -52,6 +52,52 @@ void main() {
     },
   );
 
+  test(
+    'v2 upgrades preserve live rows and favourites, including after reopening',
+    () {
+      final old = sqlite3.open(path);
+      old.execute(
+        'CREATE TABLE channels (id INTEGER PRIMARY KEY,group_id INTEGER NOT NULL,title TEXT NOT NULL)',
+      );
+      old.execute('CREATE TABLE favourites (id INTEGER PRIMARY KEY)');
+      old.execute("INSERT INTO channels VALUES(9,3,'Live')");
+      old.execute('INSERT INTO favourites VALUES(9)');
+      old.userVersion = 2;
+      old.close();
+      final db = open();
+      expect(LibraryKind.values.map(db.count), [1, null, null]);
+      expect(db.listings(LibraryPage(LibraryKind.live)).single.groups, ['3']);
+      db.beginSection(LibraryKind.movies).commit();
+      db.close();
+      final restored = open();
+      expect(LibraryKind.values.map(restored.count), [1, 0, null]);
+      expect(restored.channels(first).single.favourite, isTrue);
+    },
+  );
+
+  test(
+    'immediate reopen after cancelling the writer preserves the last snapshot',
+    () async {
+      const kind = LibraryKind.live;
+      var db = open();
+      db.beginSection(kind)
+        ..stage([ListingRow('9', 'Saved')])
+        ..commit();
+      for (var attempt = 0; attempt < 10; attempt++) {
+        final pending = db.beginLoad(kind);
+        final work = pending.add([ListingRow('3', 'Unexpected')]);
+        pending.rollback();
+        await expectLater(work, throwsA(DatabaseFailure.finished));
+        final staged = db.beginLoad(kind);
+        await staged.add([ListingRow('4', 'Temporary')]);
+        db.close();
+        await expectLater(staged.finish(), throwsA(DatabaseFailure.finished));
+        db = open();
+        expect(db.listings(LibraryPage(kind)).single.title, 'Saved');
+      }
+    },
+  );
+
   void prior({required int group}) {
     final fixture = sqlite3.open(path);
     fixture.execute(
@@ -113,11 +159,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 3;
+    final fixture = sqlite3.open(path)..userVersion = 4;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 3);
+    expect(original.userVersion, 4);
     original.close();
   });
 

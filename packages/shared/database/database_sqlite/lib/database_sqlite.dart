@@ -1,23 +1,46 @@
 import 'dart:async';
+import 'dart:isolate';
 
 import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+part 'src/load.dart';
 
 /// The host supplies one file in application-private storage.
 LocalDatabase openLocalDatabase(String path) {
   if (path.trim().isEmpty || path == ':memory:' || path.contains('\u0000')) {
     throw DatabaseFailure.invalid;
   }
-  final db = _storage(() => sqlite3.open(path));
+  return _connect(path, writer: false);
+}
+
+_SqliteStore _connect(String path, {required bool writer}) {
+  final db = _storage(
+    () => sqlite3.open(
+      path,
+      mode: writer ? OpenMode.readWrite : OpenMode.readWriteCreate,
+    ),
+  );
   try {
+    // A cancelled writer can still be closing its WAL handle when the
+    // session immediately reopens. Allow that transient lock to drain.
+    db.execute('PRAGMA busy_timeout = 1000');
     db.execute('PRAGMA secure_delete = ON');
     db.execute('PRAGMA temp_store = MEMORY');
-    _migrate(db);
-    db.execute('CREATE TEMP TABLE incoming ($_columns)');
-    return _SqliteStore(db);
+    if (!writer) {
+      _migrate(db);
+      // Readers keep browsing the last publication during a large write.
+      db.execute('PRAGMA journal_mode = WAL');
+    }
+    for (final entry in _schemas.entries) {
+      db.execute(
+        'CREATE TEMP TABLE incoming_${entry.key} (${entry.value.columns}, UNIQUE(${entry.value.key}))',
+      );
+    }
+    return _SqliteStore(db, path);
   } catch (_) {
     db.close();
-    throw DatabaseFailure.migration;
+    throw writer ? DatabaseFailure.storage : DatabaseFailure.migration;
   }
 }
 
@@ -26,6 +49,51 @@ const _columns = '''
   group_id INTEGER NOT NULL CHECK (group_id > 0),
   title TEXT NOT NULL
 ''';
+
+const _schemas = {
+  'channels': (
+    columns: 'id TEXT NOT NULL, title TEXT NOT NULL, artwork TEXT, summary TEXT, rating TEXT, year TEXT, added TEXT, format TEXT, guide_id TEXT, numeric_id INTEGER',
+    key: 'id',
+    placeholders: '?,?,?,?,?,?,?,?,?,?',
+  ),
+  'provider_groups': (
+    columns: 'id TEXT NOT NULL, title TEXT NOT NULL',
+    key: 'id',
+    placeholders: '?,?',
+  ),
+  'memberships': (
+    columns: 'id TEXT NOT NULL, group_id TEXT NOT NULL',
+    key: 'id,group_id',
+    placeholders: '?,?',
+  ),
+};
+
+void _upgradeLibrary(Database db) {
+  db.execute('ALTER TABLE channels RENAME TO legacy_live');
+  for (final entry in _schemas.entries) {
+    db.execute(
+      'CREATE TABLE ${entry.key} (kind TEXT NOT NULL, position INTEGER NOT NULL, ${entry.value.columns}, PRIMARY KEY(kind,position), UNIQUE(kind,${entry.value.key}))',
+    );
+  }
+  db.execute('CREATE INDEX numeric_channels ON channels(kind,numeric_id)');
+  db.execute('CREATE INDEX membership_order ON memberships(kind,id,position)');
+  db.execute('CREATE INDEX by_group ON memberships(kind,group_id,id)');
+  db.execute(
+    'CREATE TABLE published (kind TEXT PRIMARY KEY,total INTEGER NOT NULL)',
+  );
+  db.execute(
+    '''INSERT INTO channels(kind,position,id,title,numeric_id)
+    SELECT 'live',ROW_NUMBER() OVER (ORDER BY id),id,title,id FROM legacy_live''',
+  );
+  db.execute(
+    '''INSERT INTO memberships SELECT 'live',ROW_NUMBER() OVER (ORDER BY id),id,group_id FROM legacy_live''',
+  );
+  db.execute(
+    '''INSERT INTO published SELECT 'live',COUNT(*) FROM legacy_live HAVING COUNT(*)>0''',
+  );
+  db.execute('DROP TABLE legacy_live');
+  db.userVersion = 3;
+}
 
 void _atomic(Database db, void Function() change) {
   db.execute('BEGIN IMMEDIATE');
@@ -63,7 +131,7 @@ void _validateLegacyRows(Database db) {
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 2 || version < 0) throw DatabaseFailure.migration;
+    if (version > 3 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -85,9 +153,10 @@ void _migrate(Database db) {
       }
       db.userVersion = 2;
     }
-    // Reject a malformed current schema before handing a connection to the host.
+    if (version < 3) _upgradeLibrary(db);
     db.select(
-      'SELECT c.id, c.group_id, c.title, f.id FROM channels c LEFT JOIN favourites f ON c.id = f.id LIMIT 0',
+      '''SELECT c.kind,c.id,c.title,c.artwork,c.position,m.group_id,g.title,f.id,p.total
+      FROM channels c,memberships m,provider_groups g,favourites f,published p LIMIT 0''',
     );
   });
 }
@@ -103,10 +172,11 @@ T _storage<T>(T Function() operation) {
 }
 
 final class _SqliteStore implements LocalDatabase {
-  _SqliteStore(this._db);
+  _SqliteStore(this._db, this._path);
+  final String _path;
   final Database _db;
   final _events = StreamController<DatabaseChange>.broadcast();
-  CatalogueTransaction? _pending;
+  SectionLoad? _pending;
 
   void _check() {
     if (_events.isClosed) throw DatabaseFailure.closed;
@@ -120,71 +190,213 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     return _storage(() {
       final group = page.group;
+      const membership =
+          'SELECT 1 FROM memberships WHERE kind=c.kind AND id=c.id';
+      final filter = switch (group?.value) {
+        null => '',
+        0 =>
+          'AND (NOT EXISTS ($membership) OR EXISTS ($membership AND group_id=?))',
+        _ => 'AND EXISTS ($membership AND group_id=?)',
+      };
       final rows = _db.select(
         '''
-        SELECT c.id, c.group_id, c.title, f.id AS favourite
-        FROM channels c LEFT JOIN favourites f ON c.id = f.id
-        WHERE c.id > ? ${group == null ? '' : 'AND c.group_id = ?'}
-        ORDER BY c.id LIMIT ?
+        SELECT c.numeric_id, c.title, f.id AS favourite,
+          (SELECT group_id FROM memberships WHERE kind=c.kind AND id=c.id ORDER BY position LIMIT 1) AS group_id
+        FROM channels c LEFT JOIN favourites f ON c.numeric_id = f.id
+        WHERE c.kind='live' AND c.numeric_id > ? $filter
+        ORDER BY c.numeric_id LIMIT ?
       ''',
         [page.after?.value ?? 0, if (group != null) group.value, page.limit],
       );
       return List<ChannelView>.unmodifiable(
-        rows.map(
-          (row) =>
-              (channel: _channel(row), favourite: row['favourite'] != null),
-        ),
+        rows.map((row) {
+          final primary =
+              int.tryParse(row['group_id'] as String? ?? '', radix: 10) ?? 0;
+          final membership =
+              group ??
+              (primary == 0
+                  ? const ChannelGroupId.ungrouped()
+                  : ChannelGroupId(primary));
+          return (
+            channel: ChannelRecord(
+              ChannelId(row['numeric_id'] as int),
+              membership,
+              row['title'] as String,
+            ),
+            favourite: row['favourite'] != null,
+          );
+        }),
       );
     });
   }
 
   @override
-  CatalogueTransaction beginCatalogue() {
+  CatalogueTransaction beginCatalogue() =>
+      channelImport(beginSection(LibraryKind.live));
+
+  @override
+  SectionLoad beginLoad(LibraryKind kind) {
     _check();
     if (_pending != null) throw DatabaseFailure.busy;
-    _storage(() => _db.execute('DELETE FROM incoming'));
-    return _pending = CatalogueTransaction(
+    return _pending = _BackgroundLoad(_path, kind, (published) {
+      _pending = null;
+      if (published && !_events.isClosed) _events.add(DatabaseChange.catalogue);
+    });
+  }
+
+  @override
+  SectionTransaction beginSection(LibraryKind kind) {
+    _check();
+    if (_pending != null) throw DatabaseFailure.busy;
+    _clearStage();
+    return _pending = SectionTransaction(
       stage: _stage,
-      publish: _publish,
+      publish: () => _publish(kind),
       discard: () {
         _pending = null;
-        _storage(() => _db.execute('DELETE FROM incoming'));
+        _clearStage();
       },
     );
   }
 
-  void _stage(ChannelBatch batch) {
+  void _clearStage() => _storage(() {
+    for (final table in _schemas.keys) {
+      _db.execute('DELETE FROM incoming_$table');
+    }
+  });
+
+  void _stage(List<LibraryRow> batch) {
     _storage(() {
-      final insert = _db.prepare(
-        'INSERT INTO incoming(id, group_id, title) VALUES (?, ?, ?)',
-      );
+      final insert = <String, PreparedStatement>{};
       try {
-        for (final row in batch.records) {
-          insert.execute([row.id.value, row.group.value, row.title]);
+        for (final entry in _schemas.entries) {
+          insert[entry.key] = _db.prepare(
+            'INSERT INTO incoming_${entry.key} VALUES(${entry.value.placeholders})',
+          );
+        }
+        for (final row in batch) {
+          switch (row) {
+            case GroupRow():
+              insert['provider_groups']!.execute([row.id, row.title]);
+            case ListingRow():
+              insert['channels']!.execute([
+                row.id,
+                row.title,
+                row.artwork,
+                row.summary,
+                row.rating,
+                row.year,
+                row.added,
+                row.format,
+                row.guideId,
+                row.numericId,
+              ]);
+              for (final group in row.groups) {
+                insert['memberships']!.execute([row.id, group]);
+              }
+          }
         }
       } on SqliteException catch (error) {
         if (error.extendedResultCode ==
-            SqlExtendedError.SQLITE_CONSTRAINT_PRIMARYKEY)
+            SqlExtendedError.SQLITE_CONSTRAINT_UNIQUE)
           throw DatabaseFailure.invalid;
         rethrow;
       } finally {
-        insert.close();
+        for (final stmt in insert.values) {
+          stmt.close();
+        }
       }
     });
   }
 
-  void _publish() {
+  void _publish(LibraryKind kind) {
     _storage(
       () => _atomic(_db, () {
-        _db.execute('DELETE FROM channels');
+        for (final table in _schemas.keys) {
+          _db.execute('DELETE FROM $table WHERE kind=?', [kind.name]);
+          _db.execute(
+            'INSERT INTO $table SELECT ?,rowid,* FROM incoming_$table',
+            [kind.name],
+          );
+        }
         _db.execute(
-          'INSERT INTO channels(id, group_id, title) SELECT id, group_id, title FROM incoming',
+          'INSERT OR REPLACE INTO published SELECT ?,COUNT(*) FROM incoming_channels',
+          [kind.name],
         );
-        _db.execute('DELETE FROM incoming');
+        _clearStage();
       }),
     );
     _pending = null;
     _events.add(DatabaseChange.catalogue);
+  }
+
+  @override
+  int? count(LibraryKind kind) {
+    _check();
+    return _storage(
+      () =>
+          _db.select('SELECT total FROM published WHERE kind=?', [
+                kind.name,
+              ]).firstOrNull?['total']
+              as int?,
+    );
+  }
+
+  @override
+  List<GroupRow> groups(LibraryPage page) {
+    _check();
+    return _storage(
+      () => List<GroupRow>.unmodifiable(
+        _db
+            .select(
+              'SELECT id,title FROM provider_groups WHERE kind=? AND position>? ORDER BY position LIMIT ?',
+              [page.kind.name, page.offset, page.limit],
+            )
+            .map(
+              (row) => GroupRow(row['id'] as String, row['title'] as String),
+            ),
+      ),
+    );
+  }
+
+  @override
+  List<ListingRow> listings(LibraryPage page) {
+    _check();
+    return _storage(() {
+      final rows = _db.select(
+        '''
+        WITH slice AS (SELECT * FROM channels WHERE kind=? AND position>? ORDER BY position LIMIT ?)
+        SELECT s.*,m.group_id FROM slice s LEFT JOIN memberships m
+        ON s.kind=m.kind AND s.id=m.id ORDER BY s.position,m.position
+      ''',
+        [page.kind.name, page.offset, page.limit],
+      );
+      final result = <String, Row>{};
+      final groups = <String, List<String>>{};
+      for (final row in rows) {
+        final id = row['id'] as String;
+        result[id] = row;
+        if (row['group_id'] case final String group)
+          (groups[id] ??= []).add(group);
+      }
+      return List<ListingRow>.unmodifiable(
+        result.entries.map((entry) {
+          final row = entry.value;
+          return ListingRow(
+            entry.key,
+            row['title'] as String,
+            groups: groups[entry.key] ?? const [],
+            artwork: row['artwork'] as String?,
+            summary: row['summary'] as String?,
+            rating: row['rating'] as String?,
+            year: row['year'] as String?,
+            added: row['added'] as String?,
+            format: row['format'] as String?,
+            guideId: row['guide_id'] as String?,
+          );
+        }),
+      );
+    });
   }
 
   @override
@@ -205,9 +417,12 @@ final class _SqliteStore implements LocalDatabase {
   void reset() {
     _check();
     _pending?.rollback();
+    if (_pending != null) throw DatabaseFailure.busy;
     _storage(
       () => _atomic(_db, () {
-        _db.execute('DELETE FROM channels');
+        for (final table in [..._schemas.keys, 'published']) {
+          _db.execute('DELETE FROM $table');
+        }
         _db.execute('DELETE FROM favourites');
       }),
     );

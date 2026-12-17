@@ -1,0 +1,253 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:catalogue_data/catalogue_data.dart';
+import 'package:catalogue_data/src/xtream.dart';
+import 'package:catalogue_domain/catalogue_domain.dart';
+import 'package:database_core/database_core.dart';
+import 'package:database_testing/database_testing.dart';
+import 'package:network_core/network_core.dart';
+import 'package:network_testing/network_testing.dart';
+import 'package:test/test.dart';
+import 'package:vault_core/vault_core.dart';
+import 'package:vault_testing/vault_testing.dart';
+
+void main() {
+  final login = ProviderCredentials(
+    'https://example.invalid',
+    'synthetic-user',
+    'synthetic-password',
+  );
+  final live = XtreamMapper(Shelf.live, false, login);
+  test('map only safe metadata and normalise multiple group IDs', () {
+    final item = live.parse(
+      '{"name":" News ","stream_id":"0012","category_id":0,"category_ids":[1,"0",1],"added":123,"genre":"Documentary","rating_5based":4,"stream_icon":"/news.png"}',
+    ) as ListingRow;
+    expect(
+      [
+        item.id,
+        item.title,
+        item.added,
+        item.summary,
+        item.rating,
+        item.artwork,
+      ],
+      ['12', 'News', '123', 'Documentary', '4', '/news.png'],
+    );
+    expect(item.groups, ['0', '1']);
+    final series = XtreamMapper(Shelf.series, false, login);
+    expect(
+      series.parse('{"title":"Missing name","stream_id":4,"series_id":7}').id,
+      '7',
+    );
+    final group = XtreamMapper(Shelf.movies, true, login);
+    expect(group.parse('{"category_id":0}').title, 'Group 0');
+  });
+  test(
+    'a login substring cannot poison a whole section or leak in a title',
+    () {
+      final item = live.parse(
+        '{"stream_id":7,"name":"A synthetic-user station"}',
+      );
+      expect(item.title, 'Listing 7');
+    },
+  );
+  test(
+    'redact echoed credentials even when short, padded or part of filenames',
+    () {
+      for (final secret in ['xyz', '  sample-pass  ', ' x ']) {
+        final mapper = XtreamMapper(
+          Shelf.movies,
+          false,
+          ProviderCredentials('https://example.invalid', 'abc', secret),
+        );
+        final item = mapper.parse(
+          jsonEncode({
+            'stream_id': 8,
+            'name': 'Private abc $secret',
+            'plot': secret,
+            'stream_icon': 'https://cdn.invalid/img/${secret.trim()}.jpg',
+          }),
+        ) as ListingRow;
+        expect(item.title, 'Listing 8');
+        expect(item.artwork, isNull);
+        expect(item.summary, isNull);
+        expect(
+          mapper.parse(jsonEncode({'stream_id': 8, 'name': secret})).title,
+          'Listing 8',
+        );
+        expect(mapper.parse('{"stream_id":8,"name":"Extra"}').title, 'Extra');
+      }
+    },
+  );
+
+  test('never save secret-bearing art or optional metadata', () {
+    for (final image in [
+      'https://user@images.invalid/a.png',
+      'https://images.invalid/a.jpg?token=secret',
+      'https://images.invalid/synthetic-password/a.jpg',
+      '/live/me/secret/a.png',
+      '/path%3Ftoken/f.jpg',
+      '/../unsafe.png',
+      '/img.jpg#fragment',
+      '/signature/testtoken/poster.png',
+      '/SIG/opaque/p.jpg',
+      '/image/access_token-opaque/image.png',
+      '/API_KEY/abcd/image.jpg',
+      '/img/auth_token.png',
+    ]) {
+      final item = live.parse(
+        jsonEncode({
+          'stream_id': 1,
+          'name': 'News',
+          'plot': 'synthetic-user',
+          'stream_icon': image,
+        }),
+      ) as ListingRow;
+      expect(item.artwork, isNull);
+      expect(item.summary, isNull);
+    }
+  });
+  test(
+    'framing handles arbitrary splits, escapes, nested objects and Unicode',
+    () {
+      final value = jsonEncode([
+        {
+          'stream_id': '9',
+          'name': 'Title } " 🎬',
+          'extra': [
+            {'data': '\\'},
+          ],
+        },
+        {'stream_id': 5, 'name': 'Other'},
+      ]);
+      for (var i = 0; i <= value.length; i++) {
+        final decoder = ArrayDecoder(live);
+        final rows = [
+          ...decoder.accept(value.substring(0, i)),
+          ...decoder.accept(value.substring(i)),
+        ];
+        expect(decoder.complete, isTrue);
+        expect(rows.map((r) => r.title), ['Title } " 🎬', 'Other']);
+      }
+    },
+  );
+  test(
+    'reject broken framing and invalid identity instead of skipping rows',
+    () {
+      const row = '{"stream_id":1,"name":"Test"}';
+      for (final invalid in [
+        'null',
+        '{}',
+        '[] []',
+        '[1]',
+        '[$row,]',
+        '[,$row]',
+        '[$row$row]',
+        '[{"name":"Missing"}]',
+        '[{"name":"Name","stream_id":-1}]',
+        '[{"name":"https://unsafe.invalid","stream_id":3}]',
+      ]) {
+        expect(
+          () => ArrayDecoder(live).accept(invalid),
+          throwsA(ImportFailure.malformed),
+        );
+      }
+      expect((ArrayDecoder(live)..accept('[$row')).complete, isFalse);
+    },
+  );
+
+  group('transaction lifecycle', () {
+    late MemoryDatabase db;
+    late CredentialVault vault;
+    setUp(() async {
+      db = MemoryDatabase();
+      addTearDown(db.close);
+      vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(login);
+    });
+    XtreamCatalogue setup(
+      Stream<List<int>> Function() bytes, {
+      int status = 200,
+    }) {
+      final client = ScopedNetworkClient(
+        FakeNetworkTransport(
+          (_, attempt) => NetworkResponse(
+            status,
+            NetworkHeaders({}),
+            attempt == 1 ? Stream.value(utf8.encode('[]')) : bytes(),
+          ),
+        ),
+        OriginPolicy(),
+        NetworkLimits(maxRetries: 0),
+      );
+      addTearDown(client.close);
+      return XtreamCatalogue(db, client, vault);
+    }
+
+    test('empty arrays publish once with zero rows', () async {
+      final repo = setup(() => Stream.value(utf8.encode('[]')));
+      expect(await repo.importSection(Shelf.live).toList(), isEmpty);
+      expect(db.count(LibraryKind.live), 0);
+    });
+    test(
+      'large array crosses chunks, then a later duplicate invalidates all rows',
+      () async {
+        final rows = List.generate(
+          3600,
+          (i) => {'stream_id': i + 1, 'name': 'Community station $i'},
+        );
+        final repo = setup(
+          () => Stream.value(utf8.encode(jsonEncode([...rows, rows.first]))),
+        );
+        final progress = <int>[];
+        await expectLater(
+          repo.importSection(Shelf.live).forEach(progress.add),
+          throwsA(ImportFailure.malformed),
+        );
+        expect(progress.first, 500);
+        expect(db.count(LibraryKind.live), isNull);
+        db.beginSection(LibraryKind.live).rollback();
+      },
+    );
+    test(
+      'cancellation after staged progress preserves prior publication',
+      () async {
+        db.beginSection(LibraryKind.live)
+          ..stage([ListingRow('2', 'Original')])
+          ..commit();
+        final repo = setup(
+          () => Stream.value(utf8.encode('[{"name":"New","stream_id":3}]')),
+        );
+        await expectLater(
+          repo.importSection(Shelf.live).forEach((_) => repo.cancel()),
+          throwsA(ImportFailure.cancelled),
+        );
+        expect(
+          db.listings(LibraryPage(LibraryKind.live)).single.title,
+          'Original',
+        );
+        db.beginSection(LibraryKind.live).rollback();
+      },
+    );
+    test(
+      'interruption is distinct from malformed data and access denial',
+      () async {
+        for (final code in [200, 401, 503]) {
+          final repo = setup(
+            () => Stream.error(NetworkFailure.interrupted),
+            status: code,
+          );
+          await expectLater(
+            repo.importSection(Shelf.movies).drain<void>(),
+            throwsA(
+              code == 401 ? ImportFailure.denied : ImportFailure.unreachable,
+            ),
+          );
+          expect(db.count(LibraryKind.movies), isNull);
+        }
+      },
+    );
+  });
+}

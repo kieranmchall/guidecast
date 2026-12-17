@@ -43,6 +43,7 @@ final class AccountHost {
   late final signIn = SignIn(_accounts);
 
   /// Available only after authentication or offline restoration.
+  String get libraryId => (_accounts.library ?? account).id;
   OriginPolicy get activePolicy => _accounts.activePolicy;
 
   void close() {

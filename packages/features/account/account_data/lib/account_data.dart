@@ -15,6 +15,8 @@ final class XtreamAccounts implements AccountRepository {
   final DateTime Function() _now;
   NetworkClient? _pending;
   OriginPolicy? _active;
+  VaultAccount? _library;
+  VaultAccount? get library => _library;
   bool _writing = false;
   OriginPolicy get activePolicy => _active ?? (throw SignInFailure.storage);
 
@@ -32,6 +34,7 @@ final class XtreamAccounts implements AccountRepository {
         saved.password,
       ).validate();
       _active = _policy(login);
+      _library = saved.library;
       return true;
     } on VaultFailure catch (error) {
       if (error == VaultFailure.missing) return false;
@@ -81,14 +84,17 @@ final class XtreamAccounts implements AccountRepository {
       if (_pending != client) throw SignInFailure.cancelled;
       _writing = true;
       try {
+        final library = VaultAccount.generate();
         await _vault.replace(
           ProviderCredentials(
             login.server.toString(),
             login.username,
             login.password,
+            library: library,
           ),
         );
         _active = policy;
+        _library = library;
       } catch (_) {
         throw SignInFailure.storage;
       } finally {

@@ -8,6 +8,8 @@ import 'package:flutter/widgets.dart'
 import 'package:navigation_presentation/navigation_presentation.dart';
 
 import 'account.dart';
+import 'guidecast.dart';
+import 'library.dart';
 
 void main() {
   try {
@@ -15,12 +17,19 @@ void main() {
     if (home == null || home.isEmpty || !Platform.isMacOS) {
       throw UnsupportedError('Secure account storage requires macOS.');
     }
-    final host = AccountHost(
-      Directory('$home/Library/Application Support/Guidecast'),
-    );
+    final folder = Directory('$home/Library/Application Support/Guidecast');
+    final host = AccountHost(folder);
     runApp(
       GcApp(
-        home: GuidecastRoot(signIn: host.signIn, onClose: host.close),
+        home: GuidecastRoot(
+          signIn: host.signIn,
+          onClose: host.close,
+          openSession: () => GuidecastSession(
+            host.activePolicy,
+            account: host.account,
+            databasePath: '${folder.path}/${host.libraryId}.sqlite',
+          ),
+        ),
       ),
     );
   } catch (_) {
@@ -39,7 +48,13 @@ void main() {
 }
 
 class GuidecastRoot extends StatefulWidget {
-  const GuidecastRoot({super.key, required this.signIn, required this.onClose});
+  const GuidecastRoot({
+    super.key,
+    required this.signIn,
+    required this.onClose,
+    this.openSession,
+  });
+  final GuidecastSession Function()? openSession;
   final SignIn signIn;
   final VoidCallback onClose;
   @override
@@ -62,6 +77,10 @@ class _SetupState extends State<GuidecastRoot> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      SignInPage(bloc: _bloc, signedIn: const GuidecastNavigation());
+  Widget build(BuildContext context) => SignInPage(
+    bloc: _bloc,
+    signedIn: widget.openSession == null
+        ? const GuidecastNavigation()
+        : SignedInLibrary(openSession: widget.openSession!),
+  );
 }

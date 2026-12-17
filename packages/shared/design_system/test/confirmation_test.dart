@@ -5,7 +5,8 @@ import 'package:flutter/widgets.dart'
 import 'package:flutter_test/flutter_test.dart';
 
 class _Example extends StatelessWidget {
-  const _Example(this.reply);
+  const _Example(this.reply, {this.confirm = "Yes"});
+  final String? confirm;
   final void Function(bool) reply;
   @override
   Widget build(BuildContext context) => GcPage(
@@ -18,7 +19,7 @@ class _Example extends StatelessWidget {
           title: 'Proceed?',
           message: 'Check this decision.',
           cancel: 'Back',
-          confirm: 'Yes',
+          confirm: confirm,
         ),
       ),
     ),
@@ -26,6 +27,16 @@ class _Example extends StatelessWidget {
 }
 
 void main() {
+  testWidgets('a notice can only be dismissed', (tester) async {
+    final replies = <bool>[];
+    await tester.pumpWidget(GcApp(home: _Example(replies.add, confirm: null)));
+    await tester.tap(find.text('Start'));
+    await tester.pumpAndSettle();
+    expect(find.text('Yes'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(replies, [false]);
+  });
   testWidgets(
     'confirmation defaults to the safe action and requires explicit traversal',
     (tester) async {

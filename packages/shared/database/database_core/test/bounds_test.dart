@@ -4,6 +4,17 @@ import 'package:test/test.dart';
 void main() {
   test('bounds and identifiers reject invalid inputs before dispatch', () {
     for (final create in [
+      () => LibraryPage(LibraryKind.series, offset: -1),
+      () => LibraryPage(LibraryKind.movies, limit: 201),
+      () => ListingRow(
+        '123',
+        'Title',
+        artwork: 'https://example.invalid/a.jpg?auth=private',
+      ),
+      () => ListingRow('123', 'Title', groups: ['../etc']),
+      () => ListingRow('123', 'Title', summary: 'password=secret'),
+      () => ListingRow('123', 'Title', summary: '\uD800'),
+      () => GroupRow('0x12', 'http://example.invalid/raw'),
       () => ChannelId(0),
       () => ChannelGroupId(-1),
       () => ChannelPage(limit: 0),

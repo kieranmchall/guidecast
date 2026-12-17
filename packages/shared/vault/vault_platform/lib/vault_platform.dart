@@ -30,7 +30,12 @@ external int _keychain(
 );
 
 List<Object> _fields(VaultSecret value) => switch (value) {
-  ProviderCredentials() => [value.server, value.username, value.password],
+  ProviderCredentials() => [
+    value.server,
+    value.username,
+    value.password,
+    if (value.library case final id?) id.id,
+  ],
   GuideAddress() => [value.url],
   PinVerifier() => [value.salt, value.digest, value.iterations],
 };
@@ -40,6 +45,13 @@ VaultSecret _decode(String slot, List<int> bytes) {
     return switch ((slot, jsonDecode(utf8.decode(bytes)))) {
       ('login', [String server, String user, String password]) =>
         ProviderCredentials(server, user, password),
+      ('login', [String server, String user, String password, String scope]) =>
+        ProviderCredentials(
+          server,
+          user,
+          password,
+          library: VaultAccount.restore(scope),
+        ),
       ('guide', [String address]) => GuideAddress(address),
       ('verifier', [String salt, String digest, int iterations]) => PinVerifier(
         salt,
