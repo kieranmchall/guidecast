@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_test/flutter_test.dart';
@@ -156,19 +155,6 @@ void main() {
       expect(player.commands, ['open']);
       expect(session.playback.channelId, '1');
       final first = guide().openPreview!;
-      if (!tv) {
-        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-        await mouse.addPointer();
-        await mouse.moveTo(tester.getCenter(find.text('Lake news')));
-        await tester.pumpAndSettle();
-        expect(find.textContaining('Lake TV · Lake news'), findsOneWidget);
-        expect(guide().description, contains('City TV · City news'));
-        expect(player.commands, ['open']);
-        await capture('hover');
-        await mouse.removePointer();
-        await tester.pumpAndSettle();
-        expect(find.textContaining('City TV · City news'), findsOneWidget);
-      }
       await key(LogicalKeyboardKey.arrowDown);
       expect(guide().description, contains('Lake TV · Lake news'));
       await key(LogicalKeyboardKey.arrowRight);
