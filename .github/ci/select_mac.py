@@ -15,10 +15,21 @@ CI = {
     ".github/actions/toolchain/packages.py",
 }
 DOCS = {"AGENTS.md", "ARCHITECTURE.md", "DESIGN_SYSTEM.md", "PLAN.md", "README.md"}
-# Leaf Dart logic with no native calls. Linux runs its unit and host tests.
-PURE = {
-    "packages/features/library/library_domain/lib/library_domain.dart",
-    "packages/features/catalogue/catalogue_domain/lib/catalogue_domain.dart",
+# Each adapter consumes its core contracts and runs its reusable contract
+# tests on macOS. A feature using a public interface doesn't change the
+# adapter. The network policy is also used by the native player transport.
+NATIVE = {
+    "vault": ("vault_core", "vault_platform", "vault_testing"),
+    "sqlite": ("database_core", "database_sqlite", "database_testing"),
+    "player": ("player_core", "player_mpv", "player_testing", "network_core"),
+}
+HOST = {
+    "lib/account.dart": {"host", "vault"},
+    "lib/main.dart": {"host", "vault", "sqlite"},
+    "lib/guidecast.dart": ALL,
+    "lib/video.dart": {"host", "player"},
+    "test/sign_in_test.dart": {"host", "vault"},
+    "test/session_test.dart": ALL,
 }
 
 
@@ -28,68 +39,31 @@ def suites(path):
         path,
     ):
         return set(), "documentation"
-    if path in PURE:
-        return set(), "pure Dart domain"
-    if re.fullmatch(r"examples/gallery/(lib|test)/\w+\.dart", path):
-        return set(), "Linux-only gallery"
-    if re.fullmatch(
-        r"packages/features/(catalogue|library)/\1_(domain|application|presentation)/test/\w+_test\.dart",
-        path,
-    ):
-        return set(), "Linux-only feature tests"
-
-    # Allow only recognised source trees. Manifests, assets, tools, fixtures,
-    # CI, unknown packages and ambiguous paths all fall through to full checks.
-    if path.startswith("packages/shared/") and not re.fullmatch(
-        r"packages/shared/(?:vault/vault_(?:core|platform|testing)|"
-        r"database/database_(?:core|sqlite|testing)|player/player_(?:core|mpv|testing)|"
-        r"network/network_(?:core|dio|testing)|design_system)/"
-        r"(?:(?:lib|test|hook)/(?:src/)?\w+\.dart|src/(?:bridge\.c|keychain\.m)|test/interruption\.m)",
-        path,
-    ):
-        return ALL, "unknown shared file"
-    # These boundaries also guard private fields, redirects or echoed
-    # credentials. Retain the owning suite as well as the vault checks.
-    if path in {
-        "packages/shared/design_system/lib/design_system.dart",
-        "packages/shared/design_system/lib/src/controls.dart",
-        "packages/shared/player/player_core/lib/player_core.dart",
-        "packages/shared/player/player_mpv/lib/src/transport.dart",
-    }:
-        return {"vault", "player", "host"}, "private inputs or media handoff"
-    if path == "packages/shared/database/database_core/lib/database_core.dart":
-        return {"vault", "sqlite", "host"}, "credential redaction and recovery"
-    if path.startswith("packages/shared/vault/"):
-        return {"vault", "host"}, "vault or native Keychain"
-    if path.startswith("packages/shared/player/"):
-        return {"player", "host"}, "player or transport"
-    if path.startswith("packages/shared/database/"):
-        return {"sqlite", "host"}, "database or migration"
-    if path.startswith("packages/shared/network/"):
-        return {"vault", "player", "host"}, "network shared by authentication and playback"
-    if path.startswith("packages/shared/design_system/"):
-        return {"player", "host"}, "shared design and player surface"
-    if re.fullmatch(r"apps/guidecast/(lib|test)/\w+\.dart", path):
-        return ALL, "app composition or integration"
-    feature = re.fullmatch(
-        r"packages/features/(account|protection|playback|guide|catalogue|library|navigation)/"
-        r"\1_(domain|application|data|presentation)/(lib|test)/(?:src/)?\w+\.dart",
-        path,
+    # Native build hooks and all platform configuration stay conservative.
+    if path.startswith("apps/guidecast/"):
+        binding = HOST.get(path.removeprefix("apps/guidecast/"))
+        if binding:
+            return binding, "Mac host binding or integration test"
+    shared = re.fullmatch(
+        r"packages/shared/(vault|player|database|network)/(\w+)/"
+        r"(?:(lib|test)/(?:src/)?\w+\.dart|(src|test)/\w+\.(?:m|c|h))", path,
     )
-    if feature:
-        area, layer, _ = feature.groups()
-        if area in {"account", "protection"}:
-            return {"vault", "host"}, "authentication or access control"
-        # The extra-guide address passes through every guide layer.
-        # Keep the wider data-layer selection below.
-        if area == "guide" and layer != "data":
-            return {"vault", "host"}, "private guide address"
-        if area == "playback":
-            return {"player", "vault", "sqlite", "host"}, "playback integration"
-        if layer == "data":
-            return ALL, "feature database, transport or credential handling"
-        return {"host"}, "host consumer"
-    return ALL, "unknown or integration input"
+    if shared:
+        area, package, dart, native = shared.groups()
+        if package.startswith(area + "_"):
+            for suite, packages in NATIVE.items():
+                if package in packages and (dart or package in {"player_mpv", "vault_platform"}):
+                    return {suite}, f"{suite} adapter, shared contract or adapter test"
+            if dart and package in {"network_dio", "network_testing"}:
+                return set(), "cross-platform network adapter or tests"
+    if re.fullmatch(
+        r"(?:apps/guidecast|examples/gallery|packages/shared/design_system|"
+        r"packages/features/(account|catalogue|guide|library|navigation|playback|protection|search)/"
+        r"\1_(?:domain|application|data|presentation))/"
+        r"(?:(?:lib|test)/(?:src/)?\w+\.dart|test/goldens/[\w-]+\.png)", path,
+    ):
+        return set(), "cross-platform app, feature, design, widget test or golden"
+    return ALL, "unknown path, native build input or integration configuration"
 
 
 def selection(paths):
@@ -127,13 +101,28 @@ def plan(base, head):
         if not raw.endswith(b"\0"):
             return ALL, {"incomplete diff"}
         paths = raw[:-1].decode().split("\0")
-        for path in PURE.intersection(paths):
-            for rev in (ancestor, head):
-                source = git("show", f"{rev}:{path}").decode()
-                source = source.replace("import 'dart:typed_data';", "")
-                if re.search(r"\b(import|export|part|external|native)\b", source):
-                    return ALL, {"changed domain dependencies"}
-        return selection(paths)
+        selected, reasons = selection(paths)
+        if selected == ALL or selected == {"ci"}:
+            return selected, reasons
+        # Catch native code moving into an otherwise cross-platform source.
+        # Inspect both added and removed lines without invoking textconv.
+        ordinary = [path for path in paths if path.endswith(".dart") and not suites(path)[0]]
+        for production in (False, True):
+            group = [path for path in ordinary if ("/lib/" in path) == production]
+            if not group:
+                continue
+            delta = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                        "-U0", ancestor, head, "--", *group).decode()
+            if re.search(r"^Binary files |^(?:old|new(?: file)?|deleted file) mode 1[26]0000|"
+                         r"^[+-].*(?:dart:ffi|package:ffi/|DynamicLibrary|MethodChannel|"
+                         r"EventChannel|@Native\b|\bisMacOS\b|\boperatingSystem(?:Version)?\b|"
+                         r"\bmacOS\b|package:(?:vault_platform|player_mpv)/)", delta, re.M | re.I):
+                return ALL, {"native dependency outside a known adapter"}
+            # Host tests deliberately exercise temporary SQLite on Linux.
+            # A production adapter dependency outside normal wiring is ambiguous.
+            if production and re.search(r"^[+-].*package:(?:database_sqlite|sqlite3)/", delta, re.M):
+                return ALL, {"native database dependency outside normal wiring"}
+        return selected, reasons
     except (ValueError, OSError, subprocess.CalledProcessError):
         return ALL, {"ambiguous base, unavailable history or invalid path"}
 

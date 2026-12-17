@@ -5,23 +5,56 @@ from select_mac import ALL, plan, selection
 
 
 class Selection(unittest.TestCase):
-    def test_input_matrix(self):
+    def test_representative_inputs_from_owner_replay(self):
+        # Compact offline fixtures. The PR records the separate complete Git
+        # diff replay, including every changed screenshot at the listed heads.
+        golden = "apps/guidecast/test/goldens/desktop_guide.png"
+        guide = "packages/features/guide/guide_presentation/lib/src_timeline.dart"
+        database = "packages/shared/database/database_sqlite/"
+        player = "packages/shared/player/player_mpv/"
+        video = "packages/shared/design_system/lib/src/video.dart"
+        tests = "apps/guidecast/test/"
         cases = {
-            "README.md": set(),
-            "packages/features/library/library_domain/lib/library_domain.dart": set(),
-            "examples/gallery/lib/main.dart": set(),
-            "packages/shared/vault/vault_platform/src/keychain.m": {"host", "vault"},
-            "packages/features/account/account_data/lib/account_data.dart": {"host", "vault"},
-            "packages/shared/player/player_mpv/src/bridge.c": {"host", "player"},
-            "packages/shared/network/network_core/lib/network_core.dart": {"host", "player", "vault"},
-            "packages/shared/database/database_sqlite/lib/database_sqlite.dart": {"host", "sqlite"},
-            "packages/shared/design_system/lib/src/video.dart": {"host", "player"},
-            "apps/guidecast/lib/library.dart": ALL,
-            "apps/guidecast/test/goldens/image.png": ALL,
-            "pubspec.lock": ALL,
-            ".github/workflows/checks.yml": ALL,
+            64: (["packages/shared/vault/vault_platform/src/keychain.m",
+                  "packages/shared/vault/vault_platform/test/upgrade.m",
+                  "packages/features/account/account_presentation/test/goldens/tv_recovery.png"], {"vault"}),
+            76: ([golden, guide, database + "lib/database_sqlite.dart"], {"sqlite"}),
+            80: ([tests + "artwork_test.dart", player + "lib/src/destination.dart"], {"player"}),
+            81: ([guide, database + "test/sqlite_test.dart", golden], {"sqlite"}),
+            82: ([video, player + "src/bridge.c", player + "test/fixtures.dart"], {"player"}),
+            83: ([tests + "goldens/search_tv.png", tests + "search_availability_test.dart",
+                  "packages/features/navigation/navigation_presentation/lib/src/navigation.dart"], set()),
+            84: ([video, golden, "packages/features/playback/playback_presentation/lib/overlay.dart"], set()),
+            85: (["packages/shared/design_system/lib/src/focus.dart", tests + "groups_test.dart",
+                  "packages/features/library/library_application/lib/library_application.dart"], set()),
+            86: ([guide, tests + "guide_logo_test.dart"], set()),
+            91: ([video, "packages/shared/design_system/test/video_focus_test.dart"], set()),
+            92: (["apps/guidecast/lib/library.dart", golden, database + "lib/database_sqlite.dart"], {"sqlite"}),
+        }
+        for number, (paths, expected) in cases.items():
+            with self.subTest(pr=number):
+                self.assertEqual(selection(paths)[0], expected)
+
+    def test_boundaries(self):
+        cases = {
+            "packages/features/account/account_data/lib/account_data.dart": set(),
+            "packages/features/playback/playback_application/lib/playback_application.dart": set(),
+            "packages/features/search/search_domain/lib/search.dart": set(),
+            "packages/shared/network/network_core/lib/src/origin_policy.dart": {"player"},
+            "packages/shared/player/player_mpv/lib/src/transport.dart": {"player"},
+            "packages/shared/player/player_mpv/test/native_test.dart": {"player"},
+            "packages/shared/vault/vault_platform/test/keychain_test.dart": {"vault"},
+            "packages/shared/database/database_sqlite/lib/src/load.dart": {"sqlite"},
+            "apps/guidecast/test/sign_in_test.dart": {"host", "vault"},
+            "apps/guidecast/lib/video.dart": {"host", "player"},
+            "apps/guidecast/lib/guidecast.dart": ALL,
+            "packages/shared/player/player_mpv/hook/build.dart": ALL,
+            "packages/shared/vault/vault_platform/pubspec.yaml": ALL,
+            "apps/guidecast/macos/Runner/Info.plist": ALL,
             "packages/shared/player/unknown.bin": ALL,
-            "unrecognised": ALL,
+            "pubspec.lock": ALL,
+            "tool/check.sh": ALL,
+            "unknown": ALL,
         }
         for path, expected in cases.items():
             with self.subTest(path=path):
@@ -41,31 +74,13 @@ class Selection(unittest.TestCase):
             git.side_effect = [b"false", b"b" * 40, b"\0".join(paths) + b"\0"]
             self.assertEqual(plan("a" * 40, "c" * 40)[0], expected)
 
-    def test_private_input_and_credential_dependencies(self):
-        cases = {
-            "features/guide/guide_domain/lib/guide_domain.dart": set(),
-            "features/guide/guide_application/lib/guide_application.dart": set(),
-            "features/guide/guide_presentation/lib/guide_presentation.dart": set(),
-            "features/guide/guide_presentation/lib/src_extra.dart": set(),
-            "features/guide/guide_presentation/test/extra_test.dart": set(),
-            "features/guide/guide_data/lib/src/extra.dart": {"player", "sqlite"},
-            "shared/design_system/lib/src/controls.dart": {"player"},
-            "shared/design_system/lib/design_system.dart": {"player"},
-            "shared/database/database_core/lib/database_core.dart": {"sqlite"},
-            "shared/player/player_core/lib/player_core.dart": {"player"},
-            "shared/player/player_mpv/lib/src/transport.dart": {"player"},
-        }
-        for path, additional in cases.items():
-            with self.subTest(path=path):
-                self.assertEqual(selection(["packages/" + path])[0], {"vault", "host"} | additional)
-
     @patch("select_mac.git")
     def test_deleted_and_renamed_paths(self, git):
         old = b"packages/shared/vault/vault_platform/src/keychain.m"
         new = b"packages/shared/player/player_mpv/src/bridge.c"
         for raw, expected in [
-            (old + b"\0", {"vault", "host"}),
-            (old + b"\0" + new + b"\0", {"vault", "player", "host"}),
+            (old + b"\0", {"vault"}),
+            (old + b"\0" + new + b"\0", {"vault", "player"}),
             (b"", ALL), (b"README.md", ALL), (b"\xff\x00", ALL),
         ]:
             git.side_effect = [b"false", b"b" * 40, raw]
@@ -81,10 +96,21 @@ class Selection(unittest.TestCase):
             self.assertEqual(plan("a" * 40, "b" * 40)[0], ALL)
 
     @patch("select_mac.git")
-    def test_new_platform_import_forces_full_checks(self, git):
-        path = b"packages/features/library/library_domain/lib/library_domain.dart\0"
-        git.side_effect = [b"false", b"b" * 40, path, b"", b"import 'dart:io';"]
-        self.assertEqual(plan("a" * 40, "c" * 40)[0], ALL)
+    def test_native_boundaries_outside_adapters(self, git):
+        lib = b"apps/guidecast/lib/library.dart\0"
+        test = b"apps/guidecast/test/guide_logo_test.dart\0"
+        sqlite = b"+import 'package:database_sqlite/database_sqlite.dart';"
+        for path, delta, expected in [
+            (lib, b"+import 'dart:ffi';", ALL),
+            (lib, sqlite, ALL),
+            (lib, b"-import 'package:sqlite3/sqlite3.dart';", ALL),
+            (lib, b"+if (Platform.operatingSystem == 'macos')", ALL),
+            (test, b"-if (Platform.isMacOS)", ALL),
+            (test, sqlite, set()),
+        ]:
+            with self.subTest(path=path, delta=delta):
+                git.side_effect = [b"false", b"b" * 40, path, delta]
+                self.assertEqual(plan("a" * 40, "c" * 40)[0], expected)
 
 
 if __name__ == "__main__":
