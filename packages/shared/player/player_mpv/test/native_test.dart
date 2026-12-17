@@ -200,6 +200,31 @@ void main() {
         ),
         isTrue,
       );
+      final strict = create();
+      addTearDown(strict.dispose);
+      await IOOverrides.runWithIOOverrides(() async {
+        for (final format in StreamFormat.values) {
+          await expectLater(
+            strict.open(
+              MediaKind.onDemand,
+              (_) async =>
+                  MediaSource(start, format, permitsHandoff: (_) => true),
+            ),
+            throwsA(PlayerFailure.refused),
+          );
+        }
+        for (final format in [StreamFormat.mp4, StreamFormat.mkv]) {
+          await expectLater(
+            strict.open(
+              MediaKind.live,
+              (_) async =>
+                  MediaSource(start, format, permitsHandoff: (_) => true),
+            ),
+            throwsA(PlayerFailure.refused),
+          );
+        }
+      }, only);
+      expect(only.pinned, 0);
       final player = createMpvPlayer(
         OriginPolicy(
           consentedHttp: [

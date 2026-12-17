@@ -12,6 +12,8 @@ enum PlayerFailure {
   unavailable,
   unsupported,
   refused,
+  redirectBlocked,
+  providerLimit,
   authentication,
   transport,
   decode,

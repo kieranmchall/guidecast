@@ -330,6 +330,8 @@ final class XtreamLive implements LiveTransport {
 
   LiveEvent _failure(Object error) => switch (error) {
     PlayerFailure.authentication => LiveEvent.rejected,
+    PlayerFailure.redirectBlocked => LiveEvent.redirectBlocked,
+    PlayerFailure.providerLimit => LiveEvent.providerLimit,
     PlayerFailure.refused => LiveEvent.blocked,
     PlayerFailure.unsupported || PlayerFailure.decode => LiveEvent.incompatible,
     PlayerFailure.transport => LiveEvent.interrupted,

@@ -183,18 +183,12 @@ void main() {
             /* stopped tune */
           }
         });
-        final explicit = OriginPolicy(consentedHttp: [base, target]);
+        expect(policy.allows(target), isFalse);
         final only = _FixtureOnly(base, target);
         await IOOverrides.runWithIOOverrides(() async {
-          final engine = createMpvPlayer(explicit, silent: true);
+          final engine = createMpvPlayer(policy, silent: true);
           addTearDown(engine.dispose);
-          final live = XtreamLive(
-            engine,
-            vault,
-            explicit,
-            db,
-            interactive: true,
-          );
+          final live = XtreamLive(engine, vault, policy, db, interactive: true);
           addTearDown(live.stop);
           for (final id in ['1', '2']) {
             expect(
@@ -239,13 +233,12 @@ void main() {
         leaks++;
         req.response.close();
       });
-      final explicit = OriginPolicy(consentedHttp: [base, target]);
       final only = _FixtureOnly(base, target);
       await IOOverrides.runWithIOOverrides(() async {
-        final player = createMpvPlayer(explicit, silent: true);
+        final player = createMpvPlayer(policy, silent: true);
         addTearDown(player.dispose);
         final session = PlaybackSession(
-          XtreamLive(player, vault, explicit, db, interactive: true),
+          XtreamLive(player, vault, policy, db, interactive: true),
         );
         addTearDown(session.dispose);
         for (final suffix in [
@@ -256,14 +249,20 @@ void main() {
           '#fragment',
         ]) {
           redirect = '$target$suffix';
-          expect(await start(session, '1'), LiveStatus.blocked);
+          expect(await start(session, '1'), LiveStatus.redirectBlocked);
         }
         expect(only.pinned, 0);
         redirect = target.toString();
-        final unattended = create(createMpvPlayer(explicit, silent: true));
+        for (final privateHost in ['127.0.0.1', '192.168.1.1']) {
+          redirect = target.replace(host: privateHost).toString();
+          expect(await start(session, '1'), LiveStatus.redirectBlocked);
+        }
+        expect(only.pinned, 0);
+        redirect = target.toString();
+        final unattended = create(createMpvPlayer(policy, silent: true));
         expect(await start(unattended, '1'), LiveStatus.blocked);
         expect(hits, 0);
-        expect(await start(session, '1'), LiveStatus.blocked);
+        expect(await start(session, '1'), LiveStatus.redirectBlocked);
       }, only);
       expect(only.pinned, 1);
       expect(hits, 1);
@@ -271,7 +270,14 @@ void main() {
     },
   );
 
-  for (final segment in ['ftp://example.invalid/part.ts', '/%FF.ts']) {
+  for (final segment in [
+    'ftp://example.invalid/part.ts',
+    '/%FF.ts',
+    '../part.ts',
+    '/synthetic',
+    'part.ts?query=x',
+    '//other.invalid/part.ts',
+  ]) {
     test('invalid delegated HLS segment $segment stops the tune', () async {
       final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => other.close(force: true));
@@ -285,16 +291,15 @@ void main() {
         );
         request.response.close();
       });
-      final explicit = OriginPolicy(consentedHttp: [base, target]);
       final only = _FixtureOnly(base, target);
       await IOOverrides.runWithIOOverrides(() async {
-        final player = createMpvPlayer(explicit, silent: true);
+        final player = createMpvPlayer(policy, silent: true);
         addTearDown(player.dispose);
         final session = PlaybackSession(
-          XtreamLive(player, vault, explicit, db, interactive: true),
+          XtreamLive(player, vault, policy, db, interactive: true),
         );
         addTearDown(session.dispose);
-        expect(await start(session, '1'), LiveStatus.blocked);
+        expect(await start(session, '1'), LiveStatus.redirectBlocked);
       }, only);
       expect(only.pinned, 1);
       expect(requests, hasLength(1));
@@ -380,6 +385,23 @@ void main() {
       ]);
     });
   }
+  test(
+    'interactive provider limit is distinct from local redirect refusal',
+    () async {
+      final player = createMpvPlayer(policy, silent: true);
+      addTearDown(player.dispose);
+      final session = PlaybackSession(
+        XtreamLive(player, vault, policy, db, interactive: true),
+      );
+      addTearDown(session.dispose);
+      for (final code in [429, 509]) {
+        rejection = code;
+        expect(await start(session, '1'), LiveStatus.providerLimit);
+      }
+      expect(requests, hasLength(2));
+    },
+  );
+
   for (final code in [400, 401, 403, 410, 423, 429, 451, 509]) {
     test('native refusal $code stops without fallback', () async {
       rejection = code;
