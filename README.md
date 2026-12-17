@@ -1,6 +1,6 @@
 # Guidecast
 
-A personal Xtream Codes player for Mac, Windows and Android TV. One provider login, one local playlist and a large-screen interface designed for a remote, keyboard or mouse.
+A personal Xtream Codes player for Mac, Android TV and Windows. One provider login, one local playlist and a large-screen interface designed for a remote, keyboard or mouse.
 
 **In development.** The [project plan](PLAN.md) defines the viewing experience, data model, device targets and release checks. The [architecture](ARCHITECTURE.md) sets the module boundaries, repository contracts and MVI flow. The [design system](DESIGN_SYSTEM.md) governs every control, layout and visual value.
 
@@ -101,19 +101,19 @@ Install the personal Mac app and use live TV, movies and series with one local p
 - [#24 · Browse a large library smoothly while video plays](https://github.com/kieranmchall/guidecast/issues/24)
 - [#25 · Install and upgrade a private Mac build on Intel and Apple silicon](https://github.com/kieranmchall/guidecast/issues/25)
 
-### 2 · Windows
-
-Bring the same library and controls to Windows with a private installer. [View milestone](https://github.com/kieranmchall/guidecast/milestone/2)
-
-- [#26 · Install Guidecast and keep my library on Windows](https://github.com/kieranmchall/guidecast/issues/26)
-- [#27 · Watch live TV and on-demand titles from my Windows PC](https://github.com/kieranmchall/guidecast/issues/27)
-
-### 3 · Android TV
+### 2 · Android TV
 
 Use the full experience from a remote on a sideloaded Android TV build. [View milestone](https://github.com/kieranmchall/guidecast/milestone/4)
 
 - [#28 · Sideload and set up Guidecast with my TV remote](https://github.com/kieranmchall/guidecast/issues/28)
 - [#29 · Watch and manage the complete library with a D-pad](https://github.com/kieranmchall/guidecast/issues/29)
+
+### 3 · Windows
+
+Bring the same library and controls to Windows with a private installer. [View milestone](https://github.com/kieranmchall/guidecast/milestone/2)
+
+- [#26 · Install Guidecast and keep my library on Windows](https://github.com/kieranmchall/guidecast/issues/26)
+- [#27 · Watch live TV and on-demand titles from my Windows PC](https://github.com/kieranmchall/guidecast/issues/27)
 
 ### 4 · Later personalisation
 

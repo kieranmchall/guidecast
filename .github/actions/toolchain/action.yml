@@ -19,7 +19,7 @@ runs:
         # GitHub also scopes PR cache writes to that PR's merge ref.
         # A fork or an outside contributor only gets restore steps.
         SAVE: >-
-          ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' ||
+          ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' ||
               github.event_name == 'pull_request' &&
               github.event.pull_request.head.repo.full_name == github.repository &&
               github.event.pull_request.user.login == github.repository_owner &&
