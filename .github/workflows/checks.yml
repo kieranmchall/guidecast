@@ -1,8 +1,10 @@
 name: Guidecast checks
 on:
   pull_request:
-  push:
-    branches: [main]
+  # Always run both full suites against the latest default-branch commit.
+  schedule:
+    - cron: '17 2 * * *'
+      timezone: Europe/London
 permissions:
   contents: read
 jobs:
