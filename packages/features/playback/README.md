@@ -33,5 +33,8 @@ home directory and must never run concurrently across machines. The smoke
 command requires a reported idle account. It fetches live metadata into
 memory, selects the first live channel and attempts one direct stream without
 retry. It stops after observing playback progress or a 20 second timeout,
-on cancellation and on failure. A skip (exit 77) is not a pass. Record only
+on cancellation and on failure. An unavailable live endpoint returns a
+format failure. A client refusal or explicit server backoff stops the
+attempt. A transient server error without backoff remains a transport
+failure. A skip (exit 77) is not a pass. Record only
 the revision and redacted outcome.

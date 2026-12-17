@@ -23,6 +23,7 @@ void main() {
   late MemoryDatabase db;
   late List<String> requests;
   late int? rejection;
+  late int? firstSegmentError;
   late String? incompatible;
 
   setUpAll(() async {
@@ -70,6 +71,7 @@ void main() {
     );
     requests = [];
     rejection = null;
+    firstSegmentError = null;
     incompatible = null;
     server.listen((request) async {
       final response = request.response;
@@ -82,6 +84,9 @@ void main() {
           response.write(
             incompatible ?? '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/stream.ts\n#EXT-X-ENDLIST\n',
           );
+        } else if (firstSegmentError case final status?) {
+          firstSegmentError = null;
+          response.statusCode = status;
         } else {
           await response.addStream(
             File('${directory.path}/stream.ts').openRead(),
@@ -150,6 +155,20 @@ void main() {
       '/live/test/synthetic/7.ts',
     ]);
   });
+  test(
+    'an expired segment refreshes the playlist without a format change',
+    () async {
+      firstSegmentError = 404;
+      final session = create(createMpvPlayer(policy, silent: true));
+      expect(await start(session, '1'), LiveStatus.playing);
+      expect(requests, [
+        '/live/test/synthetic/1.m3u8',
+        '/stream.ts',
+        '/live/test/synthetic/1.m3u8',
+        '/stream.ts',
+      ]);
+    },
+  );
   test('a removed channel cannot reopen after backoff', () async {
     final engine = ScriptedPlayer();
     final session = create(engine);
@@ -174,7 +193,7 @@ void main() {
       ]);
     });
   }
-  for (final code in [401, 403, 429, 509]) {
+  for (final code in [400, 401, 403, 410, 423, 429, 451, 509]) {
     test('native refusal $code stops without fallback', () async {
       rejection = code;
       final session = create(createMpvPlayer(policy, silent: true));

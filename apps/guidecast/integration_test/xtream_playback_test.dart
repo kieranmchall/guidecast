@@ -62,6 +62,13 @@ void main() {
           if (mode == 'hold') return;
           if (mode == 'transport') {
             response.statusCode = 503;
+          } else if (mode == 'unavailable') {
+            response.statusCode = 404;
+          } else if (mode == 'busyStream') {
+            response.statusCode = 503;
+            response.headers.set(HttpHeaders.retryAfterHeader, '30');
+          } else if (mode == 'restricted') {
+            response.statusCode = 451;
           } else if (mode == 'denied') {
             response.statusCode = 403;
           } else if (mode == 'limit') {
@@ -138,11 +145,19 @@ void main() {
   });
   for (final entry in {
     'transport': 'transport',
+    'unavailable': 'format',
     'denied': 'rejected',
   }.entries) {
     test('one attempt reports only a safe ${entry.key} category', () async {
       mode = entry.key;
       await verify(await launch(), 1, 'failed (${entry.value})');
+      expect(streams, 1);
+    });
+  }
+  for (final scenario in ['busyStream', 'restricted']) {
+    test('a refused stream stops after one request for $scenario', () async {
+      mode = scenario;
+      await verify(await launch(), 77, 'not run (refused)');
       expect(streams, 1);
     });
   }
