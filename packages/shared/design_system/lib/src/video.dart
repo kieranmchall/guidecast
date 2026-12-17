@@ -81,40 +81,45 @@ class _SlotState extends State<GcVideoSlot> {
                 minimum: roles.pageInsets,
                 child: Align(
                   alignment: Alignment.topLeft,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: Opacity(
-                          opacity: roles.transportOpacity,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: roles.scrim,
-                              borderRadius: BorderRadius.all(roles.corner),
+                  // Keep the scrim's rounded edge on the spacing grid even
+                  // when a title has a fractional intrinsic width.
+                  child: IntrinsicWidth(
+                    stepWidth: roles.metadataGap,
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: Opacity(
+                            opacity: roles.transportOpacity,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: roles.scrim,
+                                borderRadius: BorderRadius.all(roles.corner),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      Padding(
-                        padding: EdgeInsets.all(roles.panelInset),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: roles.metadataGap,
-                          children: [
-                            Text(
-                              info.title,
-                              maxLines: roles.informationLines,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleLarge,
-                            ),
-                            Text(
-                              info.format,
-                              style: Theme.of(context).textTheme.bodyLarge,
-                            ),
-                          ],
+                        Padding(
+                          padding: EdgeInsets.all(roles.panelInset),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: roles.metadataGap,
+                            children: [
+                              Text(
+                                info.title,
+                                maxLines: roles.informationLines,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleLarge,
+                              ),
+                              Text(
+                                info.format,
+                                style: Theme.of(context).textTheme.bodyLarge,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
