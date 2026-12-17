@@ -58,6 +58,13 @@ void main() {
             }),
           );
           expect(id, isNotNull);
+          await tester.runAsync(() async {
+            final selected = player.events.firstWhere(
+              (e) => e is TracksChanged && e.subtitle == 1,
+            );
+            player.select(TrackKind.subtitle, 1);
+            await selected.timeout(const Duration(seconds: 5));
+          });
           final video = events.whereType<VideoChanged>().last.video;
           final positions = <Duration>[];
           final snapshots = <Uint8List>[];
@@ -161,6 +168,7 @@ void main() {
           expect(positions[1], greaterThan(positions[0]));
           expect(positions[2], greaterThan(positions[1]));
           expect(opens, 1);
+          expect(events.whereType<TracksChanged>().last.subtitle, 1);
           expect(events.whereType<VideoChanged>().map((e) => e.video).toSet(), {
             video,
           });

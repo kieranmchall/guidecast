@@ -19,7 +19,7 @@ final class Fixtures {
   Future<void> start() async {
     directory = await Directory.systemTemp.createTemp('guidecast_media_');
     await File('${directory.path}/captions.srt')
-        .writeAsString('1\n00:00:00,100 --> 00:00:06,000\nFixture\n');
+        .writeAsString('1\n00:00:00,100 --> 00:00:11,900\nFixture\n');
     for (final mkv in [false, true]) {
       await _generate([
         '-f',
@@ -44,39 +44,53 @@ final class Fixtures {
         mkv ? 'movie.mkv' : 'movie.mp4',
       ]);
     }
-    await _generate([
-      '-c:v',
-      'mpeg2video',
-      '-g',
-      '12',
-      '-c:a',
-      'mp2',
-      '-f',
-      'hls',
-      '-hls_time',
-      '2',
-      '-hls_list_size',
-      '0',
-      '-hls_segment_filename',
-      'part%d.ts',
-      'index.m3u8',
-    ], pattern: 'testsrc2=size=1280x720:rate=24:duration=6');
-    await _generate([
-      '-c:v',
-      'mpeg4',
-      '-c:a',
-      'aac',
-      '-movflags',
-      '+faststart',
-      'classic.mp4',
-    ], pattern: 'testsrc2=size=640x480:rate=30000/1001:duration=2');
+    await _generate(
+      [
+        '-c:v',
+        'mpeg2video',
+        '-g',
+        '12',
+        '-c:a',
+        'mp2',
+        '-f',
+        'hls',
+        '-hls_time',
+        '2',
+        '-hls_list_size',
+        '0',
+        '-hls_segment_filename',
+        'part%d.ts',
+        'index.m3u8',
+      ],
+      width: 1280,
+      height: 720,
+      duration: 6,
+    );
+    await _generate(
+      [
+        '-c:v',
+        'mpeg4',
+        '-c:a',
+        'aac',
+        '-movflags',
+        '+faststart',
+        'classic.mp4',
+      ],
+      width: 640,
+      height: 480,
+      rate: '30000/1001',
+      duration: 2,
+    );
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen(_serve);
   }
 
   Future<void> _generate(
     List<String> output, {
-    String pattern = 'testsrc2=size=384x216:rate=24:duration=12',
+    int width = 384,
+    int height = 216,
+    int duration = 12,
+    String rate = '24',
   }) async {
     final result = await Process.run('ffmpeg', [
       '-loglevel',
@@ -84,7 +98,7 @@ final class Fixtures {
       '-f',
       'lavfi',
       '-i',
-      pattern,
+      'testsrc2=size=${width}x$height:rate=$rate:duration=$duration',
       '-f',
       'lavfi',
       '-i',

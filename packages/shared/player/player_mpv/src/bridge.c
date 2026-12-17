@@ -137,6 +137,8 @@ API Player *gc_create(int format, int64_t length, int silent) {
         {"terminal", "no"}, {"msg-level", "all=no"}, {"osc", "no"},
         {"input-default-bindings", "no"}, {"input-vo-keyboard", "no"},
         {"sub-auto", "no"}, {"audio-file-auto", "no"}, {"sid", "no"},
+        // Reserve the lower transport strip for the shared TV controls.
+        {"sub-pos", "78"},
         {"autoload-files", "no"}, {"cache-on-disk", "no"},
         {"ordered-chapters", "no"}, {"access-references", "no"},
         {"demuxer", "lavf"}, {"demuxer-lavf-format", formats[format]},
