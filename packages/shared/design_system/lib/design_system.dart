@@ -37,6 +37,7 @@ export 'src/video.dart'
     show
         GcTheatre,
         GcTransportBar,
+        GcPlaybackInput,
         GcVideoSlot,
         GcVideoSurface,
         GcVideoPicture,

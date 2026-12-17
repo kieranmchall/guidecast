@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'controls.dart';
@@ -21,6 +21,7 @@ class GcVideoSlot extends StatefulWidget {
     this.controls,
     this.focusNode,
     this.fullScreen = false,
+    this.controlFocus = false,
   });
 
   final GcVideoSurface surface;
@@ -29,6 +30,7 @@ class GcVideoSlot extends StatefulWidget {
   final Widget? controls;
   final FocusNode? focusNode;
   final bool fullScreen;
+  final bool controlFocus;
 
   @override
   State<GcVideoSlot> createState() => _SlotState();
@@ -53,16 +55,19 @@ class _SlotState extends State<GcVideoSlot> {
               child: IgnorePointer(child: Builder(builder: widget.surface)),
             ),
           ),
-          Semantics(
-            label: widget.label,
-            button: true,
-            child: FocusRing(
-              child: Material(
-                type: MaterialType.transparency,
-                child: InkWell(
-                  focusNode: widget.focusNode,
-                  autofocus: widget.focusNode != null,
-                  onTap: widget.onPressed,
+          ExcludeFocus(
+            excluding: widget.controlFocus,
+            child: Semantics(
+              label: widget.label,
+              button: true,
+              child: FocusRing(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    focusNode: widget.focusNode,
+                    autofocus: widget.focusNode != null,
+                    onTap: widget.onPressed,
+                  ),
                 ),
               ),
             ),
@@ -197,20 +202,107 @@ class GcTransportBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final roles = Roles.of(context);
     return Material(
-      color: roles.scrim,
-      child: SingleChildScrollView(
-        padding: EdgeInsets.all(roles.panelInset),
-        child: Wrap(
-          alignment: WrapAlignment.center,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: roles.controlGap,
-          runSpacing: roles.controlGap,
-          children: [
-            if (message case final value?) GcStatus(message: value),
-            for (final action in actions) IntrinsicWidth(child: action),
-          ],
-        ),
+      type: MaterialType.transparency,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: Opacity(
+              opacity: roles.transportOpacity,
+              child: ColoredBox(color: roles.scrim),
+            ),
+          ),
+          SingleChildScrollView(
+            padding: EdgeInsets.all(roles.panelInset),
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: roles.controlGap,
+              runSpacing: roles.controlGap,
+              children: [
+                if (message case final value?) GcStatus(message: value),
+                for (final action in actions) IntrinsicWidth(child: action),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
+}
+
+/// Observe activity without competing with control gestures. The early
+/// handler is active only while this player's subtree owns primary focus.
+class GcPlaybackInput extends StatefulWidget {
+  const GcPlaybackInput({
+    super.key,
+    required this.child,
+    required this.activity,
+  });
+  final Widget child;
+  final void Function(bool held) activity;
+  @override
+  State<GcPlaybackInput> createState() => _PlaybackInputState();
+}
+
+class _PlaybackInputState extends State<GcPlaybackInput> {
+  final _focus = FocusNode(canRequestFocus: false);
+  final _keys = <LogicalKeyboardKey>{};
+  final _pointers = <int>{};
+  void _notify() => widget.activity(_keys.isNotEmpty || _pointers.isNotEmpty);
+  KeyEventResult _key(KeyEvent event) {
+    final key = event.logicalKey;
+    if (event is KeyUpEvent) {
+      if (_keys.remove(key)) _notify();
+    } else if (_focus.hasFocus) {
+      _keys.add(key);
+      _notify();
+      if (event is KeyRepeatEvent &&
+          {
+            LogicalKeyboardKey.select,
+            LogicalKeyboardKey.enter,
+            LogicalKeyboardKey.numpadEnter,
+            LogicalKeyboardKey.space,
+            LogicalKeyboardKey.escape,
+            LogicalKeyboardKey.goBack,
+            LogicalKeyboardKey.browserBack,
+          }.contains(key))
+        return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addEarlyKeyEventHandler(_key);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_key);
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _release(int id) {
+    _pointers.remove(id);
+    _notify();
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    focusNode: _focus,
+    canRequestFocus: false,
+    child: Listener(
+      onPointerDown: (event) {
+        _pointers.add(event.pointer);
+        _notify();
+      },
+      onPointerUp: (event) => _release(event.pointer),
+      onPointerCancel: (event) => _release(event.pointer),
+      onPointerHover: (_) => _notify(),
+      onPointerSignal: (_) => _notify(),
+      child: widget.child,
+    ),
+  );
 }
