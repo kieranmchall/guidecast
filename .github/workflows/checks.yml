@@ -7,6 +7,16 @@ on:
       timezone: Europe/London
 permissions:
   contents: read
+concurrency:
+  # Only original PR runs share a group. Retrying an old head must never
+  # displace a newer run, even when the newer run is still pending.
+  group: >-
+    ${{ github.workflow }}-${{
+      github.event_name == 'pull_request' && github.event.pull_request.number && github.run_attempt == '1' &&
+      format('pr-{0}', github.event.pull_request.number) ||
+      format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' && github.event.pull_request.number && github.run_attempt == '1' }}
 jobs:
   verify:
     runs-on: ubuntu-24.04
