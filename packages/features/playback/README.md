@@ -61,12 +61,15 @@ handoff to a checked public media origin. An HTTP provider must have
 explicit sign-in consent. An anonymous HTTP destination can be delegated
 for the active playback only. This does not grant general HTTP access to it.
 On-demand byte ranges start at the provider and use the same checks on
-each seek. The delegated origin cannot change. The unattended command
-cannot delegate media.
+each seek. For a positive byte offset, only a direct response from the
+original provider address may select a different public media host. The
+scheme and port must match the opening media origin. The player validates
+and pins the replacement afresh for that single request. It cannot redirect
+again. The unattended command cannot delegate media.
 
 The player pins a validated address and sends no login, cookies or provider
 headers. Reject a downgrade, user information, a copied login, a query, an
-unsolicited playlist host or any further change of origin. HLS segments stay
+unsolicited playlist host or any onward change of origin. HLS segments stay
 on the manifest origin. A local redirect refusal and a server limit stop
 the tune with distinct messages. Metadata and artwork keep their existing
 policies. On-demand playback distinguishes access restrictions, local policy,

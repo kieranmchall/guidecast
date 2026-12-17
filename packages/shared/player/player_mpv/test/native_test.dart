@@ -14,7 +14,9 @@ import 'fixtures.dart';
 /// The simulated media destination is never contacted. Only the local
 /// fixture may be reached, including when the implementation regresses.
 final class _LoopbackOnly extends IOOverrides {
-  _LoopbackOnly(this.host, this.port);
+  _LoopbackOnly(this.host, this.port, [this.alternate]);
+  final String? alternate;
+  int alternatePins = 0;
   final String host;
   final int port;
   int pinned = 0;
@@ -27,6 +29,8 @@ final class _LoopbackOnly extends IOOverrides {
   }) {
     if (address is InternetAddress && address.address == host) {
       pinned++;
+    } else if (address is InternetAddress && address.address == alternate) {
+      alternatePins++;
     } else if (address.toString() != InternetAddress.loopbackIPv4.address) {
       throw StateError('Unpinned destination');
     }
@@ -394,6 +398,204 @@ void main() {
         expect(mediaRequests, 1);
       }
     }, only);
+  });
+
+  group('provider reselects media during a seek', () {
+    setUpAll(() async {
+      for (final ext in ['mp4', 'mkv']) {
+        final generated = await Process.run('ffmpeg', [
+          '-loglevel',
+          'error',
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc2=size=512x288:rate=24:duration=22',
+          '-c:v',
+          'mpeg4',
+          '-q:v',
+          '4',
+          if (ext == 'mp4') ...['-movflags', '+faststart'],
+          'seek.$ext',
+        ], workingDirectory: fixtures.directory.path);
+        expect(generated.exitCode, 0);
+      }
+    });
+
+    for (final mode in [
+      'mp4',
+      'mkv',
+      'indirect',
+      'port',
+      'scheme',
+      'private',
+      'echo',
+      'query',
+      'revoked',
+      'onward',
+      'wrongTotal',
+      'wrongTag',
+      'wrongTag200',
+      'ignored',
+    ]) {
+      test(mode, () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        final start = Uri.http('127.0.0.1:${server.port}', '/synthetic/login');
+        Uri media(int end) => start.replace(
+          host: InternetAddress.fromRawAddress(
+            Uint8List.fromList([93, 184, 216, end]),
+          ).address,
+          path: '/anonymous',
+        );
+        final initial = media(34), alternate = media(35);
+        final only = _LoopbackOnly(initial.host, server.port, alternate.host);
+        final policy = OriginPolicy(consentedHttp: [start]);
+        final player = createMpvPlayer(policy, silent: true);
+        addTearDown(player.dispose);
+        final ext = mode == 'mkv' ? 'mkv' : 'mp4';
+        final file = File('${fixtures.directory.path}/seek.$ext');
+        final size = await file.length();
+        var seeking = false, allowed = true;
+        var starts = 0, rangeRequests = 0, alternateReads = 0;
+        server.listen((request) async {
+          final response = request.response;
+          final range = request.headers.value('range');
+          final host = request.headers.host;
+          void redirect(Uri target) {
+            response.statusCode = 302;
+            response.headers.set('location', target.toString());
+          }
+
+          try {
+            if (host == start.host) {
+              response.headers.set('set-cookie', 'session=synthetic');
+              if (!seeking || range == null) {
+                if (range == null) starts++;
+                redirect(initial);
+              } else {
+                if (request.uri.path == start.path) rangeRequests++;
+                if (mode == 'revoked') allowed = false;
+                redirect(switch (mode) {
+                  'indirect' when request.uri.path == start.path =>
+                    start.replace(path: '/other'),
+                  'port' => alternate.replace(port: 1),
+                  'scheme' => alternate.replace(scheme: 'https'),
+                  'private' => alternate.replace(host: '127.0.0.2'),
+                  'echo' => alternate.replace(path: '/synthetic'),
+                  'query' => alternate.replace(query: 'ticket=synthetic'),
+                  _ => alternate,
+                });
+              }
+            } else {
+              final changed = host == alternate.host;
+              if (changed) alternateReads++;
+              expect(request.uri.path, '/anonymous');
+              expect(request.uri.hasQuery, isFalse);
+              for (final header in [
+                'cookie',
+                'authorization',
+                'referer',
+                'if-range',
+              ]) {
+                expect(request.headers[header], isNull);
+              }
+              final offset = int.parse(range!.substring(6, range.length - 1));
+              if (changed) expect(offset, greaterThan(0));
+              if (mode == 'onward' && changed) {
+                redirect(initial);
+              } else {
+                final total = changed && mode == 'wrongTotal' ? size + 1 : size;
+                response.statusCode = changed && mode == 'ignored' ? 200 : 206;
+                response.headers.set(
+                  'etag',
+                  changed && mode.startsWith('wrongTag') ? '"other"' : '"same"',
+                );
+                response.headers.set(
+                  'content-range',
+                  'bytes $offset-${total - 1}/$total',
+                );
+                if (mode == 'wrongTag200' && offset == 0) {
+                  response.statusCode = 200;
+                  response.headers.removeAll('content-range');
+                  response.headers.set('accept-ranges', 'bytes');
+                }
+                response.contentLength = size - offset;
+                await response.addStream(
+                  file.openRead(offset).asyncMap((part) async {
+                    await Future<void>.delayed(
+                      const Duration(milliseconds: 28),
+                    );
+                    return part;
+                  }),
+                );
+              }
+            }
+            await response.close();
+          } on IOException {
+            // Seeking cancels the preceding response.
+          }
+        });
+        await IOOverrides.runWithIOOverrides(() async {
+          final generation = await player.open(
+            MediaKind.onDemand,
+            (tune) async => MediaSource(
+              start,
+              ext == 'mkv' ? StreamFormat.mkv : StreamFormat.mp4,
+              permitsHandoff: (target) =>
+                  tune.active && allowed && !target.path.contains('synthetic'),
+            ),
+          );
+          final outcome = player.events.firstWhere(
+            (e) =>
+                e is PlaybackFailed ||
+                e is PositionChanged && e.position.inMilliseconds > 17200,
+          );
+          seeking = true;
+          player.seek(const Duration(seconds: 17));
+          final result = await outcome.timeout(const Duration(seconds: 8));
+          expect(result.generation, generation);
+          if (mode == 'mp4' || mode == 'mkv') {
+            expect(result, isA<PositionChanged>());
+            expect(alternateReads, greaterThan(0));
+            if (mode == 'mp4') {
+              final prior = alternateReads;
+              final again = player.events.firstWhere(
+                (e) =>
+                    e is PlaybackFailed ||
+                    e is PositionChanged &&
+                        e.position.inMilliseconds > 9200 &&
+                        e.position.inSeconds < 12,
+              );
+              player.seek(const Duration(seconds: 9));
+              expect(
+                await again.timeout(const Duration(seconds: 8)),
+                isA<PositionChanged>(),
+              );
+              expect(alternateReads, greaterThan(prior));
+            }
+          } else {
+            final dataError = [
+              'wrongTotal',
+              'wrongTag',
+              'wrongTag200',
+              'ignored',
+            ].contains(mode);
+            expect(
+              (result as PlaybackFailed).failure,
+              dataError
+                  ? PlayerFailure.transport
+                  : PlayerFailure.redirectBlocked,
+            );
+            expect(rangeRequests, 1);
+            expect(alternateReads, dataError || mode == 'onward' ? 1 : 0);
+          }
+          expect(only.alternatePins, alternateReads);
+          expect(policy.allows(alternate), isFalse);
+          expect(starts, 1);
+          player.stop();
+        }, only);
+      });
+    }
   });
 
   test('supersede a native stream blocked waiting for bytes', () async {
