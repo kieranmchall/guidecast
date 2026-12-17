@@ -17,6 +17,9 @@ dependencies:
   design_system: any
   flutter:
     sdk: flutter
+  playback_application: any
+  playback_domain: any
+  playback_data: any
   player_core: any
   player_mpv: any
   navigation_presentation: any

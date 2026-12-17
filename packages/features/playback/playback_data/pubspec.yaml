@@ -1,0 +1,14 @@
+name: playback_data
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  playback_domain: any
+  network_core: any
+  player_core: any
+  vault_core: any
+dev_dependencies:
+  test: ^1.32.0
+  player_testing: any
+  vault_testing: any

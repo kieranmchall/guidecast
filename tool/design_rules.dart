@@ -96,6 +96,11 @@ class DesignRules extends GeneralizingAstVisitor<void> {
           !{'core', 'async', 'collection'}.contains(uri.path))
         fail('navigation-layer', node, raw);
       if (!test &&
+          package.path.startsWith('$playbackRoot/') &&
+          !{'async', 'collection', 'core'}.contains(uri.path)) {
+        fail('playback-layer', node, raw);
+      }
+      if (!test &&
           package.path.startsWith('$accountRoot/') &&
           !{
             'async',

@@ -67,6 +67,10 @@ final class _MediaInput {
       if (response.statusCode == 401 || response.statusCode == 403) {
         throw PlayerFailure.authentication;
       }
+      // Refusal and connection limits must never trigger a reconnect.
+      if (response.statusCode == 429 || response.statusCode == 509) {
+        throw PlayerFailure.refused;
+      }
       if (response.statusCode != (offset > 0 ? 206 : 200))
         throw PlayerFailure.transport;
       if (offset > 0 &&

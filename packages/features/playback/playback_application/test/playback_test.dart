@@ -1,0 +1,108 @@
+import 'dart:async';
+
+import 'package:fake_async/fake_async.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_domain/playback_domain.dart';
+import 'package:test/test.dart';
+
+class _Transport implements LiveTransport {
+  final calls = <LiveFormat>[];
+  final attempts = <StreamController<LiveEvent>>[];
+  bool active = false;
+  @override
+  void stop() => active = false;
+
+  @override
+  Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
+    expect(active, isFalse);
+    active = true;
+    calls.add(format);
+    attempts.add(StreamController<LiveEvent>());
+    return attempts.last.stream;
+  }
+}
+
+void main() {
+  late _Transport transport;
+  late PlaybackSession session;
+  final channel = LiveChannel('1');
+  setUp(() {
+    transport = _Transport();
+    session = PlaybackSession(transport);
+    addTearDown(session.dispose);
+  });
+  test(
+    'a stall can recover without a second stream or exhaust two retries',
+    () {
+      fakeAsync((time) {
+        session.tune(channel);
+        expect(session.status, LiveStatus.loading);
+        transport.attempts.single
+          ..add(LiveEvent.playing)
+          ..add(LiveEvent.buffering);
+        time.elapse(const Duration(seconds: 3));
+        expect(session.status, LiveStatus.reconnecting);
+        transport.attempts.single.add(LiveEvent.playing);
+        time.elapse(const Duration(seconds: 8));
+        expect(session.status, LiveStatus.playing);
+        expect(transport.calls, hasLength(1));
+        transport.attempts.single.add(LiveEvent.buffering);
+        time.elapse(const Duration(seconds: 6));
+        expect(transport.calls, hasLength(2));
+        transport.attempts.last.add(LiveEvent.interrupted);
+        time.elapse(const Duration(seconds: 2));
+        transport.attempts.last.add(LiveEvent.interrupted);
+        time.elapse(const Duration(minutes: 1));
+        expect(transport.calls, hasLength(3));
+        expect(session.status, LiveStatus.failed);
+        expect(transport.active, isFalse);
+        session.retry();
+        expect(transport.calls, hasLength(4));
+        session.stop();
+        expect(transport.active, isFalse);
+      });
+    },
+  );
+
+  test('one compatible fallback, then an explicit retry is needed', () {
+    fakeAsync((time) {
+      session.tune(channel);
+      transport.attempts.last.add(LiveEvent.incompatible);
+      time.elapse(const Duration(seconds: 1));
+      transport.attempts.last.add(LiveEvent.incompatible);
+      time.elapse(const Duration(minutes: 1));
+      expect(transport.calls, [LiveFormat.hls, LiveFormat.transportStream]);
+      expect(session.status, LiveStatus.failed);
+    });
+  });
+  test('switch and Back invalidate late failures and scheduled retries', () {
+    fakeAsync((time) {
+      session.tune(channel);
+      transport.attempts.first.add(LiveEvent.interrupted);
+      time.flushMicrotasks();
+      session.tune(LiveChannel('2'));
+      transport.attempts.first.add(LiveEvent.rejected);
+      transport.attempts.last.add(LiveEvent.playing);
+      time.elapse(const Duration(minutes: 1));
+      expect(session.status, LiveStatus.playing);
+      transport.attempts.last.add(LiveEvent.buffering);
+      time.flushMicrotasks();
+      session.stop();
+      time.elapse(const Duration(minutes: 1));
+      expect(session.status, LiveStatus.idle);
+      expect(transport.calls, hasLength(2));
+    });
+  });
+  for (final failure in [LiveEvent.rejected, LiveEvent.blocked]) {
+    test('never retries $failure', () {
+      fakeAsync((time) {
+        session.tune(channel);
+        transport.attempts.single.add(failure);
+        time.elapse(const Duration(minutes: 1));
+        session.retry();
+        expect(transport.calls, hasLength(1));
+        expect(transport.active, isFalse);
+      });
+    });
+  }
+}

@@ -1,0 +1,153 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:network_core/network_core.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_data/playback_data.dart';
+import 'package:playback_domain/playback_domain.dart';
+import 'package:player_core/player_core.dart';
+import 'package:player_mpv/player_mpv.dart';
+import 'package:player_testing/player_testing.dart';
+import 'package:test/test.dart';
+import 'package:vault_core/vault_core.dart';
+import 'package:vault_testing/vault_testing.dart';
+
+void main() {
+  late Directory directory;
+  late HttpServer server;
+  late Uri base;
+  late OriginPolicy policy;
+  late CredentialVault vault;
+  late List<String> requests;
+  late int? rejection;
+  late bool incompatible;
+
+  setUpAll(() async {
+    directory = await Directory.systemTemp.createTemp('guidecast-live-');
+    addTearDown(() => directory.delete(recursive: true));
+    final fixture = await Process.run('ffmpeg', [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=384x216:rate=25:duration=6',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=6',
+      '-c:v',
+      'mpeg2video',
+      '-c:a',
+      'mp2',
+      '-f',
+      'mpegts',
+      'stream.ts',
+    ], workingDirectory: directory.path);
+    expect(fixture.exitCode, 0);
+  });
+
+  setUp(() async {
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    base = Uri.http('127.0.0.1:${server.port}', '');
+    policy = OriginPolicy(consentedHttp: [base]);
+    vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials(base.toString(), 'test', 'synthetic'),
+    );
+    requests = [];
+    rejection = null;
+    incompatible = false;
+    server.listen((request) async {
+      final response = request.response;
+      try {
+        final path = request.uri.path;
+        requests.add(path);
+        if (rejection case final code?) {
+          response.statusCode = code;
+        } else if (path.endsWith('.m3u8')) {
+          response.write(
+            incompatible ? 'unsupported' : '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/stream.ts\n#EXT-X-ENDLIST\n',
+          );
+        } else {
+          await response.addStream(
+            File('${directory.path}/stream.ts').openRead(),
+          );
+        }
+        await response.close();
+      } on IOException {
+        // The session may have stopped while a fixture was being sent.
+      }
+    });
+  });
+
+  PlaybackSession create(PlayerEngine engine) {
+    addTearDown(engine.dispose);
+    final session = PlaybackSession(XtreamLive(engine, vault, policy));
+    addTearDown(session.dispose);
+    return session;
+  }
+
+  Future<LiveStatus> start(PlaybackSession session, String id) {
+    final result = session.states.firstWhere(
+      (status) =>
+          status != LiveStatus.loading && status != LiveStatus.reconnecting,
+    );
+    session.tune(LiveChannel(id));
+    return result.timeout(const Duration(seconds: 15));
+  }
+
+  for (final native in [false, true]) {
+    test('switch releases the previous channel, native=$native', () async {
+      final engine = native
+          ? createMpvPlayer(policy, silent: true)
+          : ScriptedPlayer();
+      final session = create(engine);
+      final starts = <int>[];
+      final events = engine.events
+          .where(
+            (event) =>
+                event is PhaseChanged && event.phase == PlaybackPhase.opening,
+          )
+          .listen((event) => starts.add(event.generation));
+      addTearDown(events.cancel);
+      expect(await start(session, '1'), LiveStatus.playing);
+      session.tune(LiveChannel('2'));
+      expect(await start(session, '3'), LiveStatus.playing);
+      session.stop();
+      await Future<void>.delayed(Duration.zero);
+      expect(starts, [1, 2, 3]);
+      expect(session.status, LiveStatus.idle);
+      if (native) {
+        expect(requests, [
+          '/live/test/synthetic/1.m3u8',
+          '/stream.ts',
+          '/live/test/synthetic/3.m3u8',
+          '/stream.ts',
+        ]);
+      }
+    });
+  }
+  test('incompatible HLS falls back once to direct MPEG-TS', () async {
+    incompatible = true;
+    final session = create(createMpvPlayer(policy, silent: true));
+    expect(await start(session, '7'), LiveStatus.playing);
+    expect(requests, [
+      '/live/test/synthetic/7.m3u8',
+      '/live/test/synthetic/7.ts',
+    ]);
+  });
+  for (final code in [401, 403, 429, 509]) {
+    test('native refusal $code stops without fallback', () async {
+      rejection = code;
+      final session = create(createMpvPlayer(policy, silent: true));
+      expect(
+        await start(session, '1'),
+        code == 401 || code == 403 ? LiveStatus.rejected : LiveStatus.blocked,
+      );
+      expect(requests, hasLength(1));
+    });
+  }
+}

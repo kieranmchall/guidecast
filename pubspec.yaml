@@ -26,6 +26,9 @@ workspace:
   - packages/features/catalogue/catalogue_application
   - packages/features/catalogue/catalogue_data
   - packages/features/catalogue/catalogue_presentation
+  - packages/features/playback/playback_domain
+  - packages/features/playback/playback_application
+  - packages/features/playback/playback_data
   - apps/guidecast
 dev_dependencies:
   analyzer: ^14.0.0
