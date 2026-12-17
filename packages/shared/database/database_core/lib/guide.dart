@@ -14,7 +14,11 @@ sealed class GuideEntry {
 }
 
 final class GuideStation extends GuideEntry {
-  GuideStation(super.channel);
+  GuideStation(super.channel, [this.name]) {
+    if (name != null && (name!.length > 1024 || name!.contains('://')))
+      throw DatabaseFailure.invalid;
+  }
+  final String? name;
 }
 
 final class GuideInterval extends GuideEntry {
@@ -114,5 +118,23 @@ final class GuideLoad implements BatchLoad<GuideEntry> {
     if (_finished) return;
     _finished = true;
     _discard();
+  }
+}
+
+typedef StationKey = ({GuideSource source, String id});
+typedef StationMatch = ({StationKey key, String? name});
+
+final class GuideSettings {
+  const GuideSettings({
+    this.manual,
+    this.provider = 0,
+    this.extra = 0,
+    this.channel = 0,
+  });
+  final StationKey? manual;
+  final int provider, extra, channel;
+  void validate() {
+    if ([provider, extra, channel].any((n) => n < -1440 || n > 1440))
+      throw DatabaseFailure.invalid;
   }
 }

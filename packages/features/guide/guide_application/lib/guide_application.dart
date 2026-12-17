@@ -18,6 +18,19 @@ final class RefreshGuide {
   Timer? _timer;
   bool _busy = false, _active = true, _disposed = false, _denied = false;
 
+  ({Programme? now, Programme? next}) nowNext(String id) {
+    final from = _now().toUtc(), until = from.add(_day);
+    final slots = scheduleSlots(from, until, _repository.read(id, from, until));
+    return (
+      now: slots.first.show,
+      next: slots
+          .skip(1)
+          .map((slot) => slot.show)
+          .whereType<Programme>()
+          .firstOrNull,
+    );
+  }
+
   Map<String, Programme> current(Iterable<String> ids) {
     final moment = _now().toUtc();
     final end = moment.add(const Duration(microseconds: 1));
@@ -272,3 +285,49 @@ final class ManageExtraGuide {
 
   void dispose() => _repository.cancel();
 }
+
+final class CorrectSchedule {
+  CorrectSchedule(this._repo, this._changed);
+  final CorrectionRepository _repo;
+  final void Function() _changed;
+  ScheduleCorrection read(String live) => _repo.settings(live);
+  List<MatchPreview> search(
+    String live,
+    String query,
+    int offset,
+    DateTime at,
+  ) => _repo.search(live, query.trim(), offset, at);
+  void save(
+    String live,
+    Station? manual, {
+    String provider = '',
+    String extra = '',
+    String channel = '',
+  }) {
+    final current = read(live);
+    int parse(String value, int saved) {
+      if (value.trim().isEmpty) return saved;
+      final minutes = int.tryParse(value.trim(), radix: 10);
+      if (minutes == null || minutes.abs() > 1440) throw GuideFailure.invalid;
+      return minutes;
+    }
+
+    _repo.save(
+      live,
+      manual,
+      parse(provider, current.provider),
+      parse(extra, current.extra),
+      parse(channel, current.channel),
+    );
+    _changed();
+  }
+}
+
+abstract final class MatchPage {
+  static const size = 5;
+  static const start = 0;
+  static int next(int page) => page + 1;
+  static int previous(int page) => page - 1;
+}
+
+String signedMinutes(int n) => n > 0 ? '+$n' : '$n';

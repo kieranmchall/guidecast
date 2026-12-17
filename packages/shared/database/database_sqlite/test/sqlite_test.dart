@@ -60,6 +60,49 @@ void main() {
       expect(open().programmes(window).single.description, 'Synopsis');
     },
   );
+
+  test('v9 keeps guide IDs and reopens mapping after refresh and restart', () {
+    final old = open();
+    final at = DateTime.utc(2027);
+    old.beginSection(LibraryKind.live)
+      ..stage([ListingRow('1', 'News', guideId: 'a')])
+      ..commit();
+    void publish(LocalDatabase db, String name) {
+      db.beginGuide(GuideSource.provider)
+        ..stage([
+          GuideStation('a', name),
+          GuideInterval('a', at, at.add(const Duration(hours: 1)), 'Report'),
+        ])
+        ..commit(at);
+    }
+
+    publish(old, 'Old');
+    old.close();
+    final legacy = sqlite3.open(path)
+      ..execute('DROP TABLE guide_mapping')
+      ..execute('DROP TABLE guide_offsets')
+      ..execute('ALTER TABLE guide_stations DROP COLUMN label')
+      ..userVersion = 9;
+    legacy.close();
+    final db = open();
+    expect(db.findStations('a', 0).single.name, isNull);
+    const settings = GuideSettings(
+      manual: (source: GuideSource.provider, id: 'a'),
+      provider: 60,
+      extra: -90,
+      channel: -15,
+    );
+    db.saveGuideSettings('1', settings);
+    publish(db, 'Regional');
+    db.close();
+    final restored = open();
+    expect(restored.findStations('Reg', 0).single.key, settings.manual);
+    final actual = restored.guideSettings('1')!;
+    expect(
+      [actual.provider, actual.extra, actual.channel, actual.manual],
+      [60, -90, -15, settings.manual],
+    );
+  });
   test('v8 library reopens episodes and specials offline', () {
     final old = open();
     old.beginSection(LibraryKind.series)
@@ -422,11 +465,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 11;
+    final fixture = sqlite3.open(path)..userVersion = 12;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 11);
+    expect(original.userVersion, 12);
     original.close();
   });
 

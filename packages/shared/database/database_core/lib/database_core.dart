@@ -147,6 +147,9 @@ abstract interface class LocalDatabase {
   void recordAttempts(PinAttempts attempts);
   bool get resetPending;
   void markResetPending();
+  GuideSettings? guideSettings(String liveId);
+  void saveGuideSettings(String liveId, GuideSettings settings);
+  List<StationMatch> findStations(String query, int offset);
   String? guideIdFor(String liveId);
   GuideLoad beginGuide(GuideSource source);
   BatchLoad<GuideEntry> beginGuideLoad(GuideSource source);

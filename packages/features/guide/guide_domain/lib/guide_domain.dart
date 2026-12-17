@@ -106,3 +106,43 @@ abstract interface class ExtraGuideRepository {
   Future<void> remove();
   void cancel();
 }
+
+enum ScheduleFeed { provider, extra }
+
+typedef Station = ({ScheduleFeed feed, String id});
+typedef MatchPreview = ({Station station, String? name, Programme? programme});
+
+/// Both the window query and returned timestamps use this same correction.
+/// Stored timestamps are UTC and are never rewritten when a setting changes.
+final class ScheduleCorrection {
+  const ScheduleCorrection({
+    required this.manual,
+    required this.automatic,
+    required this.missing,
+    required this.provider,
+    required this.extra,
+    required this.channel,
+  });
+  final Station? manual, automatic;
+  final bool missing;
+  final int provider, extra, channel;
+  Station? get selected => manual ?? automatic;
+  Duration adjustment(ScheduleFeed feed) => Duration(
+    minutes: channel + (feed == ScheduleFeed.provider ? provider : extra),
+  );
+  Programme project(
+    ScheduleFeed feed,
+    String title,
+    DateTime start,
+    DateTime end,
+  ) {
+    final shift = adjustment(feed);
+    return Programme(title, start.add(shift), end.add(shift));
+  }
+}
+
+abstract interface class CorrectionRepository {
+  ScheduleCorrection settings(String live);
+  List<MatchPreview> search(String live, String query, int offset, DateTime at);
+  void save(String live, Station? manual, int provider, int extra, int channel);
+}
