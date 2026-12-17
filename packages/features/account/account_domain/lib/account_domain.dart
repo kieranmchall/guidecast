@@ -9,23 +9,26 @@ final class Login {
   ProviderLogin validate() {
     final raw = address.trim();
     if (raw.isEmpty ||
-        raw.contains(RegExp(r'[\s\\?#@\x00-\x1f\x7f]')) ||
+        raw.contains(RegExp(r'[\s\\?#\x00-\x1f\x7f]')) ||
         raw.startsWith('/') ||
         RegExp(r'%(?![0-9a-fA-F]{2})').hasMatch(raw)) {
       throw SignInFailure.address;
     }
-    final explicit = raw.contains('://');
-    if (!explicit && RegExp(r'^https?:', caseSensitive: false).hasMatch(raw)) {
+    // Uri.parse normalises signed and hexadecimal ports. Verify the literal
+    // destination first so a typo cannot route a password to another port.
+    final scheme = RegExp(r'^https?://', caseSensitive: false).firstMatch(raw);
+    if (scheme == null &&
+        RegExp(r'^https?[:/]', caseSensitive: false).hasMatch(raw)) {
+      throw SignInFailure.address;
+    }
+    final authority = raw.substring(scheme?.end ?? 0).split('/').first;
+    if (!RegExp(r'^(?:\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::[0-9]+)?$')
+        .hasMatch(authority)) {
       throw SignInFailure.address;
     }
     try {
-      final text = explicit ? raw : 'https://$raw';
-      final authority = text.split('://')[1].split('/').first;
-      final uri = Uri.parse(text);
-      if (!{'https', 'http'}.contains(uri.scheme) ||
-          authority.endsWith(':') ||
-          authority.contains('%') ||
-          uri.port <= 0 ||
+      final uri = Uri.parse(scheme == null ? 'https://$raw' : raw);
+      if (uri.port <= 0 ||
           uri.port > 65535 ||
           uri.host.isEmpty ||
           (!uri.host.contains(':') &&

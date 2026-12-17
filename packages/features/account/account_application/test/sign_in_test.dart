@@ -22,6 +22,26 @@ class _Fake implements AccountRepository {
 }
 
 void main() {
+  test('ambiguous destinations never reach a provider', () async {
+    final repo = _Fake();
+    final signIn = SignIn(repo);
+    for (final address in [
+      'https://host:0x40',
+      'https://host:+123',
+      'https://xx://host.test',
+      'http//host',
+      'https//host.example:8443',
+      'http://[::1]:+80',
+      'https://bad%2eexample',
+      'https://[::1]:',
+    ]) {
+      final result =
+          await signIn(Login(address, 'sample', 'test')) as SignInFailed;
+      expect(result.reason, SignInFailure.address, reason: address);
+    }
+    expect(repo.calls, 0);
+  });
+
   test('refusal and changed ports have no account side effects', () async {
     final repo = _Fake();
     final signIn = SignIn(repo);

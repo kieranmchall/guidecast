@@ -4,12 +4,12 @@ import 'package:test/test.dart';
 void main() {
   test('trim the address only, keep base paths, ports and exact secrets', () {
     const draft = Login(
-      '  TV.Example:8090/a%20b/portal/  ',
+      '  TV.Example:8090/a%20b/@portal/  ',
       ' test-user ',
       ' a+b?&=“” ',
     );
     final candidate = draft.validate();
-    expect(candidate.server.toString(), 'https://tv.example:8090/a%20b/portal');
+    expect(candidate.server.toString(), 'https://tv.example:8090/a%20b/@portal');
     expect(candidate.username, draft.username);
     expect(candidate.password, draft.password);
     expect(candidate.insecureOrigin, isNull);
