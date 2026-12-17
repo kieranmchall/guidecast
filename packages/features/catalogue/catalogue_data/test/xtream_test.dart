@@ -43,6 +43,37 @@ void main() {
     final group = XtreamMapper(Shelf.movies, true, login);
     expect(group.parse('{"category_id":0}').title, 'Group 0');
   });
+  test('normalise spaced separators only in display titles', () {
+    final item = live.parse(
+      '{"stream_id":5,"name":"News // Local   //  HD","plot":"A // B"}',
+    ) as ListingRow;
+    expect(item.title, 'News / Local / HD');
+    expect(item.summary, isNull);
+    expect(
+      live.parse('{"stream_id":6,"name":"","title":"A // B"}').title,
+      'A / B',
+    );
+  });
+
+  test('keep identities without displaying unusable provider labels', () {
+    final movies = XtreamMapper(Shelf.movies, false, login);
+    for (final name in [
+      '',
+      '   ',
+      'x' * 1025,
+      'News // https://example.invalid/private',
+      'News // token=private',
+    ]) {
+      final item = movies.parse(jsonEncode({'stream_id': '007', 'name': name}));
+      expect(item.id, '7');
+      expect(item.title, 'Listing 7');
+    }
+    expect(
+      movies.parse('{"stream_id":1,"name":"bad://link","title":"Film"}').title,
+      'Film',
+    );
+  });
+
   test(
     'a login substring cannot poison a whole section or leak in a title',
     () {
@@ -145,6 +176,9 @@ void main() {
         '[,$row]',
         '[$row$row]',
         '[{"name":"Missing"}]',
+        '[{"stream_id":3}]',
+        '[{"stream_id":3,"name":[]}]',
+        '[{"stream_id":3,"name":" //unsafe.invalid/path "}]',
         '[{"name":"Name","stream_id":-1}]',
         '[{"name":"https://unsafe.invalid","stream_id":3}]',
       ]) {

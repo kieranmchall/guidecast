@@ -32,6 +32,23 @@ See [signed-in navigation](packages/features/navigation/README.md) for input map
 
 See [catalogue import](packages/features/catalogue/README.md) for setup, section retries, offline browsing and simulated desktop and TV evidence.
 
+### Optional live provider check
+
+Bind `XTREAM_BASE_URL` (provider base without `player_api.php` or a query), `XTREAM_USERNAME` and `XTREAM_PASSWORD` through your secret manager. After resolving the workspace dependencies, opt in for a single HTTPS run from the repository root.
+
+```sh
+cd apps/guidecast
+GUIDECAST_RUN_XTREAM=1 dart test integration_test/xtream_provider_test.dart
+```
+
+**HTTP exposes the username and password in cleartext to network intermediaries.** For an HTTP-only provider, first verify the configured base address and port privately. If you accept the risk for that destination, run the following once from `apps/guidecast` with shell tracing disabled. The approval must match the exact configured base. Do not persist it in the environment.
+
+```sh
+GUIDECAST_APPROVED_HTTP_BASE="$XTREAM_BASE_URL" GUIDECAST_RUN_XTREAM=1 dart test integration_test/xtream_provider_test.dart
+```
+
+The standard checks exclude this test. It authenticates once and retrieves categories and listings for live TV, movies and series. Individual sections may be empty, but at least one listing must be readable. The test uses in-memory storage, refuses redirects and performs no playback or artwork downloads. Keep request tracing disabled because Xtream sends credentials in the query string.
+
 ## Story index
 
 The order below is a suggested sequence. Each issue links to its actual prerequisites. Track progress on the issues.

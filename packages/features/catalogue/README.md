@@ -10,6 +10,8 @@ The data adapter reads the saved login from the vault and uses the active origin
 
 Each identity combines the family and provider key. Decimal strings normalise to the corresponding integer spelling. Opaque keys retain their case. Repeated names, group memberships and provider order survive import. Only public static image references are retained. No images are fetched. An absent image or optional field is valid.
 
+For display names, the importer turns a spaced ` // ` separator into ` / `. It prefers a safe `name`, then a safe `title`. If a supplied label is blank, too long or contains sensitive text, the importer can keep the row as `Listing <id>`. A missing name and title, or a standalone address without a safe alternative, still fails the section.
+
 ## Verification
 
 Run `./tool/check.sh` on the pinned Linux SDK. The [host fixture](../../../apps/guidecast/test/catalogue_test.dart) uses identical repository and application code on the memory fake and SQLite. It fails movies, retries only that section and reopens the SQLite file offline. The [desktop and TV captures](../../../apps/guidecast/test/goldens) cover mixed results, focused listings and dismissal of the playback notice. Regenerate intentional changes in apps/guidecast with `flutter test test/library_test.dart --update-goldens` on pinned Linux. Both CI systems exercise keyboard and simulated remote input. Hardware and release-mode performance remain separate checks.
