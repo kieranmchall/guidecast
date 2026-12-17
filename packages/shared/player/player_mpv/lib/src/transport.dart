@@ -249,12 +249,24 @@ final class _MediaInput {
       } else if (line.startsWith('#') || !pending || end) {
         throw PlayerFailure.unsupported;
       } else {
-        final segment = uri.resolve(line);
-        if (segment.origin != uri.origin ||
-            (!policy.allowsForwarding(source.uri, segment) &&
-                !_delegated(segment)))
+        // A rejected target is terminal, including URI and handoff validation
+        // failures. Never let those become a format fallback or reconnect.
+        try {
+          final segment = uri.resolve(line);
+          if (!{'http', 'https'}.contains(segment.scheme) ||
+              !segment.hasAuthority ||
+              segment.host.isEmpty ||
+              segment.origin != uri.origin ||
+              (!policy.allowsForwarding(source.uri, segment) &&
+                  !_delegated(segment))) {
+            throw PlayerFailure.refused;
+          }
+          segments.add(segment);
+        } on PlayerFailure {
+          rethrow;
+        } catch (_) {
           throw PlayerFailure.refused;
-        segments.add(segment);
+        }
         pending = false;
       }
     }

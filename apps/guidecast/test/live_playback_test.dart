@@ -271,6 +271,37 @@ void main() {
     },
   );
 
+  for (final segment in ['ftp://example.invalid/part.ts', '/%FF.ts']) {
+    test('invalid delegated HLS segment $segment stops the tune', () async {
+      final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => other.close(force: true));
+      final target = _destination(other.port);
+      redirect = target.toString();
+      final hits = <String>[];
+      other.listen((request) {
+        hits.add(request.uri.path);
+        request.response.write(
+          '#EXTM3U\n#EXTINF:6,\npart.ts\n#EXTINF:6,\n$segment\n#EXT-X-ENDLIST\n',
+        );
+        request.response.close();
+      });
+      final explicit = OriginPolicy(consentedHttp: [base, target]);
+      final only = _FixtureOnly(base, target);
+      await IOOverrides.runWithIOOverrides(() async {
+        final player = createMpvPlayer(explicit, silent: true);
+        addTearDown(player.dispose);
+        final session = PlaybackSession(
+          XtreamLive(player, vault, explicit, db, interactive: true),
+        );
+        addTearDown(session.dispose);
+        expect(await start(session, '1'), LiveStatus.blocked);
+      }, only);
+      expect(only.pinned, 1);
+      expect(requests, hasLength(1));
+      expect(hits, ['/ticket']);
+    });
+  }
+
   for (final native in [false, true]) {
     test('switch releases the previous channel, native=$native', () async {
       final engine = native
