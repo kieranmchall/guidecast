@@ -270,9 +270,9 @@ final class _Listings implements GcListingFeed {
 
 final class _Posters extends _Listings implements GcPosterFeed {
   _Posters(super.count, super.itemAt, this.load);
-  final Future<Uint8List?> Function(int) load;
+  final Future<Uint8List?> Function(int, Future<void>) load;
   @override
-  Future<Uint8List?> Function(int) get poster => load;
+  Future<Uint8List?> Function(int, Future<void>) get poster => load;
 }
 
 typedef _Info = ({TitleDetails? details, bool busy, bool failed});
@@ -550,9 +550,11 @@ class CatalogueList extends StatelessWidget {
                       activate: () => open(item),
                     );
             },
-            (index) async {
+            (index, released) async {
               final item = itemAt(index);
-              return item == null ? null : titles.poster(item);
+              return item == null
+                  ? null
+                  : titles.poster(item, released: released);
             },
           ),
         );
