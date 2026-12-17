@@ -28,6 +28,39 @@ void main() {
       ChannelRecord(ChannelId(id), ChannelGroupId(1), 'Station $id');
   final first = ChannelPage(limit: 1);
 
+  test('v6 migration and relaunch persist restrictions and throttling but discard grants', () {
+    const kind = LibraryKind.movies;
+    final key = LibraryKey(kind, 'stable');
+    final db = open();
+    db.beginSection(kind)
+      ..stage([
+        GroupRow(key.id, 'Group'),
+        ListingRow('item', 'Title', groups: [key.id]),
+      ])
+      ..commit();
+    db.close();
+    final fixture = sqlite3.open(path)
+      ..execute('DROP TABLE protected_groups')
+      ..execute('DROP TABLE pin_state')
+      ..userVersion = 6;
+    fixture.close();
+    final upgraded = open();
+    expect(upgraded.visibleCount(kind), 1);
+    upgraded.setProtected(key, enabled: true);
+    upgraded.unlockGroup(key);
+    final attempts = (failures: 4, retryAfter: DateTime.utc(2027));
+    upgraded.recordAttempts(attempts);
+    expect(upgraded.visibleCount(kind), 1);
+    upgraded.close();
+    final reopened = open();
+    expect(reopened.groupAccess(key), GroupAccess.locked);
+    expect(reopened.visibleCount(kind), 0);
+    expect(reopened.pinAttempts, attempts);
+    reopened.markResetPending();
+    reopened.close();
+    expect(open().resetPending, isTrue);
+  });
+
   test('v5 upgrades preserve provider order, custom order and hidden flags survive relaunch', () async {
     const kind = LibraryKind.live;
     final first = open();
@@ -302,11 +335,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 7;
+    final fixture = sqlite3.open(path)..userVersion = 8;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 7);
+    expect(original.userVersion, 8);
     original.close();
   });
 

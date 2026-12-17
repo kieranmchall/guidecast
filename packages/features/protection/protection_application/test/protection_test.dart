@@ -1,0 +1,189 @@
+import 'dart:async';
+
+import 'package:protection_application/protection_application.dart';
+import 'package:protection_domain/protection_domain.dart';
+import 'package:test/test.dart';
+
+class Store implements ProtectionStore {
+  final grants = <GroupId>{};
+  final protected = <GroupId>{};
+  String? synthetic;
+  Completer<bool>? delayed;
+  @override
+  Attempts attempts = (failures: 0, retryAfter: null);
+  @override
+  void record(Attempts value) => attempts = value;
+  @override
+  bool accessible(GroupId item) => true;
+  @override
+  Access access(GroupId group) => !protected.contains(group)
+      ? Access.unprotected
+      : grants.contains(group)
+      ? Access.unlocked
+      : Access.locked;
+  @override
+  void protect(GroupId group, {required bool enabled}) {
+    grants.remove(group);
+    enabled ? protected.add(group) : protected.remove(group);
+  }
+
+  @override
+  void grant(GroupId group) {
+    grants.add(group);
+  }
+
+  @override
+  void relock() => grants.clear();
+  @override
+  Future<bool> configured() async => synthetic != null;
+  @override
+  Future<bool> matches(String pin) =>
+      delayed?.future ?? Future.value(pin == synthetic);
+  final deriving = Completer<void>();
+  Completer<void>? ready;
+  @override
+  Future<bool> replace(String pin, {required bool Function() current}) async {
+    if (!deriving.isCompleted) deriving.complete();
+    await ready?.future;
+    if (!current()) return false;
+    synthetic = pin;
+    return true;
+  }
+}
+
+void main() {
+  const a = (family: Family.movies, id: 'a'),
+      b = (family: Family.movies, id: 'b');
+  const setup = (action: Action.setPin, group: null),
+      change = (action: Action.changePin, group: null);
+  const open = (action: Action.unlock, group: a);
+  var now = DateTime.utc(2026);
+  late Store store;
+  late ManageProtection policy;
+  ManageProtection session() =>
+      ManageProtection(store, stop: () {}, now: () => now);
+  setUp(() {
+    store = Store();
+    policy = session();
+  });
+  tearDown(() => policy.close());
+  test('backgrounding while deriving a replacement preserves the existing verifier', () async {
+    store.synthetic = '1234';
+    final ready = store.ready = Completer<void>();
+    final result = policy.submit(
+      change,
+      current: '1234',
+      next: '5678',
+      confirmation: '5678',
+    );
+    await store.deriving.future;
+    policy.background(policy.relock);
+    ready.complete();
+    expect(await result, Decision.cancelled);
+    expect(store.synthetic, '1234');
+  });
+  test(
+    'setup, change, removal and unlock all enforce their challenges',
+    () async {
+      expect(
+        await policy.submit(setup, next: '1234', confirmation: '1235'),
+        Decision.mismatch,
+      );
+      expect(
+        await policy.submit(setup, next: '1234', confirmation: '1234'),
+        Decision.accepted,
+      );
+      expect(
+        await policy.submit(setup, next: '3333', confirmation: '3333'),
+        Decision.unavailable,
+      );
+      for (final group in [a, b]) {
+        final protect = (action: Action.protect, group: group);
+        expect(
+          await policy.submit(protect, current: '1111'),
+          Decision.incorrect,
+        );
+        expect(
+          await policy.submit(protect, current: '1234'),
+          Decision.accepted,
+        );
+      }
+      expect(await policy.submit(open, current: '1234'), Decision.accepted);
+      expect(policy.mayOpen(a, [a]), isTrue);
+      expect(policy.mayOpen(a, [a, b]), isFalse);
+      expect(
+        await policy.submit(
+          change,
+          current: '3333',
+          next: '0000',
+          confirmation: '0000',
+        ),
+        Decision.incorrect,
+      );
+      expect(
+        await policy.submit(
+          change,
+          current: '1234',
+          next: '0000',
+          confirmation: '0000',
+        ),
+        Decision.accepted,
+      );
+      expect(policy.mayOpen(a, [a]), isFalse);
+      const remove = (action: Action.remove, group: a);
+      expect(await policy.submit(remove, current: '1234'), Decision.incorrect);
+      expect(await policy.submit(remove, current: '0000'), Decision.accepted);
+      expect(policy.access(a), Access.unprotected);
+      expect(policy.access(b), Access.locked);
+    },
+  );
+  test('throttling survives relaunch and applies across challenges', () async {
+    store.synthetic = '0456';
+    store.protected.add(a);
+    for (var i = 0; i < 3; i++) {
+      expect(
+        await policy.submit(open, current: '9999'),
+        i == 2 ? Decision.throttled : Decision.incorrect,
+      );
+    }
+    policy.close();
+    policy = session();
+    expect(
+      await policy.submit(
+        change,
+        current: '0456',
+        next: '0000',
+        confirmation: '0000',
+      ),
+      Decision.throttled,
+    );
+    now = now.add(const Duration(seconds: 30));
+    expect(await policy.submit(open, current: '0456'), Decision.accepted);
+    expect(store.attempts.failures, 0);
+  });
+  test(
+    'continuous background expiry and no stale or concurrent unlock',
+    () async {
+      store.synthetic = '0000';
+      store.protected.add(a);
+      await policy.submit(open, current: '0000');
+      policy.background(policy.relock);
+      now = now.add(const Duration(minutes: 4));
+      expect(policy.resume(), isFalse);
+      expect(policy.mayOpen(a, [a]), isTrue);
+      policy.background(policy.relock);
+      now = now.add(const Duration(minutes: 4));
+      policy.background(policy.relock);
+      now = now.add(const Duration(minutes: 1));
+      if (policy.resume()) policy.relock();
+      expect(policy.access(a), Access.locked);
+      final delayed = store.delayed = Completer<bool>();
+      final pending = policy.submit(open, current: '0000');
+      expect(await policy.submit(open, current: '0000'), Decision.cancelled);
+      policy.relock();
+      delayed.complete(true);
+      expect(await pending, Decision.cancelled);
+      expect(policy.access(a), Access.locked);
+    },
+  );
+}

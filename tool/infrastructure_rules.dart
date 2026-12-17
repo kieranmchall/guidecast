@@ -41,6 +41,25 @@ const _libraryDependencies = {
     'flutter_bloc',
   },
 };
+const protectionRoot = 'packages/features/protection';
+const _protectionDependencies = {
+  'protection_domain': <String>{},
+  'protection_application': {'protection_domain'},
+  'protection_data': {
+    'protection_domain',
+    'database_core',
+    'vault_core',
+    'crypto',
+  },
+  'protection_presentation': {
+    'protection_application',
+    'protection_domain',
+    'design_system',
+    'flutter',
+    'bloc',
+    'flutter_bloc',
+  },
+};
 const guideRoot = 'packages/features/guide';
 const _guideDependencies = {
   'guide_domain': <String>{},
@@ -159,6 +178,13 @@ String? infrastructureBoundary(
           dependency != entry.key &&
           !entry.value.contains(dependency)) {
         return 'library-layer';
+      }
+    }
+    for (final entry in _protectionDependencies.entries) {
+      if (path == '$protectionRoot/${entry.key}' &&
+          dependency != entry.key &&
+          !entry.value.contains(dependency)) {
+        return 'protection-layer';
       }
     }
     for (final entry in _guideDependencies.entries) {

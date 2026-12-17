@@ -8,6 +8,8 @@ sealed class AccountIntent {}
 
 final class Restore extends AccountIntent {}
 
+final class LocalResetCompleted extends AccountIntent {}
+
 final class _Submit extends AccountIntent {}
 
 final class Consent extends AccountIntent {
@@ -113,6 +115,12 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
   void _handle(AccountIntent intent, Emitter<AccountState> emit) {
     if (_closed) return;
     switch (intent) {
+      case LocalResetCompleted():
+        if (state.phase != AccountPhase.ready) return;
+        _candidate = null;
+        _origin = null;
+        emit(const AccountState(AccountPhase.editing));
+        _effects.add(FocusField(AccountFocus.address));
       case Restore():
         if (_operation != null ||
             !{
