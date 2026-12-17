@@ -22,6 +22,7 @@ final class ChannelId {
 }
 
 final class ChannelGroupId {
+  const ChannelGroupId.ungrouped() : value = 0;
   ChannelGroupId(this.value) {
     if (value <= 0) throw DatabaseFailure.invalid;
   }
@@ -129,7 +130,153 @@ abstract interface class LocalDatabase {
   List<ChannelView> channels(ChannelPage page);
   Stream<DatabaseChange> get changes;
   CatalogueTransaction beginCatalogue();
+  SectionTransaction beginSection(LibraryKind kind);
+
+  /// Null means no successful publication yet. Zero means valid empty data.
+  int? count(LibraryKind kind);
+  List<ListingRow> listings(LibraryPage page);
+  List<GroupRow> groups(LibraryPage page);
   void setFavourite(ChannelId id, {required bool enabled});
   void reset();
   void close();
 }
+
+enum LibraryKind { live, movies, series }
+
+final class LibraryPage {
+  LibraryPage(this.kind, {this.offset = 0, this.limit = ChannelPage.maximum}) {
+    if (offset < 0 || limit <= 0 || limit > ChannelPage.maximum)
+      throw DatabaseFailure.invalid;
+  }
+  final LibraryKind kind;
+  final int offset, limit;
+}
+
+sealed class LibraryRow {
+  LibraryRow(this.id, this.title) {
+    if (!_identifier.hasMatch(id) || title.trim().isEmpty || !_safe(title))
+      throw DatabaseFailure.invalid;
+  }
+  static final _identifier = RegExp(
+    r'^(?:0|[1-9][0-9]{0,127}|(?=[a-zA-Z0-9_.-]*[a-zA-Z_])[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})$',
+  );
+  final String id;
+  final String title;
+
+  static bool _safe(String text) =>
+      text.length <= 1024 &&
+      !ChannelRecord._sensitive.hasMatch(text) &&
+      !ChannelRecord._unpairedSurrogate.hasMatch(text);
+}
+
+final class GroupRow extends LibraryRow {
+  GroupRow(super.id, super.title);
+}
+
+final class ListingRow extends LibraryRow {
+  ListingRow(
+    super.id,
+    super.title, {
+    Iterable<String> groups = const [],
+    this.artwork,
+    this.summary,
+    this.rating,
+    this.year,
+    this.added,
+    this.format,
+    this.guideId,
+  }) : groups = List.unmodifiable(groups.toSet()) {
+    if (this.groups.any((id) => !LibraryRow._identifier.hasMatch(id)) ||
+        [
+          summary,
+          rating,
+          year,
+          added,
+          format,
+          guideId,
+        ].whereType<String>().any((value) => !LibraryRow._safe(value)) ||
+        (artwork != null && !publicArtwork(artwork!))) {
+      throw DatabaseFailure.invalid;
+    }
+  }
+  final List<String> groups;
+  // The original channel cursor predates opaque provider IDs.
+  int? get numericId => int.tryParse(id, radix: 10);
+  final String? artwork, summary, rating, year, added, format, guideId;
+
+  // Only public static image references. Never persist a query, user info,
+  // fragment, signed link, encoded path or provider media route.
+  static bool publicArtwork(String text) {
+    if (text.length > 1024 ||
+        !RegExp(
+          r'^(?:https?://[A-Za-z0-9.-]+(?::[0-9]+)?)?/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:png|jpe?g|webp|gif|avif)$',
+          caseSensitive: false,
+        ).hasMatch(text))
+      return false;
+    return !RegExp(
+      r'/(?:live|movie|series|play|token|signed|auth|password|username)/',
+      caseSensitive: false,
+    ).hasMatch(text);
+  }
+}
+
+/// Provider order is the order in which rows are staged within each family.
+/// One transaction replaces one section, including a successful empty import.
+final class SectionTransaction {
+  SectionTransaction({
+    required void Function(List<LibraryRow>) stage,
+    required void Function() publish,
+    required void Function() discard,
+  }) : _stage = stage,
+       _publish = publish,
+       _discard = discard;
+  final void Function(List<LibraryRow>) _stage;
+  final void Function() _publish, _discard;
+  bool _finished = false;
+
+  void stage(Iterable<LibraryRow> source) {
+    if (_finished) throw DatabaseFailure.finished;
+    try {
+      final rows = source.take(ChannelBatch.maximum + 1).toList();
+      if (rows.isEmpty || rows.length > ChannelBatch.maximum)
+        throw DatabaseFailure.invalid;
+      _stage(rows);
+    } catch (_) {
+      rollback();
+      rethrow;
+    }
+  }
+
+  void commit() {
+    if (_finished) throw DatabaseFailure.finished;
+    try {
+      _publish();
+      _finished = true;
+    } catch (_) {
+      rollback();
+      rethrow;
+    }
+  }
+
+  void rollback() {
+    if (_finished) return;
+    _finished = true;
+    _discard();
+  }
+}
+
+/// Adapt the original channel-only publication API to the same live store.
+CatalogueTransaction channelImport(SectionTransaction tx) =>
+    CatalogueTransaction(
+      stage: (batch) => tx.stage(
+        batch.records.map(
+          (row) => ListingRow(
+            row.id.value.toString(),
+            row.title,
+            groups: [row.group.value.toString()],
+          ),
+        ),
+      ),
+      publish: tx.commit,
+      discard: tx.rollback,
+    );

@@ -1,0 +1,158 @@
+import 'dart:convert';
+
+import 'package:catalogue_domain/catalogue_domain.dart';
+import 'package:database_core/database_core.dart';
+import 'package:vault_core/vault_core.dart';
+
+/// Converts only the known listing fields. Never retain the original object.
+final class XtreamMapper {
+  const XtreamMapper(this.shelf, this.categories, this._login);
+  final Shelf shelf;
+  final bool categories;
+  final ProviderCredentials _login;
+
+  String _id(Object? raw) {
+    if (raw is int && raw >= 0) return raw.toString();
+    if (raw is! String) throw ImportFailure.malformed;
+    final text = raw.trim();
+    if (RegExp(r'^[0-9]+$').hasMatch(text))
+      return text.replaceFirst(RegExp(r'^0+(?=[0-9])'), '');
+    if (_private(text)) throw ImportFailure.malformed;
+    return text;
+  }
+
+  bool _private(String value) {
+    for (final secret in [_login.username, _login.password]) {
+      if (secret.length >= 4
+          ? value.contains(secret)
+          : value == secret || value.split('/').contains(secret))
+        return true;
+    }
+    return false;
+  }
+
+  LibraryRow parse(String source) {
+    try {
+      final json = jsonDecode(source);
+      if (json is! Map<String, dynamic>) throw ImportFailure.malformed;
+      String? field(String name) {
+        final value = json[name];
+        if (value is! String && value is! num) return null;
+        final text = value.toString().trim();
+        if (text.isEmpty ||
+            text.length > 1024 ||
+            _private(text) ||
+            RegExp(
+              r'[\x00-\x1f]|://|//|[?&][^\s=]+=|(?:password|username|signature|token)\s*=',
+              caseSensitive: false,
+            ).hasMatch(text))
+          return null;
+        return text;
+      }
+
+      if (categories) {
+        final id = _id(json['category_id']);
+        return GroupRow(id, field('category_name') ?? 'Group $id');
+      }
+      final id = _id(json[shelf == Shelf.series ? 'series_id' : 'stream_id']);
+      final groups = <String>{};
+      final primary = json['category_id'];
+      if (primary != null && primary != '') groups.add(_id(primary));
+      final multiple = json['category_ids'];
+      if (multiple is List) {
+        for (final value in multiple) {
+          groups.add(_id(value));
+        }
+      }
+      final art = json[shelf == Shelf.series ? 'cover' : 'stream_icon'];
+      // A coincidental match in a station name must not discard the
+      // entire section or put a secret into display state.
+      final name = json['name'] ?? json['title'];
+      final title =
+          field('name') ??
+          field('title') ??
+          (name is String && _private(name) ? 'Listing $id' : null);
+      if (title == null) throw ImportFailure.malformed;
+      return ListingRow(
+        id,
+        title,
+        groups: groups,
+        artwork:
+            art is String && ListingRow.publicArtwork(art) && !_private(art)
+            ? art
+            : null,
+        summary: field('plot') ?? field('genre'),
+        rating: field('rating') ?? field('rating_5based'),
+        added: field('added') ?? field('last_modified'),
+        year: field('year') ?? field('releaseDate') ?? field('release_date'),
+        format: field('container_extension'),
+        guideId: field('epg_channel_id'),
+      );
+    } catch (_) {
+      throw ImportFailure.malformed;
+    }
+  }
+}
+
+enum _Step { start, first, required, separator, done }
+
+/// Incremental outer JSON array framing. The normal JSON decoder validates
+/// each complete object. Only a bounded unfinished record crosses chunks.
+final class ArrayDecoder {
+  ArrayDecoder(this.mapper);
+  final XtreamMapper mapper;
+  _Step _step = _Step.start;
+  String _pending = '';
+  static const _recordLimit = 1024 * 1024;
+
+  bool get complete => _step == _Step.done;
+
+  List<LibraryRow> accept(String chunk) {
+    final text = _pending + chunk;
+    _pending = '';
+    final rows = <LibraryRow>[];
+    var depth = 0;
+    var start = 0;
+    var quoted = false;
+    var escaped = false;
+    for (var i = 0; i < text.length; i++) {
+      final c = text[i];
+      if (depth > 0) {
+        if (i - start > _recordLimit) throw ImportFailure.malformed;
+        if (quoted) {
+          if (escaped) {
+            escaped = false;
+          } else if (c == '\\') {
+            escaped = true;
+          } else if (c == '"') {
+            quoted = false;
+          }
+        } else if (c == '"') {
+          quoted = true;
+        } else if (c == '{') {
+          depth++;
+        } else if (c == '}' && --depth == 0) {
+          rows.add(mapper.parse(text.substring(start, i + 1)));
+          _step = _Step.separator;
+        }
+        continue;
+      }
+      if (' \n\r\t'.contains(c)) continue;
+      switch ((_step, c)) {
+        case (_Step.start, '['):
+          _step = _Step.first;
+        case (_Step.first || _Step.required, '{'):
+          depth = 1;
+          start = i;
+        case (_Step.first || _Step.separator, ']'):
+          _step = _Step.done;
+        case (_Step.separator, ','):
+          _step = _Step.required;
+        default:
+          throw ImportFailure.malformed;
+      }
+    }
+    if (depth > 0) _pending = text.substring(start);
+    return rows;
+  }
+}

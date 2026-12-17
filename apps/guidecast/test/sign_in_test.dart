@@ -92,6 +92,8 @@ void main() {
             scope.signIn(candidate, approvedOrigin: challenge.origin);
         expect(await validate(), isA<SignedIn>());
         expect(calls, 1);
+        final library = scope.libraryId;
+        expect(library, isNot(account.id));
         expect(scope.activePolicy.allows(Uri.parse(origin)), isTrue);
         expect(
           scope.activePolicy.allows(
@@ -127,6 +129,8 @@ void main() {
         final reader = open(reopened.account);
         addTearDown(reader.close);
         final saved = await reader.read(VaultKey.login);
+        expect(reopened.libraryId, library);
+        expect(saved.library!.id, library);
         expect(saved.server, '$origin/base/one');
         expect(saved.password == secret, isTrue);
         expect(saved.username == 'sample-user', isTrue);

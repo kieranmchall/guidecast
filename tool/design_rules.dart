@@ -107,6 +107,18 @@ class DesignRules extends GeneralizingAstVisitor<void> {
           }.contains(uri.path)) {
         fail('account-layer', node, raw);
       }
+      if (!test &&
+          package.path.startsWith('$catalogueRoot/') &&
+          !{
+            'async',
+            'collection',
+            'core',
+            'math',
+            'typed_data',
+            if (package.name == 'catalogue_data') ...['convert', 'isolate'],
+          }.contains(uri.path)) {
+        fail('catalogue-layer', node, raw);
+      }
       if (uri.path == 'ffi') {
         if (!nativeAdapters.contains(package.path)) fail('vendor', node, raw);
         if (node is ExportDirective) fail('vendor-api', node, raw);

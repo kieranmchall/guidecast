@@ -36,6 +36,11 @@ Future<void> main() async {
           'accountapp' => '$accountRoot/account_application/lib/case.dart',
           'accountdata' => '$accountRoot/account_data/lib/case.dart',
           'accountview' => '$accountRoot/account_presentation/lib/case.dart',
+          'catalogueview' =>
+            '$catalogueRoot/catalogue_presentation/lib/case.dart',
+          'catalogueapp' =>
+            '$catalogueRoot/catalogue_application/lib/case.dart',
+          'cataloguedata' => '$catalogueRoot/catalogue_data/lib/case.dart',
           'navigation' => '$navigationPath/lib/case.dart',
           'player' => '$playerAdapter/lib/src/engine.dart',
           'playercore' => '$playerCore/lib/player_core.dart',

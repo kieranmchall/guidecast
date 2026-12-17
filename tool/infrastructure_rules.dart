@@ -27,6 +27,25 @@ const testingPath = '$networkRoot/network_testing';
 const hostPath = 'apps/guidecast';
 
 const navigationPath = 'packages/features/navigation/navigation_presentation';
+const catalogueRoot = 'packages/features/catalogue';
+const _catalogueDependencies = {
+  'catalogue_domain': <String>{},
+  'catalogue_application': {'catalogue_domain'},
+  'catalogue_data': {
+    'catalogue_domain',
+    'database_core',
+    'network_core',
+    'vault_core',
+  },
+  'catalogue_presentation': {
+    'catalogue_domain',
+    'catalogue_application',
+    'design_system',
+    'flutter',
+    'bloc',
+    'flutter_bloc',
+  },
+};
 const accountRoot = 'packages/features/account';
 const _accountDependencies = {
   'account_domain': <String>{},
@@ -94,6 +113,13 @@ String? infrastructureBoundary(
           'flutter_bloc',
         }.contains(dependency))
       return 'navigation-layer';
+    for (final entry in _catalogueDependencies.entries) {
+      if (path == '$catalogueRoot/${entry.key}' &&
+          dependency != entry.key &&
+          !entry.value.contains(dependency)) {
+        return 'catalogue-layer';
+      }
+    }
     for (final entry in _accountDependencies.entries) {
       if (path == '$accountRoot/${entry.key}' &&
           dependency != entry.key &&

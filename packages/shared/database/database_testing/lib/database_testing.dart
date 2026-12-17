@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 
 import 'package:database_core/database_core.dart';
 import 'package:test/test.dart';
@@ -7,8 +6,35 @@ import 'package:test/test.dart';
 final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
   final _favourites = <ChannelId>{};
-  var _rows = SplayTreeMap<int, ChannelRecord>();
-  CatalogueTransaction? _pending;
+  final _rows = <LibraryKind, List<ListingRow>>{};
+  final _groups = <LibraryKind, List<GroupRow>>{};
+  SectionTransaction? _pending;
+
+  @override
+  int? count(LibraryKind kind) {
+    _check();
+    return _rows[kind]?.length;
+  }
+
+  @override
+  List<GroupRow> groups(LibraryPage page) {
+    _check();
+    return List<GroupRow>.unmodifiable(
+      (_groups[page.kind] ?? const <GroupRow>[])
+          .skip(page.offset)
+          .take(page.limit),
+    );
+  }
+
+  @override
+  List<ListingRow> listings(LibraryPage page) {
+    _check();
+    return List<ListingRow>.unmodifiable(
+      (_rows[page.kind] ?? const <ListingRow>[])
+          .skip(page.offset)
+          .take(page.limit),
+    );
+  }
 
   void _check() {
     if (_events.isClosed) throw DatabaseFailure.closed;
@@ -20,39 +46,65 @@ final class MemoryDatabase implements LocalDatabase {
   @override
   List<ChannelView> channels(ChannelPage page) {
     _check();
+    final rows =
+        (_rows[LibraryKind.live] ?? const <ListingRow>[])
+            .where(
+              (row) =>
+                  (row.numericId ?? 0) > (page.after?.value ?? 0) &&
+                  (page.group == null ||
+                      (page.group!.value == 0 && row.groups.isEmpty) ||
+                      row.groups.contains(page.group!.value.toString())),
+            )
+            .toList()
+          ..sort((a, b) => a.numericId!.compareTo(b.numericId!));
     return List<ChannelView>.unmodifiable(
-      _rows.values
-          .where(
-            (row) =>
-                row.id.value > (page.after?.value ?? 0) &&
-                (page.group == null || row.group == page.group),
-          )
-          .take(page.limit)
-          .map(
-            (row) => (channel: row, favourite: _favourites.contains(row.id)),
-          ),
+      rows.take(page.limit).map((row) {
+        final primary =
+            int.tryParse(row.groups.firstOrNull ?? "", radix: 10) ?? 0;
+        final group =
+            page.group ??
+            (primary == 0
+                ? const ChannelGroupId.ungrouped()
+                : ChannelGroupId(primary));
+        final id = ChannelId(row.numericId!);
+        return (
+          channel: ChannelRecord(id, group, row.title),
+          favourite: _favourites.contains(id),
+        );
+      }),
     );
   }
 
   @override
-  CatalogueTransaction beginCatalogue() {
+  CatalogueTransaction beginCatalogue() =>
+      channelImport(beginSection(LibraryKind.live));
+
+  @override
+  SectionTransaction beginSection(LibraryKind kind) {
     _check();
     if (_pending != null) throw DatabaseFailure.busy;
-    final next = SplayTreeMap<int, ChannelRecord>();
-    return _pending = CatalogueTransaction(
+    final listings = <String, ListingRow>{};
+    final groups = <String, GroupRow>{};
+    return _pending = SectionTransaction(
       stage: (batch) {
-        for (final row in batch.records) {
-          if (next.containsKey(row.id.value)) throw DatabaseFailure.invalid;
-          next[row.id.value] = row;
+        for (final row in batch) {
+          switch (row) {
+            case ListingRow():
+              if (listings.containsKey(row.id)) throw DatabaseFailure.invalid;
+              listings[row.id] = row;
+            case GroupRow():
+              if (groups.containsKey(row.id)) throw DatabaseFailure.invalid;
+              groups[row.id] = row;
+          }
         }
       },
       publish: () {
-        _rows = next;
+        _rows[kind] = listings.values.toList();
+        _groups[kind] = groups.values.toList();
         _pending = null;
         _events.add(DatabaseChange.catalogue);
       },
       discard: () {
-        next.clear();
         _pending = null;
       },
     );
@@ -71,6 +123,7 @@ final class MemoryDatabase implements LocalDatabase {
     _check();
     _pending?.rollback();
     _rows.clear();
+    _groups.clear();
     _favourites.clear();
     _events.add(DatabaseChange.reset);
   }
@@ -109,6 +162,77 @@ void databaseContract(LocalDatabase Function() open) {
     events = [];
     final subscription = db.changes.listen(events.add);
     addTearDown(subscription.cancel);
+  });
+
+  test('namespaces, memberships, order, empty snapshots and reset', () async {
+    for (final kind in LibraryKind.values) {
+      expect(db.count(kind), isNull);
+      final write = db.beginSection(kind);
+      write.stage([
+        GroupRow('6', 'First'),
+        GroupRow('0', 'Second'),
+        ListingRow('13', 'Same', groups: ['6', '0', '6'], year: '2020'),
+      ]);
+      expect(db.groups(LibraryPage(kind)), isEmpty);
+      expect(db.listings(LibraryPage(kind)), isEmpty);
+      write.stage([ListingRow('5', 'Same')]);
+      write.commit();
+      expect(db.count(kind), 2);
+      expect(db.groups(LibraryPage(kind)).map((row) => row.id), ['6', '0']);
+      expect(db.groups(LibraryPage(kind, offset: 1)).single.title, 'Second');
+      final first = db.listings(LibraryPage(kind, limit: 1)).single;
+      expect(first.id, '13');
+      expect(first.groups, ['6', '0']);
+      expect(first.year, '2020');
+      expect(db.listings(LibraryPage(kind, offset: 1)).single.id, '5');
+    }
+    expect(
+      ids(ChannelPage(limit: 10, group: const ChannelGroupId.ungrouped())),
+      [5, 13],
+    );
+    db.beginSection(LibraryKind.movies).commit();
+    expect(LibraryKind.values.map(db.count), [2, 0, 2]);
+    expect(db.groups(LibraryPage(LibraryKind.movies)), isEmpty);
+    await Future<void>.delayed(Duration.zero);
+    expect(events, List.filled(4, DatabaseChange.catalogue));
+    db.reset();
+    expect(LibraryKind.values.map(db.count), everyElement(isNull));
+  });
+
+  test(
+    'duplicate groups and oversized batches roll back the entire section',
+    () {
+      const kind = LibraryKind.series;
+      db.beginSection(kind)
+        ..stage([GroupRow('3', 'Local'), ListingRow('1', 'Local')])
+        ..commit();
+      for (final invalid in [
+        [GroupRow('2', 'Duplicate')],
+        List.generate(501, (i) => ListingRow((i + 1).toString(), 'Too many')),
+      ]) {
+        final tx = db.beginSection(kind)..stage([GroupRow('2', 'New')]);
+        expect(() => tx.stage(invalid), throwsA(DatabaseFailure.invalid));
+        expect(tx.commit, throwsA(DatabaseFailure.finished));
+        expect(db.groups(LibraryPage(kind)).single.id, '3');
+        expect(db.count(kind), 1);
+      }
+    },
+  );
+
+  test('opaque keys remain distinct from numeric IDs and zero in the legacy projection', () {
+    const kind = LibraryKind.live;
+    db.beginSection(kind)
+      ..stage([
+        GroupRow('local-west', 'West'),
+        ListingRow('0', 'Zero'),
+        ListingRow('9', 'Nine', groups: ['local-west']),
+        ListingRow('station-9', 'West', groups: ['local-west']),
+      ])
+      ..commit();
+    final rows = db.listings(LibraryPage(kind));
+    expect(rows.map((r) => r.id), ['0', '9', 'station-9']);
+    expect(rows.last.groups, ['local-west']);
+    expect(ids(), [9]);
   });
 
   test('supplementary characters in titles round-trip unchanged', () {
