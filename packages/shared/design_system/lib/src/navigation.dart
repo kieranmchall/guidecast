@@ -174,16 +174,27 @@ class _ShelfState extends State<GcShelf> {
   final _groups = <Key, FocusNode>{};
   Key _id(Widget item) => item.key ?? ObjectKey(item);
 
-  // The owner route remembers its last focused child while a dialog has
-  // primary focus. Defer any replacement until that route is current again.
-  ({Key? target})? _deferred;
+  // Capture the opener once. Flutter's focus history can move to an
+  // unrelated action when the opener is removed under a dialog.
+  bool _covered = false;
+  Key? _anchor;
+  bool _moved = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (ModalRoute.isCurrentOf(context) != false && _deferred != null) {
-      _reveal(_deferred!.target, returning: true);
-      _deferred = null;
+    final covered = ModalRoute.isCurrentOf(context) == false;
+    if (covered == _covered) return;
+    _covered = covered;
+    if (covered) {
+      final opener = FocusScope.of(context).focusedChild;
+      _anchor = _groups.keys
+          .where((id) => opener?.ancestors.contains(_groups[id]) == true)
+          .firstOrNull;
+    } else {
+      if (_moved) _reveal(_anchor);
+      _anchor = null;
+      _moved = false;
     }
   }
 
@@ -192,15 +203,9 @@ class _ShelfState extends State<GcShelf> {
     super.didUpdateWidget(oldWidget);
     final old = oldWidget.children.map(_id).toList();
     final items = widget.children.map(_id).toList();
-    final covered = ModalRoute.isCurrentOf(context) == false;
-    final opener = covered ? FocusScope.of(context).focusedChild : null;
-    final current =
-        _deferred?.target ??
-        old.where((id) {
-          final group = _groups[id];
-          return group != null &&
-              (group.hasFocus || opener?.ancestors.contains(group) == true);
-        }).firstOrNull;
+    final current = _covered
+        ? _anchor
+        : old.where((id) => _groups[id]?.hasFocus == true).firstOrNull;
     for (final id in old.where((id) => !items.contains(id))) {
       _groups.remove(id)?.dispose();
     }
@@ -210,20 +215,19 @@ class _ShelfState extends State<GcShelf> {
     final next = items.contains(current)
         ? current
         : items.elementAtOrNull(index) ?? items.lastOrNull;
-    if (covered) {
-      _deferred = (target: next);
+    if (_covered) {
+      _anchor = next;
+      _moved = true;
     } else {
       _reveal(next);
     }
   }
 
-  void _reveal(Key? next, {bool returning = false}) {
+  void _reveal(Key? next) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || ModalRoute.isCurrentOf(context) == false) return;
       final target =
           _groups[next]?.traversalDescendants.firstOrNull ?? widget.fallback;
-      final active = FocusScope.of(context).focusedChild;
-      if (returning && active != null && active != target) return;
       if (target.context != null && target.canRequestFocus) {
         target.requestFocus();
         target.context!.findRenderObject()?.showOnScreen();

@@ -5,9 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  for (final empty in [false, true]) {
+  for (final refresh in ['remove', 'clear', 'remove twice']) {
     testWidgets(
-      'refresh under a dialog restores the missing opener, empty=$empty',
+      'refresh under a dialog restores the missing opener, $refresh',
       (tester) async {
         final menu = FocusNode();
         final first = FocusNode();
@@ -58,15 +58,27 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        opener.requestFocus();
+        menu.requestFocus();
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(first.hasPrimaryFocus, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+        expect(opener.hasPrimaryFocus, isTrue);
         await tester.pumpAndSettle();
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pumpAndSettle();
+        final empty = refresh == 'clear';
         visible.value = empty ? [] : [first, last];
+        if (refresh == 'remove twice') {
+          await tester.pumpAndSettle();
+          visible.value = [last];
+        }
         await tester.pumpAndSettle();
         expect(find.text('Cancel'), findsOneWidget);
         expect(menu.hasFocus || first.hasFocus || last.hasFocus, isFalse);
-        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(find.text('Cancel'), findsNothing);
         expect((empty ? menu : last).hasPrimaryFocus, isTrue);
