@@ -47,6 +47,7 @@ final class _MediaInput {
   // A replacement is usable for one range only, never as a new trust root.
   String? _rangeOrigin;
   String? _strongTag;
+  bool _openedDirect = false;
   HttpClient? _mediaClient;
 
   bool _candidate(Uri uri) =>
@@ -124,6 +125,8 @@ final class _MediaInput {
       if (policy.allowsForwarding(from, next)) return next;
       final bound = _mediaOrigin;
       if (root && bound == null && _candidate(next)) {
+        // Retain the first media origin as the constraint for later
+        // replacements even if the provider served the opening bytes.
         _mediaOrigin = next.origin;
       } else if (directRange && bound != null && next.origin != bound) {
         final original = Uri.parse(bound);
@@ -264,7 +267,8 @@ final class _MediaInput {
           uri = _redirect(
             uri,
             locations.single,
-            start == source.uri && (!fileRange || _mediaOrigin != null),
+            start == source.uri &&
+                (!fileRange || hop == 0 || _mediaOrigin != null),
             directRange: fileRange && hop == 0 && uri == source.uri,
           );
         } catch (_) {
@@ -312,7 +316,7 @@ final class _MediaInput {
       if (_interactiveFile && uri.origin != source.uri.origin) {
         if (!_delegated(uri)) throw PlayerFailure.refused;
         // Never forward a representation validator to another host.
-        if (_rangeOrigin != null &&
+        if ((_rangeOrigin != null || _openedDirect) &&
             _strongTag != null &&
             response.headers.value(HttpHeaders.etagHeader) != _strongTag) {
           throw PlayerFailure.transport;
@@ -341,7 +345,8 @@ final class _MediaInput {
           reply.response.contentLength > 0) {
         length = reply.response.contentLength;
       }
-      if (_interactiveFile && _mediaOrigin != null && length > 0) {
+      if (_interactiveFile && length > 0) {
+        _openedDirect = _mediaOrigin == null;
         final tag = reply.response.headers.value(HttpHeaders.etagHeader);
         if (tag != null && tag.startsWith('"') && tag.endsWith('"')) {
           _strongTag = tag;

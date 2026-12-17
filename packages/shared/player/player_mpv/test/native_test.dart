@@ -424,6 +424,10 @@ void main() {
     for (final mode in [
       'mp4',
       'mkv',
+      'direct',
+      'directWrongTag',
+      'directLaterWrongTag',
+      'directIndirect',
       'indirect',
       'port',
       'scheme',
@@ -455,7 +459,7 @@ void main() {
         final ext = mode == 'mkv' ? 'mkv' : 'mp4';
         final file = File('${fixtures.directory.path}/seek.$ext');
         final size = await file.length();
-        var seeking = false, allowed = true;
+        var seeking = false, allowed = true, later = false;
         var starts = 0, rangeRequests = 0, alternateReads = 0;
         server.listen((request) async {
           final response = request.response;
@@ -469,14 +473,28 @@ void main() {
           try {
             if (host == start.host) {
               response.headers.set('set-cookie', 'session=synthetic');
-              if (!seeking || range == null) {
+              if (mode.startsWith('direct') && range == null) {
+                starts++;
+                response.headers.set('accept-ranges', 'bytes');
+                response.headers.set('etag', '"same"');
+                response.contentLength = size;
+                await response.addStream(
+                  file.openRead().asyncMap((part) async {
+                    await Future<void>.delayed(
+                      const Duration(milliseconds: 28),
+                    );
+                    return part;
+                  }),
+                );
+              } else if (!seeking || range == null) {
                 if (range == null) starts++;
                 redirect(initial);
               } else {
                 if (request.uri.path == start.path) rangeRequests++;
                 if (mode == 'revoked') allowed = false;
                 redirect(switch (mode) {
-                  'indirect' when request.uri.path == start.path =>
+                  'indirect' || 'directIndirect'
+                      when request.uri.path == start.path =>
                     start.replace(path: '/other'),
                   'port' => alternate.replace(port: 1),
                   'scheme' => alternate.replace(scheme: 'https'),
@@ -508,7 +526,12 @@ void main() {
                 response.statusCode = changed && mode == 'ignored' ? 200 : 206;
                 response.headers.set(
                   'etag',
-                  changed && mode.startsWith('wrongTag') ? '"other"' : '"same"',
+                  changed &&
+                          (mode.startsWith('wrongTag') ||
+                              mode == 'directWrongTag' ||
+                              later && mode == 'directLaterWrongTag')
+                      ? '"other"'
+                      : '"same"',
                 );
                 response.headers.set(
                   'content-range',
@@ -554,10 +577,11 @@ void main() {
           player.seek(const Duration(seconds: 17));
           final result = await outcome.timeout(const Duration(seconds: 8));
           expect(result.generation, generation);
-          if (mode == 'mp4' || mode == 'mkv') {
+          if (['mp4', 'mkv', 'direct', 'directLaterWrongTag'].contains(mode)) {
             expect(result, isA<PositionChanged>());
             expect(alternateReads, greaterThan(0));
-            if (mode == 'mp4') {
+            if (mode == 'mp4' || mode == 'directLaterWrongTag') {
+              later = true;
               final prior = alternateReads;
               final again = player.events.firstWhere(
                 (e) =>
@@ -567,15 +591,21 @@ void main() {
                         e.position.inSeconds < 12,
               );
               player.seek(const Duration(seconds: 9));
-              expect(
-                await again.timeout(const Duration(seconds: 8)),
-                isA<PositionChanged>(),
-              );
+              final repeated = await again.timeout(const Duration(seconds: 8));
+              if (mode == 'directLaterWrongTag') {
+                expect(
+                  (repeated as PlaybackFailed).failure,
+                  PlayerFailure.transport,
+                );
+              } else {
+                expect(repeated, isA<PositionChanged>());
+              }
               expect(alternateReads, greaterThan(prior));
             }
           } else {
             final dataError = [
               'wrongTotal',
+              'directWrongTag',
               'wrongTag',
               'wrongTag200',
               'ignored',
