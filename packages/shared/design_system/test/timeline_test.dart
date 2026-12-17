@@ -42,6 +42,8 @@ void main() {
               up: null,
               down: () => events.add('down'),
               activate: () => events.add('watch'),
+              returnToNow: () => events.add('now'),
+              details: () => events.add('details'),
               description: 'Station, First',
               rows: [
                 GcTimeRow(
@@ -98,6 +100,9 @@ void main() {
         tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
       );
       expect(events.last, 'watch');
+      await tester.sendKeyEvent(LogicalKeyboardKey.home);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+      expect(events.sublist(events.length - 2), ['now', 'details']);
       tester.view.physicalSize = const Size(360, 640);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -6,7 +7,7 @@ import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/gestures.dart' show PointerScrollEvent, Offset;
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size, ValueKey, Scrollable;
+import 'package:flutter/widgets.dart' show Size, Scrollable;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -20,6 +21,35 @@ Future<ByteData> font(String name) async {
     '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/$name',
   );
   return ByteData.sublistView(await file.readAsBytes());
+}
+
+/// A local, deterministic 16:9 video card. Moving focus must not replace
+/// the subscription or require a new surface to show another frame.
+final class _Preview implements GcVideoFeed {
+  int subscriptions = 0;
+  final stream =
+      StreamController<({Uint8List rgba, int columns, int rows})?>.broadcast(
+        sync: true,
+      );
+  @override
+  Stream<({Uint8List rgba, int columns, int rows})?> get frames {
+    subscriptions++;
+    return stream.stream;
+  }
+
+  void send(int phase) {
+    final rgba = Uint8List(320 * 180 * 4);
+    for (var y = 0; y < 180; y++) {
+      for (var x = 0; x < 320; x++) {
+        final i = (y * 320 + x) * 4;
+        rgba[i] = (x + phase) % 256;
+        rgba[i + 1] = y;
+        rgba[i + 2] = 185;
+        rgba[i + 3] = 255;
+      }
+    }
+    stream.add((columns: 320, rows: 180, rgba: rgba));
+  }
 }
 
 void main() {
@@ -52,7 +82,13 @@ void main() {
         db.beginGuide(GuideSource.provider)
           ..stage([
             for (final id in ['local', 'world', 'sport']) GuideStation(id),
-            GuideInterval('local', at(-150), at(0), 'Coastal journeys'),
+            GuideInterval(
+              'local',
+              at(-150),
+              at(0),
+              'Coastal journeys',
+              description: 'A small boat leaves the harbour before sunrise. The crew follows the coastline past a lighthouse and a colony of seals, then heads for the islands to meet families who still travel by water. The route ends at a village reached only at high tide.',
+            ),
             GuideInterval('local', at(0), at(45), 'Midnight stories'),
             GuideInterval('local', at(45), at(90), 'The night sky'),
             GuideInterval('world', at(-60), at(-30), 'World report'),
@@ -111,11 +147,33 @@ void main() {
         }
 
         final selections = <String>[];
+        final preview = _Preview();
+        addTearDown(preview.stream.close);
+        Future<void> paint(int phase) async {
+          await tester.runAsync(() async {
+            preview.send(phase);
+            // Let the platform decoder deliver the synthetic image outside
+            // the widget test's fake clock. The golden checks the pixels.
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+          });
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> focusNow() async {
+          final grid = tester
+              .widget<GcTimeline>(find.byType(GcTimeline))
+              .focusNode;
+          if (!grid.hasFocus) await key(LogicalKeyboardKey.arrowRight);
+          expect(grid.hasFocus, isTrue);
+          await key(LogicalKeyboardKey.home);
+        }
+
         await tester.pumpWidget(
           GcApp(
             tv: tv,
             home: SignedInLibrary(
               now: () => now,
+              livePreview: (_) => GcVideoPicture(feed: preview),
               onTune: (id, _) => selections.add(id),
               openSession: () => GuidecastSession(
                 OriginPolicy(),
@@ -142,6 +200,19 @@ void main() {
         }
 
         await tap('Live TV');
+        for (final label in [
+          'Earlier',
+          'Today / Now',
+          'Later',
+          'Watch channel',
+          'Programme details',
+          'Refresh guide',
+          'Guide updated',
+        ]) {
+          expect(find.textContaining(label), findsNothing);
+        }
+        await paint(0);
+        final bound = preview.subscriptions;
         Future<void> wheel(String label, double dy) async {
           await tester.sendEventToBinding(
             PointerScrollEvent(
@@ -158,11 +229,41 @@ void main() {
           await key(LogicalKeyboardKey.arrowDown);
         }
         await key(choose);
+        int reportViewport() {
+          final video = tester.getRect(find.byType(GcVideoPicture));
+          final rows = tester.widget<GcTimeline>(find.byType(GcTimeline)).rows;
+          final guide = tester.getRect(find.byType(GcTimeline));
+          expect(video.width, greaterThan(184));
+          expect(video.width, closeTo(tv ? 305.85 : 246.18, 0.1));
+          expect(
+            guide.bottom,
+            lessThanOrEqualTo(
+              tester.view.physicalSize.height - (tv ? 48 : 24) + 0.01,
+            ),
+          );
+          expect(video.width / video.height, closeTo(16 / 9, 0.001));
+          expect(rows.length, greaterThan(4));
+          for (final row in rows) {
+            final box = tester.getRect(find.text(row.label));
+            expect(box.top, greaterThanOrEqualTo(guide.top));
+            expect(
+              box.bottom,
+              lessThanOrEqualTo(
+                tester.view.physicalSize.height - (tv ? 48 : 24),
+              ),
+            );
+          }
+          expect(preview.subscriptions, bound);
+          return rows.length;
+        }
+
+        final capacity = reportViewport();
+        expect(capacity, tv ? 5 : 9);
         expect(find.text('Station 0'), findsOneWidget);
         // Repeated selection must keep the same group, even across windows.
         await key(choose);
         expect(find.text('Station 0'), findsOneWidget);
-        expect(find.text('Station 4'), findsNothing);
+        expect(find.text('Station 4'), findsOneWidget);
         for (var i = 0; i < 14; i++) {
           await wheel('No listings', 40);
         }
@@ -170,7 +271,17 @@ void main() {
         expect(find.text('Station 0'), findsNothing);
         expect(find.text('Region 10'), findsOneWidget);
         expect(selections, isEmpty);
+        await paint(37);
+        expect(reportViewport(), capacity);
         await capture('timeline_scroll');
+        final size = tester.view.physicalSize;
+        tester.view.physicalSize = Size(size.width, size.height + 240);
+        await tester.pumpAndSettle();
+        expect(reportViewport(), greaterThan(capacity));
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(reportViewport(), capacity);
+        expect(find.textContaining('Station 14 ·'), findsOneWidget);
         await tester.scrollUntilVisible(
           find.text('Freeview'),
           -240,
@@ -200,7 +311,25 @@ void main() {
           find.textContaining('2026-12-31 21:30 – 2027-01-01 00:00'),
           findsOneWidget,
         );
+        expect(find.textContaining('A small boat'), findsOneWidget);
         await capture('timeline');
+        await key(LogicalKeyboardKey.keyI);
+        expect(preview.subscriptions, bound);
+        expect(find.byType(GcVideoPicture), findsOneWidget);
+        expect(
+          tester
+              .widget<GcTimeline>(find.byType(GcTimeline))
+              .focusNode
+              .canRequestFocus,
+          isFalse,
+        );
+        await key(LogicalKeyboardKey.arrowRight);
+        expect(selections, isEmpty);
+        expect(find.textContaining('A small boat'), findsOneWidget);
+        expect(find.text('Close'), findsOneWidget);
+        await key(LogicalKeyboardKey.escape);
+        expect(find.text('Close'), findsNothing);
+        expect(selections, isEmpty);
         // No frame between the directional input and confirmation.
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
         await key(choose);
@@ -226,6 +355,7 @@ void main() {
           find.textContaining('Local Radio · No listings'),
           findsOneWidget,
         );
+        expect(preview.subscriptions, bound);
         await capture('timeline_gap');
         if (tv) {
           await tester.binding.handlePopRoute();
@@ -234,13 +364,10 @@ void main() {
           await key(LogicalKeyboardKey.escape);
         }
         expect(
-          tester
-              .widget<GcButton>(find.byKey(const ValueKey('now')))
-              .focusNode!
-              .hasFocus,
+          tester.widget<GcGroupsPane>(find.byType(GcGroupsPane)).back.hasFocus,
           isTrue,
         );
-        await key(choose);
+        await focusNow();
         expect(
           find.textContaining('Local Radio · No listings · 2026-12-31'),
           findsOneWidget,
@@ -252,7 +379,7 @@ void main() {
         await key(LogicalKeyboardKey.arrowDown);
         expect(find.textContaining('Culture · No listings'), findsOneWidget);
         expect(find.text('Separate'), findsNothing);
-        await tap('Today / Now');
+        await focusNow();
         expect(
           find.textContaining('Culture · No listings · 2026-12-31'),
           findsOneWidget,
@@ -267,12 +394,15 @@ void main() {
         // the selected future show starts between clock ticks.
         for (final pointer in [true, false]) {
           now = saved;
-          await tap('Today / Now');
-          await tap('Later');
-          expect(find.text('Programme details'), findsOneWidget);
+          await focusNow();
+          await key(LogicalKeyboardKey.arrowRight);
+          expect(
+            find.textContaining('World News · Across Europe'),
+            findsOneWidget,
+          );
           now = at(15);
           if (pointer) {
-            await tap('Programme details');
+            await tap('Across Europe');
           } else {
             await key(choose);
           }
@@ -281,25 +411,18 @@ void main() {
           await key(choose);
         }
         now = saved;
-        await tap('Today / Now');
+        await focusNow();
         now = at(16);
         await key(choose);
         expect(find.text('Programme details'), findsWidgets);
         expect(find.text('Close'), findsOneWidget);
         expect(selections, ['3']);
         await key(choose);
-        await tap('Today / Now');
-        await tap('Watch channel');
+        await focusNow();
+        await tap('Across Europe');
         expect(selections, ['3', '2']);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
-        if (tester
-            .widget<GcButton>(find.byKey(const ValueKey('now')))
-            .focusNode!
-            .hasFocus) {
-          await tester.binding.handlePopRoute();
-          await tester.pumpAndSettle();
-        }
         expect(
           tester.widget<GcGroupsPane>(find.byType(GcGroupsPane)).back.hasFocus,
           isTrue,
@@ -313,23 +436,25 @@ void main() {
         expect(reopened.start.isBefore(now), isTrue);
         expect(reopened.end.isAfter(now), isTrue);
         expect(find.textContaining('World News · No listings'), findsOneWidget);
-        await tap('Today / Now');
+        await focusNow();
         await key(choose);
         expect(selections, ['3', '2', '2']);
-        await tap('No listings');
+        await tester.tap(find.text('No listings').at(1));
+        await tester.pumpAndSettle();
         expect(selections, ['3', '2', '2', '2']);
         now = at(5);
-        await tap('Today / Now');
+        await focusNow();
         final stale = tester
             .widget<GcTimeline>(find.byType(GcTimeline))
             .activate;
-        await tap('Later');
-        await tap('Programme details');
+        await key(LogicalKeyboardKey.arrowRight);
+        await tap('Across Europe');
         expect(find.text('Close'), findsOneWidget);
         expect(
           find.textContaining('World News · Across Europe'),
           findsOneWidget,
         );
+        await paint(75);
         await capture('timeline_details');
         final keyGroup = LibraryKey(LibraryKind.live, 'g');
         db.setProtected(keyGroup, enabled: true);
@@ -344,15 +469,13 @@ void main() {
         expect(find.byType(GcTimeline), findsNothing);
         expect(selections, ['3', '2', '2', '2']);
         await tap('All visible');
-        await tap('Today / Now');
+        await focusNow();
         expect(find.text('Separate'), findsOneWidget);
         final oldAction = tester
             .widget<GcTimeline>(find.byType(GcTimeline))
             .activate;
         final held = await tester.startGesture(
-          tester.getCenter(
-            tv ? find.text('Watch channel') : find.text('No listings').first,
-          ),
+          tester.getCenter(find.text('No listings').first),
         );
         await tester.pump();
         db.setProtected(LibraryKey(LibraryKind.live, 'h'), enabled: true);

@@ -43,7 +43,14 @@ final class ProviderGuide implements GuideRepository {
       return List.unmodifiable(
         _db
             .programmes(GuideWindow(source, id, from.toUtc(), until.toUtc()))
-            .map((row) => Programme(row.title, row.start, row.end)),
+            .map(
+              (row) => Programme(
+                row.title,
+                row.start,
+                row.end,
+                description: row.description,
+              ),
+            ),
       );
     } on DatabaseFailure {
       throw GuideFailure.storage;

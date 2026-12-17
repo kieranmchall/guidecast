@@ -20,7 +20,9 @@ const _transportOpacity = 0.76;
 const _artOpacity = 0.24;
 const _outline = 2.0;
 const _dialogLimit = 480.0;
-const _previewWidth = 184.0;
+const _guidePreviewShare = 0.375;
+const _guideMaxRows = 64;
+const _summaryLines = 3;
 const _wideLayout = 800.0;
 const _baseFont = 16.0;
 const _previewShare = 0.8;
@@ -59,8 +61,17 @@ class Roles extends ThemeExtension<Roles> {
     return (available + cardGap) / columns - cardGap;
   }
 
-  double get previewWidth => _previewWidth;
-  double get summaryWidth => _tileWidth;
+  double guidePreviewWidth(double width) => width * _guidePreviewShare;
+  int get summaryLines => _summaryLines;
+  int guideRows(BuildContext context, BoxConstraints box) {
+    final header =
+        guidePreviewWidth(box.maxWidth) / videoRatio + controlGap + target;
+    return ((box.maxHeight - header) / timelineRow(context)).floor().clamp(
+      _minimumColumns,
+      _guideMaxRows,
+    );
+  }
+
   int get clockDigits => _compactDivisions;
   String get clockZero => _zero;
   int get informationLines => _informationLines;

@@ -9,11 +9,12 @@ enum GuideFailure implements Exception {
 }
 
 final class Programme {
-  Programme(this.title, this.start, this.stop) {
+  Programme(this.title, this.start, this.stop, {this.description}) {
     if (!start.isUtc || !stop.isUtc || !stop.isAfter(start))
       throw GuideFailure.invalid;
   }
   final String title;
+  final String? description;
   final DateTime start, stop;
   String get datedTime {
     String date(DateTime t) => t.toLocal().toIso8601String().split('T').first;

@@ -51,6 +51,8 @@ final class _Xmltv {
   String? _channel;
   DateTime? _start, _stop;
   final _title = StringBuffer();
+  final _description = StringBuffer();
+  bool _readingDescription = false, _discardDescription = false;
   bool _oversized = false, _readingTitle = false;
   bool complete = false;
 
@@ -96,6 +98,8 @@ final class _Xmltv {
             if (!_stop!.isAfter(_start!)) _channel = null;
           }
           _title.clear();
+          _description.clear();
+          _discardDescription = false;
           _oversized = false;
         }
         if (_path.length == 3 &&
@@ -104,10 +108,27 @@ final class _Xmltv {
           if (_title.toString().trim().isEmpty) _title.clear();
           _readingTitle = _title.isEmpty && !_oversized;
         }
+        if (_path.length == 3 &&
+            _path[1] == 'programme' &&
+            event.name == 'desc') {
+          if (_description.toString().trim().isEmpty) _description.clear();
+          _readingDescription = _description.isEmpty && !_discardDescription;
+        }
         if (event.isSelfClosing) _end();
       case XmlEndElementEvent():
         _end();
       case XmlTextEvent(:final value) || XmlCDATAEvent(:final value):
+        if (_readingDescription &&
+            _path.length == 3 &&
+            _path[1] == 'programme' &&
+            _path.last == 'desc') {
+          if (_description.length + value.length > 1024) {
+            _discardDescription = true;
+            _readingDescription = false;
+          } else {
+            _description.write(value);
+          }
+        }
         if (_path.length == 3 &&
             _path[1] == 'programme' &&
             _path.last == 'title') {
@@ -128,6 +149,7 @@ final class _Xmltv {
   void _end() {
     if (_path.length == 2 && _path.last == 'programme' && _channel != null) {
       final title = _title.toString().trim();
+      final description = _description.toString().trim();
 
       pending.add(
         GuideInterval(
@@ -135,6 +157,10 @@ final class _Xmltv {
           _start!,
           _stop!,
           _oversized || title.isEmpty || _unsafe(title) ? 'Programme' : title,
+          description:
+              _discardDescription || description.isEmpty || _unsafe(description)
+              ? null
+              : description,
         ),
       );
     }

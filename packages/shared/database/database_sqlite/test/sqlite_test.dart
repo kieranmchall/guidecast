@@ -23,6 +23,43 @@ void main() {
   }
 
   group('file-backed SQLite', () => databaseContract(open));
+  test(
+    'v9 guide survives upgrade and retains descriptions on refresh and restart',
+    () {
+      final at = DateTime.utc(2027);
+      final end = at.add(const Duration(hours: 1));
+      const source = GuideSource.provider;
+      final window = GuideWindow(source, 'channel', at, end);
+      void publish(LocalDatabase db) {
+        db.beginGuide(source)
+          ..stage([
+            GuideStation('channel'),
+            GuideInterval(
+              'channel',
+              at,
+              end,
+              'Programme',
+              description: 'Synopsis',
+            ),
+          ])
+          ..commit(at);
+      }
+
+      final old = open();
+      publish(old);
+      old.close();
+      final fixture = sqlite3.open(path)
+        ..execute('ALTER TABLE guide_entries DROP COLUMN description')
+        ..userVersion = 9;
+      fixture.close();
+      final upgraded = open();
+      expect(upgraded.programmes(window).single.title, 'Programme');
+      expect(upgraded.programmes(window).single.description, isNull);
+      publish(upgraded);
+      upgraded.close();
+      expect(open().programmes(window).single.description, 'Synopsis');
+    },
+  );
   test('v8 library reopens episodes and specials offline', () {
     final old = open();
     old.beginSection(LibraryKind.series)
@@ -385,11 +422,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 10;
+    final fixture = sqlite3.open(path)..userVersion = 11;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 10);
+    expect(original.userVersion, 11);
     original.close();
   });
 
