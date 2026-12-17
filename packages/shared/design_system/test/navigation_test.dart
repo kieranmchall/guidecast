@@ -5,6 +5,75 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  for (final empty in [false, true]) {
+    testWidgets(
+      'refresh under a dialog restores the missing opener, empty=$empty',
+      (tester) async {
+        final menu = FocusNode();
+        final first = FocusNode();
+        final opener = FocusNode();
+        final last = FocusNode();
+        final visible = ValueNotifier([first, opener, last]);
+        addTearDown(() {
+          visible.dispose();
+          for (final node in [menu, first, opener, last]) {
+            node.dispose();
+          }
+        });
+        await tester.pumpWidget(
+          GcApp(
+            home: Builder(
+              builder: (context) => GcPage(
+                title: 'View',
+                body: GcSectionsList(
+                  children: [
+                    GcButton(label: 'Menu', focusNode: menu, onPressed: () {}),
+                    ValueListenableBuilder<List<FocusNode>>(
+                      valueListenable: visible,
+                      builder: (context, items, _) => GcShelf(
+                        title: 'Sample',
+                        fallback: menu,
+                        children: [
+                          for (final node in items)
+                            GcTile(
+                              key: ObjectKey(node),
+                              label: 'Sample',
+                              symbol: GcSymbol.movies,
+                              focusNode: node,
+                              onPressed: () => GcConfirmation.ask(
+                                context,
+                                title: 'Open?',
+                                message: 'Continue?',
+                                cancel: 'Cancel',
+                                confirm: 'Open',
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        opener.requestFocus();
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        visible.value = empty ? [] : [first, last];
+        await tester.pumpAndSettle();
+        expect(find.text('Cancel'), findsOneWidget);
+        expect(menu.hasFocus || first.hasFocus || last.hasFocus, isFalse);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('Cancel'), findsNothing);
+        expect((empty ? menu : last).hasPrimaryFocus, isTrue);
+      },
+    );
+  }
+
   testWidgets(
     'focus follows keys, moves to a neighbour on removal and leaves an empty shelf',
     (tester) async {

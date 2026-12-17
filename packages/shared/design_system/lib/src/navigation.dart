@@ -174,30 +174,59 @@ class _ShelfState extends State<GcShelf> {
   final _groups = <Key, FocusNode>{};
   Key _id(Widget item) => item.key ?? ObjectKey(item);
 
+  // The owner route remembers its last focused child while a dialog has
+  // primary focus. Defer any replacement until that route is current again.
+  ({Key? target})? _deferred;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) != false && _deferred != null) {
+      _reveal(_deferred!.target, returning: true);
+      _deferred = null;
+    }
+  }
+
   @override
   void didUpdateWidget(GcShelf oldWidget) {
     super.didUpdateWidget(oldWidget);
     final old = oldWidget.children.map(_id).toList();
     final items = widget.children.map(_id).toList();
-    final current = old
-        .where((id) => _groups[id]?.hasFocus == true)
-        .firstOrNull;
+    final covered = ModalRoute.isCurrentOf(context) == false;
+    final opener = covered ? FocusScope.of(context).focusedChild : null;
+    final current =
+        _deferred?.target ??
+        old.where((id) {
+          final group = _groups[id];
+          return group != null &&
+              (group.hasFocus || opener?.ancestors.contains(group) == true);
+        }).firstOrNull;
     for (final id in old.where((id) => !items.contains(id))) {
       _groups.remove(id)?.dispose();
     }
-    if (current == null || ModalRoute.of(context)?.isCurrent == false) return;
+    if (current == null) return;
     final index = old.indexOf(current);
     if (items.indexOf(current) == index) return;
     final next = items.contains(current)
         ? current
         : items.elementAtOrNull(index) ?? items.lastOrNull;
+    if (covered) {
+      _deferred = (target: next);
+    } else {
+      _reveal(next);
+    }
+  }
+
+  void _reveal(Key? next, {bool returning = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+      if (!mounted || ModalRoute.isCurrentOf(context) == false) return;
       final target =
           _groups[next]?.traversalDescendants.firstOrNull ?? widget.fallback;
-      if (target.context != null) {
+      final active = FocusScope.of(context).focusedChild;
+      if (returning && active != null && active != target) return;
+      if (target.context != null && target.canRequestFocus) {
         target.requestFocus();
-        Scrollable.ensureVisible(target.context!);
+        target.context!.findRenderObject()?.showOnScreen();
       }
     });
   }
