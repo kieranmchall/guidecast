@@ -26,6 +26,14 @@ enum GcPictureShape {
     classic => Roles.classicRatio,
     cinema => Roles.cinemaRatio,
   };
+
+  /// A guide preview borrows the same fitted picture without the transport.
+  GcVideoSurface preview(GcVideoSurface surface) =>
+      (_) => _Shape(
+        shape: this,
+        area: null,
+        child: Builder(builder: surface),
+      );
 }
 
 typedef _CaptionArea = ({Size viewport, double bottom});

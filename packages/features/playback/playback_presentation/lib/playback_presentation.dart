@@ -190,11 +190,13 @@ class LiveBrowser extends StatefulWidget {
 
 class _BrowserState extends State<LiveBrowser> {
   late final _bloc = _LiveBloc(widget.session);
+  PlaybackAspect _aspect = PlaybackAspect();
   bool _presenting = false;
 
   @override
   void dispose() {
     unawaited(_bloc.close());
+    unawaited(_aspect.close());
     super.dispose();
   }
 
@@ -204,6 +206,10 @@ class _BrowserState extends State<LiveBrowser> {
     if (session.channelId == id && session.status != LiveStatus.idle) {
       unawaited(_expand());
     } else {
+      // Reconnect and retry use the existing selection. Only an explicit
+      // new tune replaces its store, isolating queued choices from any prior item.
+      unawaited(_aspect.close());
+      _aspect = PlaybackAspect();
       session.tune(LiveChannel(id, label: label));
     }
   }
@@ -228,7 +234,8 @@ class _BrowserState extends State<LiveBrowser> {
               return const GcStatus(message: 'Playback stopped.');
             }
             final status = state.status;
-            return PlaybackOverlay(
+            return AspectPlayback(
+              aspect: _aspect,
               information: state.information,
               surface: widget.surface,
               exit: close,
@@ -286,7 +293,7 @@ class _BrowserState extends State<LiveBrowser> {
       _presenting
           ? null
           : switch (state.status) {
-              LiveStatus.playing => widget.surface,
+              LiveStatus.playing => _aspect.state.preview(widget.surface),
               LiveStatus.loading => (_) => const GcStatus(
                 message: 'Connecting to channel…',
               ),
