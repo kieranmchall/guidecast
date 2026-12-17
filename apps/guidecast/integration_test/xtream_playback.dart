@@ -37,7 +37,7 @@ Future<void> main(List<String> args) async {
     exitCode = 77;
     return;
   }
-  var outcome = 'failed';
+  var outcome = 'failed (setup)';
   RandomAccessFile? lock;
   try {
     final login = Login(address, user, password).validate();
@@ -53,12 +53,12 @@ Future<void> main(List<String> args) async {
     }
     outcome = await _smoke(login);
   } catch (_) {
-    outcome = 'failed';
+    outcome = 'failed (setup)';
   } finally {
     try {
       lock?.closeSync();
     } catch (_) {
-      outcome = 'failed';
+      outcome = 'failed (cleanup)';
     }
     exitCode = outcome == 'passed'
         ? 0
@@ -117,9 +117,11 @@ Future<String> _smoke(ProviderLogin login) async {
       if (!observation.isCompleted) observation.complete(result);
     }
 
+    Duration? initial;
     final position = player.events.listen((event) {
-      if (event is PositionChanged &&
-          event.position >= const Duration(seconds: 2)) {
+      if (event is! PositionChanged) return;
+      initial ??= event.position;
+      if (event.position - initial! >= const Duration(seconds: 2)) {
         finish('passed');
       }
     });
@@ -136,8 +138,12 @@ Future<String> _smoke(ProviderLogin login) async {
               finish('not run (refused)');
             case LiveEvent.rejected:
               finish('failed (rejected)');
-            default:
-              finish('failed');
+            case LiveEvent.interrupted:
+              finish('failed (transport)');
+            case LiveEvent.incompatible:
+              finish('failed (format)');
+            case LiveEvent.failed:
+              finish('failed (player)');
           }
         }, onDone: () => finish('cancelled'));
     try {
@@ -150,7 +156,13 @@ Future<String> _smoke(ProviderLogin login) async {
       await state.cancel();
       await position.cancel();
     }
+  } on ImportFailure catch (error) {
+    if (stopped) return 'cancelled';
+    return error == ImportFailure.denied
+        ? 'failed (rejected)'
+        : 'not run (catalogue)';
   } on SignInFailure catch (error) {
+    if (stopped) return 'cancelled';
     return error == SignInFailure.rejected
         ? 'failed (rejected)'
         : 'not run (authentication)';
