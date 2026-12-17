@@ -59,6 +59,7 @@ class PlaybackOverlay extends StatefulWidget {
     this.message,
     this.information,
     this.announceEveryTune = true,
+    this.shape = GcPictureShape.automatic,
     this.terminal = false,
     this.submenu,
     this.closeSubmenu,
@@ -72,6 +73,7 @@ class PlaybackOverlay extends StatefulWidget {
   /// Live switches announce each generation. A film or episode retry stays
   /// in the same full-screen presentation and does not consume an extra Back.
   final bool announceEveryTune;
+  final GcPictureShape shape;
   final bool terminal;
   final Widget? submenu;
   final void Function()? closeSubmenu;
@@ -160,6 +162,7 @@ class _OverlayState extends State<PlaybackOverlay> {
             information: info == null
                 ? null
                 : (title: info.identity, format: info.format),
+            shape: widget.shape,
             label: 'Show playback controls',
             fullScreen: true,
             focusNode: _picture,
@@ -189,4 +192,89 @@ class _OverlayState extends State<PlaybackOverlay> {
       );
     },
   );
+}
+
+/// Owned by one selected item. Reuse it across preview, full screen and
+/// reconnect. A newly selected item receives a fresh store.
+final class PlaybackAspect extends Bloc<GcPictureShape, GcPictureShape> {
+  PlaybackAspect() : super(GcPictureShape.automatic) {
+    on<GcPictureShape>((choice, emit) => emit(choice));
+  }
+}
+
+class AspectPlayback extends StatefulWidget {
+  const AspectPlayback({
+    super.key,
+    required this.aspect,
+    required this.surface,
+    required this.controls,
+    required this.exit,
+    this.message,
+    this.information,
+    this.announceEveryTune = true,
+    this.terminal = false,
+  });
+  final PlaybackAspect aspect;
+  final GcVideoSurface surface;
+  final List<Widget> Function(FocusNode primary) controls;
+  final void Function() exit;
+  final String? message;
+  final PlaybackInformation? information;
+  final bool announceEveryTune;
+  final bool terminal;
+  @override
+  State<AspectPlayback> createState() => _AspectState();
+}
+
+class _AspectState extends State<AspectPlayback> {
+  bool _choosing = false;
+  void _close() => setState(() => _choosing = false);
+  @override
+  void didUpdateWidget(AspectPlayback oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.message != null || oldWidget.aspect != widget.aspect)
+      _choosing = false;
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocBuilder<PlaybackAspect, GcPictureShape>(
+        bloc: widget.aspect,
+        builder: (_, shape) => PlaybackOverlay(
+          shape: shape,
+          surface: widget.surface,
+          exit: widget.exit,
+          message: widget.message,
+          information: widget.information,
+          announceEveryTune: widget.announceEveryTune,
+          terminal: widget.terminal,
+          controls: (primary) => [
+            ...widget.controls(primary),
+            if (widget.message == null)
+              GcButton(
+                label: 'Aspect ratio · ${shape.label}',
+                kind: GcButtonKind.secondary,
+                onPressed: () => setState(() => _choosing = true),
+              ),
+          ],
+          submenu: _choosing
+              ? GcTransportBar(
+                  actions: [
+                    for (final option in GcPictureShape.values)
+                      GcButton(
+                        label: option.label,
+                        kind: GcButtonKind.secondary,
+                        autofocus: option == shape,
+                        selected: option == shape,
+                        onPressed: () {
+                          widget.aspect.add(option);
+                          _close();
+                        },
+                      ),
+                  ],
+                )
+              : null,
+          closeSubmenu: _close,
+        ),
+      );
 }

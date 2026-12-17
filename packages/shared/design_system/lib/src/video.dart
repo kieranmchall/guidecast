@@ -12,6 +12,23 @@ import 'layout.dart';
 /// Supplied by the host. The engine owns only the pixels, never the controls.
 typedef GcVideoSurface = Widget Function(BuildContext context);
 
+enum GcPictureShape {
+  automatic('Auto'),
+  wide('16:9'),
+  classic('4:3'),
+  cinema('Cinema (2.39:1)');
+
+  const GcPictureShape(this.label);
+  final String label;
+}
+
+class _Shape extends InheritedWidget {
+  const _Shape({required this.shape, required super.child});
+  final GcPictureShape shape;
+  @override
+  bool updateShouldNotify(_Shape oldWidget) => shape != oldWidget.shape;
+}
+
 class GcVideoSlot extends StatefulWidget {
   static const inactivity = playbackInactivity;
   const GcVideoSlot({
@@ -21,6 +38,7 @@ class GcVideoSlot extends StatefulWidget {
     required this.onPressed,
     this.controls,
     this.information,
+    this.shape = GcPictureShape.automatic,
     this.focusNode,
     this.fullScreen = false,
     this.controlFocus = false,
@@ -31,6 +49,7 @@ class GcVideoSlot extends StatefulWidget {
   final VoidCallback onPressed;
   final Widget? controls;
   final ({String title, String format})? information;
+  final GcPictureShape shape;
   final FocusNode? focusNode;
   final bool fullScreen;
   final bool controlFocus;
@@ -79,7 +98,12 @@ class _SlotState extends State<GcVideoSlot> {
         children: [
           ExcludeFocus(
             child: ExcludeSemantics(
-              child: IgnorePointer(child: Builder(builder: widget.surface)),
+              child: IgnorePointer(
+                child: _Shape(
+                  shape: widget.shape,
+                  child: Builder(builder: widget.surface),
+                ),
+              ),
             ),
           ),
           ExcludeFocus(
@@ -244,8 +268,27 @@ final class _PictureState extends State<GcVideoPicture> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      RawImage(image: _image, fit: BoxFit.contain);
+  Widget build(BuildContext context) {
+    final roles = Roles.of(context);
+    final shape =
+        context.dependOnInheritedWidgetOfExactType<_Shape>()?.shape ??
+        GcPictureShape.automatic;
+    // Auto uses decoded display dimensions, including pixel aspect. Only
+    // the video raster changes shape. The feed and controls stay mounted.
+    final ratio = switch (shape) {
+      GcPictureShape.automatic => null,
+      GcPictureShape.wide => roles.videoRatio,
+      GcPictureShape.classic => roles.classicRatio,
+      GcPictureShape.cinema => roles.cinemaRatio,
+    };
+    if (ratio == null) return RawImage(image: _image, fit: BoxFit.contain);
+    return Center(
+      child: AspectRatio(
+        aspectRatio: ratio,
+        child: RawImage(image: _image, fit: BoxFit.fill),
+      ),
+    );
+  }
 }
 
 /// A modal surface above the existing route. The caller retains the sole

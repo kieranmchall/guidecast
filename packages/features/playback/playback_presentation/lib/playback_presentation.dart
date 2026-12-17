@@ -71,6 +71,7 @@ Future<void> showOnDemand(
   bool Function() allowed,
 ) async {
   final player = _OnDemandPlayer(watch, item, allowed);
+  final aspect = PlaybackAspect();
   try {
     player.add(_Control.play);
     await GcTheatre.open(
@@ -89,7 +90,8 @@ Future<void> showOnDemand(
               item.episode == null ? 'Movie ended.' : 'Episode ended.',
             _ => null,
           };
-          return PlaybackOverlay(
+          return AspectPlayback(
+            aspect: aspect,
             surface: surface,
             exit: close,
             message: message,
@@ -131,6 +133,7 @@ Future<void> showOnDemand(
   } finally {
     // Stop synchronously and restore the opener independently of Bloc cleanup.
     unawaited(player.close());
+    unawaited(aspect.close());
   }
 }
 

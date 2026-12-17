@@ -7,6 +7,67 @@ import 'package:playback_presentation/playback_presentation.dart';
 
 void main() {
   for (final tv in [false, true]) {
+    testWidgets('aspect selector changes only the picture mode on $tv', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(1680, 720);
+      addTearDown(tester.view.reset);
+      final aspect = PlaybackAspect();
+      addTearDown(aspect.close);
+      final commands = <String>[];
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: AspectPlayback(
+            aspect: aspect,
+            exit: () => commands.add('exit'),
+            surface: (_) => const GcStatus(message: 'Picture'),
+            controls: (primary) => [
+              GcButton(
+                label: 'Pause',
+                focusNode: primary,
+                onPressed: () => commands.add('pause'),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final picture = tester.element(find.text('Picture'));
+      await tester.sendKeyEvent(
+        tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+      );
+      await tester.pumpAndSettle();
+      for (final option in [
+        GcPictureShape.wide,
+        GcPictureShape.classic,
+        GcPictureShape.cinema,
+        GcPictureShape.automatic,
+      ]) {
+        await tester.tap(find.textContaining('Aspect ratio'));
+        await tester.pumpAndSettle();
+        for (final item in GcPictureShape.values)
+          expect(find.text(item.label), findsOneWidget);
+        await tester.tap(find.text(option.label));
+        await tester.pumpAndSettle();
+        expect(aspect.state, option);
+        expect(
+          tester.widget<GcVideoSlot>(find.byType(GcVideoSlot)).shape,
+          option,
+        );
+        expect(tester.element(find.text('Picture')), same(picture));
+      }
+      await tester.tap(find.textContaining('Aspect ratio'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Pause'), findsOneWidget);
+      expect(commands, isEmpty);
+      await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+    });
     testWidgets('overlay interactions retain one picture on $tv', (
       tester,
     ) async {
