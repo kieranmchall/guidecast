@@ -28,6 +28,8 @@ See the [playback adapter](packages/shared/player/README.md) for required libmpv
 
 See [account setup](packages/features/account/README.md) for sign-in, consent, offline restoration and simulator coverage.
 
+See [signed-in navigation](packages/features/navigation/README.md) for input mapping, focus restoration and the desktop and TV captures.
+
 ## Story index
 
 The order below is a suggested sequence. Each issue links to its actual prerequisites. Track progress on the issues.

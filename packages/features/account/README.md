@@ -6,7 +6,7 @@ The presentation package uses bloc and flutter_bloc. An attempt owns a short-liv
 
 The domain normalises the base address and defaults to HTTPS. The use case asks for consent before an HTTP attempt. The repository checks that origin again before creating a temporary network client. It appends player_api.php beneath the supplied path and sends no action parameter. Redirect and certificate checks remain in the network adapter. Validation accepts a successful auth flag with Active status and no elapsed expiry. Responses larger than 1 MiB are refused. The repository never trusts returned server URLs.
 
-Only successful validation replaces the vault record. A saved HTTP login records the consent inherent in that specific approved address. An offline relaunch restores the policy for its exact origin from the vault. No provider request or new approval is needed to restore. Setup ends at signed-in status. Navigation and library import follow in their own stories.
+Only successful validation replaces the vault record. A saved HTTP login records the consent inherent in that specific approved address. An offline relaunch restores the policy for its exact origin from the vault. No provider request or new approval is needed to restore. The host supplies the signed-in navigation screen. Library import follows in its own story.
 
 ## Verification
 

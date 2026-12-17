@@ -26,6 +26,7 @@ const corePath = '$networkRoot/network_core';
 const testingPath = '$networkRoot/network_testing';
 const hostPath = 'apps/guidecast';
 
+const navigationPath = 'packages/features/navigation/navigation_presentation';
 const accountRoot = 'packages/features/account';
 const _accountDependencies = {
   'account_domain': <String>{},
@@ -84,6 +85,15 @@ String? infrastructureBoundary(
   if (path == corePath && !test && dependency != 'network_core')
     return 'pure-core';
   if (!test) {
+    if (path == navigationPath &&
+        !{
+          'navigation_presentation',
+          'flutter',
+          'design_system',
+          'bloc',
+          'flutter_bloc',
+        }.contains(dependency))
+      return 'navigation-layer';
     for (final entry in _accountDependencies.entries) {
       if (path == '$accountRoot/${entry.key}' &&
           dependency != entry.key &&

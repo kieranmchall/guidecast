@@ -22,6 +22,12 @@ class GcApp extends StatelessWidget {
       theme: roles.theme(),
       shortcuts: {
         ...WidgetsApp.defaultShortcuts,
+        const SingleActivator(LogicalKeyboardKey.goBack, includeRepeats: false):
+            const DismissIntent(),
+        const SingleActivator(
+          LogicalKeyboardKey.browserBack,
+          includeRepeats: false,
+        ): const DismissIntent(),
         const SingleActivator(LogicalKeyboardKey.select):
             const ActivateIntent(),
       },
@@ -50,9 +56,11 @@ class GcPage extends StatelessWidget {
     required this.title,
     required this.body,
     this.description,
+    this.navigation,
   });
   final String title;
   final String? description;
+  final Widget? navigation;
   final Widget body;
 
   @override
@@ -70,6 +78,10 @@ class GcPage extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (navigation case final bar?) ...[
+                      bar,
+                      SizedBox(height: roles.sectionGap),
+                    ],
                     Semantics(
                       header: true,
                       child: Text(title, style: text.headlineLarge),

@@ -1,9 +1,11 @@
 import 'dart:io';
 
+import 'package:account_application/account_application.dart';
 import 'package:account_presentation/account_presentation.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, State, StatefulWidget, Widget, runApp;
+    show BuildContext, State, StatefulWidget, Widget, VoidCallback, runApp;
+import 'package:navigation_presentation/navigation_presentation.dart';
 
 import 'account.dart';
 
@@ -16,7 +18,11 @@ void main() {
     final host = AccountHost(
       Directory('$home/Library/Application Support/Guidecast'),
     );
-    runApp(GcApp(home: _Setup(host: host)));
+    runApp(
+      GcApp(
+        home: GuidecastRoot(signIn: host.signIn, onClose: host.close),
+      ),
+    );
   } catch (_) {
     runApp(
       const GcApp(
@@ -32,28 +38,30 @@ void main() {
   }
 }
 
-class _Setup extends StatefulWidget {
-  const _Setup({required this.host});
-  final AccountHost host;
+class GuidecastRoot extends StatefulWidget {
+  const GuidecastRoot({super.key, required this.signIn, required this.onClose});
+  final SignIn signIn;
+  final VoidCallback onClose;
   @override
-  State<_Setup> createState() => _SetupState();
+  State<GuidecastRoot> createState() => _SetupState();
 }
 
-class _SetupState extends State<_Setup> {
+class _SetupState extends State<GuidecastRoot> {
   late final AccountBloc _bloc;
   @override
   void initState() {
     super.initState();
-    _bloc = AccountBloc(widget.host.signIn);
+    _bloc = AccountBloc(widget.signIn);
   }
 
   @override
   void dispose() {
     _bloc.close();
-    widget.host.close();
+    widget.onClose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => SignInPage(bloc: _bloc);
+  Widget build(BuildContext context) =>
+      SignInPage(bloc: _bloc, signedIn: const GuidecastNavigation());
 }

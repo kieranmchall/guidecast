@@ -58,6 +58,6 @@ jobs:
       - name: Verify SQLite storage and migrations
         working-directory: packages/shared/database/database_sqlite
         run: dart test --reporter expanded
-      - name: Verify unchanged host consumers against both bindings
+      - name: Verify host consumers and signed-in navigation against both bindings
         working-directory: apps/guidecast
-        run: dart test --reporter expanded
+        run: flutter test --no-pub --reporter expanded
