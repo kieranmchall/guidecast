@@ -131,13 +131,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Saved programme'), findsOneWidget);
         expect(find.textContaining('Showing saved listings'), findsOneWidget);
-        await key(LogicalKeyboardKey.arrowDown);
+        await key(LogicalKeyboardKey.arrowRight);
         expect(find.textContaining('Evening news'), findsOneWidget);
         await capture('warning');
         await key(choose);
         expect(network.requests, 7);
-        await key(LogicalKeyboardKey.arrowDown);
-        await key(LogicalKeyboardKey.arrowDown);
+        await tester.tap(find.text('Saved programme'));
+        await tester.pumpAndSettle();
+        await key(choose);
         await capture('guide');
         final focus = FocusManager.instance.primaryFocus;
         tester.binding.handleAppLifecycleStateChanged(
@@ -242,7 +243,7 @@ void main() {
         await press(LogicalKeyboardKey.arrowRight);
         await press(choose);
         expect(find.text('City Lights'), findsNWidgets(2));
-        await press(LogicalKeyboardKey.arrowDown);
+        await press(LogicalKeyboardKey.arrowRight);
         final opener = FocusManager.instance.primaryFocus!;
         await capture('list');
         await press(choose);
@@ -253,13 +254,13 @@ void main() {
         await capture('offline');
         await press(choose);
         expect(FocusManager.instance.primaryFocus, same(opener));
-        await tester.tap(find.text('Live TV').first);
+        await tester.tap(find.byTooltip('Live TV'));
         await tester.pumpAndSettle();
         expect(
           find.textContaining('No visible Live TV listings'),
           findsOneWidget,
         );
-        await tester.tap(find.text('Series').first);
+        await tester.tap(find.byTooltip('Series'));
         await tester.pumpAndSettle();
         expect(find.text('Retry Series'), findsOneWidget);
         expect(network.requests, 0);

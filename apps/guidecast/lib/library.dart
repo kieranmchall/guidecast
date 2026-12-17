@@ -303,6 +303,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     Widget groups(Shelf shelf, FocusNode back, Widget child) => LibraryGroups(
       key: ValueKey(shelf),
       groups: _groups[shelf]!,
+      sidebarTitle: switch (shelf) {
+        Shelf.live => 'Live TV',
+        Shelf.movies => 'Movies',
+        Shelf.series => 'Series',
+      },
       locked: (id) => protection.policy.access(key(shelf, id)) == Access.locked,
       unlock: (id) => protection.ask(Action.unlock, key(shelf, id)),
       protection: (id) {
@@ -348,6 +353,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
               allowed: allowed,
               back: back,
               details: details,
+              localDetail: _guide!.localDetail,
               footer: footer,
             ),
           ),

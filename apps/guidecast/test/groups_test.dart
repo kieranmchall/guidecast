@@ -127,7 +127,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       Future<void> tap(String label) async {
-        final item = find.text(label).first;
+        final item = find.byTooltip(label).evaluate().isNotEmpty
+            ? find.byTooltip(label).first
+            : find.text(label).first;
         await tester.ensureVisible(item);
         await tester.pumpAndSettle();
         await tester.tap(item);
@@ -199,7 +201,7 @@ void main() {
       expect(find.text('Travel film'), findsOneWidget);
       publish(['A', 'B', 'C', 'D', 'E', 'F', 'G']);
       await tester.pumpAndSettle();
-      await tap('More groups');
+      expect(find.text('More groups'), findsNothing);
       for (var step = 0; step < 20 && !focused('G'); step++) {
         await key(LogicalKeyboardKey.tab);
       }

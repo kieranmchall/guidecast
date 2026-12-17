@@ -73,7 +73,9 @@ void main() {
         );
         await tester.pumpAndSettle();
         Future<void> tap(String label) async {
-          final item = find.text(label).first;
+          final item = find.byTooltip(label).evaluate().isNotEmpty
+              ? find.byTooltip(label).first
+              : find.text(label).first;
           await tester.ensureVisible(item);
           await tester.pumpAndSettle();
           await tester.tap(item);

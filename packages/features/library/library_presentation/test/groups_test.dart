@@ -32,9 +32,12 @@ void main() {
       addTearDown(back.dispose);
       await tester.pumpWidget(
         GcApp(
-          home: GcPage(
-            title: 'Movies',
-            body: LibraryGroups(
+          home: GcBrowseShell(
+            memory: GcBrowseMemory(),
+            section: GcSymbol.movies,
+            items: const [],
+            child: LibraryGroups(
+              sidebarTitle: 'Movies',
               groups: OrganiseGroups(store),
               back: back,
               select: (_) {},

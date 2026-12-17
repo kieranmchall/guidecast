@@ -4,8 +4,7 @@ import 'package:catalogue_application/catalogue_application.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:catalogue_presentation/catalogue_presentation.dart';
 import 'package:design_system/design_system.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show FocusNode;
+import 'package:flutter/widgets.dart' show FocusNode, Offset;
 import 'package:flutter_test/flutter_test.dart';
 
 class _Repository implements CatalogueRepository {
@@ -15,6 +14,8 @@ class _Repository implements CatalogueRepository {
   final totals = <Shelf, int>{Shelf.live: 13};
   final runs = <Shelf>[];
   bool closed = false;
+  bool fault = false;
+  int failures = 0;
   @override
   void cancel() {
     closed = true;
@@ -26,6 +27,10 @@ class _Repository implements CatalogueRepository {
   Stream<void> get changes => events.stream;
   @override
   ListingPage read(Shelf shelf, int offset, int limit, {String? group}) {
+    if (fault && offset > 0) {
+      failures++;
+      throw ImportFailure.storage;
+    }
     final total = totals[shelf];
     return ListingPage(
       shelf,
@@ -66,22 +71,18 @@ void main() {
 
     await tester.pumpWidget(
       GcApp(
-        home: GcPage(
-          title: 'Library',
-          body: GcSectionsList(
-            children: [
-              GcButton(
-                label: 'Return',
-                focusNode: back,
-                autofocus: true,
-                onPressed: () {},
-              ),
-              CatalogueList(bloc: bloc, shelf: shelf, back: back),
-            ],
-          ),
+        home: GcBrowseShell(
+          memory: GcBrowseMemory(),
+          section: GcSymbol.live,
+          items: [
+            (label: 'Return', icon: GcSymbol.home, focus: back, open: () {}),
+          ],
+          child: CatalogueList(bloc: bloc, shelf: shelf, back: back),
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    back.requestFocus();
     await tester.pumpAndSettle();
   }
 
@@ -105,9 +106,7 @@ void main() {
       await show(tester, Shelf.movies);
       expect(find.textContaining('Provider unreachable'), findsOneWidget);
       expect(bloc.state[Shelf.series]!.staged, 4);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await tester.pumpAndSettle();
-      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.tap(find.text('Retry Movies'));
       bloc.add(RetrySection(Shelf.movies));
       await tester.pump();
       await tester.pump();
@@ -129,20 +128,35 @@ void main() {
     'local paging and database observations remain usable while importing',
     (tester) async {
       await show(tester, Shelf.live);
-      expect(find.text('1–12 of 13'), findsOneWidget);
-      await tester.ensureVisible(find.text('Next page'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Next page'));
+      expect(find.text('Next page'), findsNothing);
+      await tester.drag(find.byType(GcCollection), const Offset(0, -600));
       await tester.pumpAndSettle();
       expect(find.text('Listing 13'), findsOneWidget);
       expect(back.hasFocus, isTrue);
-      await tester.tap(find.text('Previous page'));
+      await tester.drag(find.byType(GcCollection), const Offset(0, 600));
       await tester.pumpAndSettle();
+      expect(find.text('Listing 1'), findsOneWidget);
+      repo.fault = true;
+      repo.totals[Shelf.live] = 64;
+      repo.events.add(null);
+      await tester.pumpAndSettle();
+      if (repo.failures == 0) {
+        await tester.drag(find.byType(GcCollection), const Offset(0, -650));
+        await tester.pumpAndSettle();
+      }
+      expect(repo.failures, 1);
+      expect(find.text('Retry Live TV'), findsOneWidget);
+      final imports = repo.runs.length;
+      repo.fault = false;
+      await tester.tap(find.text('Retry Live TV'));
+      await tester.pumpAndSettle();
+      expect(repo.runs, hasLength(imports));
       expect(find.text('Listing 1'), findsOneWidget);
       repo.totals[Shelf.live] = 2;
       repo.events.add(null);
       await tester.pumpAndSettle();
-      expect(find.text('1–2 of 2'), findsOneWidget);
+      expect(find.text('Listing 2'), findsOneWidget);
+      expect(find.text('Listing 3'), findsNothing);
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       unawaited(bloc.close());
       await tester.pumpAndSettle();

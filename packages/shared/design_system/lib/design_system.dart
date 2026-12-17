@@ -15,6 +15,12 @@ export 'src/layout.dart' show GcApp, GcForm, GcPage, GcPanel, GcSections;
 export 'src/navigation.dart'
     show
         GcBack,
+        GcGroupFeed,
+        GcListingFeed,
+        GcBrowseShell,
+        GcBrowseMemory,
+        GcGroupsPane,
+        GcCollection,
         GcNavigationBar,
         GcNavigationItem,
         GcShelf,

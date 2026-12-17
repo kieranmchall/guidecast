@@ -15,6 +15,8 @@ final class ImportCatalogue {
   final CatalogueRepository _repository;
   ListingPage first(Shelf shelf, String? group) => read(shelf, 0, group);
   static const _recordsPerPage = 12;
+  static const cachedWindows = 5;
+  static const firstOffset = 0;
   ListingPage read(Shelf shelf, [int offset = 0, String? group]) =>
       _repository.read(shelf, offset, _recordsPerPage, group: group);
   ListingPage next(ListingPage page, {required bool forward, String? group}) {
