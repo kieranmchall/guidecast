@@ -1,0 +1,8 @@
+name: network_testing
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  network_core: any
+  test: ^1.32.0

@@ -1,0 +1,1 @@
+import 'package:network_dio/network_dio.dart'; final connect = createNetworkClient;

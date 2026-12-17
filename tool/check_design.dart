@@ -6,6 +6,7 @@ import 'package:analyzer/diagnostic/diagnostic.dart';
 import 'package:path/path.dart' as p;
 
 import 'design_rules.dart';
+import 'network_rules.dart';
 import 'workspace.dart';
 
 // The file is resolved by Dart in the workspace. Its logical location selects
@@ -15,6 +16,9 @@ typedef Fixture = ({String path, String expected});
 Future<void> main() async {
   final workspace = Workspace();
   final failures = workspace.violations;
+  for (final package in workspace.packages.values) {
+    checkNetworkManifest(package, failures);
+  }
   final fixtures = <String, Fixture>{};
   final temp = Directory('tool').createTempSync('cases_');
   try {
@@ -28,6 +32,9 @@ Future<void> main() async {
       file.copySync(source.path);
       fixtures[source.path] = (
         path: switch (parts[1]) {
+          'adapter' => '$adapterPath/lib/network_dio.dart',
+          'contract' => '$corePath/lib/network_core.dart',
+          'host' => '$hostPath/lib/case.dart',
           'library' => '$design/lib/src/case.dart',
           'foundation' => '$design/lib/src/foundations.dart',
           'domain' => 'lib/schedule.dart',
@@ -81,7 +88,7 @@ Future<void> main() async {
     exitCode = 1;
   } else {
     stdout.writeln(
-      'Design checks passed for ${workspace.files.length} sources and ${fixtures.length} fixtures.',
+      'Workspace checks passed for ${workspace.files.length} sources and ${fixtures.length} fixtures.',
     );
   }
 }

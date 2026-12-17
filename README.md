@@ -18,6 +18,8 @@ Start with the [component gallery](examples/gallery/lib/main.dart). It uses synt
 
 Run `flutter test` inside `examples/gallery` to compare the [desktop and TV captures](examples/gallery/test/goldens) with SDK fonts and icons. Review both normal and enlarged text, Tab and arrow traversal, Select, Enter and pointer activation. For intentional visual changes, use the pinned Linux SDK and run `flutter test --update-goldens` there, review the resulting images, then rerun the root checks. CI only compares images. These tests simulate remote input. Native playback, packaging and physical devices require their respective target checks.
 
+See the [network boundary](packages/shared/network/README.md) for host wiring, HTTP consent, retry limits, cancellation and the OpenSSL test dependency.
+
 ## Story index
 
 The order below is a suggested sequence. Each issue links to its actual prerequisites. Track progress on the issues.

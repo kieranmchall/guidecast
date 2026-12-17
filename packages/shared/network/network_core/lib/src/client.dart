@@ -1,0 +1,177 @@
+import 'dart:async';
+
+import 'model.dart';
+import 'origin_policy.dart';
+
+abstract interface class NetworkCall {
+  Future<NetworkResponse> get response;
+
+  /// Cancels header waits, retry delays and an in-flight response stream.
+  void cancel();
+}
+
+abstract interface class NetworkClient {
+  NetworkCall send(NetworkRequest request);
+  void close();
+}
+
+/// One hop only. Implementations must disable implicit redirects and retries,
+/// validate TLS, enforce connect/read limits and abort on cancellation.
+abstract interface class NetworkTransport {
+  Future<NetworkResponse> dispatch(NetworkRequest request, Future<void> abort);
+  void close();
+}
+
+/// Shared orchestration for production and test transports. All attempts,
+/// redirects, backoff and streaming share a single wall-clock budget.
+final class ScopedNetworkClient implements NetworkClient {
+  ScopedNetworkClient(this._transport, this._policy, this._limits);
+  final NetworkTransport _transport;
+  final OriginPolicy _policy;
+  final NetworkLimits _limits;
+  final _calls = <_Call>{};
+  bool _closed = false;
+
+  @override
+  NetworkCall send(NetworkRequest request) {
+    final call = _Call(this);
+    if (_closed) {
+      call.fail(NetworkFailure.closed);
+    } else {
+      _calls.add(call);
+      call.start(request);
+    }
+    return call;
+  }
+
+  @override
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    for (final call in _calls.toList()) {
+      call.fail(NetworkFailure.closed);
+    }
+    _transport.close();
+  }
+}
+
+class _Call implements NetworkCall {
+  _Call(this.client);
+  final ScopedNetworkClient client;
+  final _response = Completer<NetworkResponse>();
+  NetworkLimits get limits => client._limits;
+  Timer? _deadline, _backoff;
+  Completer<void>? _abort;
+  StreamController<List<int>>? _body;
+  StreamSubscription<List<int>>? _subscription;
+  bool _finished = false;
+  int _retries = 0;
+  int _redirects = 0;
+
+  @override
+  Future<NetworkResponse> get response => _response.future;
+
+  @override
+  void cancel() => fail(NetworkFailure.cancelled);
+
+  void start(NetworkRequest request) {
+    _deadline = Timer(limits.budget, () => fail(NetworkFailure.timeout));
+    unawaited(_attempt(request));
+  }
+
+  void _stopHop() {
+    _abort?.complete();
+    _abort = null;
+  }
+
+  void _finish({bool abort = true}) {
+    if (_finished) return;
+    _finished = true;
+    client._calls.remove(this);
+    _deadline?.cancel();
+    _backoff?.cancel();
+    if (abort) {
+      _stopHop();
+      _subscription?.cancel().ignore();
+    }
+    _subscription = null;
+    _abort = null;
+    unawaited(_body?.close());
+  }
+
+  void fail(NetworkFailure reason) {
+    if (_finished) return;
+    if (!_response.isCompleted) {
+      _response.completeError(reason);
+    } else {
+      _body!.addError(reason);
+    }
+    _finish();
+  }
+
+  bool _retry(NetworkRequest request) {
+    if (!request.safe || _retries >= limits.maxRetries) return false;
+    _stopHop();
+    _backoff = Timer(limits.delayFor(_retries++), () => _attempt(request));
+    return true;
+  }
+
+  Future<void> _attempt(NetworkRequest request) async {
+    if (_finished) return;
+    try {
+      if (!client._policy.allows(request.uri)) throw NetworkFailure.refused;
+      final abort = _abort = Completer<void>();
+      final reply = await client._transport.dispatch(request, abort.future);
+      if (_finished) return;
+      if (const {301, 302, 303, 307, 308}.contains(reply.status)) {
+        _stopHop();
+        final locations = reply.headers['location'];
+        if (!request.safe ||
+            locations.length != 1 ||
+            ++_redirects > limits.maxRedirects) {
+          throw NetworkFailure.refused;
+        }
+        final target = client._policy.redirect(request.uri, locations.single);
+        return await _attempt(
+          NetworkRequest(
+            target,
+            method: request.method,
+            headers: request.headers,
+          ),
+        );
+      }
+      if (const {408, 429, 500, 502, 503, 504}.contains(reply.status) &&
+          _retry(request))
+        return;
+      _expose(reply);
+    } catch (error) {
+      if (_finished) return;
+      if ((error == NetworkFailure.offline ||
+              error == NetworkFailure.timeout) &&
+          _retry(request))
+        return;
+      fail(error is NetworkFailure ? error : NetworkFailure.invalidResponse);
+    }
+  }
+
+  // No retry path exists once headers have been published. Pause upstream
+  // until the consumer listens and propagate subsequent backpressure.
+  void _expose(NetworkResponse reply) {
+    final output = _body = StreamController<List<int>>(
+      onListen: () => _subscription?.resume(),
+      onPause: () => _subscription?.pause(),
+      onResume: () => _subscription?.resume(),
+      onCancel: () => _finish(),
+    );
+    _subscription = reply.bytes.listen(
+      output.add,
+      onError: (Object error) =>
+          fail(error is NetworkFailure ? error : NetworkFailure.interrupted),
+      onDone: () => _finish(abort: false),
+      cancelOnError: true,
+    )..pause();
+    _response.complete(
+      NetworkResponse(reply.status, reply.headers, output.stream),
+    );
+  }
+}
