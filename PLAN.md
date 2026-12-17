@@ -7,8 +7,8 @@ Guidecast is a private IPTV player for one person who wants the same remote-frie
 | Milestone | Target | Exit condition |
 | --- | --- | --- |
 | 1 · Mac viewing experience | macOS 12+ on Intel x64 and Apple silicon, where supported by the OS | A private DMG passes setup, guide, on-demand, personalisation, privacy and performance checks on both architectures |
-| 2 · Windows | Windows 10 and 11 x64 | A private installer passes the same checks with keyboard and mouse, including upgrade and display scaling |
-| 3 · Android TV | Android TV 8.0+ on 32-bit and 64-bit ARM | A sideloaded APK passes the same checks on real TV hardware with only a basic remote |
+| 2 · Android TV | Android TV 8.0+ on 32-bit and 64-bit ARM | A sideloaded APK passes the same checks on real TV hardware with only a basic remote |
+| 3 · Windows | Windows 10 and 11 x64 | A private installer passes the same checks with keyboard and mouse, including upgrade and display scaling |
 | 4 · Later personalisation | All three platforms | Custom channel groups, local aliases and channel ordering preserve the original provider data and PIN restrictions |
 
 Use [the story index](README.md#story-index) for build order and the live issue links for acceptance criteria and blockers. Start with [the design library and enforcement checks](https://github.com/kieranmchall/guidecast/issues/32) and build the [four replaceable infrastructure libraries](ARCHITECTURE.md#replaceable-infrastructure). Sign-in requires networking and the credential vault. Import requires sign-in and local storage. The player uses the shared origin policy and video slot. Live viewing requires both the catalogue and the player. Once setup works, import and navigation can progress independently. Prove live playback and the guide separately, then combine them in the preview. Develop movies and series against the same player. Integrate Home, search and access controls before the packaged release.
