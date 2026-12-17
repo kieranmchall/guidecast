@@ -169,7 +169,7 @@ class ScheduleBrowser extends StatefulWidget {
   });
   final WatchGuideWindow window;
   final GcVideoSurface? preview;
-  final void Function()? openPreview;
+  final ({Object generation, void Function() open})? openPreview;
   final CorrectSchedule? corrections;
   final bool Function(String id) allowed;
   final Widget Function(String id, String title, {required bool compact})?

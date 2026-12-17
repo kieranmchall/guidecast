@@ -164,11 +164,17 @@ void main() {
       expect(player.commands, ['open']);
       await key(LogicalKeyboardKey.home);
       expect(guide().description, contains('Lake TV · Lake news'));
+      final held = await tester.startGesture(
+        tester.getCenter(find.text('Synthetic picture')),
+      );
       await key(choose);
+      await held.up();
+      await tester.pumpAndSettle();
+      expect(full, findsNothing);
       expect(session.playback.channelId, '2');
       const switched = ['open', 'stop', 'open'];
       expect(player.commands, switched);
-      first();
+      first.open();
       await tester.pumpAndSettle();
       expect(full, findsNothing);
       await capture('preview');
@@ -206,7 +212,7 @@ void main() {
       expect(player.commands, [...switched, 'stop', 'open']);
       final stale = guide().openPreview!;
       db.setProtected(LibraryKey(LibraryKind.live, 'g'), enabled: true);
-      stale();
+      stale.open();
       await tester.pumpAndSettle();
       expect(find.textContaining('Stream refused'), findsOneWidget);
       expect(find.textContaining('Valley TV'), findsNothing);

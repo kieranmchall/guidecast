@@ -103,7 +103,7 @@ class GcTimeline extends StatefulWidget {
   final String description;
   final String? synopsis;
   final GcVideoSurface? preview;
-  final VoidCallback? openPreview;
+  final ({Object generation, VoidCallback open})? openPreview;
   final Widget? favourite;
   final VoidCallback? returnToNow, returnToGroups, details;
   final String? notice;
@@ -349,8 +349,13 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                         : 'Expand live preview',
                                     button: widget.openPreview != null,
                                     child: GestureDetector(
+                                      // A replacement tune must discard any
+                                      // pointer still held on its predecessor.
+                                      key: ObjectKey(
+                                        widget.openPreview?.generation,
+                                      ),
                                       behavior: HitTestBehavior.opaque,
-                                      onTap: widget.openPreview,
+                                      onTap: widget.openPreview?.open,
                                       child: ExcludeFocus(
                                         child: IgnorePointer(
                                           child: Builder(

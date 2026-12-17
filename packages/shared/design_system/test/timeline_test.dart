@@ -8,6 +8,57 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('a held preview tap cannot transfer to a replacement tune', (
+    tester,
+  ) async {
+    final node = FocusNode();
+    addTearDown(node.dispose);
+    final start = DateTime(2026);
+    final opened = <String>[];
+    Future<void> render(Object generation, String label) async {
+      await tester.pumpWidget(
+        GcApp(
+          home: GcPage(
+            title: 'Guide',
+            body: GcTimeline(
+              start: start,
+              end: start.add(const Duration(hours: 1)),
+              now: start,
+              focusNode: node,
+              description: 'Current selection',
+              preview: (_) => GcStatus(message: label),
+              openPreview: (
+                generation: generation,
+                open: () => opened.add(label),
+              ),
+              activate: () => fail('Unexpected activation'),
+              earlier: () {},
+              later: () {},
+              up: null,
+              down: null,
+              rows: const [],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final first = Object(), next = Object();
+    await render(first, 'First');
+    final location = tester.getCenter(find.text('First'));
+    final stale = await tester.startGesture(location);
+    await render(next, 'Next');
+    await stale.up();
+    await tester.pumpAndSettle();
+    expect(opened, isEmpty);
+
+    final current = await tester.startGesture(location);
+    await render(next, 'Next refreshed');
+    await current.up();
+    await tester.pumpAndSettle();
+    expect(opened, ['Next refreshed']);
+  });
+
   testWidgets(
     'hover follows the visible cell through rebuilds without choosing',
     (tester) async {
