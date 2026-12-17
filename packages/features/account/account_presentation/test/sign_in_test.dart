@@ -178,6 +178,32 @@ void main() {
     final platform = tv ? 'tv' : 'desktop';
     final next = tv ? LogicalKeyboardKey.arrowDown : LogicalKeyboardKey.tab;
     final activate = tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter;
+    testWidgets('$platform recovery keeps focus and retries offline', (
+      tester,
+    ) async {
+      repo.denied = true;
+      await show(tester, tv: tv);
+      expect(find.textContaining('login keychain'), findsOneWidget);
+      expect(find.byType(GcPasswordField), findsNothing);
+      expect(
+        tester.widget<GcButton>(find.byType(GcButton)).focusNode!.hasFocus,
+        isTrue,
+      );
+      await expectLater(
+        find.byType(GcApp),
+        matchesGoldenFile('goldens/${platform}_recovery.png'),
+      );
+      await tester.sendKeyEvent(activate);
+      await tester.pumpAndSettle();
+      expect(bloc.state.phase, AccountPhase.recovery);
+      repo.denied = false;
+      repo.restored = true;
+      await tester.sendKeyEvent(activate);
+      await tester.pumpAndSettle();
+      expect(repo.requests, 0);
+      expect(bloc.state.phase, AccountPhase.ready);
+    });
+
     testWidgets('$platform form and consent focus, no traffic on refusal', (
       tester,
     ) async {

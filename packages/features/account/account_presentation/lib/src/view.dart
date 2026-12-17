@@ -71,7 +71,7 @@ class _SignInPageState extends State<SignInPage> {
         ),
       ),
       AccountPhase.recovery => GcPage(
-        title: 'Unlock your account',
+        title: 'Access your saved account',
         body: GcForm(
           children: [
             GcStatus(
@@ -174,7 +174,6 @@ String _message(SignInFailure reason) => switch (reason) {
   SignInFailure.redirect => 'Unsafe redirect blocked. Ask your provider for the correct secure address.',
   SignInFailure.malformed =>
     'Unexpected server response. Check the Xtream Codes address.',
-  SignInFailure.storage =>
-    'Secure storage unavailable. Unlock your device keychain and try again.',
+  SignInFailure.storage => 'Guidecast can’t access secure storage. Unlock your login keychain and check that you’re using a trusted version of Guidecast. Then try again.',
   SignInFailure.cancelled => 'Sign-in cancelled. Try again.',
 };

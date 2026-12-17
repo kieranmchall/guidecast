@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #import <sys/stat.h>
+#import <pthread.h>
 
 // Use a dedicated local macOS Keychain so its entire database can be excluded
 // from automatic backups. Only its random unlock key lives in the default
@@ -54,10 +55,25 @@ static void releaseBytes(void *bytes, UInt32 length) {
     }
 }
 
+// File keychains can ask for their generated password even after an
+// explicit unlock (for example when an item ACL requires interaction).
+// Keep normal login-keychain authorisation. Never enable UI that was off.
+static int silencePrivateStore(BOOL *restore) {
+    Boolean allowed = false;
+    if (SecKeychainGetUserInteractionAllowed(&allowed) != errSecSuccess)
+        return inaccessible;
+    if (allowed) {
+        if (SecKeychainSetUserInteractionAllowed(false) != errSecSuccess)
+            return inaccessible;
+        *restore = YES;
+    }
+    return ok;
+}
+
 // Never create a new key for an existing store. An absent or inaccessible
 // unlock key is a recovery condition, not an empty account.
 static int openStore(NSURL *path, SecKeychainRef login, const char *account,
-                     BOOL create, SecKeychainRef *chain) {
+                     BOOL create, SecKeychainRef *chain, BOOL *restore) {
     UInt32 length = 0;
     void *bytes = NULL;
     OSStatus status = find(login, service, account, &length, &bytes, NULL);
@@ -71,6 +87,8 @@ static int openStore(NSURL *path, SecKeychainRef login, const char *account,
             status = find(login, service, account, &length, &bytes, NULL);
     }
     if (status == errSecSuccess && length != 32) status = errSecDecode;
+    if (status == errSecSuccess && silencePrivateStore(restore) != ok)
+        status = errSecInteractionNotAllowed;
     if (status == errSecSuccess) {
         if (create) {
             status = SecKeychainCreate(path.fileSystemRepresentation, length, bytes,
@@ -122,7 +140,7 @@ static int exists(NSURL *url) {
 }
 
 static int perform(NSString *account, int action, const char *slot,
-                   uint8_t *buffer, UInt32 *size, UInt32 capacity) {
+                   uint8_t *buffer, UInt32 *size, UInt32 capacity, BOOL *restore) {
     NSFileManager *files = NSFileManager.defaultManager;
     NSURL *base = [files URLForDirectory:NSApplicationSupportDirectory
                                 inDomain:NSUserDomainMask appropriateForURL:nil
@@ -160,7 +178,9 @@ static int perform(NSString *account, int action, const char *slot,
     const char *identifier = account.UTF8String;
     if (action == 3) {
         if (present) {
-            result = classify(SecKeychainOpen(path.fileSystemRepresentation, &chain));
+            result = silencePrivateStore(restore);
+            if (result == ok)
+                result = classify(SecKeychainOpen(path.fileSystemRepresentation, &chain));
             if (result == ok) result = classify(SecKeychainDelete(chain));
         }
         if (result == ok) result = classify(removeItem(login, service, identifier));
@@ -169,7 +189,7 @@ static int perform(NSString *account, int action, const char *slot,
     } else if (!present && action != 1) {
         result = action == 2 ? ok : missing;
     } else {
-        result = openStore(path, login, identifier, !present, &chain);
+        result = openStore(path, login, identifier, !present, &chain, restore);
         if (result == ok) result = accessSlot(chain, slot, action, buffer, size, capacity);
     }
     if (chain) CFRelease(chain);
@@ -181,12 +201,23 @@ __attribute__((visibility("default")))
 int guidecast_vault(const char *account, int action, const char *slot,
                     uint8_t *buffer, UInt32 *size, UInt32 capacity) {
     @autoreleasepool {
+        // This setting is shared by Security.framework. Serialize across
+        // isolates and restore on every exit, including Objective-C errors.
+        static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+        if (pthread_mutex_lock(&lock) != 0)
+            return action == 3 ? cleanupRequired : inaccessible;
+        BOOL restore = NO;
+        int result = failed;
         @try {
-            int result = perform([NSString stringWithUTF8String:account], action,
-                                 slot, buffer, size, capacity);
-            return action == 3 && result != ok ? cleanupRequired : result;
+            result = perform([NSString stringWithUTF8String:account], action,
+                             slot, buffer, size, capacity, &restore);
         } @catch (NSException *exception) {
-            return action == 3 ? cleanupRequired : failed;
+            result = failed;
+        } @finally {
+            if (restore && SecKeychainSetUserInteractionAllowed(true) != errSecSuccess)
+                result = inaccessible;
+            pthread_mutex_unlock(&lock);
         }
+        return action == 3 && result != ok ? cleanupRequired : result;
     }
 }
