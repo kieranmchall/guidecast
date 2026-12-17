@@ -1,0 +1,34 @@
+# Live playback
+
+Choose Live TV, a group and a channel. Selecting a channel opens the shared
+video surface. Back stops it. Switching sections or backgrounding the app
+also stops the session. An unavailable or incompatible HLS manifest permits
+one direct MPEG-TS fallback. Up to two automatic attempts share the same
+budget, including fallback. A buffering event gets five seconds to recover.
+A refusal or authentication error ends the attempt immediately. Account
+settings displays the local account status. Credential changes belong to #23.
+
+## Verification
+
+Run `./tool/check.sh` with the pinned SDK and the [native playback test
+dependencies](../../shared/player/README.md). The suite uses generated
+fixtures and checks the standalone smoke command with a loopback server.
+Review the [simulated desktop and TV captures](playback_presentation/test/goldens)
+for group, player and retry focus. The fixture renderer and silent sink cannot
+verify speaker output or an installed Mac application.
+
+For the private Guidecast Cloud loop, after validating the exact revision
+run `build/playback/bundle/bin/xtream_playback` separately from metadata
+validation. Run only in the single trusted job with the dedicated account.
+Supply only `XTREAM_BASE_URL`, `XTREAM_USERNAME` and `XTREAM_PASSWORD` at
+runtime. Use HTTPS whenever available. An explicit HTTP base grants consent
+only for its origin and exposes credentials in transit. Never enable tracing,
+record media or forward native diagnostics.
+
+All private playback checks must share the exclusive lock in the same private
+home directory and must never run concurrently across machines. The smoke
+command requires a reported idle account. It fetches live metadata into
+memory, selects the first live channel and attempts one direct stream without
+retry. It stops after observing playback progress or a 20 second timeout,
+on cancellation and on failure. A skip (exit 77) is not a pass. Record only
+the revision and redacted outcome.

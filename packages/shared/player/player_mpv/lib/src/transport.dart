@@ -116,6 +116,11 @@ final class _MediaInput {
       if (response.statusCode == 401 || response.statusCode == 403) {
         throw PlayerFailure.authentication;
       }
+      if (source.format == StreamFormat.hls &&
+          start == source.uri &&
+          (response.statusCode == 404 || response.statusCode == 415)) {
+        throw PlayerFailure.unsupported;
+      }
       // Refusal and connection limits must never trigger a reconnect.
       if (response.statusCode == 429 || response.statusCode == 509) {
         throw PlayerFailure.refused;
