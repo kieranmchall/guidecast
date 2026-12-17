@@ -392,14 +392,14 @@ final class MemoryDatabase implements LocalDatabase {
   }
 
   @override
-  void reset() {
+  void reset({bool keepPending = false}) {
     _check();
     _guide?.rollback();
     _pending?.rollback();
     _protected.clear();
     _unlocked.clear();
     _attempts = (failures: 0, retryAfter: null);
-    _resetPending = false;
+    _resetPending = keepPending;
     _schedules.clear();
     _times.clear();
     _rows.clear();
@@ -597,6 +597,9 @@ void databaseContract(LocalDatabase Function() open) {
         expect(db.canAccessListing(item), isFalse);
         db.markResetPending();
         expect(db.visibleCount(kind), 0);
+        db.reset(keepPending: true);
+        expect(db.resetPending, isTrue);
+        expect(db.count(kind), isNull);
         db.reset();
         expect(db.hasProtection, isFalse);
         expect(db.resetPending, isFalse);

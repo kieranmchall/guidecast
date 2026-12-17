@@ -177,7 +177,9 @@ abstract interface class LocalDatabase {
   void changeGroup(LibraryKey key, GroupChange change);
   void resetGroups(LibraryKind kind);
   void setFavourite(ChannelId id, {required bool enabled});
-  void reset();
+
+  /// Keep the recovery barrier until the vault has also been cleared.
+  void reset({bool keepPending = false});
   void close();
 }
 

@@ -50,6 +50,22 @@ void main() {
     addTearDown(accounts.cancel);
   });
 
+  test(
+    'finish interrupted vault reset before offering fresh sign in',
+    () async {
+      await accounts.authenticate(login);
+      store.failure = VaultFailure.denied;
+      await expectLater(vault.clear(), throwsA(VaultFailure.cleanupRequired));
+      await expectLater(accounts.restore(), throwsA(SignInFailure.storage));
+      store.failure = null;
+      expect(await accounts.restore(), isFalse);
+      await expectLater(
+        vault.read(VaultKey.login),
+        throwsA(VaultFailure.missing),
+      );
+    },
+  );
+
   test('response and credential material stay out of diagnostics', () async {
     NetworkRequest? seen;
     respond = (r) {

@@ -976,7 +976,7 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
-  void reset() {
+  void reset({bool keepPending = false}) {
     _check();
     _guide?.rollback();
     _pending?.rollback();
@@ -997,6 +997,10 @@ final class _SqliteStore implements LocalDatabase {
           _db.execute('DELETE FROM $table');
         }
         _db.execute('DELETE FROM favourites');
+        if (keepPending)
+          _db.execute(
+            'INSERT INTO pin_state(singleton, reset_pending) VALUES(1,1)',
+          );
       }),
     );
     _events.add(DatabaseChange.reset);

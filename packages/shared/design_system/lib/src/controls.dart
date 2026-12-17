@@ -117,6 +117,7 @@ class GcButton extends StatelessWidget {
     required this.onPressed,
     this.kind = GcButtonKind.primary,
     this.selected,
+    this.locked = false,
     this.autofocus = false,
     this.focusNode,
   });
@@ -124,6 +125,7 @@ class GcButton extends StatelessWidget {
   final VoidCallback? onPressed;
   final GcButtonKind kind;
   final bool? selected;
+  final bool locked;
   final bool autofocus;
   final FocusNode? focusNode;
 
@@ -156,6 +158,8 @@ class GcButton extends StatelessWidget {
             spacing: roles.iconGap,
             children: [
               if (active) const Icon(Icons.check),
+              if (locked)
+                const Icon(Icons.lock_outline, semanticLabel: 'Locked'),
               Flexible(child: Text(label, textAlign: TextAlign.center)),
             ],
           ),

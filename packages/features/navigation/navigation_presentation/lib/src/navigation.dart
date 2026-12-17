@@ -32,12 +32,14 @@ class GuidecastNavigation extends StatefulWidget {
     super.key,
     this.status,
     this.extraGuide,
+    this.protection,
+    this.challenge,
     this.live,
     this.movies,
     this.series,
   });
   final Widget? status;
-  final Widget? extraGuide;
+  final Widget? extraGuide, protection, challenge;
   final Widget Function(FocusNode)? live, movies, series;
   @override
   State<GuidecastNavigation> createState() => _NavigationState();
@@ -65,11 +67,20 @@ class _NavigationState extends State<GuidecastNavigation> {
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(GuidecastNavigation oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.challenge != null && widget.challenge == null) {
+      GcFocus.afterLayout(_focus[Anchor.back]!);
+    }
+  }
+
   void _back() => _bloc.add(const NavigationAction(ActionKind.back));
   void _check() => _bloc.add(const NavigationAction(ActionKind.checkDisplay));
 
   @override
   Widget build(BuildContext context) =>
+      widget.challenge ??
       BlocBuilder<NavigationBloc, NavigationState>(
         bloc: _bloc,
         builder: (_, state) => GcBack(
@@ -221,6 +232,7 @@ class _NavigationState extends State<GuidecastNavigation> {
           onPressed: _confirmReset,
         ),
         if (widget.extraGuide case final extra?) extra,
+        if (widget.protection case final settings?) settings,
         _return(),
       ],
     ),
