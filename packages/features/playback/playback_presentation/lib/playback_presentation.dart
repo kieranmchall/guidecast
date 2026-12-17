@@ -143,21 +143,21 @@ final class _Play extends _Intent {
 
 final class _Retry extends _Intent {}
 
-final class _Stop extends _Intent {}
-
 final class _Update extends _Intent {
   _Update(this.status);
   final LiveStatus status;
 }
 
 final class _LiveBloc extends Bloc<_Intent, LiveStatus> {
-  _LiveBloc(this.session) : super(session.status) {
+  _LiveBloc(this.session) : super(LiveStatus.loading) {
     on<_Intent>((intent, emit) {
       switch (intent) {
         case _Play():
-          session.tune(LiveChannel(intent.id));
-        case _Stop():
-          session.stop();
+          try {
+            session.tune(LiveChannel(intent.id));
+          } on FormatException {
+            emit(LiveStatus.blocked);
+          }
         case _Retry():
           session.retry();
         case _Update():
@@ -176,20 +176,18 @@ final class _LiveBloc extends Bloc<_Intent, LiveStatus> {
   }
 }
 
+/// Keep the selected group and guide mounted behind the player. Returning
+/// from the modal restores the opener without reloading either list.
 class LiveBrowser extends StatefulWidget {
   const LiveBrowser({
     super.key,
     required this.session,
     required this.surface,
-    required this.back,
-    required this.home,
     required this.channels,
     required this.openSettings,
   });
   final PlaybackSession session;
   final GcVideoSurface surface;
-  final FocusNode back;
-  final Widget home;
   final Widget Function(void Function(String)) channels;
   final void Function() openSettings;
 
@@ -198,98 +196,65 @@ class LiveBrowser extends StatefulWidget {
 }
 
 class _LiveState extends State<LiveBrowser> {
-  late final _bloc = _LiveBloc(widget.session);
-  final _return = FocusNode();
-  final _picture = FocusNode();
-  late final StreamSubscription<LiveStatus> _status;
+  bool _presenting = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _status = widget.session.states.listen((status) {
-      switch (status) {
-        case LiveStatus.idle:
-          GcFocus.afterLayout(widget.back);
-        case LiveStatus.loading:
-          GcFocus.afterLayout(_picture);
-        case LiveStatus.rejected || LiveStatus.failed || LiveStatus.blocked:
-          GcFocus.afterLayout(_return);
-        default:
-          break;
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _status.cancel();
-    _bloc.close();
-    _picture.dispose();
-    _return.dispose();
-    super.dispose();
-  }
-
-  void _play(String id) {
-    _bloc.add(_Play(id));
-  }
-
-  void _stop() {
-    _bloc.add(_Stop());
-  }
-
-  @override
-  Widget build(BuildContext context) => BlocBuilder<_LiveBloc, LiveStatus>(
-    bloc: _bloc,
-    builder: (context, status) => status == LiveStatus.idle
-        ? GcSectionsList(children: [widget.home, widget.channels(_play)])
-        : _player(status),
-  );
-
-  Widget _player(LiveStatus status) => GcForm(
-    children: [
-      if (status == LiveStatus.failed ||
-          status == LiveStatus.rejected ||
-          status == LiveStatus.blocked)
-        GcButton(
-          label: 'Back to channels',
-          focusNode: _return,
-          onPressed: _stop,
-        ),
-      GcStatus(
-        kind: switch (status) {
-          LiveStatus.loading || LiveStatus.reconnecting => GcStatusKind.loading,
-          LiveStatus.playing || LiveStatus.idle => GcStatusKind.info,
-          _ => GcStatusKind.error,
-        },
-        message: switch (status) {
-          LiveStatus.loading => 'Connecting to channel…',
-          LiveStatus.playing => 'Playing live',
-          LiveStatus.reconnecting => 'Reconnecting…',
-          LiveStatus.rejected => 'Login rejected. Check your provider account.',
-          LiveStatus.blocked =>
-            'Stream refused. Check the connection limit or server settings.',
-          LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
-          LiveStatus.idle => 'Stopped',
-        },
-      ),
-      if (status == LiveStatus.failed)
-        GcButton(label: 'Retry', onPressed: () => _bloc.add(_Retry())),
-      if (status == LiveStatus.rejected)
-        GcButton(label: 'Account settings', onPressed: widget.openSettings),
-      if (status == LiveStatus.playing ||
-          status == LiveStatus.reconnecting ||
-          status == LiveStatus.loading)
-        GcVideoSlot(
-          focusNode: _picture,
-          surface: widget.surface,
-          label: 'Return to channels',
-          controls: GcButton(
-            label: 'Back to channels',
-            onPressed: _stop,
-            kind: GcButtonKind.secondary,
+  Future<void> _play(String id) async {
+    if (_presenting || !mounted) return;
+    _presenting = true;
+    final bloc = _LiveBloc(widget.session);
+    var settings = false;
+    try {
+      bloc.add(_Play(id));
+      await GcTheatre.open(
+        context,
+        (close) => BlocConsumer<_LiveBloc, LiveStatus>(
+          bloc: bloc,
+          listener: (_, status) {
+            if (status == LiveStatus.idle) close();
+          },
+          builder: (_, status) => PlaybackOverlay(
+            surface: widget.surface,
+            exit: close,
+            message: switch (status) {
+              LiveStatus.loading => 'Connecting to channel…',
+              LiveStatus.playing || LiveStatus.idle => null,
+              LiveStatus.reconnecting => 'Reconnecting…',
+              LiveStatus.rejected =>
+                'Login rejected. Check your provider account.',
+              LiveStatus.blocked => 'Stream refused. Check the connection limit or server settings.',
+              LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
+            },
+            terminal:
+                status == LiveStatus.failed ||
+                status == LiveStatus.rejected ||
+                status == LiveStatus.blocked,
+            controls: (primary) => [
+              if (status == LiveStatus.failed)
+                GcButton(
+                  label: 'Retry',
+                  focusNode: primary,
+                  onPressed: () => bloc.add(_Retry()),
+                ),
+              if (status == LiveStatus.rejected)
+                GcButton(
+                  label: 'Account settings',
+                  focusNode: primary,
+                  onPressed: () {
+                    settings = true;
+                    close();
+                  },
+                ),
+            ],
           ),
-          onPressed: _stop,
         ),
-    ],
-  );
+      );
+    } finally {
+      unawaited(bloc.close());
+      _presenting = false;
+    }
+    if (settings && mounted) widget.openSettings();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.channels(_play);
 }

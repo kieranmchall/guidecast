@@ -12,6 +12,7 @@ import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
@@ -47,6 +48,7 @@ void main() {
         final saved = DateTime.utc(2026, 12, 5, 19, 30);
         var now = saved;
         final db = MemoryDatabase();
+        final player = ScriptedPlayer();
         db.beginGuide(GuideSource.provider)
           ..stage([
             GuideStation('a'),
@@ -97,12 +99,14 @@ void main() {
           GcApp(
             tv: tv,
             home: SignedInLibrary(
+              video: (_) => const GcStatus(message: 'Synthetic picture'),
               now: () => now,
               openSession: () => GuidecastSession(
                 OriginPolicy(),
                 account: account,
                 databasePath: 'unused',
                 openDatabase: (_) => db,
+                createPlayer: (_) => player,
                 openVault: vault.open,
                 connect: (policy) => ScopedNetworkClient(
                   network,
@@ -171,11 +175,10 @@ void main() {
         await tester.pumpAndSettle();
         await key(LogicalKeyboardKey.home);
         await key(choose);
-        expect(
-          find.textContaining('Playback is not connected'),
-          findsOneWidget,
-        );
-        await key(choose);
+        expect(find.text('Synthetic picture'), findsOneWidget);
+        expect(player.commands, ['open']);
+        await key(LogicalKeyboardKey.escape);
+        expect(player.commands, ['open', 'stop']);
         expect(
           tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode.hasFocus,
           isTrue,

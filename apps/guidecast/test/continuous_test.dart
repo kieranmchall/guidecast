@@ -487,12 +487,19 @@ void main() {
             expect(find.text('Retry episodes'), findsOneWidget);
             expect(find.text('Specials'), findsOneWidget);
           } else {
-            expect(find.text('Playback unavailable'), findsOneWidget);
+            expect(find.text('Synthetic picture'), findsOneWidget);
+            expect(player.commands, ['open']);
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            expect(player.commands, ['open', 'stop']);
+            player.commands.clear();
           }
-          await tester.ensureVisible(find.text('Close'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.text('Close'));
-          await tester.pumpAndSettle();
+          if (label != 'Live TV') {
+            await tester.ensureVisible(find.text('Close'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Close'));
+            await tester.pumpAndSettle();
+          }
           expect(find.text('$name 440'), findsOneWidget);
           await tester.scrollUntilVisible(
             find.text('Group 72'),

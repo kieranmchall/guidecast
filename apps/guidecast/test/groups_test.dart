@@ -11,6 +11,8 @@ import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:player_core/player_core.dart';
+import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
@@ -35,6 +37,138 @@ void main() {
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform live guide restores focus and handles relock and rejection',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final now = DateTime.utc(2026, 12, 5, 19, 30);
+        final db = MemoryDatabase();
+        final player = ScriptedPlayer();
+        final key = LibraryKey(LibraryKind.live, 'news');
+        db.beginGuide(GuideSource.provider)
+          ..stage([
+            GuideStation('coast'),
+            GuideInterval(
+              'coast',
+              now,
+              now.add(const Duration(hours: 1)),
+              'Coastal news',
+            ),
+          ])
+          ..commit(now);
+        db.beginSection(LibraryKind.live)
+          ..stage([
+            GroupRow('news', 'Local news'),
+            GroupRow('other', 'Other'),
+            ListingRow('1', 'Coast', groups: ['news'], guideId: 'coast'),
+            ListingRow('2', 'Harbour', groups: ['news']),
+            ListingRow('3', 'Elsewhere', groups: ['other']),
+          ])
+          ..commit(success: now);
+        for (final kind in [LibraryKind.movies, LibraryKind.series]) {
+          db.beginSection(kind).commit(success: now);
+        }
+        final account = VaultAccount.generate();
+        final vault = FakeVaultStore();
+        final handle = vault.open(account);
+        await handle.replace(
+          ProviderCredentials(
+            'https://provider.invalid',
+            'test-user',
+            'test-password',
+          ),
+        );
+        handle.close();
+        final network = FakeNetworkTransport(
+          (_, _) => throw NetworkFailure.offline,
+        );
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: SignedInLibrary(
+              now: () => now,
+              video: (_) => const GcStatus(message: 'Synthetic live frame'),
+              openSession: () => GuidecastSession(
+                OriginPolicy(),
+                account: account,
+                databasePath: 'unused',
+                openDatabase: (_) => db,
+                createPlayer: (_) => player,
+                openVault: vault.open,
+                connect: (policy) => ScopedNetworkClient(
+                  network,
+                  policy,
+                  NetworkLimits(maxRetries: 0),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Future<void> tap(String text) async {
+          await tester.tap(find.text(text).first);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        final select = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        await tap('Live TV');
+        await tap('Local news');
+        expect(find.text('Elsewhere'), findsNothing);
+        await tap('Today / Now');
+        await press(LogicalKeyboardKey.arrowDown);
+        final timeline = find.byType(GcTimeline);
+        final before = tester.widget<GcTimeline>(timeline);
+        expect(before.description, contains('Harbour'));
+        expect(before.focusNode.hasFocus, isTrue);
+        expect(player.commands, isEmpty);
+        await press(select);
+        expect(player.commands, ['open']);
+        expect(find.text('Synthetic live frame'), findsOneWidget);
+        await press(select);
+        expect(find.text('Exit playback'), findsOneWidget);
+        await press(LogicalKeyboardKey.escape);
+        expect(player.commands, ['open']);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(player.commands, ['open', 'stop']);
+        final restored = tester.widget<GcTimeline>(timeline);
+        expect(restored.description, before.description);
+        expect(restored.focusNode, same(before.focusNode));
+        expect(restored.focusNode.hasFocus, isTrue);
+        await press(select);
+        db.setProtected(key, enabled: true);
+        await tester.pumpAndSettle();
+        expect(player.commands, ['open', 'stop', 'open', 'stop']);
+        expect(find.textContaining('Stream refused'), findsOneWidget);
+        expect(find.textContaining('Harbour'), findsNothing);
+        await press(LogicalKeyboardKey.escape);
+        db.setProtected(key, enabled: false);
+        await tester.pumpAndSettle();
+        await tap('Local news');
+        await tap('Today / Now');
+        await press(select);
+        player.interrupt(PlayerFailure.authentication);
+        await tester.pumpAndSettle();
+        expect(find.text('Retry'), findsNothing);
+        await tap('Account settings');
+        expect(find.text('Provider account'), findsOneWidget);
+        expect(find.text('Synthetic live frame'), findsNothing);
+        expect(player.commands.where((s) => s == 'open'), hasLength(3));
+        expect(network.requests, 0);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      },
+    );
     testWidgets('$platform reorder, hide, refresh, restore and reset groups', (
       tester,
     ) async {
@@ -46,6 +180,7 @@ void main() {
       final saved = DateTime.utc(2026, 12, 5, 19, 30);
       final now = saved;
       final db = MemoryDatabase();
+      final player = ScriptedPlayer();
       db.beginGuide(GuideSource.provider)
         ..stage([
           GuideStation('a'),
@@ -74,6 +209,15 @@ void main() {
           ..stage([
             GroupRow('Drama', 'Drama'),
             ListingRow('item', 'Other', groups: ['Drama']),
+            if (kind == LibraryKind.live) ...[
+              GroupRow('Regional', 'Regional'),
+              ListingRow(
+                '41',
+                'Harbour TV',
+                groups: ['Regional'],
+                guideId: 'a',
+              ),
+            ],
           ])
           ..commit(success: saved);
       }
@@ -109,12 +253,14 @@ void main() {
         GcApp(
           tv: tv,
           home: SignedInLibrary(
+            video: (_) => const GcStatus(message: 'Synthetic picture'),
             now: () => now,
             openSession: () => GuidecastSession(
               OriginPolicy(),
               account: account,
               databasePath: 'unused',
               openDatabase: (_) => db,
+              createPlayer: (_) => player,
               openVault: vault.open,
               connect: (policy) => ScopedNetworkClient(
                 network,
@@ -214,6 +360,29 @@ void main() {
       expect(focused('F'), isTrue);
       await tap('Home');
       expect(find.textContaining('Movies · 6 saved'), findsOneWidget);
+      await tap('Live TV');
+      await tap('Regional');
+      expect(find.text('Other'), findsNothing);
+      expect(find.textContaining('Evening news'), findsWidgets);
+      await tap('Today / Now');
+      expect(
+        tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode.hasFocus,
+        isTrue,
+      );
+      expect(player.commands, isEmpty);
+      await capture('live_group');
+      await key(choose);
+      expect(find.text('Synthetic picture'), findsOneWidget);
+      expect(player.commands, ['open']);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(player.commands, ['open', 'stop']);
+      expect(
+        tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode.hasFocus,
+        isTrue,
+      );
+      expect(find.text('Harbour TV'), findsOneWidget);
+      expect(find.text('Other'), findsNothing);
       expect(network.requests, 0);
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
     });

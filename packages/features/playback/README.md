@@ -1,11 +1,11 @@
 # Live playback
 
-Choose Live TV, a group and a channel. Selecting a channel opens the shared
-video surface. The live list uses the same group controls and visibility
-rules as the rest of the library. Every tune rechecks that the listing is
-still visible, including a retry after a catalogue refresh. Back stops it. Switching sections or backgrounding the app
-also stops the session. An unavailable or incompatible HLS manifest permits
-one direct MPEG-TS fallback. Up to two automatic attempts share the same
+Choose Live TV, a group and a channel. Selecting a channel opens the
+shared video surface. Tap, Enter or Select reveals the controls. Back
+dismisses them before stopping playback and returning to the same guide row.
+Every tune rechecks visibility, including retries after catalogue refresh.
+Relocking or backgrounding stops playback. An unavailable or incompatible
+HLS manifest permits one direct MPEG-TS fallback. Up to two retries share the same
 budget, including fallback. A buffering event gets five seconds to recover.
 A refusal or authentication error ends the attempt immediately. Account
 settings displays the local account status. Credential changes belong to #23.
@@ -20,8 +20,9 @@ for player and retry focus and the [host captures](../../../apps/guidecast/test/
 for the selected group and focused live channel. The fixture renderer and silent sink cannot
 verify speaker output or an installed Mac application.
 
-For the private Guidecast Cloud loop, after validating the exact revision
-run `build/playback/bundle/bin/xtream_playback` separately from metadata
+Keep provider checks paused while the Cloud refusal remains unresolved.
+Use only the synthetic loopback scenarios for diagnostics. Once there is
+new actionable evidence and the exact revision has been validated, run `build/playback/bundle/bin/xtream_playback` separately from metadata
 validation. Run only in the single trusted job with the dedicated account.
 Supply only `XTREAM_BASE_URL`, `XTREAM_USERNAME` and `XTREAM_PASSWORD` at
 runtime. Use HTTPS whenever available. An explicit HTTP base grants consent
@@ -57,8 +58,7 @@ explicit sign-in consent for that origin. The player pins the checked address
 and sends no login, cookies or provider headers. Reject a downgrade, user
 information, a copied login, a query, an unsolicited playlist host or any
 further change of origin. Relative HLS segments stay on the manifest origin.
-Metadata, artwork and the unattended command keep
-their existing policy. The unattended command cannot delegate media.
+Metadata, artwork and the unattended command keep their existing policy. The unattended command cannot delegate media.
 
 The unattended smoke reports fixed refusal reasons for local policy, TLS,
 missing, empty or invalid redirects, changed origins, same-origin policy,

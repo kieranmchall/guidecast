@@ -52,6 +52,31 @@ void main() {
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
+      '$platform initial refusal focuses the only exit without traversal',
+      (tester) async {
+        var exits = 0;
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: PlaybackOverlay(
+              terminal: true,
+              message: 'Stream refused.',
+              surface: (_) => const GcStatus(message: 'No picture'),
+              controls: (_) => [],
+              exit: () => exits++,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Exit playback'), findsOneWidget);
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
+        await tester.pumpAndSettle();
+        expect(exits, 1);
+      },
+    );
+    testWidgets(
       '$platform channel, tune, stall, retry, back and account recovery',
       (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -90,18 +115,21 @@ void main() {
               child: GcPage(
                 title: 'Live TV',
                 body: LiveBrowser(
-                  home: GcButton(
-                    label: 'Back',
-                    focusNode: back,
-                    autofocus: true,
-                    onPressed: () {},
-                  ),
                   session: session,
                   surface: (_) => const GcStatus(message: 'Test signal'),
-                  back: back,
-                  channels: (play) => GcButton(
-                    label: 'Harbour TV',
-                    onPressed: () => play('41'),
+                  channels: (play) => GcSectionsList(
+                    children: [
+                      GcButton(
+                        label: 'Back',
+                        focusNode: back,
+                        autofocus: true,
+                        onPressed: () {},
+                      ),
+                      GcButton(
+                        label: 'Harbour TV',
+                        onPressed: () => play('41'),
+                      ),
+                    ],
                   ),
                   openSettings: () => settings = true,
                 ),
@@ -118,14 +146,19 @@ void main() {
         expect(find.text('Connecting to channel…'), findsOneWidget);
         feed.current.add(LiveEvent.playing);
         await tester.pumpAndSettle();
-        expect(find.text('Playing live'), findsOneWidget);
+        expect(find.text('Test signal'), findsOneWidget);
+        expect(find.text('Connecting to channel…'), findsNothing);
+        await key(choose);
+        expect(find.text('Exit playback'), findsOneWidget);
+        await key(LogicalKeyboardKey.escape);
+        expect(feed.active, isTrue);
+        expect(find.text('Exit playback'), findsNothing);
         await capture('playing');
         feed.current.add(LiveEvent.buffering);
         await tester.pumpAndSettle();
         expect(find.text('Reconnecting…'), findsOneWidget);
         feed.current.add(LiveEvent.failed);
         await tester.pumpAndSettle();
-        await key(LogicalKeyboardKey.arrowDown);
         await capture('retry');
         await key(choose);
         expect(feed.calls, ['41', '41']);
@@ -138,6 +171,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Retry'), findsNothing);
         await tester.tap(find.text('Account settings'));
+        await tester.pumpAndSettle();
         expect(settings, isTrue);
         expect(feed.active, isFalse);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
