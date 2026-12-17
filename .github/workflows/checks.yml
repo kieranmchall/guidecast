@@ -17,6 +17,8 @@ concurrency:
       format('run-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: >-
     ${{ github.event_name == 'pull_request' && github.event.pull_request.number && github.run_attempt == '1' }}
+env:
+  FLUTTER_VERSION: 3.50.3
 jobs:
   linux:
     needs: mac-plan
@@ -29,13 +31,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install pinned Flutter SDK
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.3-stable.tar.xz -o flutter.tar.xz
-          echo '2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce  flutter.tar.xz' | sha256sum -c -
-          tar -xJf flutter.tar.xz
-          echo "$PWD/flutter/bin" >> "$GITHUB_PATH"
+      - name: Install verified downloads
+        uses: ./.github/actions/toolchain
+        with:
+          version: ${{ env.FLUTTER_VERSION }}
+          sha256: '2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce'
       - name: Install native playback test dependencies
         run: |
           sudo apt-get update
@@ -97,14 +97,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install pinned Flutter SDK for Apple silicon
-        working-directory: ${{ runner.temp }}
-        run: |
-          test "$(uname -m)" = arm64
-          curl -fsSL --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.3-stable.zip -o flutter.zip
-          echo '2a6c9fef5472d4edf8ca56ac32ba9b09220146c10e07ca219cd4b7d65cb981ae  flutter.zip' | shasum -a 256 -c -
-          unzip -q flutter.zip
-          echo "$PWD/flutter/bin" >> "$GITHUB_PATH"
+      - name: Install verified downloads
+        uses: ./.github/actions/toolchain
+        with:
+          version: ${{ env.FLUTTER_VERSION }}
+          sha256: '2a6c9fef5472d4edf8ca56ac32ba9b09220146c10e07ca219cd4b7d65cb981ae'
       - name: Install libmpv and the fixture generator
         run: brew install mpv ffmpeg
       - run: flutter pub get --enforce-lockfile
