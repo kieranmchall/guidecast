@@ -190,6 +190,31 @@ static int flag(Player *p, const char *name) {
     return mpv_get_property(p->mpv, name, MPV_FORMAT_FLAG, &value) >= 0 && value;
 }
 
+// Return a fixed ID only. Never expose raw decoder strings to Dart.
+static int video_codec(Player *p) {
+    static const char *const known[] = {
+        "h264", "hevc", "av1", "vp9", "vp8", "mpeg2video", "mpeg4",
+        "mpeg1video", "vc1", "theora"
+    };
+    char *s = mpv_get_property_string(p->mpv, "video-format");
+    if (!s) return 0;
+    int result = 0;
+    for (size_t i = 0; i < sizeof(known) / sizeof(*known); ++i) {
+        if (strcmp(s, known[i]) == 0) {
+            result = (int)i + 1;
+            break;
+        }
+    }
+    mpv_free(s);
+    return result;
+}
+
+API double gc_frame_rate(Player *p) {
+    double fps;
+    return mpv_get_property(p->mpv, "container-fps", MPV_FORMAT_DOUBLE, &fps) < 0
+           ? 0 : fps;
+}
+
 API int64_t gc_status(Player *p, int key) {
     switch (key) {
     case 0: {
@@ -210,6 +235,9 @@ API int64_t gc_status(Player *p, int key) {
     case 6: return number(p, "dwidth");
     case 7: return number(p, "dheight");
     case 8: return number(p, "track-list/count");
+    case 9: return number(p, "width");
+    case 10: return number(p, "height");
+    case 11: return video_codec(p);
     default: return -1;
     }
 }

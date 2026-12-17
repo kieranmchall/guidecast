@@ -58,6 +58,7 @@ void main() {
             }),
           );
           expect(id, isNotNull);
+          final video = events.whereType<VideoChanged>().last.video;
           final positions = <Duration>[];
           final snapshots = <Uint8List>[];
           for (final step in ['preview', 'full', 'return']) {
@@ -66,6 +67,13 @@ void main() {
               key: slot,
               surface: surface,
               label: 'Channel preview',
+              information: full
+                  ? (
+                      title: 'Synthetic film',
+                      format:
+                          '${video.codec!.label} · ${video.width} × ${video.height} · ${video.fps} fps',
+                    )
+                  : null,
               onPressed: () => actions++,
               fullScreen: full,
               controls: full
@@ -123,7 +131,10 @@ void main() {
               bounds.bottom,
               lessThanOrEqualTo(tester.view.physicalSize.height - margin),
             );
-            if (full) expect(bounds.size, tester.view.physicalSize);
+            if (full) {
+              expect(bounds.size, tester.view.physicalSize);
+              expect(find.textContaining('MPEG-4 · 384 × 216'), findsOneWidget);
+            }
             positions.add(events.whereType<PositionChanged>().last.position);
             final shot = captureImage(tester.element(find.byType(GcApp)));
             await tester.runAsync(() async {
@@ -150,6 +161,9 @@ void main() {
           expect(positions[1], greaterThan(positions[0]));
           expect(positions[2], greaterThan(positions[1]));
           expect(opens, 1);
+          expect(events.whereType<VideoChanged>().map((e) => e.video).toSet(), {
+            video,
+          });
           expect(events.every((event) => event.generation == id), isTrue);
           expect(events.whereType<PhaseChanged>().map((e) => e.phase), [
             PlaybackPhase.opening,

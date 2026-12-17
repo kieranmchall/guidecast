@@ -60,19 +60,31 @@ final class Fixtures {
       '-hls_segment_filename',
       'part%d.ts',
       'index.m3u8',
-    ]);
+    ], pattern: 'testsrc2=size=1280x720:rate=24:duration=6');
+    await _generate([
+      '-c:v',
+      'mpeg4',
+      '-c:a',
+      'aac',
+      '-movflags',
+      '+faststart',
+      'classic.mp4',
+    ], pattern: 'testsrc2=size=640x480:rate=30000/1001:duration=2');
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen(_serve);
   }
 
-  Future<void> _generate(List<String> output) async {
+  Future<void> _generate(
+    List<String> output, {
+    String pattern = 'testsrc2=size=384x216:rate=24:duration=12',
+  }) async {
     final result = await Process.run('ffmpeg', [
       '-loglevel',
       'error',
       '-f',
       'lavfi',
       '-i',
-      'testsrc2=size=384x216:rate=24:duration=12',
+      pattern,
       '-f',
       'lavfi',
       '-i',
@@ -93,8 +105,9 @@ final class Fixtures {
         response.headers.set('location', target);
       } else if (manifests[path] case final content?) {
         response.write(content);
-      } else if (RegExp(r'^/(index\.m3u8|part\d+\.ts|movie\.(mp4|mkv))$')
-          .hasMatch(path)) {
+      } else if (RegExp(
+        r'^/(index\.m3u8|part\d+\.ts|classic\.mp4|movie\.(mp4|mkv))$',
+      ).hasMatch(path)) {
         final file = File('${directory.path}$path');
         final length = await file.length();
         var offset = 0;

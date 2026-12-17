@@ -139,12 +139,32 @@ void main() {
           return event;
         }).toList();
         await playing.future;
+        driver.video((
+          codec: VideoEncoding.hevc,
+          width: 1920,
+          height: 1080,
+          fps: 60000 / 1001,
+        ));
         session.pause(true);
         session.seek(const Duration(seconds: 4));
         await Future<void>.delayed(Duration.zero);
         db.setProtected(LibraryKey(LibraryKind.movies, 'a'), enabled: true);
         final result = await events;
         expect(result.last.phase, OnDemandPhase.denied);
+        expect(result.last.information, isNull);
+        final selected = result
+            .where((event) => event.phase == OnDemandPhase.paused)
+            .last
+            .information!;
+        expect(selected.identity, 'Same');
+        expect(selected.format, 'HEVC · 1920 × 1080 · 59.94 fps');
+        expect(
+          result
+              .firstWhere((event) => event.phase == OnDemandPhase.playing)
+              .information!
+              .format,
+          'H.264 · 1280 × 720 · 59.94 fps',
+        );
         expect(
           result.where(
             (event) =>

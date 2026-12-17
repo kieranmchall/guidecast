@@ -1,29 +1,33 @@
 part of 'playback_presentation.dart';
 
-enum _OverlayIntent { reveal, dismiss, activity, hold, release, expire }
+enum _Layer { hidden, information, controls }
+
+enum _OverlayIntent { enter, reveal, dismiss, activity, hold, release, expire }
 
 /// Visibility is independent of media events. Position ticks never extend
 /// the deadline, and no overlay intent can send a playback command.
-final class _OverlayBloc extends Bloc<_OverlayIntent, bool> {
-  _OverlayBloc() : super(false) {
+final class _OverlayBloc extends Bloc<_OverlayIntent, _Layer> {
+  _OverlayBloc() : super(_Layer.hidden) {
     on<_OverlayIntent>((intent, emit) {
       switch (intent) {
         case _OverlayIntent.hold:
           _held = true;
         case _OverlayIntent.release:
           _held = false;
+        case _OverlayIntent.enter:
+          emit(_Layer.information);
         case _OverlayIntent.reveal:
-          emit(true);
+          emit(_Layer.controls);
         case _OverlayIntent.dismiss:
-          emit(false);
+          emit(_Layer.hidden);
         case _OverlayIntent.expire:
-          if (!_held && !_menu) emit(false);
+          if (!_held && !_menu) emit(_Layer.hidden);
         case _OverlayIntent.activity:
           break;
       }
       _timer?.cancel();
-      if (state && !_held && !_menu) {
-        _timer = Timer(playbackInactivity, () {
+      if (state != _Layer.hidden && !_held && !_menu) {
+        _timer = Timer(GcVideoSlot.inactivity, () {
           if (!isClosed) add(_OverlayIntent.expire);
         });
       }
@@ -53,6 +57,8 @@ class PlaybackOverlay extends StatefulWidget {
     required this.exit,
     required this.controls,
     this.message,
+    this.information,
+    this.announceEveryTune = true,
     this.terminal = false,
     this.submenu,
     this.closeSubmenu,
@@ -61,6 +67,11 @@ class PlaybackOverlay extends StatefulWidget {
   final void Function() exit;
   final List<Widget> Function(FocusNode primary) controls;
   final String? message;
+  final PlaybackInformation? information;
+
+  /// Live switches announce each generation. A film or episode retry stays
+  /// in the same full-screen presentation and does not consume an extra Back.
+  final bool announceEveryTune;
   final bool terminal;
   final Widget? submenu;
   final void Function()? closeSubmenu;
@@ -72,15 +83,31 @@ class _OverlayState extends State<PlaybackOverlay> {
   final _picture = FocusNode();
   final _primary = FocusNode();
   final _bloc = _OverlayBloc();
+  bool _announced = false;
+  void _announce() {
+    if (widget.information == null || (_announced && !widget.announceEveryTune))
+      return;
+    _announced = true;
+    _bloc.add(_OverlayIntent.enter);
+  }
+
   @override
   void initState() {
     super.initState();
+    _announce();
     if (widget.submenu != null) _bloc.menu(true);
   }
 
   @override
   void didUpdateWidget(PlaybackOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.information?.generation != oldWidget.information?.generation) {
+      if (widget.information == null) {
+        _bloc.add(_OverlayIntent.dismiss);
+      } else {
+        _announce();
+      }
+    }
     if ((widget.submenu == null) != (oldWidget.submenu == null)) {
       _bloc.menu(widget.submenu != null);
       if (widget.submenu == null) GcFocus.afterLayout(_primary);
@@ -102,7 +129,7 @@ class _OverlayState extends State<PlaybackOverlay> {
   void _back() {
     if (widget.submenu != null) {
       widget.closeSubmenu!();
-    } else if (_bloc.state && !widget.terminal) {
+    } else if (_bloc.state != _Layer.hidden && !widget.terminal) {
       _bloc.add(_OverlayIntent.dismiss);
     } else {
       widget.exit();
@@ -110,11 +137,16 @@ class _OverlayState extends State<PlaybackOverlay> {
   }
 
   @override
-  Widget build(BuildContext context) => BlocConsumer<_OverlayBloc, bool>(
+  Widget build(BuildContext context) => BlocConsumer<_OverlayBloc, _Layer>(
     bloc: _bloc,
-    listener: (_, visible) =>
-        GcFocus.afterLayout(visible || widget.terminal ? _primary : _picture),
-    builder: (_, visible) {
+    listener: (_, layer) => GcFocus.afterLayout(
+      layer == _Layer.controls || widget.terminal ? _primary : _picture,
+    ),
+    builder: (_, layer) {
+      final visible = layer == _Layer.controls;
+      final info = widget.terminal || layer == _Layer.hidden
+          ? null
+          : widget.information;
       final actions = widget.controls(_primary);
       return GcBack(
         onBack: _back,
@@ -123,6 +155,9 @@ class _OverlayState extends State<PlaybackOverlay> {
               _bloc.add(held ? _OverlayIntent.hold : _OverlayIntent.release),
           child: GcVideoSlot(
             surface: widget.surface,
+            information: info == null
+                ? null
+                : (title: info.identity, format: info.format),
             label: 'Show playback controls',
             fullScreen: true,
             focusNode: _picture,

@@ -13,10 +13,18 @@ final class ScriptedPlayer extends SessionPlayer {
   void load(Tune tune, MediaSource source) {
     _tune = tune;
     commands.add('open');
+    video((
+      codec: VideoEncoding.h264,
+      width: 1280,
+      height: 720,
+      fps: 60000 / 1001,
+    ));
     tracks();
     setPaused(false);
   }
 
+  void video(SourceVideo source) =>
+      publish(VideoChanged(_tune!.generation, source));
   void tracks({int audio = 1, int? subtitle}) {
     _audio = audio;
     _subtitle = subtitle;
@@ -86,8 +94,16 @@ void playerContract(
   });
 
   test('one tune supports pause, seek, track changes and resume', () async {
+    final pendingVideo = player.events.firstWhere((e) => e is VideoChanged);
+    final pendingTracks = player.events.firstWhere((e) => e is TracksChanged);
     final id = await player.open(MediaKind.onDemand, movie);
-    final caps = events.whereType<TracksChanged>().last.capabilities;
+    final firstVideo = await pendingVideo as VideoChanged;
+    expect(firstVideo.generation, id);
+    expect(firstVideo.video.codec, isNotNull);
+    expect(firstVideo.video.width, greaterThan(0));
+    expect(firstVideo.video.height, greaterThan(0));
+    expect(firstVideo.video.fps, greaterThan(0));
+    final caps = (await pendingTracks as TracksChanged).capabilities;
     expect(caps.seek, isTrue);
     expect(caps.audio, containsAll([1, 2]));
     expect(caps.subtitles, contains(1));

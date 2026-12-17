@@ -3,7 +3,6 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart'
     show FocusManager, Size, StatefulWidget, State, BuildContext, Widget;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:playback_application/playback_application.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
 void main() {
@@ -51,7 +50,9 @@ void main() {
       }
 
       Future<void> idle() async {
-        await tester.pump(playbackInactivity + const Duration(milliseconds: 1));
+        await tester.pump(
+          GcVideoSlot.inactivity + const Duration(milliseconds: 1),
+        );
         await tester.pumpAndSettle();
       }
 

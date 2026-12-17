@@ -16,6 +16,7 @@ const _opening = (
   phase: OnDemandPhase.loading,
   position: Duration.zero,
   seek: false,
+  information: null,
 );
 
 final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
@@ -45,6 +46,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
           phase: OnDemandPhase.failed,
           position: Duration.zero,
           seek: false,
+          information: null,
         ));
       }
     });
@@ -91,6 +93,8 @@ Future<void> showOnDemand(
             surface: surface,
             exit: close,
             message: message,
+            information: progress.information,
+            announceEveryTune: false,
             terminal:
                 phase == OnDemandPhase.failed ||
                 phase == OnDemandPhase.ended ||

@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+/// A single deadline governs entry information and recalled controls.
+const playbackInactivity = Duration(seconds: 5);
+const _informationLines = 2;
 const _none = 0.0;
 const _unit = 4.0;
 const _small = 8.0;
@@ -60,6 +63,7 @@ class Roles extends ThemeExtension<Roles> {
   double get summaryWidth => _tileWidth;
   int get clockDigits => _compactDivisions;
   String get clockZero => _zero;
+  int get informationLines => _informationLines;
   int get timelineLines => _compactDivisions;
   int get logoPixels => _logoPixels;
   int timelineTicks(bool narrow) => narrow ? _compactDivisions : _timeDivisions;
