@@ -9,6 +9,11 @@ const _large = 24.0;
 const _section = 32.0;
 const _wide = 48.0;
 const _jumbo = 64.0;
+const _minimumColumns = 1;
+const _maximumColumns = 3;
+const _tileWidth = 232.0;
+const _artExtent = 108.0;
+const _artOpacity = 0.24;
 const _outline = 2.0;
 const _dialogLimit = 480.0;
 const _wideLayout = 800.0;
@@ -28,6 +33,22 @@ class Roles extends ThemeExtension<Roles> {
 
   final bool tv;
   final double panelInset;
+  double get artExtent => _artExtent;
+  double get brandExtent => _section;
+  double get symbolExtent => _large;
+  double get artOpacity => _artOpacity;
+  double shelfWidth(BuildContext context, double available) {
+    final minimum =
+        _tileWidth *
+        MediaQuery.textScalerOf(context).scale(_baseFont) /
+        _baseFont;
+    final columns = ((available + cardGap) / (minimum + cardGap)).floor().clamp(
+      _minimumColumns,
+      _maximumColumns,
+    );
+    return (available + cardGap) / columns - cardGap;
+  }
+
   double get dialogLimit => _dialogLimit;
   double get pageMargin => tv ? _wide : _large;
   double get target => tv ? _jumbo : _wide;

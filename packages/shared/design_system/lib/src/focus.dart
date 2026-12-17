@@ -21,6 +21,17 @@ class _FocusRingState extends State<FocusRing> {
     // A resize, safe-area change or larger type can move a focused control
     // without a new traversal event. Reveal its whole ring after layout.
     MediaQuery.of(context);
+    _reveal();
+  }
+
+  @override
+  void didUpdateWidget(FocusRing oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Content before the focused action can grow without changing the window.
+    _reveal();
+  }
+
+  void _reveal() {
     if (!focused) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && focused) context.findRenderObject()?.showOnScreen();
@@ -36,7 +47,11 @@ class _FocusRingState extends State<FocusRing> {
     );
     return Focus(
       canRequestFocus: false,
-      onFocusChange: (value) => setState(() => focused = value),
+      onFocusChange: (value) {
+        setState(() => focused = value);
+        // A modal route may have hidden a resize from its invoking control.
+        _reveal();
+      },
       child: AnimatedContainer(
         duration: roles.motion(context),
         foregroundDecoration: ring(roles.focus, roles.outline),
@@ -55,7 +70,10 @@ class _FocusRingState extends State<FocusRing> {
 abstract final class GcFocus {
   static void afterLayout(FocusNode node) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (node.context != null && node.canRequestFocus) node.requestFocus();
+      if (node.context != null && node.canRequestFocus) {
+        node.requestFocus();
+        node.context!.findRenderObject()?.showOnScreen();
+      }
     });
   }
 }

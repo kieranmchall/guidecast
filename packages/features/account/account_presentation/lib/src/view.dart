@@ -9,7 +9,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'bloc.dart';
 
 class SignInPage extends StatefulWidget {
-  const SignInPage({super.key, required this.bloc});
+  const SignInPage({super.key, required this.bloc, this.signedIn});
+  final Widget? signedIn;
   final AccountBloc bloc;
   @override
   State<SignInPage> createState() => _SignInPageState();
@@ -86,10 +87,12 @@ class _SignInPageState extends State<SignInPage> {
           ],
         ),
       ),
-      AccountPhase.ready => const GcPage(
-        title: 'Guidecast',
-        body: GcStatus(message: 'Signed in on this device.'),
-      ),
+      AccountPhase.ready =>
+        widget.signedIn ??
+            const GcPage(
+              title: 'Guidecast',
+              body: GcStatus(message: 'Signed in on this device.'),
+            ),
       _ => _form(state),
     },
   );

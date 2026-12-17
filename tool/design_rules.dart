@@ -92,6 +92,10 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     }
     if (uri.scheme == 'dart') {
       if (!test &&
+          package.path == navigationPath &&
+          !{'core', 'async', 'collection'}.contains(uri.path))
+        fail('navigation-layer', node, raw);
+      if (!test &&
           package.path.startsWith('$accountRoot/') &&
           !{
             'async',
