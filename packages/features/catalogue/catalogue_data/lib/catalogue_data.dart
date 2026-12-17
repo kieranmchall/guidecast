@@ -39,7 +39,13 @@ Stream<String> _chunks(Stream<List<int>> stream) async* {
 }
 
 final class XtreamCatalogue implements CatalogueRepository {
-  XtreamCatalogue(this._database, this._network, this._vault);
+  XtreamCatalogue(
+    this._database,
+    this._network,
+    this._vault, {
+    DateTime Function() now = DateTime.now,
+  }) : _now = now;
+  final DateTime Function() _now;
   final LocalDatabase _database;
   final NetworkClient _network;
   final CredentialVault _vault;
@@ -73,6 +79,7 @@ final class XtreamCatalogue implements CatalogueRepository {
             rating: row.rating,
           ),
         ),
+        lastSuccess: _database.lastSuccess(kind),
       );
     } on DatabaseFailure {
       throw ImportFailure.storage;
@@ -89,7 +96,12 @@ final class XtreamCatalogue implements CatalogueRepository {
     if (_writing != null) throw ImportFailure.storage;
     SectionLoad? tx;
     try {
-      tx = _writing = _database.beginLoad(_kind(shelf));
+      final kind = _kind(shelf);
+      final hadListings = (_database.count(kind) ?? 0) > 0;
+      final hadGroups = _database
+          .groups(LibraryPage(kind, limit: 1))
+          .isNotEmpty;
+      tx = _writing = _database.beginLoad(kind);
       final login = await _vault.read(VaultKey.login);
       final base = Uri.parse(login.server);
       final family = switch (shelf) {
@@ -98,6 +110,7 @@ final class XtreamCatalogue implements CatalogueRepository {
         Shelf.series => 'series',
       };
       var count = 0;
+      var groups = 0;
       for (final categories in [true, false]) {
         _check();
         final action = categories
@@ -129,7 +142,9 @@ final class XtreamCatalogue implements CatalogueRepository {
               final batch = rows.skip(i).take(ChannelBatch.maximum).toList();
               await tx.add(batch);
               _check();
-              if (!categories) {
+              if (categories) {
+                groups += batch.length;
+              } else {
                 count += batch.length;
                 yield count;
               }
@@ -143,7 +158,10 @@ final class XtreamCatalogue implements CatalogueRepository {
         }
       }
       _check();
-      await tx.finish();
+      if ((hadListings && count == 0) || (hadGroups && groups == 0)) {
+        throw ImportFailure.unexpectedEmpty;
+      }
+      await tx.finish(success: _now().toUtc());
     } on ImportFailure {
       rethrow;
     } on NetworkFailure catch (reason) {

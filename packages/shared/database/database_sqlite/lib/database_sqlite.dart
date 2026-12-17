@@ -131,7 +131,7 @@ void _validateLegacyRows(Database db) {
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 3 || version < 0) throw DatabaseFailure.migration;
+    if (version > 4 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -154,8 +154,22 @@ void _migrate(Database db) {
       db.userVersion = 2;
     }
     if (version < 3) _upgradeLibrary(db);
+    if (version < 4) {
+      // Version 3 did not record publication times. Leave them unknown
+      // until a complete refresh succeeds.
+      db.execute('ALTER TABLE published ADD COLUMN success_ms INTEGER');
+      db.execute('ALTER TABLE favourites RENAME TO live_favourites');
+      db.execute(
+        'CREATE TABLE favourites(kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))',
+      );
+      db.execute(
+        "INSERT INTO favourites SELECT 'live',id FROM live_favourites",
+      );
+      db.execute('DROP TABLE live_favourites');
+      db.userVersion = 4;
+    }
     db.select(
-      '''SELECT c.kind,c.id,c.title,c.artwork,c.position,m.group_id,g.title,f.id,p.total
+      '''SELECT c.kind,c.id,c.title,c.artwork,c.position,m.group_id,g.title,f.kind,f.id,p.total,p.success_ms
       FROM channels c,memberships m,provider_groups g,favourites f,published p LIMIT 0''',
     );
   });
@@ -202,7 +216,7 @@ final class _SqliteStore implements LocalDatabase {
         '''
         SELECT c.numeric_id, c.title, f.id AS favourite,
           (SELECT group_id FROM memberships WHERE kind=c.kind AND id=c.id ORDER BY position LIMIT 1) AS group_id
-        FROM channels c LEFT JOIN favourites f ON c.numeric_id = f.id
+        FROM channels c LEFT JOIN favourites f ON c.kind=f.kind AND c.id=f.id
         WHERE c.kind='live' AND c.numeric_id > ? $filter
         ORDER BY c.numeric_id LIMIT ?
       ''',
@@ -251,7 +265,7 @@ final class _SqliteStore implements LocalDatabase {
     _clearStage();
     return _pending = SectionTransaction(
       stage: _stage,
-      publish: () => _publish(kind),
+      publish: (success) => _publish(kind, success),
       discard: () {
         _pending = null;
         _clearStage();
@@ -309,19 +323,39 @@ final class _SqliteStore implements LocalDatabase {
     });
   }
 
-  void _publish(LibraryKind kind) {
+  void _publish(LibraryKind kind, DateTime? success) {
     _storage(
       () => _atomic(_db, () {
-        for (final table in _schemas.keys) {
-          _db.execute('DELETE FROM $table WHERE kind=?', [kind.name]);
+        // Temporarily move positions out of the incoming range so swaps
+        // never collide. Upserts retain the identities of returning rows.
+        for (final entry in _schemas.entries) {
+          final table = entry.key;
+          final key = entry.value.key;
+          final join = key
+              .split(',')
+              .map((column) => 'src.$column=$table.$column')
+              .join(' AND ');
+          final update = switch (table) {
+            'channels' => ', title=excluded.title,artwork=excluded.artwork,summary=excluded.summary,rating=excluded.rating,year=excluded.year,added=excluded.added,format=excluded.format,guide_id=excluded.guide_id,numeric_id=excluded.numeric_id',
+            'provider_groups' => ', title=excluded.title',
+            _ => '',
+          };
           _db.execute(
-            'INSERT INTO $table SELECT ?,rowid,* FROM incoming_$table',
+            'DELETE FROM $table WHERE kind=? AND NOT EXISTS (SELECT 1 FROM incoming_$table src WHERE $join)',
+            [kind.name],
+          );
+          _db.execute('UPDATE $table SET position=-position WHERE kind=?', [
+            kind.name,
+          ]);
+          _db.execute(
+            '''INSERT INTO $table SELECT ?,rowid,* FROM incoming_$table WHERE true
+              ON CONFLICT(kind,$key) DO UPDATE SET position=excluded.position$update''',
             [kind.name],
           );
         }
         _db.execute(
-          'INSERT OR REPLACE INTO published SELECT ?,COUNT(*) FROM incoming_channels',
-          [kind.name],
+          'INSERT OR REPLACE INTO published(kind,total,success_ms) SELECT ?,COUNT(*),? FROM incoming_channels',
+          [kind.name, success?.millisecondsSinceEpoch],
         );
         _clearStage();
       }),
@@ -400,14 +434,43 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
-  void setFavourite(ChannelId id, {required bool enabled}) {
+  DateTime? lastSuccess(LibraryKind kind) {
+    _check();
+    return _storage(() {
+      final ms =
+          _db.select('SELECT success_ms FROM published WHERE kind=?', [
+                kind.name,
+              ]).firstOrNull?['success_ms']
+              as int?;
+      return ms == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+    });
+  }
+
+  @override
+  bool isSaved(LibraryKey key) {
+    _check();
+    return _storage(
+      () => _db.select('SELECT 1 FROM favourites WHERE kind=? AND id=?', [
+        key.kind.name,
+        key.id,
+      ]).isNotEmpty,
+    );
+  }
+
+  @override
+  void setFavourite(ChannelId id, {required bool enabled}) =>
+      save(LibraryKey(LibraryKind.live, id.value.toString()), enabled: enabled);
+  @override
+  void save(LibraryKey key, {required bool enabled}) {
     _check();
     _storage(() {
       _db.execute(
         enabled
-            ? 'INSERT OR IGNORE INTO favourites(id) VALUES (?)'
-            : 'DELETE FROM favourites WHERE id = ?',
-        [id.value],
+            ? 'INSERT OR IGNORE INTO favourites(kind,id) VALUES (?,?)'
+            : 'DELETE FROM favourites WHERE kind = ? AND id = ?',
+        [key.kind.name, key.id],
       );
       if (_db.updatedRows != 0) _events.add(DatabaseChange.favourites);
     });

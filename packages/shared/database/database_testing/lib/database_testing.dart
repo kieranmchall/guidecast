@@ -5,7 +5,20 @@ import 'package:test/test.dart';
 
 final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
-  final _favourites = <ChannelId>{};
+  final _favourites = <LibraryKey>{};
+  final _published = <LibraryKind, DateTime?>{};
+  @override
+  DateTime? lastSuccess(LibraryKind kind) {
+    _check();
+    return _published[kind];
+  }
+
+  @override
+  bool isSaved(LibraryKey key) {
+    _check();
+    return _favourites.contains(key);
+  }
+
   final _rows = <LibraryKind, List<ListingRow>>{};
   final _groups = <LibraryKind, List<GroupRow>>{};
   SectionTransaction? _pending;
@@ -69,7 +82,7 @@ final class MemoryDatabase implements LocalDatabase {
         final id = ChannelId(row.numericId!);
         return (
           channel: ChannelRecord(id, group, row.title),
-          favourite: _favourites.contains(id),
+          favourite: isSaved(LibraryKey(LibraryKind.live, row.id)),
         );
       }),
     );
@@ -101,7 +114,8 @@ final class MemoryDatabase implements LocalDatabase {
           }
         }
       },
-      publish: () {
+      publish: (success) {
+        _published[kind] = success;
         _rows[kind] = listings.values.toList();
         _groups[kind] = groups.values.toList();
         _pending = null;
@@ -114,7 +128,10 @@ final class MemoryDatabase implements LocalDatabase {
   }
 
   @override
-  void setFavourite(ChannelId id, {required bool enabled}) {
+  void setFavourite(ChannelId id, {required bool enabled}) =>
+      save(LibraryKey(LibraryKind.live, id.value.toString()), enabled: enabled);
+  @override
+  void save(LibraryKey id, {required bool enabled}) {
     _check();
     if (enabled ? _favourites.add(id) : _favourites.remove(id)) {
       _events.add(DatabaseChange.favourites);
@@ -126,6 +143,7 @@ final class MemoryDatabase implements LocalDatabase {
     _check();
     _pending?.rollback();
     _rows.clear();
+    _published.clear();
     _groups.clear();
     _favourites.clear();
     _events.add(DatabaseChange.reset);
@@ -260,6 +278,41 @@ void databaseContract(LocalDatabase Function() open) {
     await Future<void>.delayed(Duration.zero);
     expect(db.count(kind), isNull);
     expect(events, [DatabaseChange.catalogue, DatabaseChange.reset]);
+  });
+
+  test('dates and saved items follow stable identity across swaps, absence and rollback', () async {
+    const kind = LibraryKind.movies;
+    final old = DateTime.utc(2026, 10, 2);
+    final today = old.add(const Duration(days: 1));
+    final film = LibraryKey(kind, '9');
+    db.beginSection(kind)
+      ..stage([ListingRow('9', 'First'), ListingRow('2', 'Second')])
+      ..commit(success: old);
+    db.save(film, enabled: true);
+    expect(db.isSaved(LibraryKey(LibraryKind.live, '9')), isFalse);
+    final tx = db.beginLoad(kind);
+    await tx.add([ListingRow('2', 'Second'), ListingRow('9', 'Renamed')]);
+    expect(db.lastSuccess(kind), old);
+    expect(db.listings(LibraryPage(kind)).first.title, 'First');
+    await tx.finish(success: today);
+    expect(db.lastSuccess(kind), today);
+    expect(db.listings(LibraryPage(kind)).last.title, 'Renamed');
+    expect(db.isSaved(LibraryKey(kind, '9')), isTrue);
+    final rejected = db.beginLoad(kind);
+    await rejected.add([ListingRow('1', 'Never')]);
+    rejected.rollback();
+    expect(db.lastSuccess(kind), today);
+    db.beginSection(kind)
+      ..stage([ListingRow('2', 'Second')])
+      ..commit(success: today);
+    expect(db.isSaved(film), isTrue);
+    db.beginSection(kind)
+      ..stage([ListingRow('9', 'Return')])
+      ..commit(success: today);
+    expect(db.isSaved(film), isTrue);
+    db.reset();
+    expect(db.lastSuccess(kind), isNull);
+    expect(db.isSaved(film), isFalse);
   });
 
   test('supplementary characters in titles round-trip unchanged', () {

@@ -30,7 +30,9 @@ final class _Progress extends CatalogueIntent {
   final ImportProgress progress;
 }
 
-final class _Done extends CatalogueIntent {}
+final class RefreshLibrary extends CatalogueIntent {}
+
+final class ResumeLibrary extends CatalogueIntent {}
 
 typedef SectionView = ({
   ListingPage? page,
@@ -42,27 +44,21 @@ typedef LibraryState = Map<Shelf, SectionView>;
 /// Subscribe before setup. The queue only reduces events. Import work and
 /// database invalidations come back through typed events.
 final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
-  CatalogueBloc(this._import) : super(const {}) {
+  CatalogueBloc(this._refresh) : super(const {}) {
     on<CatalogueIntent>(
       _handle,
       transformer: (events, mapper) => events.asyncExpand(mapper),
     );
   }
-  final ImportCatalogue _import;
+  final RefreshCatalogue _refresh;
+  ImportCatalogue get _import => _refresh.library;
   StreamSubscription<void>? _changes;
   StreamSubscription<ImportProgress>? _work;
-  final _queue = <Shelf>{};
+
   bool _closed = false;
 
   void _send(CatalogueIntent event) {
     if (!_closed) add(event);
-  }
-
-  void _start([Shelf? retry]) {
-    _work = _import(retry: retry).listen(
-      (progress) => _send(_Progress(progress)),
-      onDone: () => _send(_Done()),
-    );
   }
 
   SectionView _read(Shelf shelf, {bool? forward}) {
@@ -90,7 +86,16 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
         for (final shelf in Shelf.values) {
           next[shelf] = _read(shelf);
         }
-        _start();
+        _work = _refresh.progress.listen(
+          (progress) => _send(_Progress(progress)),
+        );
+        _refresh.request();
+      case ResumeLibrary():
+        _refresh.request();
+        return;
+      case RefreshLibrary():
+        _refresh.request(manual: true);
+        return;
       case _Changed():
         for (final shelf in Shelf.values) {
           next[shelf] = _read(shelf);
@@ -98,11 +103,7 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
       case RetrySection(:final shelf):
         if (state[shelf]?.failure == null) return;
         next[shelf] = (page: state[shelf]?.page, failure: null, staged: null);
-        if (_work == null) {
-          _start(shelf);
-        } else {
-          _queue.add(shelf);
-        }
+        _refresh.request(retry: shelf);
       case _Progress(:final progress):
         final shelf = progress.shelf;
         next[shelf] = progress.complete
@@ -118,14 +119,6 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
         }
       case TurnPage(:final shelf, :final forward):
         next[shelf] = _read(shelf, forward: forward);
-      case _Done():
-        _work = null;
-        if (_queue.isNotEmpty) {
-          final shelf = _queue.first;
-          _queue.remove(shelf);
-          _start(shelf);
-        }
-        return;
     }
     emit(Map.unmodifiable(next));
   }
@@ -133,7 +126,7 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   @override
   Future<void> close() async {
     _closed = true;
-    _import.cancel();
+    _refresh.dispose();
     final observations = _changes?.cancel();
     final task = _work?.cancel();
     if (observations != null) await observations;
@@ -161,11 +154,12 @@ String _progress(Shelf shelf, SectionView? view) {
   final status = view?.failure != null
       ? 'Open to retry'
       : count != null
-      ? 'Importing ($count)'
+      ? (total == null ? 'Importing ($count)' : 'Refreshing ($count)')
       : total == null
       ? 'Waiting'
       : '$total saved';
-  return '${shelf.label} · $status';
+  final updated = view?.page?.updated ?? 'Never updated';
+  return '${shelf.label} · $status · $updated';
 }
 
 class LibraryProgress extends StatelessWidget {
@@ -178,15 +172,23 @@ class LibraryProgress extends StatelessWidget {
         builder: (_, state) {
           final busy = state.values.any((view) => view.staged != null);
           final failed = state.values.any((view) => view.failure != null);
-          return GcStatus(
-            message: Shelf.values
-                .map((shelf) => _progress(shelf, state[shelf]))
-                .join('     '),
-            kind: failed
-                ? GcStatusKind.error
-                : busy
-                ? GcStatusKind.loading
-                : GcStatusKind.info,
+          return GcForm(
+            children: [
+              GcStatus(
+                message: Shelf.values
+                    .map((shelf) => _progress(shelf, state[shelf]))
+                    .join('\n'),
+                kind: failed
+                    ? GcStatusKind.error
+                    : busy
+                    ? GcStatusKind.loading
+                    : GcStatusKind.info,
+              ),
+              GcButton(
+                label: 'Refresh library',
+                onPressed: () => bloc.add(RefreshLibrary()),
+              ),
+            ],
           );
         },
       );
@@ -232,11 +234,14 @@ class CatalogueList extends StatelessWidget {
                       'Unsafe connection blocked. Check the server address.',
                     ImportFailure.storage =>
                       'Could not save the library. Check available storage.',
+                    ImportFailure.unexpectedEmpty => 'The provider returned an empty update. Your saved listings are unchanged.',
                     ImportFailure.malformed =>
                       'The provider returned an invalid listing.',
                     ImportFailure.cancelled => 'Import interrupted.',
                   },
                 ),
+                if (page?.total != null)
+                  GcStatus(message: 'Showing saved listings. ${page!.updated}'),
                 GcButton(
                   label: 'Retry ${shelf.label}',
                   onPressed: () {
@@ -255,6 +260,7 @@ class CatalogueList extends StatelessWidget {
             GcStatus(message: 'Your provider has no ${shelf.label} listings.'),
           if (page != null && page.items.isNotEmpty) ...[
             GcShelf(
+              key: ValueKey(shelf),
               title: page.range,
               fallback: back,
               children: [

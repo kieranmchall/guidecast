@@ -1,6 +1,11 @@
 part of '../database_sqlite.dart';
 
-enum _Command { commit, abort }
+enum _Command { abort }
+
+final class _Commit {
+  const _Commit(this.success);
+  final DateTime? success;
+}
 
 /// Each writer owns its connection, including the temporary tables. Pass
 /// only validated records and acknowledgements across the isolate boundary.
@@ -13,8 +18,8 @@ Future<void> _write(String path, LibraryKind kind, SendPort replies) =>
         replies.send(commands.sendPort);
         await for (final message in commands) {
           switch (message) {
-            case _Command.commit:
-              tx.commit();
+            case _Commit(:final success):
+              tx.commit(success: success);
               return;
             case _Command.abort:
               return;
@@ -88,7 +93,7 @@ final class _BackgroundLoad implements SectionLoad {
   }
 
   @override
-  Future<void> finish() async {
+  Future<void> finish({DateTime? success}) async {
     await _ready.future;
     try {
       _check();
@@ -97,7 +102,7 @@ final class _BackgroundLoad implements SectionLoad {
       rethrow;
     }
     _committing = true;
-    _port!.send(_Command.commit);
+    _port!.send(_Commit(success));
     await _done;
     _release(_error == null);
     if (_error case final error?) throw error;

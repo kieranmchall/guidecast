@@ -5,7 +5,8 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show FocusManager, Size;
+import 'package:flutter/widgets.dart'
+    show AppLifecycleState, FocusManager, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -36,6 +37,120 @@ void main() {
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
+      '$platform manual and resumed refresh keep saved listings usable',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final saved = DateTime.utc(2026, 12, 5, 19, 30);
+        var now = saved;
+        final db = MemoryDatabase();
+        for (final kind in LibraryKind.values) {
+          db.beginSection(kind)
+            ..stage([ListingRow('9', 'Saved programme')])
+            ..commit(success: saved);
+        }
+        final account = VaultAccount.generate();
+        final vault = FakeVaultStore();
+        final handle = vault.open(account);
+        await handle.replace(
+          ProviderCredentials(
+            'https://provider.invalid',
+            'test-user',
+            'test-password',
+          ),
+        );
+        handle.close();
+        final network = FakeNetworkTransport(
+          (_, _) => throw NetworkFailure.offline,
+        );
+        final choose = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        Future<void> key(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> capture(String name) async {
+          if (Platform.isLinux)
+            await expectLater(
+              find.byType(GcApp),
+              matchesGoldenFile('goldens/${platform}_$name.png'),
+            );
+        }
+
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: SignedInLibrary(
+              now: () => now,
+              openSession: () => GuidecastSession(
+                OriginPolicy(),
+                account: account,
+                databasePath: 'unused',
+                openDatabase: (_) => db,
+                openVault: vault.open,
+                connect: (policy) => ScopedNetworkClient(
+                  network,
+                  policy,
+                  NetworkLimits(maxRetries: 0),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(network.requests, 0);
+        expect(
+          find.textContaining('Updated 2026-12-05 19:30 UTC'),
+          findsOneWidget,
+        );
+        await key(LogicalKeyboardKey.arrowDown);
+        await capture('refresh');
+        await key(choose);
+        expect(network.requests, 3);
+        expect(find.textContaining('Open to retry'), findsOneWidget);
+        await tester.tap(find.text('Refresh library'));
+        await tester.pumpAndSettle();
+        expect(network.requests, 6);
+        await tester.tap(find.text('Live TV').first);
+        await tester.pumpAndSettle();
+        expect(find.text('Saved programme'), findsOneWidget);
+        expect(find.textContaining('Showing saved listings'), findsOneWidget);
+        await key(LogicalKeyboardKey.arrowDown);
+        await capture('warning');
+        await key(choose);
+        expect(network.requests, 7);
+        await key(LogicalKeyboardKey.arrowDown);
+        await key(LogicalKeyboardKey.arrowDown);
+        final focus = FocusManager.instance.primaryFocus;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        now = now.add(const Duration(days: 1));
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(network.requests, 10);
+        expect(db.lastSuccess(LibraryKind.live), saved);
+        expect(FocusManager.instance.primaryFocus, same(focus));
+        await key(choose);
+        expect(
+          find.textContaining('Playback requires a connection'),
+          findsOneWidget,
+        );
+        await key(choose);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+        await tester.pump(const Duration(days: 2));
+        expect(network.requests, 10);
+      },
+    );
+
+    testWidgets(
       '$platform restored library, section focus and connection explanation',
       (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -44,7 +159,8 @@ void main() {
             : const Size(1024, 768);
         addTearDown(tester.view.reset);
         final db = MemoryDatabase();
-        db.beginSection(LibraryKind.live).commit();
+        final saved = DateTime.utc(2026, 12, 5, 19, 30);
+        db.beginSection(LibraryKind.live).commit(success: saved);
         db.beginSection(LibraryKind.movies)
           ..stage([
             ListingRow('12', 'Tide Pools', year: '2026', rating: '8.2'),
@@ -52,7 +168,7 @@ void main() {
             ListingRow('4', 'City Lights', year: '1931'),
             ListingRow('1', 'City Lights'),
           ])
-          ..commit();
+          ..commit(success: saved);
         final account = VaultAccount.generate();
         final vault = FakeVaultStore();
         final network = FakeNetworkTransport(
@@ -80,6 +196,7 @@ void main() {
           GcApp(
             tv: tv,
             home: SignedInLibrary(
+              now: () => saved,
               openSession: () {
                 if (++opens == 1) throw DatabaseFailure.storage;
                 return GuidecastSession(

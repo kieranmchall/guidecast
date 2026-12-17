@@ -4,24 +4,38 @@ import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:catalogue_presentation/catalogue_presentation.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, FocusNode, State, StatefulWidget, Widget;
+    show
+        AppLifecycleState,
+        WidgetsBinding,
+        WidgetsBindingObserver,
+        BuildContext,
+        FocusNode,
+        State,
+        StatefulWidget,
+        Widget;
 import 'package:navigation_presentation/navigation_presentation.dart';
 
 import 'guidecast.dart';
 
 class SignedInLibrary extends StatefulWidget {
-  const SignedInLibrary({super.key, required this.openSession});
+  const SignedInLibrary({
+    super.key,
+    required this.openSession,
+    this.now = DateTime.now,
+  });
+  final DateTime Function() now;
   final GuidecastSession Function() openSession;
   @override
   State<SignedInLibrary> createState() => _LibraryState();
 }
 
-class _LibraryState extends State<SignedInLibrary> {
+class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _open();
   }
 
@@ -32,8 +46,11 @@ class _LibraryState extends State<SignedInLibrary> {
         session.database,
         session.network,
         session.vault,
+        now: widget.now,
       );
-      _bloc = CatalogueBloc(ImportCatalogue(repository))..add(OpenLibrary());
+      _bloc = CatalogueBloc(
+        RefreshCatalogue(ImportCatalogue(repository), now: widget.now),
+      )..add(OpenLibrary());
     } catch (_) {
       _session?.close();
       _session = null;
@@ -41,7 +58,13 @@ class _LibraryState extends State<SignedInLibrary> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _bloc?.add(ResumeLibrary());
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _bloc?.close();
     _session?.close();
     super.dispose();

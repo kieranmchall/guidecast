@@ -4,6 +4,7 @@ enum ImportFailure implements Exception {
   unreachable,
   denied,
   malformed,
+  unexpectedEmpty,
   storage,
   blocked,
   cancelled,
@@ -27,13 +28,26 @@ final class Listing {
 }
 
 final class ListingPage {
-  ListingPage(this.shelf, this.offset, this.total, Iterable<Listing> values)
-    : items = List.unmodifiable(values);
+  ListingPage(
+    this.shelf,
+    this.offset,
+    this.total,
+    Iterable<Listing> values, {
+    this.lastSuccess,
+  }) : items = List.unmodifiable(values);
   final Shelf shelf;
   final int offset;
 
   /// A missing snapshot differs from a successful empty publication.
   final int? total;
+  final DateTime? lastSuccess;
+  String get updated {
+    final date = lastSuccess?.toUtc();
+    if (date == null)
+      return total == null ? 'Never updated' : 'Update time unknown';
+    return 'Updated ${date.toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC';
+  }
+
   final List<Listing> items;
   String get range => '${offset + 1}–${offset + items.length} of $total';
   bool get hasMore => offset + items.length < (total ?? 0);
