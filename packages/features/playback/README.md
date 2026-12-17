@@ -35,6 +35,10 @@ memory, selects the first live channel and attempts one direct stream without
 retry. It stops after observing playback progress or a 20 second timeout,
 on cancellation and on failure. An unavailable live endpoint returns a
 format failure. A client refusal or explicit server backoff stops the
-attempt. A transient server error without backoff remains a transport
-failure. A skip (exit 77) is not a pass. Record only
-the revision and redacted outcome.
+attempt. The smoke check distinguishes failure to connect (`connection`),
+failure while awaiting headers (`headers`), an unexpected HTTP response
+such as a server error without backoff (`response`), interrupted media
+transfer (`stream`) and early end of playback (`ended`). These labels
+describe where playback stopped. They do not identify the cause or change
+app retry behaviour. A skip (exit 77) is not a pass. Record only the
+revision and redacted outcome.
