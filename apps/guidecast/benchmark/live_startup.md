@@ -1,13 +1,29 @@
 # Live startup measurement · #94
 
-## Findings
+## Finding
 
-This baseline isolates two sources of delay in the Linux test runner. It cannot attribute the owner's delay to either one without comparable measurements on the affected device.
+Scheduling the fallback on the next event-loop turn brought the first picture forward by **980 ms at the median** when the synthetic fixture indicated HLS was unsupported and served MPEG-TS. The first matching picture appeared earlier in all 36 matched pairs. Individual savings ranged from 468 to 1,270 ms. This test isolates an application delay in that particular path. It cannot establish whether the owner's device takes that path.
 
-- On a synthetic HLS format mismatch, the median time from the unsupported event to the next engine open was **1,001 ms** (maximum 1,033 ms) across 36 fallback tunes. Every tune starts with HLS. In `PlaybackSession`, the incompatible event changes the format and calls `_reconnect`, whose first timer waits one second. This delay precedes any TS media bytes. It applies even to the fast local fixture.
-- A switch synchronously releases the old player before publishing the loading state. The warm dispatch and stop columns below show how much of the callback went into that release. The interval includes input close and native destruction. The split between those calls is unknown.
-- First picture followed the playing notification by **48 ms on HLS and 42 ms on TS at the median**. Switching to full screen after startup never reopened a stream. These data separate presentation from startup.
-- The observed media transfer does not establish a fixed startup buffer. The native bridge's 512 KiB ring is a capacity limit, with reads allowed as soon as bytes are present. The 64 KiB feed size is a maximum chunk. Neither measures decoder occupancy. The benchmark counts bytes flushed by the server at the playing notification, including read-ahead and bytes in transit. For HLS the median was 552,344 bytes on fast and 374,024 bytes on jitter. For TS the respective medians were 552,344 and 424,870 bytes. No buffer changes are justified by this result.
+Every selection starts with HLS. On an incompatible HLS event, `PlaybackSession` changes the format and calls `_reconnect`. The production timer waits one second before opening TS. The ordinary HLS samples never took that path. The HLS median time to picture on the fast source was 323 ms.
+
+## Controlled timer comparison
+
+For each round, delivery profile and keyframe interval the fixture ran an HLS control and two TS conditions. Both TS conditions received an explicit synthetic HTTP 415 response and requested the same generated TS content. The normal condition ran first in half the pairs. Each fresh session opened one channel and then switched to the other one. The 36 comparisons come from 18 pairs of sessions.
+
+The test intercepts the one-second timer only during synchronous delivery of that fixture's HLS incompatibility event. Both conditions use the same observer. One preserves the requested delay and the other schedules a cancellable timer for the next event-loop turn. The session still selects the format and owns the retry budget, teardown and cancellation. The transport still performs all access checks. The clock, media pacing, player polling and other timers run normally. Authentication, refusal, rate limiting, redirect blocking and interruption events never qualify. No production code changed.
+
+Times are milliseconds. Each picture column shows median / maximum from selection. The rightmost column is the median of within-pair differences. Profile and session rows group the same observations in two ways.
+
+| Group | Pairs | Normal picture | Zero-delay picture | Paired saving |
+| --- | ---: | ---: | ---: | ---: |
+| Fast | 12 | 1318 / 1421 | 342 / 705 | 980 |
+| Delayed | 12 | 1461 / 1778 | 452 / 846 | 1021 |
+| Jitter | 12 | 1407 / 1500 | 546 / 895 | 887 |
+| Cold | 18 | 1371 / 1566 | 429 / 895 | 986 |
+| Warm | 18 | 1422 / 1778 | 476 / 846 | 976 |
+| All | 36 | 1415 / 1778 | 454 / 895 | 980 |
+
+From timer scheduling to the fallback engine open, median / maximum was 1001.0 / 1246.2 ms with normal timing and 0.4 / 26.1 ms with zero delay. From the unsupported notification to that open, the corresponding figures were 1001.1 / 1246.3 and 0.5 / 26.1 ms. Each TS selection used exactly two requests and two engine opens, one per format.
 
 ## Reproduce
 
@@ -15,57 +31,72 @@ From `apps/guidecast` with the pinned SDK, resolved workspace dependencies and t
 
 ```sh
 flutter test --no-pub -r expanded test/live_startup_benchmark.dart
-flutter test --no-pub -r expanded test/live_playback_test.dart --plain-name 'switch releases the previous channel'
+flutter test --no-pub -r expanded test/live_playback_test.dart --name 'switch releases the previous channel|native refusal|a removed channel cannot reopen|an expired segment|missing HLS endpoint|incompatible HLS'
 ```
 
-The benchmark is opt-in. Its filename excludes it from automatic test discovery. It emits one `BENCH` JSON record per selection. All timestamps are monotonic microseconds from the live selection callback. Counts, sizes and GOP are unitless, bytes and frames respectively. For stage durations subtract the earlier timestamp from the later one **within each record** before computing the median or maximum. The warm observation immediately follows the cold one. Keep runs on the same machine and compare like profiles. The run includes test warm-up and shared host contention. Debug timings are not a target-device service level.
+The benchmark is opt-in. Its filename excludes it from automatic test discovery. It emits one `BENCH` JSON record per selection. All timestamps are monotonic microseconds from the live selection callback. Counts, sizes and GOP are unitless, bytes and frames respectively. For stage durations subtract the earlier timestamp from the later one **within each record** before computing the median or maximum. The warm observation immediately follows the cold one. For paired differences, match TS samples by `round`, `profile`, `gop` and `warm`, then subtract the `immediate: true` picture time from the `immediate: false` picture time. Keep runs on the same machine and compare like profiles. The run includes test warm-up and shared host contention. Debug timings are not a target-device service level.
 
-- Linux x64, Flutter 3.50.3, Dart 3.14.3, libmpv client API 2.5.0, FFmpeg 7.1.5. Benchmark revision `50e2b8e924b9983f0417b11a7b1fbb48e018d845` on production code `d0659d7eed5bcbec8f12cd2b4dcb29f6e7254f8e`.
+- Linux x64, Flutter 3.50.3, Dart 3.14.3, libmpv client API 2.5.0, FFmpeg 7.1.5. Benchmark revision `f907bb639e382d55508f7a6fba50a6a6dda1e2df` on production code `879fb0d025ed2e836c1b6f004d41aee42ee7a054`.
 - Fresh session and engine for each cold tune. Warm means switching to another channel in the same session after expansion and return. The adapter creates a new native handle per tune. In-memory library and fake vault, one player, loopback-only fixture, no provider. Selection starts at the callback supplied by `LiveBrowser`, excluding input-device latency and guide navigation.
 - FFmpeg generates two six-second sources at 384 × 216, 24 fps, MPEG-2 video with MP2 audio. Each starts on a keyframe. HLS serves three two-second segments. TS serves the concatenated transport stream after a synthetic 415 on the initial HLS request. Fast has no injected delay. Delayed adds 120 ms before each successful response. Jitter adds a repeating 4, 12, 6, 22 ms pattern before 16 KiB media chunks, resetting per segment.
 - The Flutter test renderer advances in 8 ms steps with real waits between pumps. Feedback is the first pump showing a loading or reconnecting widget. The picture timestamp is the first sampled frame whose composited centre pixel matches the selected channel's distinct marker. The sample is timed before reading the image back. Readback, host scheduling and pumping limit resolution. No captures are saved. Expansion is timed from selecting the same channel again until its marker is visible in the modal. Returning to preview also checks the marker.
 
-## Measurements
+## Selection and presentation
 
-Three rounds × two GOPs × cold and warm = 12 selections per row. Times in milliseconds. Pairs show median / maximum. Media is the server's first flushed media chunk. Audio is **track selection only** with a silent sink.
+Three rounds × two GOPs × cold and warm = 12 selections per row. All values below are median / maximum milliseconds. The default TS rows retain the one-second timer. Only the final three profile rows and the final two session rows use the experimental delay. Media is the first flushed media chunk at the server. Audio means **track selection only** with the silent sink.
 
 | Format | Profile | Feedback | Media | Audio | Playing | Picture | Expansion |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| HLS | Fast | 76 / 144 | 87 / 379 | 327 / 673 | 327 / 673 | 374 / 830 | 43 / 356 |
-| HLS | Delayed | 38 / 260 | 309 / 565 | 559 / 792 | 559 / 792 | 619 / 833 | 40 / 137 |
-| HLS | Jitter | 37 / 97 | 44 / 150 | 380 / 622 | 380 / 622 | 450 / 699 | 45 / 110 |
-| TS | Fast | 47 / 267 | 1044 / 1260 | 1299 / 1498 | 1299 / 1498 | 1368 / 1524 | 46 / 114 |
-| TS | Delayed | 36 / 259 | 1158 / 1370 | 1411 / 1611 | 1411 / 1611 | 1463 / 1642 | 33 / 127 |
-| TS | Jitter | 28 / 274 | 1025 / 1268 | 1355 / 1581 | 1355 / 1581 | 1393 / 1722 | 32 / 83 |
+| HLS | Fast | 44 / 84 | 48 / 187 | 285 / 558 | 285 / 558 | 323 / 646 | 41 / 121 |
+| HLS | Delayed | 36 / 290 | 293 / 696 | 519 / 944 | 519 / 944 | 616 / 1033 | 43 / 96 |
+| HLS | Jitter | 48 / 84 | 69 / 160 | 447 / 613 | 447 / 613 | 499 / 675 | 36 / 210 |
+| TS | Fast | 31 / 66 | 1025 / 1065 | 1284 / 1332 | 1284 / 1332 | 1318 / 1421 | 31 / 87 |
+| TS | Delayed | 33 / 306 | 1153 / 1463 | 1409 / 1718 | 1409 / 1718 | 1461 / 1778 | 29 / 113 |
+| TS | Jitter | 28 / 56 | 1032 / 1077 | 1355 / 1459 | 1355 / 1459 | 1407 / 1500 | 42 / 397 |
+| TS zero delay | Fast | 44 / 150 | 26 / 230 | 291 / 643 | 291 / 644 | 342 / 705 | 39 / 66 |
+| TS zero delay | Delayed | 24 / 74 | 136 / 264 | 401 / 520 | 401 / 522 | 452 / 846 | 40 / 65 |
+| TS zero delay | Jitter | 31 / 293 | 47 / 345 | 471 / 852 | 471 / 852 | 546 / 895 | 36 / 98 |
 
-Across all profiles and GOPs, 18 selections per row. Dispatch includes the synchronous stop. Resolve includes the vault read, library check and source creation.
+Across all profiles and GOPs there are 18 selections per row. Dispatch includes the synchronous stop. Resolve includes the fake vault read, library check and source creation. A switch releases the previous player before publishing the loading state. The stop interval includes input close and native destruction. Their individual contributions are unknown.
 
 | Format | Session | Dispatch | Stop | Resolve | Picture |
 | --- | --- | ---: | ---: | ---: | ---: |
-| HLS | Cold | 0.3 / 11.8 | <0.1 / 0.2 | 0.4 / 17.4 | 468 / 830 |
-| HLS | Warm | 32.0 / 213.4 | 31.5 / 212.9 | 0.7 / 15.9 | 465 / 833 |
-| TS | Cold | 0.4 / 0.7 | <0.1 / <0.1 | 0.3 / 0.9 | 1400 / 1722 |
-| TS | Warm | 35.5 / 250.1 | 35.1 / 249.7 | 0.5 / 17.2 | 1484 / 1642 |
+| HLS | Cold | 0.5 / 4.8 | <0.1 / <0.1 | 0.4 / 2.1 | 520 / 1033 |
+| HLS | Warm | 22.3 / 244.1 | 21.9 / 243.5 | 0.6 / 2.3 | 529 / 976 |
+| TS | Cold | 0.5 / 1.0 | <0.1 / 0.1 | 0.4 / 0.8 | 1371 / 1566 |
+| TS | Warm | 23.9 / 248.6 | 23.5 / 248.0 | 0.6 / 9.6 | 1422 / 1778 |
+| TS zero delay | Cold | 0.4 / 1.7 | <0.1 / <0.1 | 0.4 / 0.6 | 429 / 895 |
+| TS zero delay | Warm | 27.5 / 248.5 | 27.0 / 248.0 | 0.7 / 24.4 | 476 / 846 |
 
-Stage details, 36 selections per format, in milliseconds.
+## Stages and limitations
 
-| Interval | HLS | TS via fallback |
-| --- | ---: | ---: |
-| Initial socket start to first server request | 4.1 / 110.7 | 3.8 / 68.9 |
-| Manifest request to server reply preparation | 0.5 / 133.6 | <0.1 / <0.1 |
-| Reply preparation to first media request | 30.4 / 250.0 | 1005.3 / 1049.6 |
-| First media request to first media flush | 5.2 / 211.5 | 5.2 / 125.7 |
-| First media flush to playing | 258.4 / 559.8 | 264.6 / 500.6 |
-| Playing to first matching picture | 48.1 / 157.0 | 41.7 / 203.0 |
+Each column contains 36 observations. The last column uses the experimental timer.
 
-The socket interval includes first request scheduling. The next media request follows playlist preparation for HLS or the failed probe and retry timer for TS. Neither DNS nor redirects occur on this numeric loopback origin. There is no TLS handshake. Native initialization can overlap transport work. Timing at the server cannot isolate client receipt, demux probing, time to a decodable keyframe, decoding or frame submission.
+| Interval | HLS | TS normal | TS zero delay |
+| --- | ---: | ---: | ---: |
+| Socket start to first request at server | 4.9 / 56.3 | 4.0 / 32.1 | 4.7 / 51.5 |
+| Manifest request to reply preparation | 0.5 / 134.8 | <0.1 / <0.1 | <0.1 / <0.1 |
+| Reply preparation to first media request | 30.3 / 108.2 | 1008.5 / 1294.8 | 10.0 / 76.7 |
+| First media request to first media flush | 5.1 / 520.7 | 5.4 / 142.6 | 5.9 / 162.7 |
+| First media flush to playing | 248.4 / 481.6 | 265.6 / 382.0 | 276.7 / 818.3 |
+| Playing to first matching picture | 45.6 / 291.9 | 43.9 / 117.6 | 52.4 / 348.8 |
 
-At 12 versus 48 frames per GOP (0.5 versus 2 seconds), median startup was 455 versus 491 ms on HLS and 1427 versus 1422 ms on TS. Each group has 18 samples. Because both start on keyframes this comparison cannot isolate the effect of joining between keyframes.
+The socket interval includes request scheduling. Neither DNS nor redirects occur on the numeric loopback origin. There is no TLS handshake. Native initialization can overlap transport work. Timing at the server cannot isolate client receipt, probing, time to a decodable keyframe, decoding or frame submission.
 
-A separate regression test confirmed that requests for a previous channel, another run or an invalid resource return 404 without adding request or media timings. Every fixture route is specific to a run and channel. All 72 selections produced the expected picture in preview, full screen and preview again. There were zero buffering notifications during observation. HLS opened once per tune, with the playlist and two or three segments requested by the end of the observation. TS opened twice per tune, once per format. The separate rapid-switch tests passed on the same production code with the scripted and native adapters, including cancellation before the superseded channel made a media request. The analyzer and unmodified design checker passed. The runner printed font-cache warnings. Host load varied and the profile order was fixed. These figures do not establish a speedup.
+At 12 versus 48 frames per GOP (0.5 versus 2 seconds), baseline median startup was 475 versus 527 ms on HLS and 1,420 versus 1,392 ms on TS. Each group has 18 samples. Both streams begin on keyframes, so this cannot isolate the effect of joining midway through a GOP.
+
+The server measured bytes flushed by the playing notification, including read-ahead and bytes in transit. For HLS the median was 552,344 bytes on fast and 363,186 on jitter. For normal TS it was 552,344 and 424,024 respectively. The native bridge's 512 KiB ring limits capacity, permits immediate reads and takes at most 64 KiB per feed call. These figures do not establish decoder occupancy or justify changing buffer sizes.
+
+## Checks
+
+All 108 selections produced the correct picture in preview, full screen and preview again. Expansion never reopened playback. There were no buffering notifications in the short observation window. HLS opened once per tune. No extra engine opens were observed beyond the format switches. The runner printed font-cache warnings. Host load varied across the run.
+
+- Stale requests for another run, channel or invalid resource returned 404 without adding request or media timings. A separate test verified timer eligibility across every live event and both formats.
+- The rapid-switch test selected a second channel as soon as the first reported reconnecting. The queued zero-delay fallback was cancelled before opening TS. The first channel made only its playlist request and sent no media. The replacement reached playing.
+- All 15 selected live playback tests and seven playback application tests passed, including cancellation, access removal, retry limits, refusal handling and interruption backoff. The benchmark passed analysis. The unchanged design checker passed for 176 sources and 88 fixtures.
 
 ## Remaining work
 
-- Capture actual first audio, A/V sync, on-device presentation and sustained stalls on a target build. The short synthetic observation window ends after the return to preview. Track selection and advancing position do not measure audible output.
-- Measure bridge occupancy, decoder cache duration and native initialization, probing and frame events with redacted monotonic probes. Include a stream joined between keyframes. Both current GOP variants begin on a keyframe.
-- Compare a narrowly scoped experiment removing the incompatible-format timer under the same matrix. Preserve cancellation, the retry budget, single ownership and normal backoff for interruptions. Never retry a refusal or rejected login. This baseline changes no runtime behavior and contains no before/after claim.
+- Measure actual first audio, A/V sync, target-device presentation and sustained stalls. Track selection and advancing position cannot verify audible output.
+- Measure bridge occupancy, decoder cache duration and native initialization, probing and frame events with redacted monotonic probes. Include a stream joined between keyframes.
+- Limit any future optimization to a verified format mismatch. The current transport also maps decode errors to the incompatible event. Preserve explicit backoff, cancellation, the single-stream rule and the retry budget. Never retry a refusal or rejected login. Validate separately before changing runtime behavior.
