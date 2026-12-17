@@ -1,0 +1,22 @@
+name: player_mpv
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  player_core: any
+  network_core: any
+  design_system: any
+  flutter:
+    sdk: flutter
+  ffi: ^2.2.0
+  code_assets: ^2.1.0
+  hooks: ^2.2.0
+  native_toolchain_c: ^0.19.5
+dev_dependencies:
+  test: ^1.32.0
+  flutter_test:
+    sdk: flutter
+  player_testing: any
+flutter:
+  uses-material-design: true

@@ -12,6 +12,7 @@ const _jumbo = 64.0;
 const _outline = 2.0;
 const _wideLayout = 800.0;
 const _baseFont = 16.0;
+const _previewShare = 0.8;
 const _videoRatio = 16 / 9;
 
 final scheme = ColorScheme.fromSeed(
@@ -35,6 +36,7 @@ class Roles extends ThemeExtension<Roles> {
   double get metadataGap => _unit;
   double get outline => _outline;
   double get ringInset => _unit;
+  double previewLimit(double viewport) => viewport * _previewShare;
   double get videoRatio => _videoRatio;
   Radius get corner => const Radius.circular(_medium);
   Color get focus => scheme.primary;

@@ -1,0 +1,1 @@
+import 'package:player_mpv/player_mpv.dart'; final create = createMpvPlayer;

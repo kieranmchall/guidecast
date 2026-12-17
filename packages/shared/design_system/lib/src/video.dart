@@ -1,12 +1,17 @@
+import 'dart:async';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'focus.dart';
 import 'foundations.dart';
+import 'layout.dart';
 
 /// Supplied by the host. The engine owns only the pixels, never the controls.
 typedef GcVideoSurface = Widget Function(BuildContext context);
 
-class GcVideoSlot extends StatelessWidget {
+class GcVideoSlot extends StatefulWidget {
   const GcVideoSlot({
     super.key,
     required this.surface,
@@ -23,29 +28,39 @@ class GcVideoSlot extends StatelessWidget {
   final bool fullScreen;
 
   @override
+  State<GcVideoSlot> createState() => _SlotState();
+}
+
+class _SlotState extends State<GcVideoSlot> {
+  // Reparent the same video subtree, including its focused action.
+  final _frameKey = GlobalKey();
+
+  @override
   Widget build(BuildContext context) {
+    final fullScreen = widget.fullScreen;
     final roles = Roles.of(context);
     final frame = Material(
+      key: _frameKey,
       color: roles.scrim,
       child: Stack(
         fit: StackFit.expand,
         children: [
           ExcludeFocus(
             child: ExcludeSemantics(
-              child: IgnorePointer(child: Builder(builder: surface)),
+              child: IgnorePointer(child: Builder(builder: widget.surface)),
             ),
           ),
           Semantics(
-            label: label,
+            label: widget.label,
             button: true,
             child: FocusRing(
               child: Material(
                 type: MaterialType.transparency,
-                child: InkWell(onTap: onPressed),
+                child: InkWell(onTap: widget.onPressed),
               ),
             ),
           ),
-          if (controls case final controls?)
+          if (widget.controls case final controls?)
             SafeArea(
               minimum: fullScreen
                   ? roles.pageInsets
@@ -55,8 +70,96 @@ class GcVideoSlot extends StatelessWidget {
         ],
       ),
     );
-    return fullScreen
-        ? frame
-        : AspectRatio(aspectRatio: roles.videoRatio, child: frame);
+    if (fullScreen) return frame;
+    final viewport = pageViewportExtent(context);
+    final preview = AspectRatio(aspectRatio: roles.videoRatio, child: frame);
+    if (viewport == null) return preview;
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: roles.previewLimit(viewport)),
+        child: preview,
+      ),
+    );
   }
+}
+
+/// Source dimensions describe media data, independent of the layout.
+abstract interface class GcVideoFeed {
+  Stream<({Uint8List rgba, int columns, int rows})?> get frames;
+}
+
+/// The adapter supplies pixels. Sizing and aspect preservation live here.
+final class GcVideoPicture extends StatefulWidget {
+  const GcVideoPicture({super.key, required this.feed});
+  final GcVideoFeed feed;
+  @override
+  State<GcVideoPicture> createState() => _PictureState();
+}
+
+final class _PictureState extends State<GcVideoPicture> {
+  StreamSubscription<Object?>? _subscription;
+  ui.Image? _image;
+  Object? _decoding;
+
+  @override
+  void initState() {
+    super.initState();
+    _attach();
+  }
+
+  @override
+  void didUpdateWidget(GcVideoPicture oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.feed != widget.feed) {
+      _subscription?.cancel();
+      _clear();
+      _attach();
+    }
+  }
+
+  void _clear() {
+    _decoding = null;
+    _image?.dispose();
+    _image = null;
+  }
+
+  void _attach() {
+    _subscription = widget.feed.frames.listen((frame) {
+      if (frame == null) {
+        setState(_clear);
+        return;
+      }
+      // Drop excess frames instead of queuing unbounded decodes.
+      if (_decoding != null) return;
+      final pending = _decoding = Object();
+      ui.decodeImageFromPixels(
+        frame.rgba,
+        frame.columns,
+        frame.rows,
+        ui.PixelFormat.rgba8888,
+        (image) {
+          if (!mounted || pending != _decoding) {
+            image.dispose();
+            return;
+          }
+          setState(() {
+            _clear();
+            _image = image;
+          });
+        },
+      );
+    }, onDone: () => setState(_clear));
+  }
+
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    _clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      RawImage(image: _image, fit: BoxFit.contain);
 }

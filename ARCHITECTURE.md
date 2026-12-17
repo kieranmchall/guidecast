@@ -54,7 +54,7 @@ Feature repositories depend on four small, typed interfaces. Each interface live
 | [#33 Networking](https://github.com/kieranmchall/guidecast/issues/33) | `network_core` · NetworkClient and OriginPolicy | `network_dio` using [Dio](https://pub.dev/packages/dio) | `network_testing` |
 | [#34 Local database](https://github.com/kieranmchall/guidecast/issues/34) | `database_core` · LocalDatabase with typed query and transaction interfaces | `database_sqlite` using [SQLite](https://www.sqlite.org/lang_transaction.html) | `database_testing` |
 | [#35 Secure storage](https://github.com/kieranmchall/guidecast/issues/35) | `vault_core` · CredentialVault | `vault_platform` using the OS credential store | `vault_testing` |
-| [#36 Playback](https://github.com/kieranmchall/guidecast/issues/36) | `player_core` · PlayerEngine and player capabilities | `player_mpv` using an mpv-based engine, initially [media_kit](https://pub.dev/packages/media_kit) | `player_testing` |
+| [#36 Playback](https://github.com/kieranmchall/guidecast/issues/36) | `player_core` · PlayerEngine and player capabilities | `player_mpv` using [libmpv](https://mpv.io/) and a private byte stream | `player_testing` |
 
 ### Dependency rules
 

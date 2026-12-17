@@ -10,4 +10,5 @@ export 'src/controls.dart'
         GcStatusKind,
         GcTextField;
 export 'src/layout.dart' show GcApp, GcForm, GcPage, GcPanel, GcSections;
-export 'src/video.dart' show GcVideoSlot, GcVideoSurface;
+export 'src/video.dart'
+    show GcVideoSlot, GcVideoSurface, GcVideoPicture, GcVideoFeed;

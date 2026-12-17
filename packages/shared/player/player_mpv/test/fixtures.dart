@@ -1,0 +1,124 @@
+import 'dart:io';
+
+import 'package:network_core/network_core.dart';
+import 'package:player_core/player_core.dart';
+
+/// Local synthetic media only. No captured provider traffic or credentials.
+final class Fixtures {
+  late final Directory directory;
+  late final HttpServer server;
+  final requests = <String>[];
+  final manifests = <String, String>{};
+  final redirects = <String, String>{};
+
+  Uri address(String path) => Uri.http('127.0.0.1:${server.port}', path);
+  OriginPolicy get policy => OriginPolicy(consentedHttp: [address('/')]);
+  ResolveSource source(String path, StreamFormat format) =>
+      (_) async => MediaSource(address(path), format);
+
+  Future<void> start() async {
+    directory = await Directory.systemTemp.createTemp('guidecast_media_');
+    await File('${directory.path}/captions.srt')
+        .writeAsString('1\n00:00:00,100 --> 00:00:06,000\nFixture\n');
+    await _generate([
+      '-f',
+      'srt',
+      '-i',
+      'captions.srt',
+      '-map',
+      '0:v',
+      '-map',
+      '1:a',
+      '-map',
+      '1:a',
+      '-map',
+      '2:s',
+      '-c:v',
+      'mpeg4',
+      '-c:a',
+      'aac',
+      '-c:s',
+      'mov_text',
+      '-movflags',
+      '+faststart',
+      'movie.mp4',
+    ]);
+    await _generate([
+      '-c:v',
+      'mpeg2video',
+      '-g',
+      '12',
+      '-c:a',
+      'mp2',
+      '-f',
+      'hls',
+      '-hls_time',
+      '2',
+      '-hls_list_size',
+      '0',
+      '-hls_segment_filename',
+      'part%d.ts',
+      'index.m3u8',
+    ]);
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen(_serve);
+  }
+
+  Future<void> _generate(List<String> output) async {
+    final result = await Process.run('ffmpeg', [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=384x216:rate=24:duration=12',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=330:duration=12',
+      ...output,
+    ], workingDirectory: directory.path);
+    if (result.exitCode != 0)
+      throw StateError('Fixture generation failed: ${result.stderr}');
+  }
+
+  Future<void> _serve(HttpRequest request) async {
+    final path = request.uri.path;
+    final response = request.response;
+    requests.add(path);
+    try {
+      if (redirects[path] case final target?) {
+        response.statusCode = 302;
+        response.headers.set('location', target);
+      } else if (manifests[path] case final content?) {
+        response.write(content);
+      } else if (RegExp(r'^/(index\.m3u8|part\d+\.ts|movie\.mp4)$')
+          .hasMatch(path)) {
+        final file = File('${directory.path}$path');
+        final length = await file.length();
+        var offset = 0;
+        response.headers.set('accept-ranges', 'bytes');
+        if (request.headers.value('range') case final range?) {
+          offset = int.parse(range.substring(6, range.length - 1));
+          response.statusCode = 206;
+          response.headers.set(
+            'content-range',
+            'bytes $offset-${length - 1}/$length',
+          );
+        }
+        response.contentLength = length - offset;
+        await response.addStream(file.openRead(offset));
+      } else {
+        response.statusCode = 404;
+      }
+      await response.close();
+    } on IOException {
+      // Switching tunes can cancel a response in flight.
+    }
+  }
+
+  Future<void> close() async {
+    await server.close(force: true);
+    await directory.delete(recursive: true);
+  }
+}

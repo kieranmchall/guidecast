@@ -1,0 +1,213 @@
+import 'dart:async';
+
+enum MediaKind { live, onDemand }
+
+enum StreamFormat { transportStream, hls, mp4 }
+
+enum TrackKind { audio, subtitle }
+
+enum PlayerFailure {
+  cancelled,
+  closed,
+  unavailable,
+  unsupported,
+  refused,
+  authentication,
+  transport,
+  decode,
+  source,
+}
+
+enum PlaybackPhase { opening, playing, buffering, paused, ended, stopped }
+
+/// Short-lived data-layer input. Never place it in an event or UI state.
+final class MediaSource {
+  MediaSource(this.uri, this.format);
+  final Uri uri;
+  final StreamFormat format;
+  @override
+  String toString() => '[private media]';
+}
+
+final class Tune {
+  Tune._(this.generation, this.kind);
+  final int generation;
+  final MediaKind kind;
+  final _done = Completer<void>();
+  Future<void> get cancelled => _done.future;
+  bool get active => !_done.isCompleted;
+}
+
+typedef ResolveSource = Future<MediaSource> Function(Tune tune);
+
+typedef PlayerCapabilities = ({
+  bool seek,
+  bool hardwareDecoding,
+  List<int> audio,
+  List<int> subtitles,
+});
+
+sealed class PlayerEvent {
+  const PlayerEvent(this.generation);
+  final int generation;
+}
+
+final class PhaseChanged extends PlayerEvent {
+  const PhaseChanged(super.generation, this.phase);
+  final PlaybackPhase phase;
+}
+
+final class PlaybackFailed extends PlayerEvent {
+  const PlaybackFailed(super.generation, this.failure);
+  final PlayerFailure failure;
+}
+
+final class PositionChanged extends PlayerEvent {
+  const PositionChanged(super.generation, this.position);
+  final Duration position;
+}
+
+final class TracksChanged extends PlayerEvent {
+  const TracksChanged(
+    super.generation,
+    this.capabilities,
+    this.audio,
+    this.subtitle,
+  );
+  final PlayerCapabilities capabilities;
+  final int? audio;
+  final int? subtitle;
+}
+
+abstract interface class PlayerEngine {
+  Stream<PlayerEvent> get events;
+
+  /// Resolves only on playback start. A superseding request cancels the old one.
+  Future<int> open(MediaKind kind, ResolveSource resolve);
+  void pause(bool paused);
+  void seek(Duration position);
+  void select(TrackKind kind, int? id);
+  void stop();
+  void dispose();
+}
+
+/// Serial ownership and generation checks shared by real and scripted drivers.
+/// A driver synchronously detaches all resources in release, including a load
+/// in progress. Every asynchronous continuation must check its Tune.
+abstract base class SessionPlayer implements PlayerEngine {
+  final _events = StreamController<PlayerEvent>.broadcast();
+  Tune? _current;
+  Completer<int>? _opening;
+  int _generation = 0;
+  PlayerCapabilities? _capabilities;
+
+  @override
+  Stream<PlayerEvent> get events => _events.stream;
+
+  void load(Tune tune, MediaSource source);
+  void release();
+  void setPaused(bool paused);
+  void setPosition(Duration position);
+  void setTrack(TrackKind kind, int? id);
+
+  @override
+  Future<int> open(MediaKind kind, ResolveSource resolve) {
+    if (_events.isClosed) return Future.error(PlayerFailure.closed);
+    stop();
+    final tune = _current = Tune._(++_generation, kind);
+    final pending = _opening = Completer<int>();
+    publish(PhaseChanged(tune.generation, PlaybackPhase.opening));
+    unawaited(_resolve(tune, resolve));
+    return pending.future;
+  }
+
+  Future<void> _resolve(Tune tune, ResolveSource resolve) async {
+    try {
+      final source = await resolve(tune);
+      if (tune.active) load(tune, source);
+    } catch (error) {
+      if (tune.active)
+        fail(tune, error is PlayerFailure ? error : PlayerFailure.source);
+    }
+  }
+
+  void publish(PlayerEvent event) {
+    if (event.generation != _current?.generation) return;
+    if (event is TracksChanged) _capabilities = event.capabilities;
+    if (event is PhaseChanged && event.phase == PlaybackPhase.playing) {
+      _opening?.complete(event.generation);
+      _opening = null;
+    }
+    _events.add(event);
+  }
+
+  void fail(Tune tune, PlayerFailure failure) {
+    if (identical(tune, _current))
+      _finish(PlaybackFailed(tune.generation, failure), failure);
+  }
+
+  void ended(Tune tune) {
+    if (!identical(tune, _current)) return;
+    if (_opening != null) return fail(tune, PlayerFailure.decode);
+    _finish(
+      PhaseChanged(tune.generation, PlaybackPhase.ended),
+      PlayerFailure.cancelled,
+    );
+  }
+
+  void _finish(PlayerEvent event, PlayerFailure reason) {
+    _current!._done.complete();
+    _current = null;
+    _capabilities = null;
+    _opening?.completeError(reason);
+    _opening = null;
+    release();
+    _events.add(event);
+  }
+
+  PlayerCapabilities get _ready {
+    if (_events.isClosed) throw PlayerFailure.closed;
+    if (_opening != null || _capabilities == null)
+      throw PlayerFailure.unavailable;
+    return _capabilities!;
+  }
+
+  @override
+  void pause(bool paused) {
+    _ready;
+    setPaused(paused);
+  }
+
+  @override
+  void seek(Duration position) {
+    if (!_ready.seek || position.isNegative) throw PlayerFailure.unsupported;
+    setPosition(position);
+  }
+
+  @override
+  void select(TrackKind kind, int? id) {
+    final tracks = _ready;
+    final valid = kind == TrackKind.audio
+        ? tracks.audio.contains(id)
+        : id == null || tracks.subtitles.contains(id);
+    if (!valid) throw PlayerFailure.unsupported;
+    setTrack(kind, id);
+  }
+
+  @override
+  void stop() {
+    final tune = _current;
+    if (tune != null) {
+      _finish(
+        PhaseChanged(tune.generation, PlaybackPhase.stopped),
+        PlayerFailure.cancelled,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    stop();
+    _events.close();
+  }
+}

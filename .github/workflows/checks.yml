@@ -20,6 +20,10 @@ jobs:
           echo '2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce  flutter.tar.xz' | sha256sum -c -
           tar -xJf flutter.tar.xz
           echo "$PWD/flutter/bin" >> "$GITHUB_PATH"
+      - name: Install native playback test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libmpv-dev ffmpeg
       - name: Verify workspace, boundaries, fixtures and widget tests
         run: ./tool/check.sh
   keychain:
@@ -37,7 +41,12 @@ jobs:
           echo '2a6c9fef5472d4edf8ca56ac32ba9b09220146c10e07ca219cd4b7d65cb981ae  flutter.zip' | shasum -a 256 -c -
           unzip -q flutter.zip
           echo "$PWD/flutter/bin" >> "$GITHUB_PATH"
+      - name: Install libmpv and the fixture generator
+        run: brew install mpv ffmpeg
       - run: flutter pub get --enforce-lockfile
+      - name: Verify native playback, transport policy and layout continuity
+        working-directory: packages/shared/player/player_mpv
+        run: flutter test --no-pub --reporter expanded
       - name: Keychain contract, process restart and backup exclusion
         working-directory: packages/shared/vault/vault_platform
         run: dart test --reporter expanded

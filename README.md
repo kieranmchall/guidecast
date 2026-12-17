@@ -24,6 +24,8 @@ See the [credential vault](packages/shared/vault/README.md) for account scoping,
 
 See [local library storage](packages/shared/database/README.md) for staged refreshes, migration and SQLite checks.
 
+See the [playback adapter](packages/shared/player/README.md) for required libmpv, Clang and FFmpeg dependencies, transport limits and renderer checks.
+
 ## Story index
 
 The order below is a suggested sequence. Each issue links to its actual prerequisites. Track progress on the issues.

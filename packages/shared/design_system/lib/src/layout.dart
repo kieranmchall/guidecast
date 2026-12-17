@@ -30,6 +30,20 @@ class GcApp extends StatelessWidget {
   }
 }
 
+/// The scroll view gives its children unbounded height. Preserve its actual
+/// visible extent so a focused preview can always fit inside the safe area.
+class _PageViewport extends InheritedWidget {
+  const _PageViewport({required this.extent, required super.child});
+  final double extent;
+
+  @override
+  bool updateShouldNotify(_PageViewport oldWidget) =>
+      extent != oldWidget.extent;
+}
+
+double? pageViewportExtent(BuildContext context) =>
+    context.dependOnInheritedWidgetOfExactType<_PageViewport>()?.extent;
+
 class GcPage extends StatelessWidget {
   const GcPage({
     super.key,
@@ -49,24 +63,29 @@ class GcPage extends StatelessWidget {
       body: SafeArea(
         minimum: roles.pageInsets,
         child: SizedBox.expand(
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(title, style: text.headlineLarge),
+          child: LayoutBuilder(
+            builder: (context, constraints) => _PageViewport(
+              extent: constraints.maxHeight,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(title, style: text.headlineLarge),
+                    ),
+                    if (description case final description?) ...[
+                      SizedBox(height: roles.metadataGap),
+                      Text(
+                        description,
+                        style: text.bodyLarge?.copyWith(color: roles.muted),
+                      ),
+                    ],
+                    SizedBox(height: roles.sectionGap),
+                    body,
+                  ],
                 ),
-                if (description case final description?) ...[
-                  SizedBox(height: roles.metadataGap),
-                  Text(
-                    description,
-                    style: text.bodyLarge?.copyWith(color: roles.muted),
-                  ),
-                ],
-                SizedBox(height: roles.sectionGap),
-                body,
-              ],
+              ),
             ),
           ),
         ),
