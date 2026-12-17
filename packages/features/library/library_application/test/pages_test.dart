@@ -32,6 +32,18 @@ class _Groups implements GroupRepository {
 }
 
 void main() {
+  test('collapse several pages to the final visible neighbour', () {
+    final store = _Groups();
+    final use = OrganiseGroups(store)
+      ..page(true)
+      ..page(true)
+      ..select('16');
+    expect(use.read().selected, '16');
+    store.rows.removeRange(4, 17);
+    final view = use.read();
+    expect(view.selected, '3');
+    expect(view.previous, isFalse);
+  });
   test(
     'follow an edit over the page boundary and recover from a vanished group',
     () {

@@ -60,18 +60,40 @@ final class OrganiseGroups {
     _selected = null;
   }
 
+  // A replacement can drop several pages at once. Find the final
+  // surviving neighbour without pulling the complete list into memory.
+  String? _lastVisible(int upper) {
+    var low = 0;
+    String? last;
+    while (low < upper) {
+      final mid = (low + upper) ~/ 2;
+      final row = _store.read(mid, 1, includeHidden: false).firstOrNull;
+      if (row == null) {
+        upper = mid;
+      } else {
+        last = row.id;
+        low = mid + 1;
+      }
+    }
+    return last;
+  }
+
   GroupView read() {
     final selected = _selected;
     if (selected != null) {
       final index = _store.index(selected, includeHidden: false);
       if (index != null) {
+        if (!_managing && _selectedIndex ~/ _step == _offset ~/ _step)
+          _offset = index ~/ _step * _step;
         _selectedIndex = index;
       } else {
         // Preserve the neighbouring visible selection, even at a page
         // boundary. No fallback to hidden content.
         final start = _selectedIndex == 0 ? 0 : _selectedIndex - 1;
         final around = _store.read(start, 2, includeHidden: false);
-        _selected = neighbour(around, selected, _selectedIndex - start)?.id;
+        _selected = around.isEmpty && start > 0
+            ? _lastVisible(start)
+            : neighbour(around, selected, _selectedIndex - start)?.id;
         _selectedIndex = _selected == null
             ? 0
             : _store.index(_selected!, includeHidden: false) ?? 0;

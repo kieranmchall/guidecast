@@ -5,7 +5,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Focus, Size;
+import 'package:flutter/widgets.dart' show FocusManager, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -134,8 +134,16 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      bool focused(String label) =>
-          Focus.of(tester.element(find.text(label).first)).hasFocus;
+      bool focused(String label) {
+        final focus = FocusManager.instance.primaryFocus?.context;
+        var found = false;
+        tester.element(find.text(label).first).visitAncestorElements((element) {
+          found = element == focus;
+          return !found;
+        });
+        return found;
+      }
+
       await tap('Movies');
       await tap('Travel');
       expect(find.text('Travel film'), findsOneWidget);
@@ -187,6 +195,19 @@ void main() {
       await tap('Done');
       await tap('All visible');
       expect(find.text('Travel film'), findsOneWidget);
+      publish(['A', 'B', 'C', 'D', 'E', 'F', 'G']);
+      await tester.pumpAndSettle();
+      await tap('More groups');
+      for (var step = 0; step < 20 && !focused('G'); step++) {
+        await key(LogicalKeyboardKey.tab);
+      }
+      expect(focused('G'), isTrue);
+      await key(choose);
+      expect(find.text('G film'), findsOneWidget);
+      publish(['A', 'B', 'C', 'D', 'E', 'F']);
+      await tester.pumpAndSettle();
+      expect(find.text('F film'), findsOneWidget);
+      expect(focused('F'), isTrue);
       expect(network.requests, 0);
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
     });

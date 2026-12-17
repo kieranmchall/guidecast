@@ -62,6 +62,7 @@ class _ShelfGalleryState extends State<ShelfGallery> {
               children: [
                 GcShelf(
                   title: 'Sample channels',
+                  selectedKey: const ValueKey('display'),
                   fallback: _menu,
                   children: [
                     GcTile(

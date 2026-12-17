@@ -162,10 +162,15 @@ class GcShelf extends StatefulWidget {
     required this.title,
     required this.children,
     required this.fallback,
+    this.selectedKey,
   });
   final String title;
   final List<Widget> children;
   final FocusNode fallback;
+
+  /// A paged collection may choose a new selection outside the old page.
+  /// Follow that choice only when the focused selection was removed.
+  final Key? selectedKey;
   @override
   State<GcShelf> createState() => _ShelfState();
 }
@@ -214,6 +219,8 @@ class _ShelfState extends State<GcShelf> {
     if (items.indexOf(current) == index) return;
     final next = items.contains(current)
         ? current
+        : current == oldWidget.selectedKey && items.contains(widget.selectedKey)
+        ? widget.selectedKey
         : items.elementAtOrNull(index) ?? items.lastOrNull;
     if (_covered) {
       _anchor = next;

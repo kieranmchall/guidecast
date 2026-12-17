@@ -168,6 +168,11 @@ class _GroupState extends State<LibraryGroups> {
         children: [
           GcShelf(
             key: const ValueKey('groups'),
+            selectedKey: page.managing
+                ? (editing == null ? null : ValueKey((group: editing.id)))
+                : (page.selected == null
+                      ? const ValueKey('all')
+                      : ValueKey((group: page.selected!))),
             title: page.managing ? 'Choose a group to edit' : 'Groups',
             fallback: page.hasGroups ? _manage : widget.back,
             children: [
