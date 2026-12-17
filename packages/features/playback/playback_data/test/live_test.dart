@@ -77,6 +77,11 @@ void main() {
       expect(await stream.moveNext(), isTrue);
       expect(stream.current, LiveEvent.playing);
       db.beginSection(live)
+        ..stage([ListingRow('1', 'Renamed')])
+        ..commit();
+      await Future<void>.delayed(Duration.zero);
+      expect(player.commands, ['open']);
+      db.beginSection(live)
         ..stage([
           GroupRow('a', 'Group'),
           ListingRow('1', 'First', groups: ['a']),

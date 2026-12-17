@@ -53,7 +53,15 @@ final class _MediaInput {
       if (offset > 0)
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
       final response = await request.close().timeout(_timeout);
-      if ([301, 302, 303, 307, 308].contains(response.statusCode)) {
+      final status = response.statusCode;
+      if (status == 401 || status == 403) throw PlayerFailure.authentication;
+      // Explicit backoff takes precedence over a redirect or format fallback.
+      if (status == 509 ||
+          (status >= 300 &&
+              response.headers[HttpHeaders.retryAfterHeader] != null)) {
+        throw PlayerFailure.refused;
+      }
+      if ([301, 302, 303, 307, 308].contains(status)) {
         final location = response.headers.value(HttpHeaders.locationHeader);
         await response.listen(null).cancel();
         if (location == null) throw PlayerFailure.refused;
@@ -63,17 +71,6 @@ final class _MediaInput {
           throw PlayerFailure.refused;
         }
         continue;
-      }
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        throw PlayerFailure.authentication;
-      }
-      final status = response.statusCode;
-      // Never immediately retry an explicit backoff, connection limit or
-      // permanent client refusal. Preserve the timeout recovery path.
-      if (status == 509 ||
-          (status >= 400 &&
-              response.headers[HttpHeaders.retryAfterHeader] != null)) {
-        throw PlayerFailure.refused;
       }
       if (start == source.uri &&
           (source.format == StreamFormat.hls ||
