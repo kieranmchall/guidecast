@@ -67,13 +67,28 @@ final class _MediaInput {
       if (response.statusCode == 401 || response.statusCode == 403) {
         throw PlayerFailure.authentication;
       }
-      if (source.format == StreamFormat.hls &&
-          start == source.uri &&
-          (response.statusCode == 404 || response.statusCode == 415)) {
+      final status = response.statusCode;
+      // Never immediately retry an explicit backoff, connection limit or
+      // permanent client refusal. Preserve the timeout recovery path.
+      if (status == 509 ||
+          (status >= 400 &&
+              response.headers[HttpHeaders.retryAfterHeader] != null)) {
+        throw PlayerFailure.refused;
+      }
+      if (start == source.uri &&
+          (source.format == StreamFormat.hls ||
+              source.format == StreamFormat.transportStream) &&
+          (status == 404 || status == 415)) {
         throw PlayerFailure.unsupported;
       }
-      // Refusal and connection limits must never trigger a reconnect.
-      if (response.statusCode == 429 || response.statusCode == 509) {
+      // A segment can age out of a live playlist before the reader gets it.
+      // Reopen the playlist under the session's bounded retry budget.
+      if (source.format == StreamFormat.hls &&
+          start != source.uri &&
+          status == 404) {
+        throw PlayerFailure.transport;
+      }
+      if (status >= 400 && status < 500 && status != 408) {
         throw PlayerFailure.refused;
       }
       if (response.statusCode != (offset > 0 ? 206 : 200))
