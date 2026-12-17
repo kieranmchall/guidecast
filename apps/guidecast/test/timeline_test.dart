@@ -152,13 +152,9 @@ void main() {
         Future<void> paint(int phase) async {
           await tester.runAsync(() async {
             preview.send(phase);
-            for (
-              var tick = 0;
-              tick < 100 && !tester.binding.hasScheduledFrame;
-              tick++
-            ) {
-              await Future<void>.delayed(const Duration(milliseconds: 5));
-            }
+            // Let the platform decoder deliver the synthetic image outside
+            // the widget test's fake clock. The golden checks the pixels.
+            await Future<void>.delayed(const Duration(milliseconds: 120));
           });
           await tester.pumpAndSettle();
         }
