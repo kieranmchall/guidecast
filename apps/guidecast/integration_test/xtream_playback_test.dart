@@ -46,7 +46,10 @@ void main() {
               },
             }),
             'get_live_categories' => '[]',
-            'get_live_streams' => '[{"stream_id":7,"name":"fixture-title"}]',
+            'get_live_streams' =>
+              mode == 'malformed'
+                  ? 'fixture-title'
+                  : '[{"stream_id":7,"name":"fixture-title"}]',
             _ => throw StateError('Unexpected metadata request'),
           });
         } else {
@@ -57,7 +60,11 @@ void main() {
           );
           if (!opened.isCompleted) opened.complete();
           if (mode == 'hold') return;
-          if (mode == 'limit') {
+          if (mode == 'transport') {
+            response.statusCode = 503;
+          } else if (mode == 'denied') {
+            response.statusCode = 403;
+          } else if (mode == 'limit') {
             response.statusCode = 429;
           } else {
             await response.addStream(
@@ -122,6 +129,21 @@ void main() {
       );
       expect(hits, 1);
       expect(streams, 0);
+    });
+  }
+  test('an invalid catalogue never initiates playback', () async {
+    mode = 'malformed';
+    await verify(await launch(), 77, 'not run (catalogue)');
+    expect(streams, 0);
+  });
+  for (final entry in {
+    'transport': 'transport',
+    'denied': 'rejected',
+  }.entries) {
+    test('one attempt reports only a safe ${entry.key} category', () async {
+      mode = entry.key;
+      await verify(await launch(), 1, 'failed (${entry.value})');
+      expect(streams, 1);
     });
   }
   test('exclusive lock spans connection, signal and release', () async {
