@@ -124,7 +124,8 @@ final class _Check {
       await accounts.authenticate(login, approvedOrigin: login.insecureOrigin);
       if (cancelled) throw SignInFailure.cancelled;
       // The dedicated account allows just one stream. Never disturb a viewer.
-      if ((accounts.activeConnections ?? 0) != 0) {
+      if (accounts.connectionInUse == null) throw SignInFailure.malformed;
+      if (accounts.connectionInUse!) {
         stdout.writeln('Authentication stopped (busy)');
         exitCode = 1;
         return;

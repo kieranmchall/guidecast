@@ -79,7 +79,13 @@ void main() {
               'user_info': {
                 'auth': mode == 'denied' ? 0 : 1,
                 'status': 'Active',
-                'active_cons': mode == 'busy' ? '1' : 0,
+                'active_cons': switch (mode) {
+                  'busy' => '1',
+                  'numeric' => 1.0,
+                  'decimal' => '1.0',
+                  'invalid' => 'unavailable',
+                  _ => 0,
+                },
                 'max_connections': '1',
               },
             }),
@@ -218,6 +224,9 @@ void main() {
   );
   for (final entry in {
     'busy': 'stopped (busy)',
+    'numeric': 'stopped (busy)',
+    'decimal': 'stopped (busy)',
+    'invalid': 'failed (malformed)',
     'limit': 'failed (unreachable)',
     'denied': 'failed (rejected)',
   }.entries) {

@@ -19,10 +19,10 @@ final class XtreamAccounts implements AccountRepository {
   VaultAccount? get library => _library;
   bool _writing = false;
 
-  /// Advisory only, from the last successful authentication. An absent
-  /// count is different from a provider explicitly reporting zero.
-  int? get activeConnections => _activeConnections;
-  int? _activeConnections;
+  /// From the last successful authentication. A malformed count is unknown.
+  /// Normal app sign-in does not depend on the optional connection field.
+  bool? get connectionInUse => _connectionInUse;
+  bool? _connectionInUse;
   OriginPolicy get activePolicy => _active ?? (throw SignInFailure.storage);
 
   OriginPolicy _policy(ProviderLogin login) => OriginPolicy(
@@ -70,7 +70,7 @@ final class XtreamAccounts implements AccountRepository {
           'password': login.password,
         },
       );
-      final int? connections;
+      final bool? inUse;
       final call = client.send(NetworkRequest(target));
       try {
         final reply = await call.response;
@@ -83,7 +83,7 @@ final class XtreamAccounts implements AccountRepository {
             throw SignInFailure.malformed;
           body.add(bytes);
         }
-        connections = _validate(body.takeBytes());
+        inUse = _validate(body.takeBytes());
       } finally {
         call.cancel();
       }
@@ -101,7 +101,7 @@ final class XtreamAccounts implements AccountRepository {
         );
         _active = policy;
         _library = library;
-        _activeConnections = connections;
+        _connectionInUse = inUse;
       } catch (_) {
         throw SignInFailure.storage;
       } finally {
@@ -132,7 +132,7 @@ final class XtreamAccounts implements AccountRepository {
 
   static const _accountLimit = 1024 * 1024;
 
-  int? _validate(List<int> bytes) {
+  bool? _validate(List<int> bytes) {
     try {
       final response = jsonDecode(utf8.decode(bytes));
       if (response is! Map || response['user_info'] is! Map)
@@ -159,8 +159,12 @@ final class XtreamAccounts implements AccountRepository {
           throw SignInFailure.expired;
         }
       }
-      final count = info['active_cons'];
-      return count == null ? null : int.tryParse(count.toString());
+      if (!info.containsKey('active_cons')) return false;
+      final count = num.tryParse(info['active_cons'].toString());
+      if (count == null || !count.isFinite || count < 0 || count % 1 != 0) {
+        return null;
+      }
+      return count > 0;
     } on SignInFailure {
       rethrow;
     } catch (_) {
