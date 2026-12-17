@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
@@ -15,37 +14,7 @@ import 'package:test/test.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
-/// Pin the simulated public destination to the loopback fixture. Reject
-/// every other outbound connection, even if the transport regresses.
-final class _FixtureOnly extends IOOverrides {
-  _FixtureOnly(this.origin, this.media);
-  final Uri origin, media;
-  int pinned = 0;
-  @override
-  Future<ConnectionTask<Socket>> socketStartConnect(
-    dynamic address,
-    int port, {
-    dynamic sourceAddress,
-    int sourcePort = 0,
-  }) {
-    if (address is InternetAddress &&
-        address.address == media.host &&
-        port == media.port) {
-      pinned++;
-    } else if (address.toString() != origin.host || port != origin.port) {
-      throw StateError('Unpinned destination');
-    }
-    return super.socketStartConnect(InternetAddress.loopbackIPv4, port);
-  }
-}
-
-Uri _destination(int port) => Uri(
-  scheme: 'http',
-  host: InternetAddress.fromRawAddress(Uint8List.fromList([93, 184, 216, 34]))
-      .address,
-  port: port,
-  path: '/ticket',
-);
+import 'media_fixture.dart';
 
 void main() {
   late Directory directory;
@@ -162,7 +131,7 @@ void main() {
       () async {
         final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() => other.close(force: true));
-        final target = _destination(other.port);
+        final target = fixtureDestination(other.port);
         redirect = target.toString();
         final hits = <String>[];
         other.listen((request) async {
@@ -187,7 +156,7 @@ void main() {
           }
         });
         expect(policy.allows(target), isFalse);
-        final only = _FixtureOnly(base, target);
+        final only = FixtureOnly(base, target);
         await IOOverrides.runWithIOOverrides(() async {
           final engine = createMpvPlayer(policy, silent: true);
           addTearDown(engine.dispose);
@@ -221,7 +190,7 @@ void main() {
       addTearDown(() => other.close(force: true));
       final third = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => third.close(force: true));
-      final target = _destination(other.port);
+      final target = fixtureDestination(other.port);
       int hits = 0, leaks = 0;
       other.listen((req) {
         hits++;
@@ -236,7 +205,7 @@ void main() {
         leaks++;
         req.response.close();
       });
-      final only = _FixtureOnly(base, target);
+      final only = FixtureOnly(base, target);
       await IOOverrides.runWithIOOverrides(() async {
         final player = createMpvPlayer(policy, silent: true);
         addTearDown(player.dispose);
@@ -284,7 +253,7 @@ void main() {
     test('invalid delegated HLS segment $segment stops the tune', () async {
       final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => other.close(force: true));
-      final target = _destination(other.port);
+      final target = fixtureDestination(other.port);
       redirect = target.toString();
       final hits = <String>[];
       other.listen((request) {
@@ -294,7 +263,7 @@ void main() {
         );
         request.response.close();
       });
-      final only = _FixtureOnly(base, target);
+      final only = FixtureOnly(base, target);
       await IOOverrides.runWithIOOverrides(() async {
         final player = createMpvPlayer(policy, silent: true);
         addTearDown(player.dispose);

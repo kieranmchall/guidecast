@@ -42,7 +42,17 @@ enum OnDemandPhase {
   buffering,
   failed,
   denied,
-  ended,
+  redirectBlocked,
+  unsupported,
+  rejected,
+  refused,
+  cancelled,
+  ended;
+
+  bool get terminal => switch (this) {
+    loading || playing || paused || buffering => false,
+    _ => true,
+  };
 }
 
 /// Public playback state. Identity comes from the authorised catalogue row,

@@ -321,7 +321,7 @@ void main() {
     expect(movies.cached(items[1]), isNull);
     await expectLater(
       movies.refresh(items.first),
-      throwsA(ImportFailure.unreachable),
+      throwsA(ImportFailure.malformed),
     );
     expect(movies.cached(items.first)?.summary, 'Something');
     await expectLater(
@@ -360,6 +360,7 @@ void main() {
     };
     final other = {'id': 22, 'title': 'Same', 'plot': 'synthetic-password'};
     Object? episodes = [];
+    Map<String, Object?>? envelope;
     final started = Completer<void>();
     final release = Completer<void>();
     final transport = FakeNetworkTransport((request, _) async {
@@ -371,7 +372,9 @@ void main() {
       return NetworkResponse(
         200,
         NetworkHeaders({}),
-        Stream.value(utf8.encode(jsonEncode({'episodes': episodes}))),
+        Stream.value(
+          utf8.encode(jsonEncode(envelope ?? {'episodes': episodes})),
+        ),
       );
     });
     final policy = OriginPolicy();
@@ -456,11 +459,104 @@ void main() {
       },
     ]) {
       episodes = bad;
-      await expectLater(repo.refresh(item), throwsA(isA<ImportFailure>()));
+      await expectLater(
+        repo.refresh(item),
+        throwsA(
+          bad is List && bad.isEmpty
+              ? ImportFailure.unexpectedEmpty
+              : ImportFailure.malformed,
+        ),
+      );
       expect(
         repo.cached(item)?.seasons?.single.episodes.first.summary,
         'First',
       );
+    }
+    envelope = {
+      'episodes': [
+        {...first, 'season': 2},
+        {...other, 'season': 2},
+      ],
+      'errors': [],
+      'status': 'In production',
+      'message': 'Access denied',
+    };
+    expect((await repo.refresh(item)).seasons!.single.episodes.length, 2);
+    for (final (body, failure) in <(Map<String, Object?>, ImportFailure)>[
+      (
+        {
+          'info': {'plot': 'Unused'},
+        },
+        ImportFailure.malformed,
+      ),
+      ({'episodes': null}, ImportFailure.malformed),
+      ({'episodes': 'unavailable'}, ImportFailure.malformed),
+      ({'episodes': []}, ImportFailure.unexpectedEmpty),
+      ({'episodes': {}}, ImportFailure.unexpectedEmpty),
+      ({'error': 'unavailable'}, ImportFailure.unreachable),
+      ({'status': 403, 'episodes': []}, ImportFailure.denied),
+      (
+        {
+          'status': '  Forbidden ',
+          'episodes': [first],
+        },
+        ImportFailure.denied,
+      ),
+      (
+        {
+          'auth': ' False ',
+          'episodes': [other],
+        },
+        ImportFailure.denied,
+      ),
+      (
+        {
+          'success': 'false',
+          'episodes': [first],
+        },
+        ImportFailure.unreachable,
+      ),
+      ({'code': 500, 'episodes': []}, ImportFailure.unreachable),
+      (
+        {
+          'errors': ['fixture'],
+          'episodes': {},
+        },
+        ImportFailure.unreachable,
+      ),
+      ({'status': 'Unknown'}, ImportFailure.malformed),
+      ({'error': true, 'episodes': []}, ImportFailure.unreachable),
+      ({'success': false, 'episodes': {}}, ImportFailure.unreachable),
+      (
+        {
+          'user_info': {'auth': '0'},
+          'episodes': [],
+          'error': true,
+        },
+        ImportFailure.denied,
+      ),
+      (
+        {
+          'error': {'code': 403},
+          'episodes': {},
+        },
+        ImportFailure.denied,
+      ),
+      (
+        {
+          'auth': false,
+          'episodes': [other],
+        },
+        ImportFailure.denied,
+      ),
+    ]) {
+      final before = transport.requests;
+      envelope = body;
+      await expectLater(repo.refresh(item), throwsA(failure));
+      expect(transport.requests, before + 1);
+      final saved = repo.cached(item)!.seasons!.single.episodes;
+      expect(saved.map((e) => e.id.providerId), ['21', '22']);
+      expect(saved.first.summary, 'First');
     }
     db.setProtected(LibraryKey(LibraryKind.series, 'a'), enabled: true);
     expect(repo.cached(item), isNull);
@@ -715,15 +811,32 @@ void main() {
           () =>
               Stream.value(utf8.encode('[{"stream_id":2,"name":"Different"}]')),
         );
+        final stages = <CatalogueStage>[];
         await expectLater(
-          repo.importSection(Shelf.live).drain<void>(),
+          repo.importSection(Shelf.live, onStage: stages.add).drain<void>(),
           throwsA(ImportFailure.unexpectedEmpty),
         );
+        expect(stages, [
+          CatalogueStage.groups,
+          CatalogueStage.listings,
+          CatalogueStage.publication,
+        ]);
         expect(db.groups(LibraryPage(kind)).single.id, '3');
         expect(db.listings(LibraryPage(kind)).single.id, '1');
         expect(db.lastSuccess(kind), before);
       },
     );
+    test('busy storage fails before any catalogue request stage', () async {
+      final write = db.beginLoad(LibraryKind.live);
+      addTearDown(write.rollback);
+      final stages = <CatalogueStage>[];
+      final repo = setup(() => const Stream.empty());
+      await expectLater(
+        repo.importSection(Shelf.series, onStage: stages.add).drain<void>(),
+        throwsA(ImportFailure.storage),
+      );
+      expect(stages, isEmpty);
+    });
     test('empty arrays publish once with zero rows', () async {
       final repo = setup(() => Stream.value(utf8.encode('[]')));
       expect(await repo.importSection(Shelf.live).toList(), isEmpty);
