@@ -9,7 +9,10 @@ void main() {
       ' a+b?&=“” ',
     );
     final candidate = draft.validate();
-    expect(candidate.server.toString(), 'https://tv.example:8090/a%20b/@portal');
+    expect(
+      candidate.server.toString(),
+      'https://tv.example:8090/a%20b/@portal',
+    );
     expect(candidate.username, draft.username);
     expect(candidate.password, draft.password);
     expect(candidate.insecureOrigin, isNull);
