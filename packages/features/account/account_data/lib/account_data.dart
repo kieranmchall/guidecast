@@ -18,6 +18,7 @@ final class XtreamAccounts implements AccountRepository {
   VaultAccount? _library;
   VaultAccount? get library => _library;
   bool _writing = false;
+  bool _recovering = false;
 
   /// From the last successful authentication. A malformed count is unknown.
   /// Normal app sign-in does not depend on the optional connection field.
@@ -42,18 +43,56 @@ final class XtreamAccounts implements AccountRepository {
       ).validate();
       _active = _policy(login);
       _library = saved.library;
+      _recovering = false;
       return true;
     } on VaultFailure catch (error) {
-      if (error == VaultFailure.missing) return false;
+      if (error == VaultFailure.denied || error == VaultFailure.inaccessible) {
+        _recovering = true;
+        throw SignInFailure.accessDenied;
+      }
+      if (error == VaultFailure.missing) {
+        if (_recovering) throw SignInFailure.storage;
+        return false;
+      }
       if (error == VaultFailure.cleanupRequired) {
         // Database deletion precedes vault cleanup. Complete an interrupted
         // vault clear before allowing another login.
         try {
           await _vault.clear();
+          _recovering = false;
         } catch (_) {
           throw SignInFailure.storage;
         }
         return false;
+      }
+      throw SignInFailure.storage;
+    } catch (_) {
+      throw SignInFailure.storage;
+    }
+  }
+
+  // Recovery may never create a new library or switch the saved identity.
+  // Recheck before dispatch and after the network round trip.
+  Future<ProviderCredentials> _savedLogin(ProviderLogin candidate) async {
+    try {
+      final saved = await _vault.read(VaultKey.login);
+      final original = Login(
+        saved.server,
+        saved.username,
+        saved.password,
+      ).validate();
+      if (original.server != candidate.server ||
+          original.username != candidate.username) {
+        throw SignInFailure.differentAccount;
+      }
+      return saved;
+    } on SignInFailure catch (reason) {
+      if (reason == SignInFailure.differentAccount) rethrow;
+      throw SignInFailure.storage;
+    } on VaultFailure catch (reason) {
+      if (reason == VaultFailure.denied ||
+          reason == VaultFailure.inaccessible) {
+        throw SignInFailure.accessDenied;
       }
       throw SignInFailure.storage;
     } catch (_) {
@@ -75,6 +114,8 @@ final class XtreamAccounts implements AccountRepository {
     final policy = _policy(login);
     final client = _pending = _connect(policy);
     try {
+      final saved = _recovering ? await _savedLogin(login) : null;
+      if (_pending != client) throw SignInFailure.cancelled;
       final target = login.server.replace(
         path: '${login.server.path}/player_api.php',
         queryParameters: {
@@ -100,19 +141,29 @@ final class XtreamAccounts implements AccountRepository {
         call.cancel();
       }
       if (_pending != client) throw SignInFailure.cancelled;
+      if (saved != null) {
+        final current = await _savedLogin(login);
+        if (_pending != client) throw SignInFailure.cancelled;
+        if (saved.library?.id != current.library?.id ||
+            saved.password != current.password) {
+          throw SignInFailure.storage;
+        }
+      }
       _writing = true;
       try {
-        final library = VaultAccount.generate();
-        await _vault.replace(
-          ProviderCredentials(
-            login.server.toString(),
-            login.username,
-            login.password,
-            library: library,
-          ),
-        );
+        final library = saved == null ? VaultAccount.generate() : saved.library;
+        if (saved == null || saved.password != login.password)
+          await _vault.replace(
+            ProviderCredentials(
+              login.server.toString(),
+              login.username,
+              login.password,
+              library: library,
+            ),
+          );
         _active = policy;
         _library = library;
+        _recovering = false;
         _connectionInUse = activity.$1;
         _reportedConnections = activity.$2;
       } catch (_) {

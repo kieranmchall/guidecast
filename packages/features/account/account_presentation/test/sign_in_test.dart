@@ -15,6 +15,7 @@ class _Fake implements AccountRepository {
   int requests = 0;
   bool restored = false;
   bool denied = false;
+  bool accessDenied = false;
   bool cancelled = false;
   SignInFailure? failure;
   Completer<void>? pending;
@@ -36,6 +37,7 @@ class _Fake implements AccountRepository {
 
   @override
   Future<bool> restore() async {
+    if (accessDenied) throw SignInFailure.accessDenied;
     if (denied) throw SignInFailure.storage;
     return restored;
   }
@@ -178,6 +180,84 @@ void main() {
     final platform = tv ? 'tv' : 'desktop';
     final next = tv ? LogicalKeyboardKey.arrowDown : LogicalKeyboardKey.tab;
     final activate = tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter;
+    testWidgets(
+      '$platform saved login denial offers sign-in and offline retry',
+      (tester) async {
+        repo.accessDenied = true;
+        await show(tester, tv: tv);
+        expect(find.text('Sign in again'), findsOneWidget);
+        expect(find.byType(GcPasswordField), findsNothing);
+        await expectLater(
+          find.byType(GcApp),
+          matchesGoldenFile('goldens/${platform}_denied.png'),
+        );
+        await tester.sendKeyEvent(next);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(activate);
+        await tester.pumpAndSettle();
+        expect(bloc.state.recovering, isTrue);
+        expect(
+          tester
+              .widget<GcTextField>(find.byType(GcTextField).first)
+              .focusNode!
+              .hasFocus,
+          isTrue,
+        );
+        await expectLater(
+          find.byType(GcApp),
+          matchesGoldenFile('goldens/${platform}_reauth.png'),
+        );
+        await enter(tester, input.address);
+        await tester.tap(find.text('Sign in'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Go back'));
+        await tester.pumpAndSettle();
+        expect(bloc.state.recovering, isTrue);
+        expect(repo.requests, 0);
+        if (tv) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        }
+        await tester.pumpAndSettle();
+        expect(bloc.state.phase, AccountPhase.recovery);
+        expect(find.byType(GcPasswordField), findsNothing);
+        repo.accessDenied = false;
+        repo.restored = true;
+        await tester.sendKeyEvent(activate);
+        await tester.pumpAndSettle();
+        expect(bloc.state.phase, AccountPhase.ready);
+        expect(repo.requests, 0);
+      },
+    );
+
+    testWidgets(
+      '$platform manual sign-in keeps recovery through a rejected login',
+      (tester) async {
+        repo.accessDenied = true;
+        await show(tester, tv: tv);
+        await tester.tap(find.text('Sign in again'));
+        await tester.pumpAndSettle();
+        await enter(tester, 'example.test');
+        repo.failure = SignInFailure.rejected;
+        await tester.tap(find.text('Sign in'));
+        await tester.pumpAndSettle();
+        expect(repo.requests, 1);
+        expect(bloc.state.recovering, isTrue);
+        expect(find.text('Back'), findsOneWidget);
+        repo.failure = null;
+        await tester.tap(find.text('Try again'));
+        await tester.pumpAndSettle();
+        expect(repo.requests, 2);
+        expect(bloc.state.phase, AccountPhase.ready);
+        expect(find.byType(GcPasswordField), findsNothing);
+        expect(
+          trace.lines.join(),
+          isNot(matches('secret|example-user|example.test')),
+        );
+      },
+    );
+
     testWidgets('$platform recovery keeps focus and retries offline', (
       tester,
     ) async {

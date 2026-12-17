@@ -8,6 +8,10 @@ sealed class AccountIntent {}
 
 final class Restore extends AccountIntent {}
 
+final class SignInAgain extends AccountIntent {}
+
+final class BackToRecovery extends AccountIntent {}
+
 final class LocalResetCompleted extends AccountIntent {}
 
 final class _Submit extends AccountIntent {}
@@ -31,9 +35,11 @@ final class AccountState {
   const AccountState(
     this.phase, {
     this.failure,
+    this.recovering = false,
     this.focus = AccountFocus.address,
   });
   final AccountPhase phase;
+  final bool recovering;
   final SignInFailure? failure;
   final AccountFocus focus;
 }
@@ -54,8 +60,9 @@ AccountState _reduce(AccountState current, SignInResult result) {
   return switch (result) {
     SignedIn() => const AccountState(AccountPhase.ready),
     NeedsSetup() => const AccountState(AccountPhase.editing),
-    NeedsConsent() => const AccountState(
+    NeedsConsent() => AccountState(
       AccountPhase.confirming,
+      recovering: current.recovering,
       focus: AccountFocus.submit,
     ),
     SignInFailed(:final reason) when current.phase == AccountPhase.opening =>
@@ -66,8 +73,10 @@ AccountState _reduce(AccountState current, SignInResult result) {
       ),
     SignInFailed(:final reason) => AccountState(
       AccountPhase.editing,
+      recovering: current.recovering,
       failure: reason,
       focus: switch (reason) {
+        SignInFailure.differentAccount ||
         SignInFailure.address ||
         SignInFailure.redirect ||
         SignInFailure.certificate => AccountFocus.address,
@@ -115,6 +124,25 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
   void _handle(AccountIntent intent, Emitter<AccountState> emit) {
     if (_closed) return;
     switch (intent) {
+      case SignInAgain():
+        if (state.phase != AccountPhase.recovery ||
+            state.failure != SignInFailure.accessDenied)
+          return;
+        emit(const AccountState(AccountPhase.editing, recovering: true));
+        _effects.add(FocusField(AccountFocus.address));
+      case BackToRecovery():
+        if (state.phase != AccountPhase.editing ||
+            !state.recovering ||
+            _candidate != null)
+          return;
+        emit(
+          const AccountState(
+            AccountPhase.recovery,
+            failure: SignInFailure.accessDenied,
+            focus: AccountFocus.submit,
+          ),
+        );
+        _effects.add(FocusField(AccountFocus.submit));
       case LocalResetCompleted():
         if (state.phase != AccountPhase.ready) return;
         _candidate = null;
@@ -132,22 +160,29 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
         _launch(_signIn.restore());
       case _Submit():
         emit(
-          const AccountState(AccountPhase.checking, focus: AccountFocus.submit),
+          AccountState(
+            AccountPhase.checking,
+            recovering: state.recovering,
+            focus: AccountFocus.submit,
+          ),
         );
         _launch(_signIn(_candidate!));
       case Consent(:final allowed):
         if (state.phase != AccountPhase.confirming) return;
         if (allowed) {
           emit(
-            const AccountState(
+            AccountState(
               AccountPhase.checking,
+              recovering: state.recovering,
               focus: AccountFocus.submit,
             ),
           );
           _launch(_signIn(_candidate!, approvedOrigin: _origin));
         } else {
           _candidate = null;
-          emit(const AccountState(AccountPhase.editing));
+          emit(
+            AccountState(AccountPhase.editing, recovering: state.recovering),
+          );
           _effects.add(FocusField(AccountFocus.address));
         }
         _origin = null;
