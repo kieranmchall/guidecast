@@ -4,6 +4,10 @@ resolution: workspace
 environment:
   sdk: ^3.14.0
 dependencies:
+  account_domain: any
+  account_application: any
+  account_data: any
+  account_presentation: any
   database_core: any
   database_sqlite: any
   design_system: any

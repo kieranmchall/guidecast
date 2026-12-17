@@ -26,6 +26,21 @@ const corePath = '$networkRoot/network_core';
 const testingPath = '$networkRoot/network_testing';
 const hostPath = 'apps/guidecast';
 
+const accountRoot = 'packages/features/account';
+const _accountDependencies = {
+  'account_domain': <String>{},
+  'account_application': {'account_domain'},
+  'account_data': {'account_domain', 'network_core', 'vault_core'},
+  'account_presentation': {
+    'account_domain',
+    'account_application',
+    'design_system',
+    'flutter',
+    'bloc',
+    'flutter_bloc',
+  },
+};
+
 /// Used for manifest edges, imports (including conditional ones) and exports.
 String? infrastructureBoundary(
   String path,
@@ -68,6 +83,15 @@ String? infrastructureBoundary(
     return 'test-only';
   if (path == corePath && !test && dependency != 'network_core')
     return 'pure-core';
+  if (!test) {
+    for (final entry in _accountDependencies.entries) {
+      if (path == '$accountRoot/${entry.key}' &&
+          dependency != entry.key &&
+          !entry.value.contains(dependency)) {
+        return 'account-layer';
+      }
+    }
+  }
   return null;
 }
 

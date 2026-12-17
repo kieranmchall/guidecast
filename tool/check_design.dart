@@ -32,6 +32,10 @@ Future<void> main() async {
       file.copySync(source.path);
       fixtures[source.path] = (
         path: switch (parts[1]) {
+          'accountdomain' => '$accountRoot/account_domain/lib/case.dart',
+          'accountapp' => '$accountRoot/account_application/lib/case.dart',
+          'accountdata' => '$accountRoot/account_data/lib/case.dart',
+          'accountview' => '$accountRoot/account_presentation/lib/case.dart',
           'player' => '$playerAdapter/lib/src/engine.dart',
           'playercore' => '$playerCore/lib/player_core.dart',
           'database' => '$databaseAdapter/lib/database_sqlite.dart',

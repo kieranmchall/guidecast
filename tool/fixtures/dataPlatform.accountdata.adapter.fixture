@@ -1,0 +1,2 @@
+import 'package:vault_platform/vault_platform.dart';
+final open = createCredentialVault;
