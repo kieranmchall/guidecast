@@ -26,6 +26,10 @@ workspace:
   - packages/features/catalogue/catalogue_application
   - packages/features/catalogue/catalogue_data
   - packages/features/catalogue/catalogue_presentation
+  - packages/features/guide/guide_application
+  - packages/features/guide/guide_data
+  - packages/features/guide/guide_domain
+  - packages/features/guide/guide_presentation
   - apps/guidecast
 dev_dependencies:
   analyzer: ^14.0.0

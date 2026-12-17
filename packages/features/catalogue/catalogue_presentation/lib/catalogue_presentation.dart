@@ -200,10 +200,14 @@ class CatalogueList extends StatelessWidget {
     required this.bloc,
     required this.shelf,
     required this.back,
+    this.details = const {},
+    this.footer,
   });
   final CatalogueBloc bloc;
   final Shelf shelf;
   final FocusNode back;
+  final Map<String, String> details;
+  final Widget? footer;
 
   @override
   Widget build(
@@ -270,6 +274,7 @@ class CatalogueList extends StatelessWidget {
                     label: item.title,
                     symbol: shelf.symbol,
                     detail:
+                        details[item.id.providerId] ??
                         item.subtitle ??
                         switch (shelf) {
                           Shelf.live => 'Live channel',
@@ -301,6 +306,7 @@ class CatalogueList extends StatelessWidget {
                 ],
               ),
           ],
+          if (footer case final Widget component) component,
         ],
       );
     },

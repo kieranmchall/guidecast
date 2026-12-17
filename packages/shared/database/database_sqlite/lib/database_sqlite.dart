@@ -14,7 +14,7 @@ LocalDatabase openLocalDatabase(String path) {
   return _connect(path, writer: false);
 }
 
-_SqliteStore _connect(String path, {required bool writer}) {
+_SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
   final db = _storage(
     () => sqlite3.open(
       path,
@@ -26,7 +26,9 @@ _SqliteStore _connect(String path, {required bool writer}) {
     // session immediately reopens. Allow that transient lock to drain.
     db.execute('PRAGMA busy_timeout = 1000');
     db.execute('PRAGMA secure_delete = ON');
-    db.execute('PRAGMA temp_store = MEMORY');
+    db.execute(
+      guide ? 'PRAGMA temp_store = FILE' : 'PRAGMA temp_store = MEMORY',
+    );
     if (!writer) {
       _migrate(db);
       // Readers keep browsing the last publication during a large write.
@@ -131,7 +133,7 @@ void _validateLegacyRows(Database db) {
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 4 || version < 0) throw DatabaseFailure.migration;
+    if (version > 5 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -168,6 +170,24 @@ void _migrate(Database db) {
       db.execute('DROP TABLE live_favourites');
       db.userVersion = 4;
     }
+    if (version < 5) {
+      db.execute(
+        'CREATE TABLE guide_sources(source TEXT PRIMARY KEY,updated INTEGER NOT NULL)',
+      );
+      db.execute(
+        'CREATE TABLE guide_stations(source TEXT,channel TEXT,occurrences INTEGER,PRIMARY KEY(source,channel))',
+      );
+      db.execute(
+        'CREATE TABLE guide_entries(source TEXT,channel TEXT,start INTEGER,stop INTEGER,title TEXT)',
+      );
+      db.execute(
+        'CREATE INDEX by_interval ON guide_entries(source,channel,start,stop)',
+      );
+      db.execute(
+        'CREATE INDEX IF NOT EXISTS by_guide_id ON channels(kind,guide_id)',
+      );
+      db.userVersion = 5;
+    }
     db.select(
       '''SELECT c.kind,c.id,c.title,c.artwork,c.position,m.group_id,g.title,f.kind,f.id,p.total,p.success_ms
       FROM channels c,memberships m,provider_groups g,favourites f,published p LIMIT 0''',
@@ -191,6 +211,160 @@ final class _SqliteStore implements LocalDatabase {
   final Database _db;
   final _events = StreamController<DatabaseChange>.broadcast();
   SectionLoad? _pending;
+  BatchLoad<GuideEntry>? _guide;
+  @override
+  BatchLoad<GuideEntry> beginGuideLoad(GuideSource source) {
+    _check();
+    if (_guide != null) throw DatabaseFailure.busy;
+    return _guide = _BackgroundLoad<GuideEntry>(_path, source, (published) {
+      _guide = null;
+      if (published && !_events.isClosed) _events.add(DatabaseChange.guide);
+    });
+  }
+
+  @override
+  String? guideIdFor(String liveId) {
+    _check();
+    return _storage(
+      () =>
+          _db
+                  .select(
+                    '''
+      SELECT guide_id FROM channels c WHERE c.kind='live' AND c.id=? AND c.guide_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM channels x WHERE x.kind='live' AND x.guide_id=c.guide_id AND x.id<>c.id)
+    ''',
+                    [liveId],
+                  )
+                  .firstOrNull?['guide_id']
+              as String?,
+    );
+  }
+
+  @override
+  GuideLoad beginGuide(GuideSource source) {
+    _check();
+    if (_guide != null) throw DatabaseFailure.busy;
+    final key = source.name;
+    void clear() {
+      _db.execute('DELETE FROM staging_stations');
+      _db.execute('DELETE FROM staging_entries');
+    }
+
+    _storage(() {
+      _db.execute(
+        'CREATE TEMP TABLE IF NOT EXISTS staging_stations(channel TEXT PRIMARY KEY,occurrences INTEGER)',
+      );
+      _db.execute(
+        'CREATE TEMP TABLE IF NOT EXISTS staging_entries(channel TEXT,start INTEGER,stop INTEGER,title TEXT)',
+      );
+      clear();
+    });
+    final tx = GuideLoad(
+      (batch) => _storage(() {
+        final station = _db.prepare(
+          'INSERT INTO staging_stations VALUES(?,1) ON CONFLICT(channel) DO UPDATE SET occurrences=occurrences+1',
+        );
+        final interval = _db.prepare(
+          'INSERT INTO staging_entries VALUES(?,?,?,?)',
+        );
+        try {
+          for (final entry in batch) {
+            switch (entry) {
+              case GuideStation():
+                station.execute([entry.channel]);
+              case GuideInterval():
+                interval.execute([
+                  entry.channel,
+                  entry.start.microsecondsSinceEpoch,
+                  entry.end.microsecondsSinceEpoch,
+                  entry.title,
+                ]);
+            }
+          }
+        } finally {
+          interval.close();
+          station.close();
+        }
+      }),
+      (time) {
+        _storage(
+          () => _atomic(_db, () {
+            _db.execute('DELETE FROM guide_stations WHERE source=?', [key]);
+            _db.execute('DELETE FROM guide_entries WHERE source=?', [key]);
+            _db.execute(
+              'INSERT INTO guide_stations SELECT ?,* FROM staging_stations',
+              [key],
+            );
+            _db.execute(
+              'INSERT INTO guide_entries SELECT ?,* FROM staging_entries',
+              [key],
+            );
+            _db.execute('INSERT OR REPLACE INTO guide_sources VALUES(?,?)', [
+              key,
+              time.microsecondsSinceEpoch,
+            ]);
+            clear();
+          }),
+        );
+        _guide = null;
+        _events.add(DatabaseChange.guide);
+      },
+      () {
+        _guide = null;
+        _storage(clear);
+      },
+    );
+    _guide = tx;
+    return tx;
+  }
+
+  DateTime _instant(Object? value) =>
+      DateTime.fromMicrosecondsSinceEpoch(value as int, isUtc: true);
+
+  @override
+  DateTime? guideSuccess(GuideSource source) {
+    _check();
+    return _storage(() {
+      final row = _db.select(
+        'SELECT updated FROM guide_sources WHERE source=?',
+        [source.name],
+      ).firstOrNull;
+      return row == null ? null : _instant(row['updated']);
+    });
+  }
+
+  @override
+  List<GuideInterval> programmes(GuideWindow window) {
+    _check();
+    return _storage(
+      () => List.unmodifiable(
+        _db
+            .select(
+              '''
+      SELECT p.start,p.stop,p.title FROM guide_entries p
+      JOIN guide_stations s ON s.source=p.source AND s.channel=p.channel
+      WHERE p.source=? AND p.channel=? AND s.occurrences=1
+      AND p.start<? AND p.stop>? ORDER BY p.start,p.rowid LIMIT ?
+    ''',
+              [
+                window.source.name,
+                window.channel,
+                window.end.microsecondsSinceEpoch,
+                window.start.microsecondsSinceEpoch,
+                window.limit,
+              ],
+            )
+            .map(
+              (row) => GuideInterval(
+                window.channel,
+                _instant(row['start']),
+                _instant(row['stop']),
+                row['title'] as String,
+              ),
+            ),
+      ),
+    );
+  }
 
   void _check() {
     if (_events.isClosed) throw DatabaseFailure.closed;
@@ -252,7 +426,7 @@ final class _SqliteStore implements LocalDatabase {
   SectionLoad beginLoad(LibraryKind kind) {
     _check();
     if (_pending != null) throw DatabaseFailure.busy;
-    return _pending = _BackgroundLoad(_path, kind, (published) {
+    return _pending = _BackgroundLoad<LibraryRow>(_path, kind, (published) {
       _pending = null;
       if (published && !_events.isClosed) _events.add(DatabaseChange.catalogue);
     });
@@ -479,11 +653,18 @@ final class _SqliteStore implements LocalDatabase {
   @override
   void reset() {
     _check();
+    _guide?.rollback();
     _pending?.rollback();
-    if (_pending != null) throw DatabaseFailure.busy;
+    if (_pending != null || _guide != null) throw DatabaseFailure.busy;
     _storage(
       () => _atomic(_db, () {
-        for (final table in [..._schemas.keys, 'published']) {
+        for (final table in [
+          ..._schemas.keys,
+          'published',
+          'guide_stations',
+          'guide_entries',
+          'guide_sources',
+        ]) {
           _db.execute('DELETE FROM $table');
         }
         _db.execute('DELETE FROM favourites');
@@ -496,6 +677,7 @@ final class _SqliteStore implements LocalDatabase {
   void close() {
     if (_events.isClosed) return;
     try {
+      _guide?.rollback();
       _pending?.rollback();
     } finally {
       _events.close();
