@@ -65,7 +65,7 @@ void main() {
       try {
         final path = request.uri.path;
         requests.add(path);
-        if (rejection case final code?) {
+        if (rejection case final code? when path.endsWith('.m3u8')) {
           response.statusCode = code;
         } else if (path.endsWith('.m3u8')) {
           response.write(
@@ -139,6 +139,17 @@ void main() {
       '/live/test/synthetic/7.ts',
     ]);
   });
+  for (final code in [404, 415]) {
+    test('missing HLS endpoint $code permits one TS fallback', () async {
+      rejection = code;
+      final session = create(createMpvPlayer(policy, silent: true));
+      expect(await start(session, '8'), LiveStatus.playing);
+      expect(requests, [
+        '/live/test/synthetic/8.m3u8',
+        '/live/test/synthetic/8.ts',
+      ]);
+    });
+  }
   for (final code in [401, 403, 429, 509]) {
     test('native refusal $code stops without fallback', () async {
       rejection = code;

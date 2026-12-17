@@ -32,11 +32,14 @@ class GuidecastNavigation extends StatefulWidget {
     super.key,
     this.status,
     this.live,
+    this.leavePlayback,
+    this.account,
     this.movies,
     this.series,
   });
-  final Widget? status;
-  final Widget Function(FocusNode, void Function())? live;
+  final Widget? status, account;
+  final bool Function()? leavePlayback;
+  final Widget Function(FocusNode, Widget, void Function())? live;
   final Widget Function(FocusNode)? movies, series;
   @override
   State<GuidecastNavigation> createState() => _NavigationState();
@@ -64,7 +67,13 @@ class _NavigationState extends State<GuidecastNavigation> {
     super.dispose();
   }
 
-  void _back() => _bloc.add(const NavigationAction(ActionKind.back));
+  void _back() {
+    if (_bloc.state.section == Section.live &&
+        widget.leavePlayback?.call() == true)
+      return;
+    _bloc.add(const NavigationAction(ActionKind.back));
+  }
+
   void _check() => _bloc.add(const NavigationAction(ActionKind.checkDisplay));
 
   @override
@@ -102,18 +111,20 @@ class _NavigationState extends State<GuidecastNavigation> {
                       : null,
                   body: switch (state.section) {
                     Section.home => _home(),
-                    Section.settings => _settings(state),
-                    Section.live => _library(
-                      Section.live,
-                      widget.live == null
-                          ? null
-                          : (back) => widget.live!(
-                              back,
-                              () => _bloc.add(
-                                const OpenSection(Section.settings),
-                              ),
+                    Section.settings =>
+                      widget.account == null
+                          ? _settings(state)
+                          : GcSectionsList(
+                              children: [widget.account!, _settings(state)],
                             ),
-                    ),
+                    Section.live =>
+                      widget.live?.call(
+                            _focus[Anchor.back]!,
+                            _return(),
+                            () =>
+                                _bloc.add(const OpenSection(Section.settings)),
+                          ) ??
+                          _empty(Section.live),
                     Section.movies => _library(Section.movies, widget.movies),
                     Section.series => _library(Section.series, widget.series),
                     Section.search => _empty(state.section),

@@ -94,25 +94,24 @@ void main() {
         await tester.pumpWidget(
           GcApp(
             tv: tv,
-            home: GcPage(
-              title: 'Live TV',
-              body: GcSectionsList(
-                children: [
-                  GcButton(
+            home: GcBack(
+              onBack: session.stop,
+              child: GcPage(
+                title: 'Live TV',
+                body: LiveBrowser(
+                  home: GcButton(
                     label: 'Back',
                     focusNode: back,
                     autofocus: true,
                     onPressed: () {},
                   ),
-                  LiveBrowser(
-                    session: session,
-                    browse: BrowseLive(_Directory()),
-                    surface: (_) => const GcStatus(message: 'Test signal'),
-                    back: back,
-                    allChannels: (_) => const GcStatus(message: 'All channels'),
-                    openSettings: () => settings = true,
-                  ),
-                ],
+                  session: session,
+                  browse: BrowseLive(_Directory()),
+                  surface: (_) => const GcStatus(message: 'Test signal'),
+                  back: back,
+                  allChannels: (_) => const GcStatus(message: 'All channels'),
+                  openSettings: () => settings = true,
+                ),
               ),
             ),
           ),

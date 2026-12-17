@@ -1,0 +1,166 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:test/test.dart';
+
+void main() {
+  late Directory home;
+  late HttpServer server;
+  late Map<String, String> env;
+  late int hits, streams;
+  late Completer<void> opened;
+  late String mode;
+  final executable = File('../../build/playback/bundle/bin/xtream_playback')
+      .absolute
+      .path;
+
+  setUp(() async {
+    home = await Directory.systemTemp.createTemp('playback_check_');
+    addTearDown(() => home.delete(recursive: true));
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    env = {
+      'HOME': home.path,
+      if (Platform.environment['LD_LIBRARY_PATH'] case final path?)
+        'LD_LIBRARY_PATH': path,
+      'XTREAM_BASE_URL': 'http://127.0.0.1:${server.port}',
+      'XTREAM_USERNAME': 'example-user',
+      'XTREAM_PASSWORD': 'example-secret',
+    };
+    hits = streams = 0;
+    opened = Completer<void>();
+    mode = 'normal';
+    server.listen((request) async {
+      hits++;
+      final response = request.response;
+      try {
+        if (request.uri.path == '/player_api.php') {
+          final action = request.uri.queryParameters['action'];
+          response.write(switch (action) {
+            null => jsonEncode({
+              'user_info': {
+                'status': 'Active',
+                'auth': mode == 'reject' ? 0 : 1,
+                if (mode != 'unknown') 'active_cons': mode == 'busy' ? 1 : 0,
+              },
+            }),
+            'get_live_categories' => '[]',
+            'get_live_streams' => '[{"stream_id":7,"name":"fixture-title"}]',
+            _ => throw StateError('Unexpected metadata request'),
+          });
+        } else {
+          streams++;
+          expect(
+            request.uri.path == '/live/example-user/example-secret/7.ts',
+            isTrue,
+          );
+          if (!opened.isCompleted) opened.complete();
+          if (mode == 'hold') return;
+          if (mode == 'limit') {
+            response.statusCode = 429;
+          } else {
+            await response.addStream(
+              File('${home.path}/fixture.ts').openRead(),
+            );
+          }
+        }
+        await response.close();
+      } on IOException {
+        // Cancellation closes the connection before the fixture finishes.
+      }
+    });
+  });
+
+  Future<Process> launch() => Process.start(
+    executable,
+    const [],
+    workingDirectory: home.path,
+    environment: env,
+    includeParentEnvironment: false,
+  );
+  Future<void> verify(Process child, int code, String outcome) async {
+    final log = child.stdout.transform(utf8.decoder).join();
+    final errors = child.stderr.transform(utf8.decoder).join();
+    final result = await child.exitCode.timeout(
+      const Duration(seconds: 25),
+      onTimeout: () {
+        child.kill();
+        fail('Playback did not stop');
+      },
+    );
+    expect(
+      await log == 'Playback $outcome\n',
+      isTrue,
+      reason: 'Unexpected playback output',
+    );
+    final err = await errors;
+    for (final marker in [
+      'example-user',
+      'example-secret',
+      '127.0.0.1',
+      'fixture-title',
+      'player_api.php',
+    ]) {
+      expect(err.contains(marker), isFalse);
+    }
+    expect(result, code);
+  }
+
+  test('CI cannot start a live session', () async {
+    env['CI'] = 'true';
+    await verify(await launch(), 64, 'not run (refused)');
+    expect(hits, 0);
+  });
+  for (final scenario in ['busy', 'unknown', 'reject']) {
+    test('stops at authentication for $scenario', () async {
+      mode = scenario;
+      await verify(
+        await launch(),
+        mode == 'reject' ? 1 : 77,
+        mode == 'reject' ? 'failed (rejected)' : 'not run (busy or unknown)',
+      );
+      expect(hits, 1);
+      expect(streams, 0);
+    });
+  }
+  test('exclusive lock spans connection, signal and release', () async {
+    mode = 'hold';
+    final first = await launch();
+    addTearDown(() => first.kill());
+    await opened.future.timeout(const Duration(seconds: 10));
+    await verify(await launch(), 77, 'not run (busy)');
+    expect(hits, 4);
+    first.kill(ProcessSignal.sigterm);
+    await verify(first, 1, 'cancelled');
+    mode = 'limit';
+    await verify(await launch(), 77, 'not run (refused)');
+    expect(hits, 8);
+    expect(streams, 2);
+  });
+  test('one generated stream advances through the standalone player', () async {
+    final fixture = await Process.run('ffmpeg', [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=384x216:rate=25:duration=6',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=6',
+      '-c:v',
+      'mpeg2video',
+      '-c:a',
+      'mp2',
+      '-f',
+      'mpegts',
+      'fixture.ts',
+    ], workingDirectory: home.path);
+    expect(fixture.exitCode, 0);
+    await verify(await launch(), 0, 'passed');
+    expect(hits, 4);
+    expect(streams, 1);
+  });
+}

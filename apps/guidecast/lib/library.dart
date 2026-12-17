@@ -109,7 +109,20 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         (back) => CatalogueList(bloc: bloc, shelf: shelf, back: back);
     return GuidecastNavigation(
       status: LibraryProgress(bloc: bloc),
-      live: (back, settings) => LiveBrowser(
+      leavePlayback: () {
+        final session = _session!.playback;
+        if (session.status == LiveStatus.idle) return false;
+        session.stop();
+        return true;
+      },
+      account: const GcPanel(
+        title: 'Provider account',
+        child: GcStatus(
+          message: 'One Xtream login is saved on this device. If your login was rejected, check your subscription and connection limit with your provider.',
+        ),
+      ),
+      live: (back, home, settings) => LiveBrowser(
+        home: home,
         session: _session!.playback,
         browse: BrowseLive(LocalChannels(_session!.database)),
         surface: _surface,

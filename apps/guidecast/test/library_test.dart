@@ -12,6 +12,7 @@ import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:player_core/player_core.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
@@ -64,6 +65,7 @@ void main() {
           ),
         );
         handle.close();
+        final player = ScriptedPlayer();
         final network = FakeNetworkTransport(
           (_, _) => throw NetworkFailure.offline,
         );
@@ -92,7 +94,7 @@ void main() {
               openSession: () => GuidecastSession(
                 OriginPolicy(),
                 account: account,
-                createPlayer: (_) => ScriptedPlayer(),
+                createPlayer: (_) => player,
                 databasePath: 'unused',
                 openDatabase: (_) => db,
                 openVault: vault.open,
@@ -144,7 +146,21 @@ void main() {
         await key(choose);
         expect(find.text('Playing live'), findsOneWidget);
         expect(find.text('Synthetic picture'), findsOneWidget);
-        await key(choose);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Saved programme'), findsOneWidget);
+        expect(player.commands.last, 'stop');
+        await tester.tap(find.text('Saved programme'));
+        await tester.pumpAndSettle();
+        player.interrupt(PlayerFailure.authentication);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Account settings'));
+        await tester.pumpAndSettle();
+        expect(find.text('Provider account'), findsOneWidget);
+        expect(
+          find.textContaining('subscription and connection limit'),
+          findsOneWidget,
+        );
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
         await tester.pump(const Duration(days: 2));
         expect(network.requests, 10);

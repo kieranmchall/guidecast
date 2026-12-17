@@ -89,6 +89,7 @@ class LiveBrowser extends StatefulWidget {
     required this.browse,
     required this.surface,
     required this.back,
+    required this.home,
     required this.allChannels,
     required this.openSettings,
   });
@@ -96,6 +97,7 @@ class LiveBrowser extends StatefulWidget {
   final BrowseLive browse;
   final GcVideoSurface surface;
   final FocusNode back;
+  final Widget home;
   final Widget Function(void Function(String)) allChannels;
   final void Function() openSettings;
 
@@ -114,6 +116,8 @@ class _LiveState extends State<LiveBrowser> {
     super.initState();
     _status = widget.session.states.listen((status) {
       switch (status) {
+        case LiveStatus.idle:
+          GcFocus.afterLayout(widget.back);
         case LiveStatus.loading:
           GcFocus.afterLayout(_picture);
         case LiveStatus.rejected || LiveStatus.failed || LiveStatus.blocked:
@@ -139,7 +143,6 @@ class _LiveState extends State<LiveBrowser> {
 
   void _stop() {
     _bloc.add(_Stop());
-    GcFocus.afterLayout(widget.back);
   }
 
   void _browse({LiveChoice? group, bool? forward}) {
@@ -156,6 +159,7 @@ class _LiveState extends State<LiveBrowser> {
       if (view.status != LiveStatus.idle) return _player(view.status);
       return GcSectionsList(
         children: [
+          widget.home,
           if (page == null)
             const GcStatus(message: 'Channel groups unavailable.'),
           if (group != null) GcButton(label: 'All groups', onPressed: _browse),
@@ -193,48 +197,51 @@ class _LiveState extends State<LiveBrowser> {
     },
   );
 
-  Widget _player(LiveStatus status) => GcBack(
-    onBack: _stop,
-    child: GcForm(
-      children: [
+  Widget _player(LiveStatus status) => GcForm(
+    children: [
+      if (status == LiveStatus.failed ||
+          status == LiveStatus.rejected ||
+          status == LiveStatus.blocked)
         GcButton(
           label: 'Back to channels',
           focusNode: _return,
           onPressed: _stop,
         ),
-        GcStatus(
-          kind: switch (status) {
-            LiveStatus.loading ||
-            LiveStatus.reconnecting => GcStatusKind.loading,
-            LiveStatus.playing || LiveStatus.idle => GcStatusKind.info,
-            _ => GcStatusKind.error,
-          },
-          message: switch (status) {
-            LiveStatus.loading => 'Connecting to channel…',
-            LiveStatus.playing => 'Playing live',
-            LiveStatus.reconnecting => 'Reconnecting…',
-            LiveStatus.rejected =>
-              'Login rejected. Check your provider account.',
-            LiveStatus.blocked =>
-              'Stream refused. Check the connection limit or server settings.',
-            LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
-            LiveStatus.idle => 'Stopped',
-          },
-        ),
-        if (status == LiveStatus.failed)
-          GcButton(label: 'Retry', onPressed: () => _bloc.add(_Retry())),
-        if (status == LiveStatus.rejected)
-          GcButton(label: 'Account settings', onPressed: widget.openSettings),
-        if (status == LiveStatus.playing ||
-            status == LiveStatus.reconnecting ||
-            status == LiveStatus.loading)
-          GcVideoSlot(
-            focusNode: _picture,
-            surface: widget.surface,
-            label: 'Return to channels',
+      GcStatus(
+        kind: switch (status) {
+          LiveStatus.loading || LiveStatus.reconnecting => GcStatusKind.loading,
+          LiveStatus.playing || LiveStatus.idle => GcStatusKind.info,
+          _ => GcStatusKind.error,
+        },
+        message: switch (status) {
+          LiveStatus.loading => 'Connecting to channel…',
+          LiveStatus.playing => 'Playing live',
+          LiveStatus.reconnecting => 'Reconnecting…',
+          LiveStatus.rejected => 'Login rejected. Check your provider account.',
+          LiveStatus.blocked =>
+            'Stream refused. Check the connection limit or server settings.',
+          LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
+          LiveStatus.idle => 'Stopped',
+        },
+      ),
+      if (status == LiveStatus.failed)
+        GcButton(label: 'Retry', onPressed: () => _bloc.add(_Retry())),
+      if (status == LiveStatus.rejected)
+        GcButton(label: 'Account settings', onPressed: widget.openSettings),
+      if (status == LiveStatus.playing ||
+          status == LiveStatus.reconnecting ||
+          status == LiveStatus.loading)
+        GcVideoSlot(
+          focusNode: _picture,
+          surface: widget.surface,
+          label: 'Return to channels',
+          controls: GcButton(
+            label: 'Back to channels',
             onPressed: _stop,
+            kind: GcButtonKind.secondary,
           ),
-      ],
-    ),
+          onPressed: _stop,
+        ),
+    ],
   );
 }
