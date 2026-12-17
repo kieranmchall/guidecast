@@ -111,6 +111,16 @@ void databaseContract(LocalDatabase Function() open) {
     addTearDown(subscription.cancel);
   });
 
+  test('supplementary characters in titles round-trip unchanged', () {
+    const title = 'Local 🎬 HD';
+    db.beginCatalogue()
+      ..stage(
+        ChannelBatch([ChannelRecord(ChannelId(1), ChannelGroupId(1), title)]),
+      )
+      ..commit();
+    expect(db.channels(ChannelPage(limit: 1)).single.channel.title, title);
+  });
+
   test(
     'exclusive cursor and bounded group pages have a stable numeric order',
     () {

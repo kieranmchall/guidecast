@@ -40,11 +40,15 @@ final class ChannelRecord {
   ChannelRecord(this.id, this.group, this.title) {
     if (title.trim().isEmpty ||
         title.length > 1024 ||
+        _unpairedSurrogate.hasMatch(title) ||
         _sensitive.hasMatch(title)) {
       throw DatabaseFailure.invalid;
     }
   }
 
+  // Unicode mode treats valid surrogate pairs as one scalar. Reject isolated
+  // halves before SQLite's UTF-8 encoding can silently substitute U+FFFD.
+  static final _unpairedSurrogate = RegExp(r'[\uD800-\uDFFF]', unicode: true);
   static final _sensitive = RegExp(
     r'[\x00-\x1f]|://|//|[?&][^\s=]+=|(?:password|username|token|signature)\s*=',
     caseSensitive: false,

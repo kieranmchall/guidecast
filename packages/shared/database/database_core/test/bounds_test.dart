@@ -19,6 +19,14 @@ void main() {
       expect(create, throwsA(DatabaseFailure.invalid));
     }
   });
+  test('reject unpaired UTF-16 before staging', () {
+    for (final title in ['test\uD800', '\uDC00test']) {
+      expect(
+        () => ChannelRecord(ChannelId(1), ChannelGroupId(1), title),
+        throwsA(DatabaseFailure.invalid),
+      );
+    }
+  });
   test(
     'reject addresses, query parameters and credentials without echoing inputs',
     () {
