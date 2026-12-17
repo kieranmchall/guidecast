@@ -37,6 +37,11 @@ void main() {
       try {
         if (request.uri.path == '/player_api.php') {
           final action = request.uri.queryParameters['action'];
+          if (mode == 'connect' && action == 'get_live_streams') {
+            // Complete metadata but stop accepting new connections.
+            response.persistentConnection = false;
+            unawaited(server.close());
+          }
           response.write(switch (action) {
             null => jsonEncode({
               'user_info': {
@@ -60,8 +65,20 @@ void main() {
           );
           if (!opened.isCompleted) opened.complete();
           if (mode == 'hold') return;
-          if (mode == 'transport') {
-            response.statusCode = 503;
+          if (mode == 'drop' || mode == 'truncated') {
+            final socket = await response.detachSocket(writeHeaders: false);
+            if (mode == 'truncated') {
+              socket.write(
+                'HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nfixture-body',
+              );
+              await socket.flush();
+            }
+            socket.destroy();
+            return;
+          }
+          if (mode == 'timeout' || mode == 'transport') {
+            response.statusCode = mode == 'timeout' ? 408 : 503;
+            response.write('fixture-body');
           } else if (mode == 'unavailable') {
             response.statusCode = 404;
           } else if (mode == 'redirect302' || mode == 'redirect307') {
@@ -118,6 +135,7 @@ void main() {
       'example-secret',
       '127.0.0.1',
       'fixture-title',
+      'fixture-body',
       'player_api.php',
     ]) {
       expect(err.contains(marker), isFalse);
@@ -147,8 +165,17 @@ void main() {
     await verify(await launch(), 77, 'not run (catalogue)');
     expect(streams, 0);
   });
+  test('connection failure after metadata cannot start a stream', () async {
+    mode = 'connect';
+    await verify(await launch(), 1, 'failed (connection)');
+    expect(hits, 3);
+    expect(streams, 0);
+  });
   for (final entry in {
-    'transport': 'transport',
+    'drop': 'headers',
+    'timeout': 'response',
+    'transport': 'response',
+    'truncated': 'stream',
     'unavailable': 'format',
     'denied': 'rejected',
   }.entries) {
@@ -184,18 +211,18 @@ void main() {
     expect(hits, 8);
     expect(streams, 2);
   });
-  test('one generated stream advances through the standalone player', () async {
+  Future<void> generateStream(int seconds) async {
     final fixture = await Process.run('ffmpeg', [
       '-loglevel',
       'error',
       '-f',
       'lavfi',
       '-i',
-      'testsrc2=size=384x216:rate=25:duration=6',
+      'testsrc2=size=384x216:rate=25:duration=$seconds',
       '-f',
       'lavfi',
       '-i',
-      'sine=frequency=440:duration=6',
+      'sine=frequency=440:duration=$seconds',
       '-c:v',
       'mpeg2video',
       '-c:a',
@@ -205,6 +232,15 @@ void main() {
       'fixture.ts',
     ], workingDirectory: home.path);
     expect(fixture.exitCode, 0);
+  }
+
+  test('a short feed ending before the target is not a pass', () async {
+    await generateStream(1);
+    await verify(await launch(), 1, 'failed (ended)');
+    expect(streams, 1);
+  });
+  test('one generated stream advances through the standalone player', () async {
+    await generateStream(6);
     await verify(await launch(), 0, 'passed');
     expect(hits, 4);
     expect(streams, 1);

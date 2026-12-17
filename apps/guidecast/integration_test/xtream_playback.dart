@@ -109,7 +109,8 @@ Future<String> _smoke(ProviderLogin login) async {
     if (stopped) return 'cancelled';
     final items = catalogue.read(Shelf.live, 0, 1).items;
     if (items.isEmpty) return 'not run (empty)';
-    player = createMpvPlayer(policy, silent: true);
+    final diagnostics = MpvDiagnostics();
+    player = createMpvPlayer(policy, silent: true, diagnostics: diagnostics);
     transport = XtreamLive(player, vault, policy, db);
     // One direct stream with no fallback, reconnect, second tune or capture.
     final observation = Completer<String>();
@@ -139,7 +140,14 @@ Future<String> _smoke(ProviderLogin login) async {
             case LiveEvent.rejected:
               finish('failed (rejected)');
             case LiveEvent.interrupted:
-              finish('failed (transport)');
+              // A live feed ending normally also interrupts the session.
+              finish(switch (diagnostics.failureStage) {
+                MediaStage.connection => 'failed (connection)',
+                MediaStage.headers => 'failed (headers)',
+                MediaStage.response => 'failed (response)',
+                MediaStage.stream => 'failed (stream)',
+                null => 'failed (ended)',
+              });
             case LiveEvent.incompatible:
               finish('failed (format)');
             case LiveEvent.failed:

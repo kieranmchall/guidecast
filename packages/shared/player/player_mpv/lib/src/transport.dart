@@ -26,6 +26,7 @@ final class _MediaInput {
   Completer<void>? _refresh;
   late final HttpClient _client;
   bool _closed = false;
+  MediaStage stage = MediaStage.connection;
   int length = -1;
   StreamIterator<List<int>>? _iterator;
 
@@ -47,12 +48,15 @@ final class _MediaInput {
       if (_closed) throw PlayerFailure.cancelled;
       if (!policy.allowsForwarding(source.uri, uri))
         throw PlayerFailure.refused;
+      stage = MediaStage.connection;
       final request = await _client.getUrl(uri).timeout(_timeout);
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       if (offset > 0)
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
+      stage = MediaStage.headers;
       final response = await request.close().timeout(_timeout);
+      stage = MediaStage.response;
       final status = response.statusCode;
       if (status == 401 || status == 403) throw PlayerFailure.authentication;
       // Explicit backoff takes precedence over a redirect or format fallback.
@@ -94,6 +98,7 @@ final class _MediaInput {
           response.headers.value(HttpHeaders.contentRangeHeader) !=
               'bytes $offset-${length - 1}/$length')
         throw PlayerFailure.transport;
+      stage = MediaStage.stream;
       return (uri: uri, response: response);
     }
     throw PlayerFailure.refused;

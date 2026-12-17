@@ -12,8 +12,20 @@ import 'package:player_core/player_core.dart';
 part 'native.dart';
 part 'transport.dart';
 
-PlayerEngine createMpvPlayer(OriginPolicy policy, {bool silent = false}) =>
-    _Engine(policy, silent);
+/// Only fixed categories may leave the transport, never response data.
+enum MediaStage { connection, headers, response, stream }
+
+/// Optional per-engine observation for the trusted single-tune smoke check.
+final class MpvDiagnostics {
+  MediaStage? _failureStage;
+  MediaStage? get failureStage => _failureStage;
+}
+
+PlayerEngine createMpvPlayer(
+  OriginPolicy policy, {
+  bool silent = false,
+  MpvDiagnostics? diagnostics,
+}) => _Engine(policy, silent, diagnostics);
 
 typedef Frame = ({Uint8List rgba, int columns, int rows});
 
@@ -34,7 +46,8 @@ const _chunk = 65536;
 const _poll = Duration(milliseconds: 8);
 
 final class _Engine extends SessionPlayer {
-  _Engine(this._policy, this._silent);
+  _Engine(this._policy, this._silent, this._diagnostics);
+  final MpvDiagnostics? _diagnostics;
   final OriginPolicy _policy;
   final bool _silent;
   final _frames = StreamController<Frame?>.broadcast();
@@ -43,6 +56,7 @@ final class _Engine extends SessionPlayer {
 
   @override
   void load(Tune tune, MediaSource source) {
+    _diagnostics?._failureStage = null;
     if (!_policy.allows(source.uri)) throw PlayerFailure.refused;
     final playback = _currentPlayback = _Playback(
       this,
@@ -116,15 +130,16 @@ final class _Playback {
   }
 
   void _failure(Object error) {
-    if (tune.active)
-      engine.fail(
-        tune,
-        error is PlayerFailure
-            ? error
-            : error is HandshakeException
-            ? PlayerFailure.refused
-            : PlayerFailure.transport,
-      );
+    if (!tune.active) return;
+    engine._diagnostics?._failureStage = input.stage;
+    engine.fail(
+      tune,
+      error is PlayerFailure
+          ? error
+          : error is HandshakeException
+          ? PlayerFailure.refused
+          : PlayerFailure.transport,
+    );
   }
 
   Future<void> _pump() async {
