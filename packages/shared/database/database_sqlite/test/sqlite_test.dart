@@ -1,10 +1,26 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
+
+void _playUntilInterrupted((String, SendPort) args) async {
+  final db = openLocalDatabase(args.$1);
+  final writer = db.progress.begin(ProgressKey.movie('1'));
+  final saved = writer.save(
+    WatchProgress.resume(const Duration(seconds: 15), DateTime.utc(2027)),
+  );
+  // Keep the handle alive and wait for the next tick. The test terminates
+  // this isolate before it can run a normal shutdown or another save.
+  final next = ReceivePort();
+  args.$2.send(saved);
+  await next.first;
+  writer.close();
+  db.close();
+}
 
 void main() {
   late String path;
@@ -23,6 +39,122 @@ void main() {
   }
 
   group('file-backed SQLite', () => databaseContract(open));
+  test('v11 preserves catalogue and preferences, stores movie and episode across relaunch', () {
+    final old = open();
+    for (final kind in [LibraryKind.movies, LibraryKind.series]) {
+      old.beginSection(kind)
+        ..stage([ListingRow('1', 'Same')])
+        ..commit();
+    }
+    old.cacheEpisodes('1', 'Same', [EpisodeRow('1', 'Same')]);
+    final movie = ProgressKey.movie('1');
+    final episode = ProgressKey.episode('1', '1');
+    old.save(movie.listing, enabled: true);
+    old.close();
+    final legacy = sqlite3.open(path)
+      ..execute('DROP TABLE watch_progress')
+      ..userVersion = 11;
+    legacy.close();
+
+    final upgraded = open();
+    expect(upgraded.isSaved(movie.listing), isTrue);
+    expect(upgraded.progress.read(movie), isNull);
+    final at = DateTime.utc(2027, 2, 3, 4, 5, 6, 7, 8);
+    const position = Duration(seconds: 87, milliseconds: 54);
+    upgraded.progress.begin(movie).save(WatchProgress.watched(at));
+    final last = upgraded.progress.begin(episode);
+    last.save(WatchProgress.resume(position, at));
+    // No final checkpoint on shutdown. The preceding checkpoint must survive.
+    upgraded.close();
+
+    final reopened = open();
+    expect(last.save(WatchProgress.watched(at)), isFalse);
+    expect(reopened.progress.read(movie)!.watched, isTrue);
+    expect(reopened.progress.read(episode)!.updated, at);
+    expect(reopened.progress.read(episode)!.position, position);
+    reopened.progress.begin(episode, restart: true);
+    reopened.close();
+    expect(open().progress.read(episode), isNull);
+  });
+
+  test(
+    'an interrupted writer leaves its last committed checkpoint readable',
+    () async {
+      final db = open();
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Movie')])
+        ..commit();
+      db.close();
+      final ready = ReceivePort(), exited = ReceivePort();
+      final isolate = await Isolate.spawn(
+        _playUntilInterrupted,
+        (path, ready.sendPort),
+        onError: ready.sendPort,
+        onExit: exited.sendPort,
+      );
+      try {
+        expect(await ready.first, isTrue);
+      } finally {
+        isolate.kill(priority: Isolate.immediate);
+        await exited.first;
+        ready.close();
+        exited.close();
+      }
+      expect(
+        open().progress.read(ProgressKey.movie('1'))!.position,
+        const Duration(seconds: 15),
+      );
+    },
+  );
+
+  test(
+    'incomplete progress schema rolls back the v11 upgrade and preserves data',
+    () {
+      final db = open();
+      final key = LibraryKey(LibraryKind.movies, '1');
+      db.save(key, enabled: true);
+      db.close();
+      final broken = sqlite3.open(path)
+        ..execute('DROP TABLE watch_progress')
+        ..execute('CREATE TABLE watch_progress (kind TEXT)')
+        ..userVersion = 11;
+      broken.close();
+      expect(open, throwsA(DatabaseFailure.migration));
+      final retry = sqlite3.open(path);
+      expect(retry.userVersion, 11);
+      retry.execute('DROP TABLE watch_progress');
+      retry.close();
+      expect(open().isSaved(key), isTrue);
+    },
+  );
+
+  test('a failed progress write leaves the last checkpoint intact and emits nothing', () async {
+    final db = open();
+    db.beginSection(LibraryKind.movies)
+      ..stage([ListingRow('1', 'Movie')])
+      ..commit();
+    final key = ProgressKey.movie('1');
+    final writer = db.progress.begin(key);
+    final at = DateTime.utc(2027);
+    const position = Duration(seconds: 15);
+    writer.save(WatchProgress.resume(position, at));
+    final control = sqlite3.open(path);
+    control.execute(
+      "CREATE TRIGGER block_checkpoint BEFORE UPDATE ON watch_progress BEGIN SELECT RAISE(ABORT,'blocked'); END",
+    );
+    control.close();
+    final events = <DatabaseChange>[];
+    final subscription = db.changes.listen(events.add);
+    addTearDown(subscription.cancel);
+    expect(
+      () => writer.save(WatchProgress.watched(at)),
+      throwsA(DatabaseFailure.storage),
+    );
+    expect(db.progress.read(key)!.position, position);
+    await Future<void>.delayed(Duration.zero);
+    expect(events, isEmpty);
+  });
+
   test(
     'v9 guide survives upgrade and retains descriptions on refresh and restart',
     () {
@@ -63,7 +195,7 @@ void main() {
 
   for (final legacyShape in ['v9', 'v10 descriptions', 'v10 corrections']) {
     test(
-      '$legacyShape preserves stations and reopens mappings and descriptions at v11',
+      '$legacyShape preserves stations and reopens mappings and descriptions at v12',
       () {
         final labels = legacyShape == 'v10 corrections';
         final descriptions = legacyShape == 'v10 descriptions';
@@ -127,7 +259,7 @@ void main() {
         publish(db, 'Regional');
         db.close();
         final upgraded = sqlite3.open(path);
-        expect(upgraded.userVersion, 11);
+        expect(upgraded.userVersion, 12);
         upgraded.close();
         final restored = open();
         expect(restored.programmes(window).single.description, 'Summary');
@@ -584,11 +716,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 12;
+    final fixture = sqlite3.open(path)..userVersion = 13;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 12);
+    expect(original.userVersion, 13);
     original.close();
   });
 

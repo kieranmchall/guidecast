@@ -5,6 +5,33 @@ import 'package:test/test.dart';
 
 final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
+  final _progress = <ProgressKey, WatchProgress>{};
+  bool _progressAllowed(ProgressKey key) {
+    if (!containsListing(key.listing)) return false;
+    if (key.episodeId == null) return true;
+    return _episodes.entries.any(
+      (entry) =>
+          entry.key.$1 == key.listing.id &&
+          entry.value.rows.any((episode) => episode.id == key.episodeId),
+    );
+  }
+
+  @override
+  late final progress = ProgressStore(
+    read: (key) => _progressAllowed(key) ? _progress[key] : null,
+    allowed: _progressAllowed,
+    persist: (key, value) {
+      if (!_progressAllowed(key)) return false;
+      if (value == null) {
+        if (_progress.remove(key) == null) return true;
+      } else {
+        _progress[key] = value;
+      }
+      _events.add(DatabaseChange.progress);
+      return true;
+    },
+  );
+
   final _protected = <LibraryKey>{};
   final _unlocked = <LibraryKey>{};
   PinAttempts _attempts = (failures: 0, retryAfter: null);
@@ -19,6 +46,7 @@ final class MemoryDatabase implements LocalDatabase {
   void markResetPending() {
     _check();
     _resetPending = true;
+    progress.invalidate();
   }
 
   @override
@@ -55,6 +83,7 @@ final class MemoryDatabase implements LocalDatabase {
     } else {
       _protected.remove(key);
     }
+    progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
 
@@ -75,6 +104,7 @@ final class MemoryDatabase implements LocalDatabase {
     } else {
       _unlocked.remove(only);
     }
+    progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
 
@@ -535,6 +565,8 @@ final class MemoryDatabase implements LocalDatabase {
     _groups.clear();
     _order.clear();
     _hidden.clear();
+    progress.invalidate();
+    _progress.clear();
     _favourites.clear();
     _events.add(DatabaseChange.reset);
   }
@@ -544,11 +576,181 @@ final class MemoryDatabase implements LocalDatabase {
     if (_events.isClosed) return;
     _guide?.rollback();
     _pending?.rollback();
+    progress.invalidate();
     _events.close();
   }
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  group('on-demand progress', () {
+    final movie = ProgressKey.movie('1');
+    final episode = ProgressKey.episode('1', '1');
+    final now = DateTime.utc(2027);
+    final checkpoint = WatchProgress.resume(
+      const Duration(seconds: 12, microseconds: 345),
+      now,
+    );
+    void seed(LocalDatabase db) {
+      for (final kind in LibraryKind.values) {
+        db.beginSection(kind)
+          ..stage([
+            GroupRow('g', 'Group'),
+            ListingRow('1', 'Shared', groups: ['g']),
+            ListingRow('2', 'Shared'),
+          ])
+          ..commit();
+      }
+      for (final id in ['1', '2']) {
+        db.cacheEpisodes(id, 'Shared', [
+          EpisodeRow('1', 'Shared'),
+          EpisodeRow('2', 'Shared'),
+        ]);
+      }
+    }
+
+    test(
+      'live IDs cannot satisfy movie access and saved items never bypass locks',
+      () {
+        final db = open();
+        db.beginSection(LibraryKind.live)
+          ..stage([ListingRow('1', 'Shared')])
+          ..commit();
+        final store = db.progress;
+        expect(() => store.begin(movie), throwsA(DatabaseFailure.invalid));
+        expect(store.markWatched(movie, now), isFalse);
+        seed(db);
+        final group = LibraryKey(LibraryKind.movies, 'g');
+        store.begin(movie).save(checkpoint);
+        db.changeGroup(group, GroupChange.hide);
+        expect(store.read(movie), isNull);
+        db.save(movie.listing, enabled: true);
+        expect(store.read(movie)!.position, checkpoint.position);
+        db.setProtected(group, enabled: true);
+        expect(store.read(movie), isNull);
+        expect(store.markWatched(movie, null), isFalse);
+      },
+    );
+
+    test('movie and series-scoped episodes use typed IDs, never titles', () {
+      final db = open();
+      seed(db);
+      final store = db.progress;
+      final first = store.begin(movie);
+      expect(first.save(checkpoint), isTrue);
+      final next = store.begin(episode);
+      expect(first.save(WatchProgress.watched(now)), isFalse);
+      expect(next.save(WatchProgress.watched(now)), isTrue);
+      expect(next.save(checkpoint), isFalse);
+      expect(store.read(ProgressKey.movie('1'))!.position, checkpoint.position);
+      expect(store.read(ProgressKey.movie('2')), isNull);
+      expect(store.read(ProgressKey.episode('1', '1'))!.watched, isTrue);
+      expect(store.read(ProgressKey.episode('1', '2')), isNull);
+      expect(store.read(ProgressKey.episode('2', '1')), isNull);
+      expect(
+        () => store.begin(ProgressKey.episode('1', '3')),
+        throwsA(DatabaseFailure.invalid),
+      );
+      expect(
+        () => ProgressKey.episode('1', ''),
+        throwsA(DatabaseFailure.invalid),
+      );
+      expect(
+        () => ProgressKey.movie('bad/id'),
+        throwsA(DatabaseFailure.invalid),
+      );
+      expect(
+        () => WatchProgress.resume(Duration.zero, now),
+        throwsA(DatabaseFailure.invalid),
+      );
+    });
+
+    test(
+      'restart and manual marks revoke old writes and notify after commits',
+      () async {
+        final db = open();
+        seed(db);
+        final store = db.progress;
+        final events = <DatabaseChange>[];
+        final sub = db.changes.listen(events.add);
+        addTearDown(sub.cancel);
+        final prior = store.begin(movie);
+        prior.save(checkpoint);
+        final current = store.begin(movie, restart: true);
+        expect(store.read(movie), isNull);
+        expect(prior.save(checkpoint), isFalse);
+        expect(store.markWatched(episode, now), isTrue);
+        expect(current.save(checkpoint), isTrue);
+        expect(store.markWatched(movie, now), isTrue);
+        expect(current.save(checkpoint), isFalse);
+        expect(store.read(movie)!.position, isNull);
+        expect(store.markWatched(movie, null), isTrue);
+        expect(store.read(movie), isNull);
+        expect(store.markWatched(movie, null), isTrue);
+        final stopped = store.begin(movie)..close();
+        expect(stopped.save(checkpoint), isFalse);
+        await Future<void>.delayed(Duration.zero);
+        expect(events, List.filled(6, DatabaseChange.progress));
+      },
+    );
+
+    test(
+      'locked, missing and uncached records stay dormant until accessible',
+      () {
+        final db = open();
+        seed(db);
+        final store = db.progress;
+        const kind = LibraryKind.series;
+        final group = LibraryKey(kind, 'g');
+        final writer = store.begin(episode);
+        writer.save(checkpoint);
+        db.setProtected(group, enabled: true);
+        expect(store.read(episode), isNull);
+        expect(store.markWatched(episode, null), isFalse);
+        expect(
+          () => store.begin(episode, restart: true),
+          throwsA(DatabaseFailure.invalid),
+        );
+        db.unlockGroup(group);
+        expect(writer.save(WatchProgress.watched(now)), isFalse);
+        final unlocked = store.begin(episode);
+        db.relockGroups();
+        db.unlockGroup(group);
+        expect(unlocked.save(WatchProgress.watched(now)), isFalse);
+        expect(store.read(episode)!.position, checkpoint.position);
+        db.beginSection(kind).commit();
+        expect(store.read(episode), isNull);
+        db.beginSection(kind)
+          ..stage([ListingRow('1', 'Renamed')])
+          ..commit();
+        expect(store.read(episode), isNull);
+        db.cacheEpisodes('1', 'Renamed', [EpisodeRow('1', 'Updated')]);
+        expect(store.read(episode)!.position, checkpoint.position);
+      },
+    );
+
+    test(
+      'reset and close revoke all outstanding writes across account changes',
+      () {
+        final db = open();
+        seed(db);
+        final store = db.progress;
+        final prior = store.begin(movie);
+        prior.save(checkpoint);
+        db.markResetPending();
+        expect(store.read(movie), isNull);
+        expect(prior.save(checkpoint), isFalse);
+        db.reset();
+        seed(db);
+        expect(store.read(movie), isNull);
+        expect(prior.save(checkpoint), isFalse);
+        final active = store.begin(movie);
+        db.close();
+        expect(active.save(checkpoint), isFalse);
+        expect(() => store.read(movie), throwsA(DatabaseFailure.closed));
+      },
+    );
+  });
+
   test('mapping, paging, protection, source offsets and account reset', () {
     final db = open();
     const live = LibraryKind.live, feed = GuideSource.extra;
