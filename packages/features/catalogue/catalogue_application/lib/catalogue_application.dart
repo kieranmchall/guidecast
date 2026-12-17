@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:catalogue_domain/catalogue_domain.dart';
 
@@ -154,4 +155,17 @@ final class RefreshCatalogue {
     library.cancel();
     _updates.close();
   }
+}
+
+final class BrowseMovies {
+  BrowseMovies(this._repository);
+  final MovieRepository _repository;
+  bool visible(Listing item) =>
+      item.id.shelf == Shelf.movies && _repository.visible(item);
+  MovieDetails? cached(Listing item) =>
+      visible(item) ? _repository.cached(item) : null;
+  Future<MovieDetails> refresh(Listing item) => _repository.refresh(item);
+  Future<Uint8List?> poster(Listing item) async =>
+      visible(item) ? _repository.poster(item) : null;
+  void dispose() => _repository.dispose();
 }

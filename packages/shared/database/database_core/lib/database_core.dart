@@ -171,6 +171,9 @@ abstract interface class LocalDatabase {
   bool isSaved(LibraryKey key);
   void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);
+  bool visibleMovie(String id, String title);
+  MovieExtras? movieExtras(String id, String title);
+  void cacheMovie(String id, String title, MovieExtras extras);
   List<GroupRow> groups(LibraryPage page);
   int? visibleCount(LibraryKind kind, {String? group});
   int? groupIndex(LibraryKey key, {required bool includeHidden});
@@ -234,6 +237,18 @@ sealed class LibraryRow {
       text.length <= 1024 &&
       !ChannelRecord._sensitive.hasMatch(text) &&
       !ChannelRecord._unpairedSurrogate.hasMatch(text);
+}
+
+/// Only display fields. Never store the provider response or a media route.
+final class MovieExtras {
+  MovieExtras({this.summary, this.duration, this.year, this.rating}) {
+    if ([summary, duration, year, rating].whereType<String>().any(
+      (s) => s.trim().isEmpty || !LibraryRow._safe(s),
+    )) {
+      throw DatabaseFailure.invalid;
+    }
+  }
+  final String? summary, duration, year, rating;
 }
 
 final class GroupRow extends LibraryRow {

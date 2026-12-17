@@ -90,14 +90,22 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             }),
           ),
       };
+      final movies = XtreamMovies(
+        session.database,
+        session.network,
+        session.vault,
+        session.origins,
+      );
       final repository = XtreamCatalogue(
         session.database,
         session.network,
         session.vault,
+        movies: movies,
         now: widget.now,
       );
       final catalogue = _bloc = CatalogueBloc(
         RefreshCatalogue(ImportCatalogue(repository), now: widget.now),
+        movies: BrowseMovies(movies),
       );
       final guide = ProviderGuide(
         session.database,
@@ -153,6 +161,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   void _relock() {
     if (!mounted || _resetting) return;
+    _bloc?.concealMovie();
     setState(() {
       try {
         _protection?.policy.relock();

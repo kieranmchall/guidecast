@@ -4,6 +4,7 @@ library;
 export 'src/controls.dart'
     show
         GcButton,
+        GcDetails,
         GcConfirmation,
         GcButtonKind,
         GcPasswordField,
@@ -17,6 +18,7 @@ export 'src/navigation.dart'
         GcBack,
         GcGroupFeed,
         GcListingFeed,
+        GcPosterFeed,
         GcBrowseShell,
         GcBrowseMemory,
         GcGroupsPane,

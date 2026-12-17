@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:bloc/bloc.dart';
 import 'package:catalogue_application/catalogue_application.dart';
@@ -49,13 +50,19 @@ typedef LibraryState = Map<Shelf, SectionView>;
 /// Subscribe before setup. The queue only reduces events. Import work and
 /// database invalidations come back through typed events.
 final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
-  CatalogueBloc(this._refresh) : super(const {}) {
+  CatalogueBloc(this._refresh, {this.movies}) : super(const {}) {
     on<CatalogueIntent>(
       _handle,
       transformer: (events, mapper) => events.asyncExpand(mapper),
     );
   }
   final RefreshCatalogue _refresh;
+  final BrowseMovies? movies;
+  _MovieBloc? _openMovie;
+  void concealMovie() {
+    _openMovie?.revoke();
+  }
+
   ImportCatalogue get _import => _refresh.library;
   StreamSubscription<void>? _changes;
   StreamSubscription<ImportProgress>? _work;
@@ -172,6 +179,8 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   @override
   Future<void> close() async {
     _closed = true;
+    concealMovie();
+    movies?.dispose();
     _refresh.dispose();
     final observations = _changes?.cancel();
     final task = _work?.cancel();
@@ -250,6 +259,52 @@ final class _Listings implements GcListingFeed {
   itemAt;
 }
 
+final class _Posters extends _Listings implements GcPosterFeed {
+  _Posters(super.count, super.itemAt, this.load);
+  final Future<Uint8List?> Function(int) load;
+  @override
+  Future<Uint8List?> Function(int) get poster => load;
+}
+
+typedef _Info = ({MovieDetails? details, bool busy, bool failed});
+
+enum _MovieAction { refresh, revoke }
+
+final class _MovieBloc extends Bloc<_MovieAction, _Info?> {
+  _MovieBloc(BrowseMovies movies, Listing movie)
+    : super((details: movies.cached(movie), busy: false, failed: false)) {
+    on<_MovieAction>((event, emit) async {
+      if (event == _MovieAction.revoke) {
+        emit(null);
+        return;
+      }
+      final previous = state;
+      if (revoked ||
+          previous == null ||
+          previous.busy ||
+          !movies.visible(movie))
+        return;
+      emit((details: previous.details, busy: true, failed: false));
+      try {
+        final updated = await movies.refresh(movie);
+        if (!revoked && !emit.isDone)
+          emit((details: updated, busy: false, failed: false));
+      } catch (_) {
+        if (!revoked && !emit.isDone)
+          emit((details: previous.details, busy: false, failed: true));
+      }
+    });
+    if (state?.details == null) add(_MovieAction.refresh);
+  }
+
+  // Invalidate immediately even when the database cannot publish a relock.
+  bool revoked = false;
+  void revoke() {
+    revoked = true;
+    if (!isClosed) add(_MovieAction.revoke);
+  }
+}
+
 class CatalogueList extends StatelessWidget {
   const CatalogueList({
     super.key,
@@ -326,6 +381,108 @@ class CatalogueList extends StatelessWidget {
             GcStatus(message: 'No visible ${shelf.label} listings.'),
         ],
       );
+      final movies = bloc.movies;
+      if (shelf == Shelf.movies && movies != null && page != null) {
+        Listing? itemAt(int index) {
+          if (page != bloc.state[shelf]?.page) return null;
+          final item = bloc.listing(page, index);
+          return item != null && accessible(item) ? item : null;
+        }
+
+        Future<void> open(Listing item) async {
+          if (page != bloc.state[shelf]?.page ||
+              !accessible(item) ||
+              !movies.visible(item))
+            return;
+          if (bloc._openMovie != null) return;
+          final info = bloc._openMovie = _MovieBloc(movies, item);
+          try {
+            await GcDetails.open(
+              context,
+              BlocBuilder<CatalogueBloc, LibraryState>(
+                bloc: bloc,
+                builder: (_, library) => BlocBuilder<_MovieBloc, _Info?>(
+                  bloc: info,
+                  builder: (_, state) {
+                    if (state == null ||
+                        info.revoked ||
+                        bloc.isClosed ||
+                        !movies.visible(item) ||
+                        !accessible(item))
+                      return const GcStatus(
+                        message: 'This movie is no longer available.',
+                      );
+                    final d = state.details;
+                    final rating = d?.rating ?? item.rating;
+                    final facts = [
+                      d?.year ?? item.year,
+                      d?.duration,
+                      if (rating != null) 'Rating $rating',
+                    ].whereType<String>().join(' · ');
+                    return GcPanel(
+                      title: item.title,
+                      child: GcForm(
+                        children: [
+                          if (facts.isNotEmpty) GcStatus(message: facts),
+                          GcStatus(
+                            message:
+                                d?.summary ??
+                                item.summary ??
+                                'No synopsis available.',
+                          ),
+                          if (state.busy)
+                            const GcStatus(
+                              message: 'Loading movie details…',
+                              kind: GcStatusKind.loading,
+                            )
+                          else ...[
+                            if (state.failed)
+                              const GcStatus(
+                                message: 'Couldn’t update details. Showing saved information.',
+                              ),
+                            GcButton(
+                              label: 'Refresh details',
+                              kind: GcButtonKind.secondary,
+                              onPressed: () => info.add(_MovieAction.refresh),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            );
+          } finally {
+            bloc._openMovie = null;
+            await info.close();
+          }
+        }
+
+        return GcCollection(
+          section: shelf.symbol,
+          group: bloc.selectedGroup(shelf),
+          header: header,
+          feed: _Posters(
+            page.total ?? page.items.length,
+            (index) {
+              final item = itemAt(index);
+              return item == null
+                  ? null
+                  : (
+                      id: item.id.providerId,
+                      label: item.title,
+                      detail: item.subtitle,
+                      activate: () => open(item),
+                    );
+            },
+            (index) async {
+              final item = itemAt(index);
+              return item == null ? null : movies.poster(item);
+            },
+          ),
+        );
+      }
       if (statusOnly)
         return GcSectionsList(children: [header, if (footer != null) footer!]);
       return GcCollection(

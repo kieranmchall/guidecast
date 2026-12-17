@@ -33,6 +33,7 @@ final class NetworkRequest {
   NetworkRequest(
     this.uri, {
     this.method = NetworkMethod.get,
+    this.allowRedirects = true,
     Map<String, String> headers = const {},
     List<int>? body,
   }) : headers = RequestHeaders(headers),
@@ -58,6 +59,7 @@ final class NetworkRequest {
 
   final Uri uri;
   final NetworkMethod method;
+  final bool allowRedirects;
   final RequestHeaders headers;
   final List<int>? body;
 

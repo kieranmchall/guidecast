@@ -18,6 +18,120 @@ void main() {
     'synthetic-user',
     'synthetic-password',
   );
+  test('movie detail and artwork stay bounded, private and independent of playback', () async {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(login);
+    db.beginSection(LibraryKind.movies)
+      ..stage([
+        GroupRow('a', 'Films'),
+        ListingRow(
+          '1',
+          'Same',
+          groups: ['a'],
+          artwork: '/poster.png',
+          format: 'mkv',
+        ),
+        ListingRow('2', 'Same', artwork: 'https://other.invalid/poster.png'),
+        ListingRow('3', 'Redirect', artwork: '/other.png'),
+        GroupRow('b', 'Restricted'),
+        ListingRow('4', 'Restricted film', groups: ['b']),
+      ])
+      ..commit();
+    db.setProtected(LibraryKey(LibraryKind.movies, 'b'), enabled: true);
+    final png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    );
+    var calls = 0, images = 0, unexpected = 0;
+    final transport = FakeNetworkTransport((request, attempt) {
+      final uri = request.uri;
+      if (uri.path == '/other.png')
+        return NetworkResponse(
+          302,
+          NetworkHeaders({
+            'location': ['/movie/blocked?token=fixture'],
+          }),
+          const Stream.empty(),
+        );
+      if (uri.origin == 'https://example.invalid' &&
+          uri.path == '/poster.png' &&
+          !uri.hasQuery) {
+        images++;
+        return NetworkResponse(200, NetworkHeaders({}), Stream.value(png));
+      }
+      if (uri.path != '/player_api.php' ||
+          uri.queryParameters['action'] != 'get_vod_info' ||
+          uri.queryParameters['vod_id'] != '1')
+        unexpected++;
+      calls++;
+      if (calls == 3)
+        return NetworkResponse(
+          200,
+          NetworkHeaders({}),
+          Stream.value(
+            utf8.encode(
+              '{"movie_data":{"stream_id":4},"info":{"plot":"Wrong film"}}',
+            ),
+          ),
+        );
+      if (calls > 3) throw NetworkFailure.offline;
+      final body = calls == 1
+          ? '{"movie_data":{"stream_id":"001"},"info":{"plot":"Something","rating":"8","duration_secs":5400}}'
+          : '{"info":{"plot":"synthetic-password","year":"2024"}}';
+      return NetworkResponse(
+        200,
+        NetworkHeaders({}),
+        Stream.value(utf8.encode(body)),
+      );
+    });
+    final policy = OriginPolicy();
+    final network = ScopedNetworkClient(
+      transport,
+      policy,
+      NetworkLimits(maxRetries: 0),
+    );
+    addTearDown(network.close);
+    final movies = XtreamMovies(db, network, vault, policy);
+    addTearDown(movies.dispose);
+    final items = XtreamCatalogue(
+      db,
+      network,
+      vault,
+      movies: movies,
+    ).read(Shelf.movies, 0, 10).items;
+    expect(items.first.format, 'mkv');
+    expect(await movies.poster(items.first), png);
+    expect(await movies.poster(items.first), png);
+    expect(await movies.poster(items[1]), isNull);
+    expect(await movies.poster(items.last), isNull);
+    expect(transport.requests, 2);
+    expect(images, 1);
+    expect(calls, 0);
+    expect((await movies.refresh(items.first)).duration, '90 min');
+    expect((await movies.refresh(items.first)).summary, 'Something');
+    expect(movies.cached(items[1]), isNull);
+    await expectLater(
+      movies.refresh(items.first),
+      throwsA(ImportFailure.unreachable),
+    );
+    expect(movies.cached(items.first)?.summary, 'Something');
+    await expectLater(
+      movies.refresh(items.first),
+      throwsA(ImportFailure.unreachable),
+    );
+    expect(movies.cached(items.first)?.year, '2024');
+    db.setProtected(LibraryKey(LibraryKind.movies, 'a'), enabled: true);
+    expect(movies.cached(items.first), isNull);
+    expect(await movies.poster(items.first), isNull);
+    await expectLater(
+      movies.refresh(items.first),
+      throwsA(ImportFailure.blocked),
+    );
+    expect(calls, 4);
+    expect(unexpected, 0);
+  });
   final live = XtreamMapper(Shelf.live, false, login);
   test('map only safe metadata and normalise multiple group IDs', () {
     final item = live.parse(

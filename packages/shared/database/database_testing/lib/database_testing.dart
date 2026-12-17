@@ -65,9 +65,11 @@ final class MemoryDatabase implements LocalDatabase {
     if (_unlocked.add(key)) _events.add(DatabaseChange.groups);
   }
 
+  bool failRelock = false;
   @override
   void relockGroups([LibraryKey? only]) {
     _check();
+    if (failRelock) throw DatabaseFailure.storage;
     if (only == null) {
       _unlocked.clear();
     } else {
@@ -88,6 +90,20 @@ final class MemoryDatabase implements LocalDatabase {
           (row) => row.id == key.id && _allowed(key.kind, row),
         ) ??
         false;
+  }
+
+  final _extras = <(String, String), MovieExtras>{};
+  @override
+  bool visibleMovie(String id, String title) =>
+      _visible(LibraryPage(LibraryKind.movies))
+          .any((row) => row.id == id && row.title == title);
+  @override
+  MovieExtras? movieExtras(String id, String title) =>
+      visibleMovie(id, title) ? _extras[(id, title)] : null;
+  @override
+  void cacheMovie(String id, String title, MovieExtras extras) {
+    if (!visibleMovie(id, title)) throw DatabaseFailure.invalid;
+    _extras[(id, title)] = extras;
   }
 
   GuideLoad? _guide;
@@ -371,6 +387,8 @@ final class MemoryDatabase implements LocalDatabase {
       publish: (success) {
         _published[kind] = success;
         _rows[kind] = listings.values.toList();
+        if (kind == LibraryKind.movies)
+          _extras.removeWhere((key, _) => listings[key.$1]?.title != key.$2);
         _groups[kind] = groups.values.toList();
         _append(kind);
         _pending = null;
@@ -405,6 +423,7 @@ final class MemoryDatabase implements LocalDatabase {
     _schedules.clear();
     _times.clear();
     _rows.clear();
+    _extras.clear();
     _published.clear();
     _groups.clear();
     _order.clear();
@@ -423,6 +442,39 @@ final class MemoryDatabase implements LocalDatabase {
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  test('movie details follow identity, relock, replacement and reset', () {
+    final db = open();
+    const kind = LibraryKind.movies;
+    final group = LibraryKey(kind, 'g');
+    void publish(String title) {
+      db.beginSection(kind)
+        ..stage([
+          GroupRow('g', 'Films'),
+          ListingRow('1', title, groups: ['g']),
+          ListingRow('2', title),
+        ])
+        ..commit();
+    }
+
+    publish('Same');
+    final extras = MovieExtras(summary: 'Sample', duration: '1h');
+    db.cacheMovie('1', 'Same', extras);
+    expect(db.movieExtras('2', 'Same'), isNull);
+    db.setProtected(group, enabled: true);
+    expect(db.movieExtras('1', 'Same'), isNull);
+    expect(
+      () => db.cacheMovie('1', 'Same', extras),
+      throwsA(DatabaseFailure.invalid),
+    );
+    db.unlockGroup(group);
+    expect(db.movieExtras('1', 'Same')?.summary, 'Sample');
+    publish('Changed');
+    publish('Same');
+    expect(db.movieExtras('1', 'Same'), isNull);
+    db.reset();
+    expect(db.visibleMovie('1', 'Same'), isFalse);
+  });
+
   late LocalDatabase db;
   late List<DatabaseChange> events;
   ChannelBatch batch(List<int> ids) => ChannelBatch(

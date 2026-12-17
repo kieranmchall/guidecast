@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -5,7 +6,8 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size, Scrollable, FocusManager;
+import 'package:flutter/widgets.dart'
+    show Size, Scrollable, FocusManager, AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -46,7 +48,7 @@ void main() {
             : const Size(1024, 768);
         addTearDown(tester.view.reset);
         final saved = DateTime.utc(2026, 12, 17, 12);
-        final now = saved;
+        var now = saved;
         final db = MemoryDatabase();
         db.beginGuide(GuideSource.provider)
           ..stage([
@@ -112,9 +114,21 @@ void main() {
         );
         handle.close();
         final player = ScriptedPlayer();
-        final network = FakeNetworkTransport(
-          (_, _) => throw NetworkFailure.offline,
-        );
+        final network = FakeNetworkTransport((request, attempt) {
+          if (request.uri.queryParameters['action'] != 'get_vod_info')
+            fail('Unexpected request');
+          if (attempt != 1 || request.uri.queryParameters['vod_id'] != '440')
+            throw NetworkFailure.offline;
+          return NetworkResponse(
+            200,
+            NetworkHeaders({}),
+            Stream.value(
+              utf8.encode(
+                '{"info":{"plot":"An expedition follows the changing seasons.","duration":"1 h 38 min","year":"2026","rating":"8.2"}}',
+              ),
+            ),
+          );
+        });
         Future<void> capture(String name) async {
           if (Platform.isLinux)
             await expectLater(
@@ -201,7 +215,15 @@ void main() {
             await tester.tap(find.text('$name 440'));
           }
           await tester.pumpAndSettle();
-          expect(find.text('Playback unavailable'), findsOneWidget);
+          if (label == 'Movies') {
+            expect(find.text('Refresh details'), findsOneWidget);
+            expect(find.text('Play'), findsNothing);
+            expect(find.textContaining('An expedition'), findsOneWidget);
+            expect(find.textContaining('1 h 38 min'), findsOneWidget);
+            await capture('movie_details');
+          } else {
+            expect(find.text('Playback unavailable'), findsOneWidget);
+          }
           await tester.tap(find.text('Close'));
           await tester.pumpAndSettle();
           expect(find.text('$name 440'), findsOneWidget);
@@ -239,17 +261,17 @@ void main() {
         }
 
         expect(focused('Movie 440'), isTrue);
-        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
         await tester.pumpAndSettle();
-        expect(focused('Movie 442'), isTrue);
+        expect(focused('Movie 438'), isTrue);
         await tester.sendKeyEvent(
           tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
         );
         await tester.pumpAndSettle();
-        expect(find.text('Playback unavailable'), findsOneWidget);
+        expect(find.text('Refresh details'), findsOneWidget);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
-        expect(focused('Movie 442'), isTrue);
+        expect(focused('Movie 438'), isTrue);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(focused('All visible'), isTrue);
@@ -276,14 +298,34 @@ void main() {
               .first,
         );
         await tester.pumpAndSettle();
+        await tester.tap(find.text('Movie 440'));
+        await tester.pumpAndSettle();
+        expect(find.text('Refresh details'), findsOneWidget);
+        expect(find.textContaining('An expedition'), findsOneWidget);
         tester.view.physicalSize = const Size(360, 640);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        db.setProtected(LibraryKey(LibraryKind.movies, 'g1'), enabled: true);
+        if (tv) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          now = now.add(const Duration(minutes: 5));
+          db.failRelock = true;
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Library locked'), findsOneWidget);
+          db.failRelock = false;
+        } else {
+          db.setProtected(LibraryKey(LibraryKind.movies, 'g1'), enabled: true);
+        }
         await tester.pumpAndSettle();
         expect(find.text('Movie 440'), findsNothing);
         expect(player.commands.where((c) => c == 'open'), isEmpty);
-        expect(network.requests, 0);
+        expect(find.text('This movie is no longer available.'), findsOneWidget);
+        expect(find.textContaining('An expedition'), findsNothing);
+        expect(network.requests, 2);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       },
     );

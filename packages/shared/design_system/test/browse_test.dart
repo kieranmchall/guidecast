@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -29,7 +31,55 @@ class _Feed implements GcGroupFeed, GcListingFeed {
   };
 }
 
+class _Posters extends _Feed implements GcPosterFeed {
+  int loads = 0;
+  @override
+  int get count => 2;
+  @override
+  get poster => (int index) async {
+    if (index != 0) return null;
+    loads++;
+    return base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAABQAAAPoCAAAAAD7WoEuAAAAK0lEQVR4nO3BMQEAAADCoPVPbQsvoAAAAAAAAAAAAAAAAAAAAAAAAAAAeBhSCAABkK6C0gAAAABJRU5ErkJggg==',
+    );
+  };
+}
+
 void main() {
+  testWidgets(
+    'decode a poster once across hover and keep the missing image fallback',
+    (tester) async {
+      final feed = _Posters();
+      await tester.pumpWidget(
+        GcApp(
+          home: Scaffold(
+            body: GcCollection(section: GcSymbol.movies, feed: feed),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(Image), findsOneWidget);
+      await tester.runAsync(() async {
+        final image = tester.widget<Image>(find.byType(Image));
+        await precacheImage(image.image, tester.element(find.byType(Image)));
+      });
+      await tester.pumpAndSettle();
+      final decoded = tester.widget<RawImage>(find.byType(RawImage)).image!;
+      expect(decoded.height, lessThanOrEqualTo(480));
+      expect(decoded.width, lessThanOrEqualTo(10));
+      expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      for (final item in ['Item 0', 'Item 1', 'Item 0']) {
+        await mouse.moveTo(tester.getCenter(find.text(item)));
+        await tester.pumpAndSettle();
+      }
+      await mouse.removePointer();
+      expect(feed.loads, 1);
+      expect(feed.activations, 0);
+    },
+  );
+
   for (final tv in [false, true]) {
     testWidgets('wheel, trackpad, hover and remote move independently tv=$tv', (
       tester,
