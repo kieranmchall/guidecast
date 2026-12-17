@@ -125,7 +125,7 @@ void main() {
         await tap('Live TV');
         await tap('Local news');
         expect(find.text('Elsewhere'), findsNothing);
-        await tap('Today / Now');
+        await press(LogicalKeyboardKey.arrowRight);
         await press(LogicalKeyboardKey.arrowDown);
         final timeline = find.byType(GcTimeline);
         final before = tester.widget<GcTimeline>(timeline);
@@ -135,28 +135,43 @@ void main() {
         await press(select);
         expect(player.commands, ['open']);
         expect(find.text('Synthetic live frame'), findsOneWidget);
+        expect(find.byType(GcVideoSlot), findsNothing);
+        await press(select);
+        expect(find.byType(GcVideoSlot), findsOneWidget);
+        expect(find.textContaining('1280 × 720'), findsOneWidget);
+        expect(player.commands, ['open']);
         await press(select);
         expect(find.text('Exit playback'), findsOneWidget);
         await press(LogicalKeyboardKey.escape);
         expect(player.commands, ['open']);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
-        expect(player.commands, ['open', 'stop']);
+        expect(find.byType(GcVideoSlot), findsNothing);
+        expect(find.text('Synthetic live frame'), findsOneWidget);
+        expect(player.commands, ['open']);
         final restored = tester.widget<GcTimeline>(timeline);
         expect(restored.description, before.description);
         expect(restored.focusNode, same(before.focusNode));
         expect(restored.focusNode.hasFocus, isTrue);
-        await press(select);
+        await press(LogicalKeyboardKey.arrowUp);
+        expect(player.commands, ['open']);
+        await tap('Coastal news');
+        expect(player.commands, ['open', 'stop', 'open']);
+        expect(find.byType(GcVideoSlot), findsNothing);
+        await tap('Coastal news');
+        expect(find.byType(GcVideoSlot), findsOneWidget);
+        expect(player.commands, ['open', 'stop', 'open']);
         db.setProtected(key, enabled: true);
         await tester.pumpAndSettle();
         expect(player.commands, ['open', 'stop', 'open', 'stop']);
         expect(find.textContaining('Stream refused'), findsOneWidget);
         expect(find.textContaining('Harbour'), findsNothing);
+        expect(find.textContaining('Coast'), findsNothing);
         await press(LogicalKeyboardKey.escape);
         db.setProtected(key, enabled: false);
         await tester.pumpAndSettle();
         await tap('Local news');
-        await tap('Today / Now');
+        await press(LogicalKeyboardKey.arrowRight);
         await press(select);
         player.interrupt(PlayerFailure.authentication);
         await tester.pumpAndSettle();
@@ -364,7 +379,7 @@ void main() {
       await tap('Regional');
       expect(find.text('Other'), findsNothing);
       expect(find.textContaining('Evening news'), findsWidgets);
-      await tap('Today / Now');
+      await key(LogicalKeyboardKey.arrowRight);
       expect(
         tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode.hasFocus,
         isTrue,
@@ -383,6 +398,11 @@ void main() {
       );
       expect(find.text('Harbour TV'), findsOneWidget);
       expect(find.text('Other'), findsNothing);
+      await key(choose);
+      expect(find.text('Synthetic picture'), findsOneWidget);
+      await tap('Home');
+      expect(find.text('Explore'), findsOneWidget);
+      expect(player.commands, ['open', 'stop', 'open', 'stop']);
       expect(network.requests, 0);
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
     });

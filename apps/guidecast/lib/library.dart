@@ -438,12 +438,18 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         ),
         status: LibraryProgress(bloc: bloc),
         extraGuide: ExtraGuideSettings(bloc: _extra!),
-        leaveGuide: _navigation.back,
+        leaveGuide: () {
+          if (_navigation.back()) return true;
+          final playback = _session!.playback;
+          if (playback.status == LiveStatus.idle) return false;
+          playback.stop();
+          return true;
+        },
         live: (back, settings) => LiveBrowser(
           session: _session!.playback,
           surface: _video!,
           openSettings: settings,
-          channels: (play) => groups(
+          channels: (play, preview) => groups(
             Shelf.live,
             back,
             GuideListings(
@@ -457,7 +463,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                   statusOnly: true,
                 ),
                 child: ScheduleBrowser(
-                  preview: widget.livePreview,
+                  preview: widget.livePreview ?? preview,
                   navigation: _navigation,
                   window: _window!,
                   corrections: _corrections,
@@ -467,7 +473,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                     if (onTune != null) {
                       onTune(id, label);
                     } else {
-                      play(id);
+                      play(id, label);
                     }
                   },
                   allowed: available,

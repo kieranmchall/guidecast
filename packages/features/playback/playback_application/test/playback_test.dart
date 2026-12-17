@@ -6,6 +6,8 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:test/test.dart';
 
 class _Transport implements LiveTransport {
+  @override
+  PlaybackInformation? get information => null;
   final calls = <LiveFormat>[];
   final attempts = <StreamController<LiveEvent>>[];
   bool active = false;

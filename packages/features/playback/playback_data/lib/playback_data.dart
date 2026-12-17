@@ -199,6 +199,9 @@ final class XtreamLive implements LiveTransport {
     this.interactive = false,
   });
   final bool interactive;
+  PlaybackInformation? _information;
+  @override
+  PlaybackInformation? get information => _information;
   final LocalDatabase _database;
   final PlayerEngine _engine;
   final CredentialVault _vault;
@@ -212,6 +215,7 @@ final class XtreamLive implements LiveTransport {
     stop();
     final events = _events = StreamController<LiveEvent>();
     int? generation;
+    var playing = false;
     final key = LibraryKey(LibraryKind.live, channel.id);
     bool permitted() {
       try {
@@ -238,8 +242,23 @@ final class XtreamLive implements LiveTransport {
         case PlaybackFailed(:final failure):
           events.add(_failure(failure));
         case PhaseChanged(phase: PlaybackPhase.playing):
+          playing = true;
           events.add(LiveEvent.playing);
+        case VideoChanged(:final video):
+          final label = channel.label;
+          if (label != null) {
+            _information = PlaybackInformation(
+              event.generation,
+              label,
+              codec: video.codec?.label,
+              width: video.width,
+              height: video.height,
+              fps: video.fps,
+            );
+            if (playing) events.add(LiveEvent.playing);
+          }
         case PhaseChanged(phase: PlaybackPhase.buffering):
+          playing = false;
           events.add(LiveEvent.buffering);
         case PhaseChanged(phase: PlaybackPhase.ended):
           events.add(LiveEvent.interrupted);
@@ -266,6 +285,9 @@ final class XtreamLive implements LiveTransport {
                 credentials.password,
               ].any((part) => part.isEmpty || part == '.' || part == '..')) {
             throw PlayerFailure.refused;
+          }
+          if (channel.label case final label?) {
+            _information = PlaybackInformation(tune.generation, label);
           }
           final hls = format == LiveFormat.hls;
           final uri = base.replace(
@@ -316,6 +338,7 @@ final class XtreamLive implements LiveTransport {
 
   @override
   void stop() {
+    _information = null;
     unawaited(_membership?.cancel());
     _membership = null;
     unawaited(_subscription?.cancel());

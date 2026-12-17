@@ -11,6 +11,8 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
 final class _Feed implements LiveTransport {
+  @override
+  PlaybackInformation? get information => null;
   final calls = <String>[];
   late StreamController<LiveEvent> current;
   bool active = false;
@@ -117,7 +119,7 @@ void main() {
                 body: LiveBrowser(
                   session: session,
                   surface: (_) => const GcStatus(message: 'Test signal'),
-                  channels: (play) => GcSectionsList(
+                  channels: (play, preview) => GcSectionsList(
                     children: [
                       GcButton(
                         label: 'Back',
@@ -127,8 +129,14 @@ void main() {
                       ),
                       GcButton(
                         label: 'Harbour TV',
-                        onPressed: () => play('41'),
+                        onPressed: () => play('41', 'Harbour TV'),
                       ),
+                      if (preview != null)
+                        GcVideoSlot(
+                          surface: preview,
+                          label: 'Live preview',
+                          onPressed: () => play('41', 'Harbour TV'),
+                        ),
                     ],
                   ),
                   openSettings: () => settings = true,
@@ -144,6 +152,11 @@ void main() {
         await key(choose);
         expect(feed.calls, ['41']);
         expect(find.text('Connecting to channel…'), findsOneWidget);
+        expect(find.text('Exit playback'), findsNothing);
+        await key(choose);
+        expect(feed.calls, ['41']);
+        expect(find.text('Connecting to channel…'), findsOneWidget);
+        expect(find.text('Exit playback'), findsOneWidget);
         feed.current.add(LiveEvent.playing);
         await tester.pumpAndSettle();
         expect(find.text('Test signal'), findsOneWidget);
@@ -163,8 +176,15 @@ void main() {
         await key(choose);
         expect(feed.calls, ['41', '41']);
         await key(LogicalKeyboardKey.escape);
-        expect(feed.active, isFalse);
+        expect(feed.active, isTrue);
+        expect(feed.calls, ['41', '41']);
+        expect(find.text('Connecting to channel…'), findsOneWidget);
+        feed.current.add(LiveEvent.playing);
+        await tester.pumpAndSettle();
+        expect(find.text('Test signal'), findsOneWidget);
         expect(find.text('Harbour TV'), findsOneWidget);
+        await key(LogicalKeyboardKey.escape);
+        expect(feed.active, isFalse);
         await tester.tap(find.text('Harbour TV'));
         await tester.pumpAndSettle();
         feed.current.add(LiveEvent.rejected);

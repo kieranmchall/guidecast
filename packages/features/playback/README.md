@@ -1,8 +1,11 @@
 # Live playback
 
-Choose Live TV, a group and a channel. Selecting a channel opens the
-shared video surface. Tap, Enter or Select reveals the controls. Back
-dismisses them before stopping playback and returning to the same guide row.
+Choose Live TV, a group and a current programme. The first activation
+starts a preview in the guide. Activate the same channel again to expand
+it, even while connecting. Moving focus leaves the current tune alone.
+In full screen, tap, Enter or Select reveals the controls. Back dismisses
+the overlay, then returns to the same guide row with playback continuing.
+Back in the guide stops the preview. Leaving Live TV also stops playback.
 Every tune rechecks visibility, including retries after catalogue refresh.
 Relocking or backgrounding stops playback. An unavailable or incompatible
 HLS manifest permits one direct MPEG-TS fallback. Up to two retries share the same

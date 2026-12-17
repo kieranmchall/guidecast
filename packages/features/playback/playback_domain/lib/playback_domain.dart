@@ -91,12 +91,13 @@ abstract interface class OnDemandSession {
 
 /// Local provider identity only. No address or account data crosses this API.
 final class LiveChannel {
-  LiveChannel(this.id) {
+  LiveChannel(this.id, {this.label}) {
     if (!RegExp(r'^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$').hasMatch(id)) {
       throw const FormatException('Invalid channel identity');
     }
   }
   final String id;
+  final String? label;
 }
 
 enum LiveFormat { hls, transportStream }
@@ -113,6 +114,7 @@ enum LiveEvent {
 
 /// One attempt at a time. Stop invalidates pending resolution synchronously.
 abstract interface class LiveTransport {
+  PlaybackInformation? get information;
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format);
   void stop();
 }

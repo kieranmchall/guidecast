@@ -30,9 +30,6 @@ final class WatchOnDemand {
   void stop() => _session.stop();
 }
 
-/// Do not hide controls while a key or pointer is down or a submenu is open.
-const playbackInactivity = Duration(seconds: 5);
-
 enum LiveStatus {
   idle,
   loading,
@@ -53,6 +50,9 @@ final class PlaybackSession {
   LiveStatus _status = LiveStatus.idle;
   LiveStatus get status => _status;
   LiveChannel? _channel;
+  String? get channelId => _channel?.id;
+  PlaybackInformation? get information =>
+      _status == LiveStatus.playing ? _transport.information : null;
   LiveFormat _format = LiveFormat.hls;
   StreamSubscription<LiveEvent>? _events;
   Timer? _timer;
