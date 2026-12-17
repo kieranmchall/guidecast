@@ -100,7 +100,15 @@ final class ProviderGuide implements GuideRepository, CorrectionRepository {
     return List.unmodifiable(
       _db
           .programmes(window)
-          .map((p) => rule.project(key.feed, p.title, p.start, p.end)),
+          .map(
+            (p) => rule.project(
+              key.feed,
+              p.title,
+              p.start,
+              p.end,
+              description: p.description,
+            ),
+          ),
     );
   }
 

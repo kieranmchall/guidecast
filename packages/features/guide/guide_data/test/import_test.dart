@@ -103,6 +103,7 @@ void main() {
           instant,
           instant.add(const Duration(minutes: 30)),
           'West',
+          description: 'Late bulletin',
         ),
       ])
       ..commit(instant);
@@ -117,6 +118,11 @@ void main() {
     final projected = guide.read('1', day, stop);
     final slot = scheduleSlots(day, stop, projected)[1];
     expect(slot.show!.title, 'West');
+    expect(slot.show!.description, 'Late bulletin');
+    expect(
+      guide.search('1', 'West', 0, day).single.programme!.description,
+      'Late bulletin',
+    );
     expect(slot.from, day.add(const Duration(minutes: 15)));
     expect(slot.until, day.add(const Duration(minutes: 45)));
     expect(

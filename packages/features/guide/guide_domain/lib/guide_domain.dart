@@ -141,10 +141,16 @@ final class ScheduleCorrection {
     ScheduleFeed feed,
     String title,
     DateTime start,
-    DateTime end,
-  ) {
+    DateTime end, {
+    String? description,
+  }) {
     final shift = adjustment(feed);
-    return Programme(title, start.add(shift), end.add(shift));
+    return Programme(
+      title,
+      start.add(shift),
+      end.add(shift),
+      description: description,
+    );
   }
 }
 

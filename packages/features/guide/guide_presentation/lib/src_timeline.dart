@@ -238,7 +238,10 @@ class _BrowserState extends State<ScheduleBrowser> {
 
   void _activate(ScheduleView view, bool watch) {
     final row = view.current;
-    if (_editing != null || _detailChannel != null || row == null || !widget.allowed(row.id))
+    if (_editing != null ||
+        _detailChannel != null ||
+        row == null ||
+        !widget.allowed(row.id))
       return;
     if (watch) {
       widget.onTune(row.id, row.label);

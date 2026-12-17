@@ -339,6 +339,13 @@ void main() {
             expect(find.textContaining('Combined +45 min'), findsOneWidget);
             await capture('correction_saved');
             await choose('Done');
+            expect(
+              tester
+                  .widget<GcTimeline>(find.byType(GcTimeline))
+                  .focusNode
+                  .hasFocus,
+              isTrue,
+            );
             expect(find.text('Deep window news'), findsOneWidget);
             expect(find.textContaining('Evening news'), findsNothing);
             await tester.sendKeyEvent(LogicalKeyboardKey.info);
@@ -349,6 +356,13 @@ void main() {
             await choose('Reset both sources and this channel');
             await choose('Use automatic match');
             await choose('Done');
+            expect(
+              tester
+                  .widget<GcTimeline>(find.byType(GcTimeline))
+                  .focusNode
+                  .hasFocus,
+              isTrue,
+            );
             await tester.sendKeyEvent(LogicalKeyboardKey.home);
             await tester.pumpAndSettle();
             for (var i = 1; i < 220; i++) {
@@ -504,7 +518,9 @@ void main() {
               await tester.pumpAndSettle();
             }
 
-            await open(tester.widget<GcTimeline>(find.byType(GcTimeline)).description);
+            await open(
+              tester.widget<GcTimeline>(find.byType(GcTimeline)).description,
+            );
             await open('Correct guide');
             await open('Search both guides');
             final stale = tester

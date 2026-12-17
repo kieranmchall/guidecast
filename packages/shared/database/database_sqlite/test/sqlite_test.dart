@@ -61,48 +61,85 @@ void main() {
     },
   );
 
-  test('v9 keeps guide IDs and reopens mapping after refresh and restart', () {
-    final old = open();
-    final at = DateTime.utc(2027);
-    old.beginSection(LibraryKind.live)
-      ..stage([ListingRow('1', 'News', guideId: 'a')])
-      ..commit();
-    void publish(LocalDatabase db, String name) {
-      db.beginGuide(GuideSource.provider)
-        ..stage([
-          GuideStation('a', name),
-          GuideInterval('a', at, at.add(const Duration(hours: 1)), 'Report'),
-        ])
-        ..commit(at);
-    }
+  for (final legacyShape in ['v9', 'v10 descriptions', 'v10 corrections']) {
+    test(
+      '$legacyShape preserves stations and reopens mappings and descriptions at v11',
+      () {
+        final labels = legacyShape == 'v10 corrections';
+        final descriptions = legacyShape == 'v10 descriptions';
+        final old = open();
+        final at = DateTime.utc(2027);
+        old.beginSection(LibraryKind.live)
+          ..stage([ListingRow('1', 'News', guideId: 'a')])
+          ..commit();
+        void publish(LocalDatabase db, String name) {
+          db.beginGuide(GuideSource.provider)
+            ..stage([
+              GuideStation('a', name),
+              GuideInterval(
+                'a',
+                at,
+                at.add(const Duration(hours: 1)),
+                'Report',
+                description: 'Summary',
+              ),
+            ])
+            ..commit(at);
+        }
 
-    publish(old, 'Old');
-    old.close();
-    final legacy = sqlite3.open(path)
-      ..execute('DROP TABLE guide_mapping')
-      ..execute('DROP TABLE guide_offsets')
-      ..execute('ALTER TABLE guide_stations DROP COLUMN label')
-      ..userVersion = 9;
-    legacy.close();
-    final db = open();
-    expect(db.findStations('a', 0).single.name, isNull);
-    const settings = GuideSettings(
-      manual: (source: GuideSource.provider, id: 'a'),
-      provider: 60,
-      extra: -90,
-      channel: -15,
+        const settings = GuideSettings(
+          manual: (source: GuideSource.provider, id: 'a'),
+          provider: 60,
+          extra: -90,
+          channel: -15,
+        );
+        publish(old, 'Old');
+        if (labels) old.saveGuideSettings('1', settings);
+        old.close();
+        final legacy = sqlite3.open(path);
+        if (!labels) {
+          legacy.execute('DROP TABLE guide_mapping');
+          legacy.execute('DROP TABLE guide_offsets');
+          legacy.execute('ALTER TABLE guide_stations DROP COLUMN label');
+        }
+        if (!descriptions)
+          legacy.execute('ALTER TABLE guide_entries DROP COLUMN description');
+        legacy.userVersion = legacyShape == 'v9' ? 9 : 10;
+        legacy.close();
+        final db = open();
+        final window = GuideWindow(
+          GuideSource.provider,
+          'a',
+          at,
+          at.add(const Duration(hours: 1)),
+        );
+        expect(
+          db.programmes(window).single.description,
+          descriptions ? 'Summary' : null,
+        );
+        expect(db.findStations('a', 0).single.name, labels ? 'Old' : null);
+        if (labels) {
+          expect(db.guideSettings('1')!.manual, settings.manual);
+          expect(db.guideSettings('1')!.channel, -15);
+        } else {
+          db.saveGuideSettings('1', settings);
+        }
+        publish(db, 'Regional');
+        db.close();
+        final upgraded = sqlite3.open(path);
+        expect(upgraded.userVersion, 11);
+        upgraded.close();
+        final restored = open();
+        expect(restored.programmes(window).single.description, 'Summary');
+        expect(restored.findStations('Reg', 0).single.key, settings.manual);
+        final actual = restored.guideSettings('1')!;
+        expect(
+          [actual.provider, actual.extra, actual.channel, actual.manual],
+          [60, -90, -15, settings.manual],
+        );
+      },
     );
-    db.saveGuideSettings('1', settings);
-    publish(db, 'Regional');
-    db.close();
-    final restored = open();
-    expect(restored.findStations('Reg', 0).single.key, settings.manual);
-    final actual = restored.guideSettings('1')!;
-    expect(
-      [actual.provider, actual.extra, actual.channel, actual.manual],
-      [60, -90, -15, settings.manual],
-    );
-  });
+  }
   test(
     'removing the extra guide clears only its mappings, even after reopening',
     () {
