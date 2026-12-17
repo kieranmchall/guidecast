@@ -57,6 +57,7 @@ void main() {
   late List<String> requests;
   String? redirect;
   late int? rejection;
+  late bool backoff;
   late int? firstSegmentError;
   late String? incompatible;
 
@@ -106,6 +107,7 @@ void main() {
     requests = [];
     redirect = null;
     rejection = null;
+    backoff = false;
     firstSegmentError = null;
     incompatible = null;
     server.listen((request) async {
@@ -118,6 +120,7 @@ void main() {
           response.headers.set('location', redirect!);
         } else if (rejection case final code? when path.endsWith('.m3u8')) {
           response.statusCode = code;
+          if (backoff) response.headers.set('retry-after', '60');
         } else if (path.endsWith('.m3u8')) {
           response.write(
             incompatible ?? '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/stream.ts\n#EXT-X-ENDLIST\n',
@@ -338,10 +341,102 @@ void main() {
       }
     });
   }
+  for (final fallback in [false, true]) {
+    test('one live owner, HLS to TS fallback=$fallback', () async {
+      if (fallback) incompatible = '#EXTM3U\n#EXT-X-TARGETDURATION:invalid\n';
+      final diagnostics = MpvDiagnostics();
+      final engine = createMpvPlayer(
+        policy,
+        silent: true,
+        diagnostics: diagnostics,
+      );
+      addTearDown(engine.dispose);
+      final session = PlaybackSession(
+        XtreamLive(engine, vault, policy, db, interactive: true),
+      );
+      addTearDown(session.dispose);
+      final changes = <(int, Object)>[];
+      final failures = <String?>[];
+      final active = <int>{};
+      final audio = <int>{};
+      final videoMetadata = <int>{};
+      final events = engine.events.listen((event) {
+        final id = event.generation;
+        switch (event) {
+          case PhaseChanged(phase: PlaybackPhase.opening):
+            expect(active, isEmpty);
+            active.add(id);
+            changes.add((id, PlaybackPhase.opening));
+          case PhaseChanged(phase: PlaybackPhase.stopped):
+            expect(active.remove(id), isTrue);
+            changes.add((id, PlaybackPhase.stopped));
+          case PlaybackFailed(:final failure):
+            expect(active.remove(id), isTrue);
+            failures.add(diagnostics.unsupportedResult);
+            changes.add((id, failure));
+          case TracksChanged(audio: final track?) when track > 0:
+            audio.add(id);
+          case VideoChanged(:final video) when video.width != null:
+            videoMetadata.add(id);
+          default:
+            break;
+        }
+      });
+      addTearDown(events.cancel);
+      final expected = fallback ? 2 : 1;
+      final progress = engine.events.firstWhere(
+        (event) =>
+            event is PositionChanged &&
+            event.generation == expected &&
+            event.position.inMilliseconds > 100,
+      );
+      expect(await start(session, '7'), LiveStatus.playing);
+      await progress.timeout(const Duration(seconds: 4));
+      expect(active, {expected});
+      expect(audio, {expected});
+      expect(videoMetadata, {expected});
+      expect(failures, [
+        if (fallback) 'unsupported.hls.open.manifest.invalidTargetDuration',
+      ]);
+      expect(diagnostics.unsupportedResult, isNull);
+      session.stop();
+      await Future<void>.delayed(Duration.zero);
+      expect(active, isEmpty);
+      expect(changes, [
+        (1, PlaybackPhase.opening),
+        if (fallback) ...[
+          (1, PlayerFailure.unsupported),
+          (2, PlaybackPhase.opening),
+        ],
+        (expected, PlaybackPhase.stopped),
+      ]);
+      expect(requests, [
+        '/live/test/synthetic/7.m3u8',
+        if (fallback) '/live/test/synthetic/7.ts' else '/stream.ts',
+      ]);
+    });
+  }
   test('incompatible HLS falls back once to direct MPEG-TS', () async {
     incompatible = '#EXTM3U\n#EXT-X-TARGETDURATION:invalid\n';
     final session = create(createMpvPlayer(policy, silent: true));
     expect(await start(session, '7'), LiveStatus.playing);
+    expect(requests, [
+      '/live/test/synthetic/7.m3u8',
+      '/live/test/synthetic/7.ts',
+    ]);
+  });
+  test('incompatible TS is terminal after a single fallback', () async {
+    rejection = 404;
+    firstSegmentError = 415;
+    final diagnostics = MpvDiagnostics();
+    final session = create(
+      createMpvPlayer(policy, silent: true, diagnostics: diagnostics),
+    );
+    expect(await start(session, '7'), LiveStatus.failed);
+    expect(
+      diagnostics.unsupportedResult,
+      'unsupported.ts.open.response.http415',
+    );
     expect(requests, [
       '/live/test/synthetic/7.m3u8',
       '/live/test/synthetic/7.ts',
@@ -402,14 +497,40 @@ void main() {
     },
   );
 
+  test(
+    'explicit backoff wins over an otherwise incompatible response',
+    () async {
+      rejection = 404;
+      backoff = true;
+      final diagnostics = MpvDiagnostics();
+      final player = createMpvPlayer(
+        policy,
+        silent: true,
+        diagnostics: diagnostics,
+      );
+      addTearDown(player.dispose);
+      final session = PlaybackSession(
+        XtreamLive(player, vault, policy, db, interactive: true),
+      );
+      addTearDown(session.dispose);
+      expect(await start(session, '1'), LiveStatus.providerLimit);
+      expect(diagnostics.refusal, MediaRefusal.backoff);
+      expect(diagnostics.unsupportedResult, isNull);
+      expect(requests, hasLength(1));
+    },
+  );
   for (final code in [400, 401, 403, 410, 423, 429, 451, 509]) {
     test('native refusal $code stops without fallback', () async {
       rejection = code;
-      final session = create(createMpvPlayer(policy, silent: true));
+      final diagnostics = MpvDiagnostics();
+      final session = create(
+        createMpvPlayer(policy, silent: true, diagnostics: diagnostics),
+      );
       expect(
         await start(session, '1'),
         code == 401 || code == 403 ? LiveStatus.rejected : LiveStatus.blocked,
       );
+      expect(diagnostics.unsupportedResult, isNull);
       expect(requests, hasLength(1));
     });
   }

@@ -67,6 +67,14 @@ final class _MediaInput {
     };
   }
 
+  UnsupportedOperation _operation = UnsupportedOperation.open;
+  UnsupportedMedia? unsupported;
+
+  Never _unsupported(UnsupportedCause cause) {
+    unsupported = UnsupportedMedia(source.format, _operation, cause);
+    throw PlayerFailure.unsupported;
+  }
+
   Never _refuse(MediaRefusal reason) {
     refusal = reason;
     throw PlayerFailure.refused;
@@ -187,7 +195,9 @@ final class _MediaInput {
           (source.format == StreamFormat.hls ||
               source.format == StreamFormat.transportStream) &&
           (status == 404 || status == 415)) {
-        throw PlayerFailure.unsupported;
+        _unsupported(
+          status == 404 ? UnsupportedCause.missing : UnsupportedCause.mediaType,
+        );
       }
       // A segment can age out of a live playlist before the reader gets it.
       // Reopen the playlist under the session's bounded retry budget.
@@ -248,40 +258,48 @@ final class _MediaInput {
     final bytes = BytesBuilder(copy: false);
     await for (final chunk in reply.response.timeout(_timeout)) {
       if (bytes.length + chunk.length > _manifestLimit)
-        throw PlayerFailure.unsupported;
+        _unsupported(UnsupportedCause.oversized);
       bytes.add(chunk);
     }
     try {
       return _parsePlaylist(reply.uri, bytes.takeBytes());
     } on FormatException {
-      throw PlayerFailure.unsupported;
+      _unsupported(UnsupportedCause.invalidEncoding);
     }
   }
 
   _Page _parsePlaylist(Uri uri, List<int> bytes) {
     final lines = const LineSplitter().convert(utf8.decode(bytes));
     if (lines.isEmpty || lines.first != '#EXTM3U')
-      throw PlayerFailure.unsupported;
+      _unsupported(UnsupportedCause.invalidHeader);
     final segments = <Uri>[];
     var sequence = 0, target = 2;
     var end = false, pending = false;
     for (final line in lines.skip(1)) {
       if (line.isEmpty) continue;
       if (line.startsWith('#EXTINF:')) {
-        if (pending) throw PlayerFailure.unsupported;
+        if (pending) _unsupported(UnsupportedCause.missingSegment);
         pending = true;
       } else if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
-        sequence = int.parse(line.split(':').last);
+        sequence =
+            int.tryParse(line.split(':').last) ??
+            _unsupported(UnsupportedCause.invalidSequence);
       } else if (line.startsWith('#EXT-X-TARGETDURATION:')) {
-        target = int.parse(line.split(':').last);
+        target =
+            int.tryParse(line.split(':').last) ??
+            _unsupported(UnsupportedCause.invalidTargetDuration);
       } else if (line == '#EXT-X-ENDLIST') {
         end = true;
       } else if (line.startsWith('#EXT-X-VERSION:') ||
           line.startsWith('#EXT-X-PLAYLIST-TYPE:') ||
           line == '#EXT-X-INDEPENDENT-SEGMENTS') {
         continue;
-      } else if (line.startsWith('#') || !pending || end) {
-        throw PlayerFailure.unsupported;
+      } else if (line.startsWith('#')) {
+        _unsupported(UnsupportedCause.feature(line));
+      } else if (end) {
+        _unsupported(UnsupportedCause.afterEnd);
+      } else if (!pending) {
+        _unsupported(UnsupportedCause.missingDuration);
       } else {
         // A rejected target is terminal, including URI and handoff validation
         // failures. Never let those become a format fallback or reconnect.
@@ -309,13 +327,11 @@ final class _MediaInput {
         pending = false;
       }
     }
-    if (segments.isEmpty ||
-        pending ||
-        target <= 0 ||
-        target > 120 ||
-        sequence < 0) {
-      throw PlayerFailure.unsupported;
-    }
+    if (pending) _unsupported(UnsupportedCause.missingSegment);
+    if (target <= 0) _unsupported(UnsupportedCause.invalidTargetDuration);
+    if (target > 120) _unsupported(UnsupportedCause.targetLimit);
+    if (sequence < 0) _unsupported(UnsupportedCause.invalidSequence);
+    if (segments.isEmpty) _unsupported(UnsupportedCause.empty);
     return (
       sequence: sequence,
       segments: segments,
@@ -341,6 +357,7 @@ final class _MediaInput {
       timer.cancel();
       _refresh = null;
       if (_closed) return;
+      _operation = UnsupportedOperation.refresh;
       page = await _page();
     }
   }

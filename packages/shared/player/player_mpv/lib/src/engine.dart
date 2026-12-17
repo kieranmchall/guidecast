@@ -10,6 +10,7 @@ import 'package:network_core/network_core.dart';
 import 'package:player_core/player_core.dart';
 
 import 'destination.dart';
+import 'unsupported.dart';
 
 part 'native.dart';
 part 'transport.dart';
@@ -38,6 +39,12 @@ final class MpvDiagnostics {
   MediaRefusal? get refusal => _refusal;
   MediaStage? _failureStage;
   MediaStage? get failureStage => _failureStage;
+
+  UnsupportedMedia? _unsupported;
+
+  /// Fixed operation, stage and cause for an incompatible live stream.
+  /// Null on other failures and after the next tune begins.
+  String? get unsupportedResult => _unsupported?.result;
 }
 
 PlayerEngine createMpvPlayer(
@@ -79,6 +86,13 @@ final class _Engine extends SessionPlayer {
   final _frames = StreamController<Frame?>.broadcast();
   Frame? _latest;
   _Playback? _currentPlayback;
+
+  @override
+  Future<int> open(MediaKind kind, ResolveSource resolve) {
+    // A failed resolver can terminate the next tune before load runs.
+    _diagnostics?._unsupported = null;
+    return super.open(kind, resolve);
+  }
 
   @override
   void load(Tune tune, MediaSource source) {
@@ -171,6 +185,9 @@ final class _Playback {
   void _failure(Object error) {
     if (!tune.active) return;
     engine._diagnostics?._failureStage = input.stage;
+    if (error == PlayerFailure.unsupported) {
+      engine._diagnostics?._unsupported = input.unsupported;
+    }
     if (error is TlsException || error == PlayerFailure.refused) {
       engine._diagnostics?._refusal = error is TlsException
           ? MediaRefusal.tls
@@ -295,10 +312,20 @@ final class _Playback {
     }
   }
 
+  // Keep the player's existing decode failure and fallback semantics.
+  Never _limit(UnsupportedCause cause) {
+    engine._diagnostics?._unsupported = UnsupportedMedia(
+      input.source.format,
+      UnsupportedOperation.player,
+      cause,
+    );
+    throw PlayerFailure.unsupported;
+  }
+
   void _observe() {
     _observeVideo();
     final count = _status(handle, 8);
-    if (count > 256) throw PlayerFailure.unsupported;
+    if (UnsupportedCause.tracks(count) case final limit?) _limit(limit);
     final audio = <int>[], subtitles = <int>[];
     for (var i = 0; i < count; i++) {
       final track = _track(handle, i);
@@ -340,8 +367,7 @@ final class _Playback {
   void _render() {
     final w = _status(handle, 6), h = _status(handle, 7);
     if (w <= 0 || h <= 0) return;
-    if (w > 8192 || h > 8192 || w * h > 4096 * 2160)
-      throw PlayerFailure.unsupported;
+    if (UnsupportedCause.frame(w, h) case final limit?) _limit(limit);
     final length = w * h * 4;
     if (length != _pixelBytes) {
       if (_pixels != nullptr) malloc.free(_pixels);
