@@ -21,12 +21,26 @@ final class XtreamMapper {
     return text;
   }
 
+  static final _letterOrDigit = RegExp('[a-zA-Z0-9]');
+
   bool _private(String value) {
-    for (final secret in [_login.username, _login.password]) {
-      if (secret.length >= 4
-          ? value.contains(secret)
-          : value == secret || value.split('/').contains(secret))
-        return true;
+    for (final credential in [_login.username, _login.password]) {
+      final secret = credential.trim();
+      if (secret.isEmpty) continue;
+      if (secret.length >= 4) {
+        if (value.contains(secret)) return true;
+        continue;
+      }
+      // One-letter logins must not mask every matching letter in a title.
+      // Match short tokens at word, path and filename boundaries.
+      var start = value.indexOf(secret);
+      while (start >= 0) {
+        final end = start + secret.length;
+        if ((start == 0 || !_letterOrDigit.hasMatch(value[start - 1])) &&
+            (end == value.length || !_letterOrDigit.hasMatch(value[end])))
+          return true;
+        start = value.indexOf(secret, start + 1);
+      }
     }
     return false;
   }

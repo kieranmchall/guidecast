@@ -52,6 +52,35 @@ void main() {
       expect(item.title, 'Listing 7');
     },
   );
+  test(
+    'redact echoed credentials even when short, padded or part of filenames',
+    () {
+      for (final secret in ['xyz', '  sample-pass  ', ' x ']) {
+        final mapper = XtreamMapper(
+          Shelf.movies,
+          false,
+          ProviderCredentials('https://example.invalid', 'abc', secret),
+        );
+        final item = mapper.parse(
+          jsonEncode({
+            'stream_id': 8,
+            'name': 'Private abc $secret',
+            'plot': secret,
+            'stream_icon': 'https://cdn.invalid/img/${secret.trim()}.jpg',
+          }),
+        ) as ListingRow;
+        expect(item.title, 'Listing 8');
+        expect(item.artwork, isNull);
+        expect(item.summary, isNull);
+        expect(
+          mapper.parse(jsonEncode({'stream_id': 8, 'name': secret})).title,
+          'Listing 8',
+        );
+        expect(mapper.parse('{"stream_id":8,"name":"Extra"}').title, 'Extra');
+      }
+    },
+  );
+
   test('never save secret-bearing art or optional metadata', () {
     for (final image in [
       'https://user@images.invalid/a.png',
@@ -61,6 +90,11 @@ void main() {
       '/path%3Ftoken/f.jpg',
       '/../unsafe.png',
       '/img.jpg#fragment',
+      '/signature/testtoken/poster.png',
+      '/SIG/opaque/p.jpg',
+      '/image/access_token-opaque/image.png',
+      '/API_KEY/abcd/image.jpg',
+      '/img/auth_token.png',
     ]) {
       final item = live.parse(
         jsonEncode({

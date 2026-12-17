@@ -218,7 +218,7 @@ final class ListingRow extends LibraryRow {
         ).hasMatch(text))
       return false;
     return !RegExp(
-      r'/(?:live|movie|series|play|token|signed|auth|password|username)/',
+      r'/(?:live|movie|series|play)/|(?:^|[/_.-])(?:token|auth|access[_-]?token|auth[_-]?token|signed|signature|sig|password|username|credentials?|api[_-]?key|secret|bearer|hmac|expires?)(?:[/_.-])',
       caseSensitive: false,
     ).hasMatch(text);
   }
