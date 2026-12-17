@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:design_system/design_system.dart';
+import 'package:design_system/src/foundations.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -37,6 +38,7 @@ void main() {
               end: at(120),
               now: at(14),
               focusNode: node,
+              returnToGroups: () => events.add('groups'),
               earlier: () => events.add('earlier'),
               later: () => events.add('later'),
               up: null,
@@ -109,6 +111,62 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.home);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
       expect(events.sublist(events.length - 2), ['now', 'details']);
+      for (final key in [
+        LogicalKeyboardKey.arrowLeft,
+        LogicalKeyboardKey.escape,
+        LogicalKeyboardKey.browserBack,
+        LogicalKeyboardKey.goBack,
+      ]) {
+        final platform = key == LogicalKeyboardKey.browserBack
+            ? 'windows'
+            : 'android';
+        final physical = key == LogicalKeyboardKey.goBack
+            ? PhysicalKeyboardKey.escape
+            : null;
+        Future<void> down() => tester.sendKeyDownEvent(
+          key,
+          platform: platform,
+          physicalKey: physical,
+        );
+        Future<void> up() => tester.sendKeyUpEvent(
+          key,
+          platform: platform,
+          physicalKey: physical,
+        );
+        Future<void> repeat() => tester.sendKeyRepeatEvent(
+          key,
+          platform: platform,
+          physicalKey: physical,
+        );
+        events.clear();
+        const tick = Duration(milliseconds: 1);
+        await down();
+        await tester.pump(guideBackHold - tick);
+        await repeat();
+        expect(events, isEmpty);
+        await up();
+        expect(events, ['groups']);
+        events.clear();
+        await down();
+        await tester.pump(guideBackHold);
+        expect(events, ['earlier']);
+        await repeat();
+        await tester.pump(guideBackRepeat * 2);
+        await up();
+        await tester.pump(guideBackRepeat * 2);
+        expect(events, ['earlier', 'earlier', 'earlier']);
+        events.clear();
+        await down();
+        node.unfocus();
+        await tester.pump();
+        expect(node.hasPrimaryFocus, isFalse);
+        node.requestFocus();
+        await tester.pump();
+        await repeat();
+        await tester.pump(guideBackHold * 2);
+        await up();
+        expect(events, isEmpty);
+      }
       tester.view.physicalSize = const Size(360, 640);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

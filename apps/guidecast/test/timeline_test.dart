@@ -7,7 +7,7 @@ import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/gestures.dart' show PointerScrollEvent, Offset;
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size, Scrollable;
+import 'package:flutter/widgets.dart' show Size, Scrollable, FocusManager;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -146,6 +146,32 @@ void main() {
             );
         }
 
+        bool groupFocused(String label) {
+          final target = FocusManager.instance.primaryFocus?.context;
+          return target != null &&
+              find
+                  .descendant(
+                    of: find.byWidget(target.widget),
+                    matching: find.text(label),
+                  )
+                  .hitTestable()
+                  .evaluate()
+                  .isNotEmpty;
+        }
+
+        Future<void> evidence(String name) async {
+          final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+          if (directory == null) return;
+          final shot = captureImage(tester.element(find.byType(GcApp)));
+          await tester.runAsync(() async {
+            final image = await shot;
+            final bytes = await image.toByteData();
+            image.dispose();
+            await File('$directory/$platform-$name.rgba')
+                .writeAsBytes(bytes!.buffer.asUint8List());
+          });
+        }
+
         final selections = <String>[];
         final preview = _Preview();
         addTearDown(preview.stream.close);
@@ -282,6 +308,47 @@ void main() {
         await tester.pumpAndSettle();
         expect(reportViewport(), capacity);
         expect(find.textContaining('Station 14 ·'), findsOneWidget);
+        // Scroll the selected group out of the lazy viewport, leaving the
+        // grid on a channel without any listings.
+        GcTimeline timeline() =>
+            tester.widget<GcTimeline>(find.byType(GcTimeline));
+        final place = timeline();
+        expect(place.focusNode.hasPrimaryFocus, isTrue);
+        await tester.drag(find.text('Region 10'), const Offset(0, -1350));
+        await tester.pumpAndSettle();
+        expect(find.text('Region 10').hitTestable(), findsNothing);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(timeline().start, place.start);
+        expect(place.focusNode.hasPrimaryFocus, isTrue);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pumpAndSettle();
+        expect(groupFocused('Region 10'), isTrue);
+        expect(timeline().description, place.description);
+        expect(timeline().start, place.start);
+        await evidence('groups');
+        await key(LogicalKeyboardKey.arrowRight);
+        expect(place.focusNode.hasPrimaryFocus, isTrue);
+        expect(timeline().description, place.description);
+        expect(timeline().start, place.start);
+        await evidence('grid');
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+        final earlier = timeline().start;
+        expect(earlier.isBefore(place.start), isTrue);
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump();
+        final heldStart = timeline().start;
+        expect(heldStart.isBefore(earlier), isTrue);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump(const Duration(seconds: 1));
+        expect(place.focusNode.hasPrimaryFocus, isTrue);
+        expect(timeline().start, heldStart);
+        expect(preview.subscriptions, bound);
+        expect(selections, isEmpty);
+        await key(LogicalKeyboardKey.home);
         await tester.scrollUntilVisible(
           find.text('Freeview'),
           -240,
@@ -363,10 +430,7 @@ void main() {
         } else {
           await key(LogicalKeyboardKey.escape);
         }
-        expect(
-          tester.widget<GcGroupsPane>(find.byType(GcGroupsPane)).back.hasFocus,
-          isTrue,
-        );
+        expect(groupFocused('Freeview'), isTrue);
         await focusNow();
         expect(
           find.textContaining('Local Radio · No listings · 2026-12-31'),
@@ -423,10 +487,7 @@ void main() {
         expect(selections, ['3', '2']);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
-        expect(
-          tester.widget<GcGroupsPane>(find.byType(GcGroupsPane)).back.hasFocus,
-          isTrue,
-        );
+        expect(groupFocused('Freeview'), isTrue);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(find.text('Explore'), findsOneWidget);

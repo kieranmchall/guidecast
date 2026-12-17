@@ -145,7 +145,47 @@ class GcBrowseShell extends StatelessWidget {
   }
 }
 
+/// Keep just the selected live row attached when pointer scrolling takes
+/// it out of the lazy list. This preserves its focus target and offset.
+class _GuideGroup extends StatefulWidget {
+  const _GuideGroup(this.active, this.child);
+  final bool active;
+  final Widget child;
+  @override
+  State<_GuideGroup> createState() => _GuideGroupState();
+}
+
+class _GuideGroupState extends State<_GuideGroup>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => widget.active;
+  @override
+  void didUpdateWidget(_GuideGroup oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) updateKeepAlive();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
 class GcGroupsPane extends StatelessWidget {
+  static bool focusSelected(BuildContext context) {
+    final pane = context.findAncestorWidgetOfExactType<GcGroupsPane>();
+    if (pane == null) return false;
+    final memory = context.getInheritedWidgetOfExactType<_Scope>()?.memory;
+    final node = memory?._nodes[(group: true, id: pane.selected)] ?? pane.back;
+    final target = node.context;
+    if (target == null || !target.mounted || !node.canRequestFocus)
+      return false;
+    node.requestFocus();
+    Scrollable.ensureVisible(target);
+    return true;
+  }
+
   static Widget editor({
     required String title,
     required String? selected,
@@ -189,6 +229,9 @@ class GcGroupsPane extends StatelessWidget {
     final r = Roles.of(context);
     final styles = Theme.of(context).textTheme;
     final memory = _Scope.of(context);
+    final live =
+        context.findAncestorWidgetOfExactType<GcBrowseShell>()?.section ==
+        GcSymbol.live;
     final previous = memory?._last;
     if (previous != null &&
         previous.group &&
@@ -218,7 +261,7 @@ class GcGroupsPane extends StatelessWidget {
       final label = saved != null ? 'Favourites' : g?.label ?? 'All visible';
       final id = saved ?? g?.id;
       final active = selected == id;
-      return _Choice(
+      final choice = _Choice(
         focus: first && saved == null ? back : null,
         identity: (group: true, id: id),
         selected: active,
@@ -270,6 +313,7 @@ class GcGroupsPane extends StatelessWidget {
           ),
         ),
       );
+      return live && !first ? _GuideGroup(active, choice) : choice;
     }
 
     return LayoutBuilder(
