@@ -8,6 +8,7 @@ final class XtreamTitles implements TitleRepository {
           change == DatabaseChange.reset ||
           change == DatabaseChange.catalogue) {
         _generation++;
+        if (change != DatabaseChange.groups) _references = Expando<String>();
         for (final call in _images.toList()) {
           call.cancel();
         }
@@ -23,7 +24,7 @@ final class XtreamTitles implements TitleRepository {
   final OriginPolicy _policy;
   // A long browse can evict the first page's paths while the UI still owns
   // those listings. Associate paths with their projections until released.
-  final _references = Expando<String>();
+  var _references = Expando<String>();
   final _art = <(ListingId, String, String), Future<Uint8List?>>{};
   final _active = <NetworkCall>{};
   final _images = <NetworkCall>{};

@@ -91,6 +91,24 @@ void main() {
     blocked.complete();
     expect(await delayed, isNull);
     expect(transport.requests, 4);
+    // Preserve identity while replacing one path and removing another.
+    db.beginSection(kind)
+      ..stage([
+        ListingRow(
+          '4',
+          'Card 4',
+          artwork: 'https://static.example.org/replacement.png',
+        ),
+        ListingRow('5', 'Card 5'),
+      ])
+      ..commit();
+    await Future<void>.delayed(Duration.zero);
+    final fresh = repo.read(Shelf.movies, 0, 10).items;
+    expect(await titles.poster(items[3]), isNull);
+    expect(await titles.poster(items[4]), isNull);
+    expect(await titles.poster(fresh.first), [12]);
+    expect(await titles.poster(fresh.last), isNull);
+    expect(transport.requests, 5);
     expect(unsafe, 0);
   });
   test('movie detail and artwork stay bounded, private and independent of playback', () async {

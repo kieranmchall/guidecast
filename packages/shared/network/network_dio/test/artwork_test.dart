@@ -1,12 +1,44 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:network_core/network_core.dart';
 import 'package:network_dio/src/artwork.dart';
+import 'package:network_dio/src/transport.dart';
 import 'package:test/test.dart';
 
 void main() {
   final target = Uri.parse('https://static.example.org/i/a.jpg');
   final public = InternetAddress('93.184.216.34');
+  test('cancelling one Dio image during DNS prevents TCP without closing the session', () async {
+    final limits = NetworkLimits(maxRetries: 0);
+    final started = Completer<void>(),
+        answer = Completer<List<InternetAddress>>();
+    var connections = 0;
+    final transport = DioTransport(
+      limits,
+      resolve: (host) async {
+        started.complete();
+        return answer.future;
+      },
+      connect: (_, _) async {
+        connections++;
+        throw NetworkFailure.offline;
+      },
+    );
+    final client = ScopedNetworkClient(transport, OriginPolicy(), limits);
+    addTearDown(client.close);
+    final call = client.send(NetworkRequest.anonymousArtwork(target));
+    final cancelled = expectLater(
+      call.response,
+      throwsA(NetworkFailure.cancelled),
+    );
+    await started.future.timeout(const Duration(seconds: 5));
+    call.cancel();
+    answer.complete([public]);
+    await cancelled;
+    await Future<void>.delayed(Duration.zero);
+    expect(connections, 0);
+  });
   test('no socket for mixed, special or empty artwork DNS answers', () async {
     var connections = 0;
     for (final address in [
