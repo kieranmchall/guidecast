@@ -10,12 +10,12 @@ Subscribe to typed events before opening. The playback repository supplies a per
 
 ## Transport and rendering limits
 
-The adapter uses libmpv directly in place of the originally proposed media_kit binding. The native custom stream API allows Guidecast to withhold provider URLs from the decoder. A dedicated Dart IO media client enforces the same OriginPolicy as the application client. It validates system TLS, the initial URL, every redirect and every playlist segment, including refreshed playlists. HTTP requires origin-specific consent. Only [interactive live playback](../../features/playback/README.md#playback-on-a-separate-media-host) may delegate anonymous HTTP media to a validated public destination for a single tune. No other origin receives forwarded provider requests. No credentials, paths, raw error strings or stream metadata are included in events.
+The adapter uses libmpv directly in place of the originally proposed media_kit binding. The native custom stream API allows Guidecast to withhold provider URLs from the decoder. A dedicated Dart IO media client enforces the same OriginPolicy as the application client. It validates system TLS, the initial URL, every redirect and every playlist segment, including refreshed playlists. HTTP requires origin-specific consent. Only [interactive live and on-demand playback](../../features/playback/README.md#playback-on-a-separate-media-host) may delegate anonymous HTTP media to a validated public destination for a single tune. No other origin receives forwarded provider requests. No credentials, paths, raw error strings or stream metadata are included in events.
 
-The adapter passes only bytes through a bounded ring buffer. The decoder is restricted to the selected MPEG-TS or MOV demuxer. Scripts, automatic file loading, external subtitles, disk cache and terminal logging are disabled. The FFmpeg protocol allowlist excludes files and network access.
+The adapter passes only bytes through a bounded ring buffer. The decoder is restricted to the selected MPEG-TS, MOV or Matroska demuxer. Scripts, automatic file loading, external subtitles, disk cache and terminal logging are disabled. The FFmpeg protocol allowlist excludes files and network access.
 
 - Direct MPEG-TS and unencrypted single-rendition HLS with contiguous MPEG-TS segments are supported. Master playlists, keys, discontinuities, byte ranges, separate renditions, external subtitles and other unrecognised HLS extensions are refused. Embedded tracks remain available.
-- MP4 supports on-demand seek when the server advertises byte ranges and a length. Range requests require the expected response interval. Live seek, MKV and other containers remain unsupported here.
+- MP4 and MKV support on-demand seek when the server advertises byte ranges and a length. Range requests require the expected response interval. Live seek and other containers remain unsupported here.
 - Hardware decoding is requested with copy-back and reported from the active decoder. The software render context produces RGBA frames for Flutter. This path needs release performance measurements, particularly for high resolutions.
 
 ## Verification

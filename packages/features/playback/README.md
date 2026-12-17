@@ -55,19 +55,23 @@ revision and redacted outcome.
 
 ### Playback on a separate media host
 
-Interactive live HLS and MPEG-TS playback can follow a provider-issued
+Interactive live HLS and MPEG-TS streams and on-demand MP4 and MKV
+movies and episodes can follow a provider-issued
 handoff to a checked public media origin. An HTTP provider must have
 explicit sign-in consent. An anonymous HTTP destination can be delegated
-for that live tune only. This does not grant general HTTP access to it.
-Movies and episodes still require separate consent for an HTTP media
-origin. The unattended command cannot delegate media.
+for the active playback only. This does not grant general HTTP access to it.
+On-demand byte ranges start at the provider and use the same checks on
+each seek. The delegated origin cannot change. The unattended command
+cannot delegate media.
 
 The player pins a validated address and sends no login, cookies or provider
 headers. Reject a downgrade, user information, a copied login, a query, an
 unsolicited playlist host or any further change of origin. HLS segments stay
 on the manifest origin. A local redirect refusal and a server limit stop
 the tune with distinct messages. Metadata and artwork keep their existing
-policies.
+policies. On-demand playback distinguishes access restrictions, local policy,
+unsupported format, cancellation, server refusal and login rejection. A
+refusal by an anonymous media endpoint cannot diagnose the provider login.
 
 The unattended smoke reports fixed refusal reasons for local policy, TLS,
 missing, empty or invalid redirects, changed origins, same-origin policy,

@@ -19,12 +19,17 @@ final class _MediaInput {
     required MediaKind kind,
     required bool useEnvironmentProxy,
   }) : _source = source,
-       _interactiveLive =
+       _interactive =
            !useEnvironmentProxy &&
-           kind == MediaKind.live &&
-           (source.format == StreamFormat.hls ||
-               source.format == StreamFormat.transportStream) &&
-           source.permitsHandoff != null {
+           source.permitsHandoff != null &&
+           switch (kind) {
+             MediaKind.live =>
+               source.format == StreamFormat.hls ||
+                   source.format == StreamFormat.transportStream,
+             MediaKind.onDemand =>
+               source.format == StreamFormat.mp4 ||
+                   source.format == StreamFormat.mkv,
+           } {
     _client = HttpClient()
       ..autoUncompress = false
       ..connectionTimeout = _timeout;
@@ -34,7 +39,10 @@ final class _MediaInput {
   }
 
   final OriginPolicy policy;
-  final bool _interactiveLive;
+  final bool _interactive;
+  bool get _interactiveFile =>
+      _interactive &&
+      (source.format == StreamFormat.mp4 || source.format == StreamFormat.mkv);
   String? _mediaOrigin;
   HttpClient? _mediaClient;
 
@@ -42,7 +50,7 @@ final class _MediaInput {
       policy.isMediaCandidate(
         source.uri,
         uri,
-        interactiveLive: _interactiveLive,
+        interactivePlayback: _interactive,
       ) &&
       source.permitsHandoff?.call(uri) == true;
 
@@ -56,7 +64,7 @@ final class _MediaInput {
   // Keep ordinary media and unattended failures unchanged. Only fixed
   // categories leave the adapter. No response or destination is exposed.
   PlayerFailure get refusalFailure {
-    if (!_interactiveLive) return PlayerFailure.refused;
+    if (!_interactive) return PlayerFailure.refused;
     return switch (refusal) {
       MediaRefusal.rateLimit ||
       MediaRefusal.backoff => PlayerFailure.providerLimit,
@@ -153,6 +161,17 @@ final class _MediaInput {
           : throw PlayerFailure.refused;
       stage = MediaStage.connection;
       final request = await client.getUrl(uri).timeout(_timeout);
+      if (_closed) {
+        request.abort();
+        throw PlayerFailure.cancelled;
+      }
+      // A seek can reuse a media connection after access has changed.
+      if (_interactiveFile &&
+          uri.origin != source.uri.origin &&
+          !_delegated(uri)) {
+        request.abort();
+        throw PlayerFailure.refused;
+      }
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       if (offset > 0)
@@ -161,7 +180,15 @@ final class _MediaInput {
       final response = await request.close().timeout(_timeout);
       stage = MediaStage.response;
       final status = response.statusCode;
-      if (status == 401 || status == 403) throw PlayerFailure.authentication;
+      // A delegated endpoint has never seen the login. Its rejection
+      // cannot establish that the provider credentials are invalid.
+      if (_interactiveFile) {
+        if (status == 401 && uri.origin == source.uri.origin) {
+          throw PlayerFailure.authentication;
+        }
+      } else if (status == 401 || status == 403) {
+        throw PlayerFailure.authentication;
+      }
       // Explicit backoff takes precedence over a redirect or format fallback.
       if (status >= 300 &&
           response.headers[HttpHeaders.retryAfterHeader] != null) {
@@ -182,6 +209,10 @@ final class _MediaInput {
           throw PlayerFailure.refused;
         }
         continue;
+      }
+      if (_interactiveFile && status >= 400) {
+        if (status == 415) throw PlayerFailure.unsupported;
+        throw PlayerFailure.serverRejected;
       }
       if (start == source.uri &&
           (source.format == StreamFormat.hls ||
@@ -286,9 +317,7 @@ final class _MediaInput {
         // A rejected target is terminal, including URI and handoff validation
         // failures. Never let those become a format fallback or reconnect.
         try {
-          if (_interactiveLive &&
-              _mediaOrigin != null &&
-              _unsafeReference(line)) {
+          if (_interactive && _mediaOrigin != null && _unsafeReference(line)) {
             throw PlayerFailure.refused;
           }
           final segment = uri.resolve(line);

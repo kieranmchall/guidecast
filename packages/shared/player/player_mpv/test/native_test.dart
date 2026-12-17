@@ -200,54 +200,33 @@ void main() {
         ),
         isTrue,
       );
-      final strict = create();
-      addTearDown(strict.dispose);
-      await IOOverrides.runWithIOOverrides(() async {
-        for (final format in StreamFormat.values) {
-          await expectLater(
-            strict.open(
-              MediaKind.onDemand,
-              (_) async =>
-                  MediaSource(start, format, permitsHandoff: (_) => true),
-            ),
-            throwsA(PlayerFailure.refused),
-          );
-        }
-        for (final format in [StreamFormat.mp4, StreamFormat.mkv]) {
-          await expectLater(
-            strict.open(
-              MediaKind.live,
-              (_) async =>
-                  MediaSource(start, format, permitsHandoff: (_) => true),
-            ),
-            throwsA(PlayerFailure.refused),
-          );
-        }
-      }, only);
-      expect(only.pinned, 0);
-      final player = createMpvPlayer(
-        OriginPolicy(
-          consentedHttp: [
-            start,
-            target,
-            target.replace(host: '127.0.0.2'),
-            target.replace(host: '192.168.0.1'),
-          ],
-        ),
-        silent: true,
-      );
+      final player = create();
       addTearDown(player.dispose);
       await IOOverrides.runWithIOOverrides(() async {
-        await expectLater(
-          player.open(
-            MediaKind.onDemand,
-            (_) async => MediaSource(start, StreamFormat.mkv),
-          ),
-          throwsA(PlayerFailure.refused),
-        );
+        for (final format in StreamFormat.values) {
+          final file = format == StreamFormat.mp4 || format == StreamFormat.mkv;
+          await expectLater(
+            player.open(
+              file ? MediaKind.live : MediaKind.onDemand,
+              (_) async =>
+                  MediaSource(start, format, permitsHandoff: (_) => true),
+            ),
+            throwsA(PlayerFailure.refused),
+          );
+          if (file) {
+            await expectLater(
+              player.open(
+                MediaKind.onDemand,
+                (_) async => MediaSource(start, format),
+              ),
+              throwsA(PlayerFailure.refused),
+            );
+          }
+        }
         expect(only.pinned, 0);
         for (final blocked in [
           target.replace(path: '/echo'),
+          target.replace(path: '/double//segment'),
           target.replace(query: 'key=value'),
           target.replace(host: '127.0.0.2'),
           target.replace(host: '192.168.0.1'),
@@ -264,7 +243,7 @@ void main() {
                 permitsHandoff: (uri) => !uri.path.contains('echo'),
               ),
             ),
-            throwsA(PlayerFailure.refused),
+            throwsA(PlayerFailure.redirectBlocked),
           );
         }
         expect(only.pinned, 0);
@@ -281,7 +260,7 @@ void main() {
               permitsHandoff: (_) => true,
             ),
           ),
-          throwsA(PlayerFailure.refused),
+          throwsA(PlayerFailure.redirectBlocked),
         );
         expect(only.pinned, 1);
         fixtures.redirects['/handoff'] = target.toString();
@@ -297,6 +276,7 @@ void main() {
         fixtures.policy.isMediaCandidate(
           start.replace(scheme: 'https'),
           target,
+          interactivePlayback: true,
         ),
         isFalse,
       );
