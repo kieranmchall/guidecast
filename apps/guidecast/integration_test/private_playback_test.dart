@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:catalogue_data/catalogue_data.dart';
+import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:test/test.dart';
 
 import 'private_playback.dart';
@@ -17,6 +19,64 @@ void main() {
   late Map<String, String> env;
   late HttpServer server;
   late String mode;
+  const seriesActions = [
+    'get_series_categories',
+    'get_series',
+    'get_series_info',
+  ];
+  final denials = {
+    for (final (name, fields) in [
+      ('deniedStatus', {'status': ' DENIED '}),
+      ('scalarCode', {'errors': 403}),
+      ('scalarStringCode', {'errors': '401'}),
+      (
+        'arrayCode',
+        {
+          'errors': [401],
+        },
+      ),
+      (
+        'arrayStringCode',
+        {
+          'errors': ['403'],
+        },
+      ),
+      ('unauthorized', {'status': ' Unauthorized '}),
+      ('forbidden', {'status': ' fOrBiDdEn '}),
+      (
+        'falseAuth',
+        {
+          'user_info': {'auth': ' FaLsE '},
+        },
+      ),
+      (
+        'errorArray',
+        {
+          'errors': [
+            {'code': 500},
+            {'code': 403},
+          ],
+        },
+      ),
+      (
+        'errorMap',
+        {
+          'errors': {'code': ' 403 '},
+        },
+      ),
+    ]) ...{
+      '${name}Empty': {...fields, 'episodes': <Object?>[]},
+      '${name}Usable': {
+        ...fields,
+        'episodes': [
+          {'id': 10, 'container_extension': 'mkv'},
+        ],
+      },
+    },
+  };
+  final requests = <String>[];
+  final seriesLookups = <String?>[];
+  (String, String)? metadataError;
   late int auth, hits, streams, ranges, initialRanges;
   late Completer<void> opened;
 
@@ -36,6 +96,9 @@ void main() {
       'XTREAM_PASSWORD': 'example-secret',
     };
     mode = 'normal';
+    requests.clear();
+    seriesLookups.clear();
+    metadataError = null;
     auth = hits = streams = ranges = initialRanges = 0;
     opened = Completer<void>();
     server.listen((request) async {
@@ -54,6 +117,55 @@ void main() {
               reply.headers.set('location', '/fixture-redirect');
             }
             if (mode == 'preTuneDenied' && auth == 2) reply.statusCode = 401;
+          }
+          if (action != null) {
+            requests.add(action);
+            if (action == seriesActions.last) {
+              seriesLookups.add(request.uri.queryParameters['series_id']);
+            }
+            if (metadataError case (final failedAction, final failure)
+                when action == failedAction) {
+              switch (failure) {
+                case 'denied':
+                  reply.statusCode = 403;
+                case 'blocked':
+                  reply.statusCode = 302;
+                  reply.headers.set('location', '/fixture-blocked');
+                case 'unavailable':
+                  reply.statusCode = 503;
+              }
+              reply.write(switch (failure) {
+                'oversized' =>
+                  '{"episodes":[],"fixture-pad":"${'x' * (512 * 1024)}"}',
+                'mismatch' => '{"series_id":999,"episodes":[]}',
+                'falseSuccess' => '{"success":" fALSe ","episodes":[]}',
+                _ when denials.containsKey(failure) => jsonEncode(
+                  denials[failure],
+                ),
+                'falseStatus' => '{"status":false,"episodes":[]}',
+                'falseStringStatus' => '{"status":" False ","episodes":[]}',
+                'zeroStatus' => '{"status":0,"episodes":[]}',
+                'statusDenied' => '{"status":403,"episodes":[]}',
+                'serverError' => '{"code":500,"episodes":[]}',
+                'reportedErrors' =>
+                  '{"errors":["fixture-error"],"episodes":{}}',
+                'absent' => '{"info":{"plot":"fixture-show"}}',
+                'null' => '{"episodes":null}',
+                'string' => '{"episodes":"fixture-invalid"}',
+                'invalidRow' => '{"episodes":[{"title":"fixture-invalid"}]}',
+                'unknown' => '{"message":"fixture-unknown"}',
+                'errorEnvelope' => '{"error":"fixture-unavailable"}',
+                'errorWithEmpty' =>
+                  '{"error":{"message":"fixture-error"},"episodes":[]}',
+                'unsuccessful' => '{"success":false,"episodes":{}}',
+                'denialWithEmpty' =>
+                  '{"user_info":{"auth":0},"error":true,"episodes":[]}',
+                'denialCode' => '{"error":{"code":403},"episodes":{}}',
+                _ => 'fixture-invalid-data',
+              });
+              await reply.close();
+              return;
+            }
           }
           reply.write(switch (action) {
             null
@@ -79,7 +191,24 @@ void main() {
                   ? '[]'
                   : '[{"stream_id":7,"name":"fixture-title"}]',
             'get_vod_streams' => '[{"stream_id":8,"name":"fixture-film","container_extension":"mp4"}]',
+            'get_series'
+                when metadataError != null ||
+                    mode == 'selectSecond' ||
+                    mode == 'delegatedSecond' ||
+                    mode == 'emptyList' ||
+                    mode == 'emptyMap' =>
+              jsonEncode([
+                for (var i = 1; i <= 6; i++)
+                  {'series_id': i, 'name': 'fixture-show-$i'},
+              ]),
             'get_series' => '[{"series_id":9,"name":"fixture-show"}]',
+            'get_series_info'
+                when seriesLookups.last == '1' &&
+                    (mode == 'selectSecond' || mode == 'delegatedSecond') =>
+              '{"info":{"plot":"fixture-unavailable"}}',
+            'get_series_info' when mode == 'emptyList' =>
+              '{"episodes":[],"errors":[]}',
+            'get_series_info' when mode == 'emptyMap' => '{"episodes":{}}',
             'get_series_info' => '{"episodes":[{"id":10,"title":"fixture-episode","container_extension":"mkv"}]}',
             'get_live_categories' ||
             'get_vod_categories' ||
@@ -92,6 +221,7 @@ void main() {
           if (!opened.isCompleted) opened.complete();
           if (mode == 'hold') return;
           if ((mode == 'delegated' ||
+                  mode == 'delegatedSecond' ||
                   mode == 'denyRange' ||
                   mode == 'directRange' &&
                       request.headers.value('range') == null) &&
@@ -200,6 +330,9 @@ void main() {
       'active_cons',
       'SignInFailure',
       'FormatException',
+      'ImportFailure',
+      'get_series',
+      'series_id',
     ]) {
       expect(line.contains(marker) || stderr.contains(marker), isFalse);
     }
@@ -277,6 +410,190 @@ void main() {
       expect(streams, 0);
     });
   }
+  test(
+    'catalogue setup and publication errors stay separate from requests',
+    () {
+      expect(
+        catalogueFailure(null, ImportFailure.denied),
+        Outcome.catalogueSetup,
+      );
+      for (final stage in CatalogueStage.values) {
+        expect(
+          catalogueFailure(stage, ImportFailure.storage),
+          Outcome.catalogueStorage,
+        );
+      }
+      expect(
+        catalogueFailure(
+          CatalogueStage.publication,
+          ImportFailure.unexpectedEmpty,
+        ),
+        Outcome.catalogueUnexpectedEmpty,
+      );
+      expect(
+        catalogueFailure(CatalogueStage.publication, ImportFailure.malformed),
+        Outcome.cataloguePublication,
+      );
+    },
+  );
+
+  for (final (scenario, reasons) in [
+    (
+      'denied',
+      [
+        Outcome.groupsDenied,
+        Outcome.listingsDenied,
+        Outcome.episodeMetadataDenied,
+      ],
+    ),
+    (
+      'blocked',
+      [
+        Outcome.groupsBlocked,
+        Outcome.listingsBlocked,
+        Outcome.episodeMetadataBlocked,
+      ],
+    ),
+    (
+      'unavailable',
+      [
+        Outcome.groupsUnreachable,
+        Outcome.listingsUnreachable,
+        Outcome.episodeMetadataUnreachable,
+      ],
+    ),
+    (
+      'malformed',
+      [
+        Outcome.groupsMalformed,
+        Outcome.listingsMalformed,
+        Outcome.episodeMetadataMalformed,
+      ],
+    ),
+    for (final invalid in [
+      'oversized',
+      'mismatch',
+      'absent',
+      'null',
+      'string',
+      'invalidRow',
+      'unknown',
+    ])
+      (invalid, [null, null, Outcome.episodeMetadataMalformed]),
+    for (final error in [
+      'errorEnvelope',
+      'serverError',
+      'reportedErrors',
+      'errorWithEmpty',
+      'unsuccessful',
+      'falseSuccess',
+      'falseStatus',
+      'falseStringStatus',
+      'zeroStatus',
+    ])
+      (error, [null, null, Outcome.episodeMetadataUnreachable]),
+    for (final denial in [
+      'denialWithEmpty',
+      'denialCode',
+      'statusDenied',
+      ...denials.keys,
+    ])
+      (denial, [null, null, Outcome.episodeMetadataDenied]),
+  ]) {
+    for (final (index, reason) in reasons.indexed) {
+      if (reason == null) continue;
+      test('episodeHandoff stops on ${reason.name} ($scenario)', () async {
+        env['GUIDECAST_PLAYBACK_CASE'] = 'episodeHandoff';
+        metadataError = (seriesActions[index], scenario);
+        await verify(await start(), 1, reason);
+        expect(requests, seriesActions.take(index + 1));
+        expect(seriesLookups, index == 2 ? ['1'] : <String>[]);
+        expect(hits, index + 2);
+        expect(auth, 1);
+        expect(streams, 0);
+      });
+    }
+  }
+
+  for (final shape in ['emptyList', 'emptyMap']) {
+    test('valid $shape respects the five-title bound', () async {
+      env['GUIDECAST_PLAYBACK_CASE'] = 'episodeHandoff';
+      mode = shape;
+      await verify(await start(), 77, Outcome.missingMedia);
+      expect(requests, [
+        ...seriesActions.take(2),
+        ...List.filled(5, seriesActions.last),
+      ]);
+      expect(seriesLookups, ['1', '2', '3', '4', '5']);
+      expect(hits, 8);
+      expect(auth, 1);
+      expect(streams, 0);
+    });
+  }
+
+  for (final (which, selector) in [
+    for (final value in ['', '0', '2', '01', '1 ', 'fixture-title'])
+      ('episode', value),
+    for (final other in [
+      'liveTs',
+      'liveHls',
+      'movie',
+      'movieHandoff',
+      'movieMp4',
+      'movieMkv',
+    ])
+      (other, '1'),
+  ]) {
+    test('reject selector "$selector" for $which before networking', () async {
+      env['GUIDECAST_PLAYBACK_CASE'] = which;
+      env['GUIDECAST_TEST_SECOND_SERIES'] = selector;
+      await verify(await start(), 64, Outcome.refused);
+      expect(hits, 0);
+    });
+  }
+  test(
+    'default stops on absent first details even if the second is usable',
+    () async {
+      env['GUIDECAST_PLAYBACK_CASE'] = 'episodeHandoff';
+      mode = 'selectSecond';
+      await verify(await start(), 1, Outcome.episodeMetadataMalformed);
+      expect(seriesLookups, ['1']);
+      expect(hits, 4);
+      expect(auth, 1);
+      expect(streams, 0);
+    },
+  );
+  for (final which in [
+    'episode',
+    'episodeHandoff',
+    'episodeMp4',
+    'episodeMkv',
+  ]) {
+    test('$which selected second never falls back after denial', () async {
+      env['GUIDECAST_PLAYBACK_CASE'] = which;
+      env['GUIDECAST_TEST_SECOND_SERIES'] = '1';
+      metadataError = (seriesActions.last, 'denialWithEmpty');
+      await verify(await start(), 1, Outcome.episodeMetadataDenied);
+      expect(seriesLookups, ['2']);
+      expect(requests, seriesActions);
+      expect(hits, 4);
+      expect(auth, 1);
+      expect(streams, 0);
+    });
+  }
+  for (final scenario in ['normal', 'emptyList', 'selectSecond']) {
+    test('absent, empty or unsupported second stops on $scenario', () async {
+      env['GUIDECAST_PLAYBACK_CASE'] = 'episodeMp4';
+      env['GUIDECAST_TEST_SECOND_SERIES'] = '1';
+      mode = scenario;
+      await verify(await start(), 77, Outcome.missingMedia);
+      expect(seriesLookups, scenario == 'normal' ? <String>[] : ['2']);
+      expect(hits, scenario == 'normal' ? 3 : 4);
+      expect(auth, 1);
+      expect(streams, 0);
+    });
+  }
+
   for (final scenario in ['unknown', 'busy', 'becameBusy', 'empty']) {
     test('no stream on $scenario', () async {
       mode = scenario;
@@ -431,12 +748,14 @@ void main() {
   final cases = <(String, String)>[
     for (final which in ['liveHls', 'liveTs', 'movie', 'episode'])
       (which, 'normal'),
+    ('episodeMkv', 'selectSecond'),
     for (final which in ['movieHandoff', 'episodeHandoff'])
       (which, 'directOnly'),
     // Additional compatibility checks on a candidate containing #101.
     if (Platform.environment['GUIDECAST_TEST_HANDOFF'] == '1') ...[
       ('movieHandoff', 'delegated'),
       ('episodeHandoff', 'delegated'),
+      ('episodeHandoff', 'delegatedSecond'),
       ('movieHandoff', 'directRange'),
       ('movieHandoff', 'denyRange'),
     ],
@@ -445,6 +764,9 @@ void main() {
     test('synthetic playback $which $scenario', () async {
       mode = scenario;
       env['GUIDECAST_PLAYBACK_CASE'] = which;
+      final second =
+          scenario == 'selectSecond' || scenario == 'delegatedSecond';
+      if (second) env['GUIDECAST_TEST_SECOND_SERIES'] = '1';
       final live = which.startsWith('live');
       final duration = live ? 8 : 100;
       final fixture = await Process.run('ffmpeg', [
@@ -486,6 +808,11 @@ void main() {
         _ => 1,
       };
       await verify(await start(), status, expected);
+      if (second) {
+        expect(seriesLookups, ['2']);
+        expect(requests, seriesActions);
+        expect(auth, 2);
+      }
       if (scenario == 'directOnly') return;
       if (which.endsWith('Handoff')) expect(initialRanges, greaterThan(0));
       if (scenario == 'denyRange') expect(ranges, 1);

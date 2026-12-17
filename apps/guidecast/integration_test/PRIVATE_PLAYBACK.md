@@ -15,6 +15,10 @@ The outcome reviewer requests `liveHls` and `liveTs` for shared live transport, 
 
 Only the private runtime receives the dedicated `XTREAM_BASE_URL`, `XTREAM_USERNAME` and `XTREAM_PASSWORD` from the vault. No command arguments, shell tracing, logs, credential files or personal accounts. Set the non-secret `GUIDECAST_REVIEW_HEAD` to the independently verified 40-character candidate SHA and `GUIDECAST_PLAYBACK_CASE` to the single requested case. Disable core dumps, discard stderr and invoke only `build/private/bundle/bin/private_playback`. The runner rejects CI and a mismatched revision. Verify the head again before accepting output.
 
+For an explicitly requested check of the second accessible series, set `GUIDECAST_TEST_SECOND_SERIES=1` for that invocation only. The only eligible cases are `episodeHandoff`, `episode`, `episodeMp4` and `episodeMkv`. Other cases and other values are refused before networking. Omit the variable for default selection. There is no arbitrary index, title, identifier or address input.
+
+Selection counts visible series that pass group access checks in catalogue order. The opt-in requests details only for the second such series. A missing second series or lack of a suitable episode returns `missingMedia`. Failure stops the run. No first or alternative details request, retry or fallback is allowed. Require the same idle checks, seek and range evidence, including validated delegation for `episodeHandoff`. A separately requested second-series result cannot clear a failure on the first.
+
 Serialise all provider work across jobs. Keep the usual private home and its shared `.guidecast-playback.lock` unchanged. Authentication must report zero active connections both before importing and immediately before tuning. Stop the batch on unavailable evidence, busy, unknown activity, backoff, refusal, denial or failure. Never retry a rejected login, trigger a fallback tune, disrupt an existing stream or proceed to another case after a refusal. On cancellation or supersession send SIGTERM, await cleanup and discard the result.
 
 ## Evidence
@@ -34,6 +38,23 @@ The fixed `result` identifies where verification stopped. A failed sign-in ends 
 | `playerAuthentication` | The player reported an authentication failure after both idle checks. This alone cannot establish why playback was denied. |
 
 Both login stages use only the fixed suffixes `Rejected`, `Expired`, `Unreachable`, `Certificate`, `Redirect`, `Malformed`, `Storage`, `AccessDenied`, `DifferentAccount` and `Cancelled`. Keep all response data, exception text and account details out of the record.
+
+### Catalogue and episode selection
+
+For an episode case, `groups` identifies the series group import, `listings` identifies the series list import and `episodeMetadata` identifies the details request and episode validation for one visible series. The same group and listing stages apply to the selected section in other cases.
+
+| Fixed suffix | Meaning |
+| --- | --- |
+| `Denied` | Access was denied. A denial alone does not establish that the login was invalid. |
+| `Blocked` | An access, origin, redirect or TLS check prevented the operation. |
+| `Unreachable` | Transport failed or the response status prevented a successful read. |
+| `Malformed` | The response failed validation. This includes oversized details and a mismatched series identity. |
+
+For example, `listingsMalformed` stops during import and `episodeMetadataMalformed` stops during details. Both stop before the second idle check and before opening a stream. Never request a different series after an error. In default mode, valid results without a supported episode permit checking at most five visible series in total. Exhausting the selection returns `missingMedia`.
+
+An absent, null or non-collection episodes field is malformed. A valid empty list or map is empty only after checking for errors. An explicit denial, including an authentication failure or a 401 or 403 code inside an HTTP 200 response, takes precedence over a misleading empty collection. A reported error without a denial gives `episodeMetadataUnreachable`. An empty errors list is harmless. The verifier checks structured status, authentication and error fields, including errors in a list. It never interprets message text as a denial. A failed refresh or empty replacement preserves previously saved episodes.
+
+Local import failures use `catalogueSetup`, `catalogueStorage`, `catalogueUnexpectedEmpty`, `cataloguePublication` or `catalogueCancelled`. The empty-update guard protects previously saved data and cannot fire on a fresh import. Details have separate `episodeMetadataStorage`, `episodeMetadataUnexpectedEmpty` and `episodeMetadataCancelled` results. Retain only the fixed result, never the affected item, request or response.
 
 ### Seek checks
 

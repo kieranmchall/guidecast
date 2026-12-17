@@ -68,7 +68,26 @@ enum Outcome {
   preTuneLoginDifferentAccount,
   preTuneLoginCancelled,
   playerAuthentication,
-  catalogue,
+  catalogueSetup,
+  catalogueStorage,
+  catalogueUnexpectedEmpty,
+  cataloguePublication,
+  catalogueCancelled,
+  groupsDenied,
+  groupsBlocked,
+  groupsUnreachable,
+  groupsMalformed,
+  listingsDenied,
+  listingsBlocked,
+  listingsUnreachable,
+  listingsMalformed,
+  episodeMetadataDenied,
+  episodeMetadataBlocked,
+  episodeMetadataUnreachable,
+  episodeMetadataMalformed,
+  episodeMetadataUnexpectedEmpty,
+  episodeMetadataStorage,
+  episodeMetadataCancelled,
   missingMedia,
   blockedRedirect,
   missingHandoff,
@@ -86,6 +105,29 @@ enum Outcome {
   cleanup,
   failed,
 }
+
+/// Setup, storage and final publication can fail independently of a response.
+Outcome catalogueFailure(
+  CatalogueStage? stage,
+  ImportFailure failure,
+) => switch ((stage, failure)) {
+  (_, ImportFailure.storage) => Outcome.catalogueStorage,
+  (_, ImportFailure.cancelled) => Outcome.catalogueCancelled,
+  (_, ImportFailure.unexpectedEmpty) => Outcome.catalogueUnexpectedEmpty,
+  (null, _) => Outcome.catalogueSetup,
+  (CatalogueStage.publication, _) => Outcome.cataloguePublication,
+  (CatalogueStage.groups, ImportFailure.denied) => Outcome.groupsDenied,
+  (CatalogueStage.groups, ImportFailure.blocked) => Outcome.groupsBlocked,
+  (CatalogueStage.groups, ImportFailure.unreachable) =>
+    Outcome.groupsUnreachable,
+  (CatalogueStage.groups, ImportFailure.malformed) => Outcome.groupsMalformed,
+  (CatalogueStage.listings, ImportFailure.denied) => Outcome.listingsDenied,
+  (CatalogueStage.listings, ImportFailure.blocked) => Outcome.listingsBlocked,
+  (CatalogueStage.listings, ImportFailure.unreachable) =>
+    Outcome.listingsUnreachable,
+  (CatalogueStage.listings, ImportFailure.malformed) =>
+    Outcome.listingsMalformed,
+};
 
 /// Tests and the private executable share the same evidence thresholds.
 /// Never accepts a seek discontinuity as elapsed playback.
@@ -208,6 +250,17 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
       throw Outcome.refused;
     }
     if (!valid || revision != env['GUIDECAST_REVIEW_HEAD']) throw Outcome.stale;
+    final second = env['GUIDECAST_TEST_SECOND_SERIES'];
+    if (second != null &&
+        (second != '1' ||
+            !const {
+              PlaybackCase.episode,
+              PlaybackCase.episodeHandoff,
+              PlaybackCase.episodeMp4,
+              PlaybackCase.episodeMkv,
+            }.contains(selected))) {
+      throw Outcome.refused;
+    }
     // The interactive adapter pins the actual public socket. A managed
     // HTTP proxy cannot provide this guarantee. Fail before authentication,
     // even with a bypass list, rather than routing around the proxy.
@@ -246,11 +299,11 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
     for (final signal in [ProcessSignal.sigint, ProcessSignal.sigterm]) {
       signals.add(signal.watch().listen((_) => check.abort(Outcome.cancelled)));
     }
-    outcome = await check.run(login, selected);
+    outcome = await check.run(login, selected, secondSeries: second != null);
   } on Outcome catch (reason) {
     outcome = reason;
-  } on ImportFailure {
-    outcome = Outcome.catalogue;
+  } on ImportFailure catch (failure) {
+    outcome = catalogueFailure(null, failure);
   } catch (_) {
     outcome = Outcome.failed;
   } finally {
@@ -410,14 +463,23 @@ final class _Check {
   Future<(Listing, OnDemandTarget?)> select(
     PlaybackCase which,
     XtreamCatalogue catalogue,
-    XtreamTitles titles,
-  ) async {
+    XtreamTitles titles, {
+    required bool secondSeries,
+  }) async {
     final shelf = which.shelf;
-    await catalogue.importSection(shelf).drain<void>();
+    CatalogueStage? stage;
+    try {
+      await catalogue
+          .importSection(shelf, onStage: (value) => stage = value)
+          .drain<void>();
+    } on ImportFailure catch (failure) {
+      throw catalogueFailure(stage, failure);
+    }
     _active();
     // Bounded browsing. Never probe a second media item or fall back
     // after a rejected metadata request.
     var details = 0;
+    var skipFirst = secondSeries;
     for (var offset = 0; ; offset += 50) {
       final page = catalogue.read(shelf, offset, 50);
       for (final item in page.items) {
@@ -436,8 +498,27 @@ final class _Check {
           );
           if (suitable(target)) return (item, target);
         } else {
+          // The opt-in selects one accessible series before any details read.
+          if (skipFirst) {
+            skipFirst = false;
+            continue;
+          }
           if (++details > 5) throw Outcome.missingMedia;
-          final rows = await titles.refresh(item);
+          final TitleDetails rows;
+          try {
+            rows = await titles.refresh(item);
+          } on ImportFailure catch (failure) {
+            throw switch (failure) {
+              ImportFailure.denied => Outcome.episodeMetadataDenied,
+              ImportFailure.blocked => Outcome.episodeMetadataBlocked,
+              ImportFailure.unreachable => Outcome.episodeMetadataUnreachable,
+              ImportFailure.malformed => Outcome.episodeMetadataMalformed,
+              ImportFailure.unexpectedEmpty =>
+                Outcome.episodeMetadataUnexpectedEmpty,
+              ImportFailure.storage => Outcome.episodeMetadataStorage,
+              ImportFailure.cancelled => Outcome.episodeMetadataCancelled,
+            };
+          }
           _active();
           for (final season in rows.seasons ?? const <Season>[]) {
             for (final episode in season.episodes) {
@@ -456,6 +537,7 @@ final class _Check {
               if (suitable(target)) return (item, target);
             }
           }
+          if (secondSeries) throw Outcome.missingMedia;
         }
       }
       if (!page.hasMore || page.items.isEmpty) break;
@@ -463,7 +545,11 @@ final class _Check {
     throw Outcome.missingMedia;
   }
 
-  Future<Outcome> run(ProviderLogin login, PlaybackCase which) async {
+  Future<Outcome> run(
+    ProviderLogin login,
+    PlaybackCase which, {
+    required bool secondSeries,
+  }) async {
     _deadline = Timer(const Duration(minutes: 3), () => abort(Outcome.timeout));
     final policy = await _idle(login, preTune: false);
     final network = _network = connect(policy);
@@ -474,7 +560,12 @@ final class _Check {
       vault,
       titles: titles,
     );
-    final (item, target) = await select(which, catalogue, titles);
+    final (item, target) = await select(
+      which,
+      catalogue,
+      titles,
+      secondSeries: secondSeries,
+    );
     // Import may take minutes. Authorise again immediately before one tune.
     await _idle(login, preTune: true);
     if (!allowed(item)) throw Outcome.refused;
