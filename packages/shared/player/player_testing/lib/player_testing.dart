@@ -114,12 +114,22 @@ void playerContract(
       () => player.select(TrackKind.audio, 900),
       throwsA(PlayerFailure.unsupported),
     );
+    // Assert a discontinuous jump while paused. Ordinary elapsed playback
+    // must never be enough to satisfy this assertion.
+    const target = Duration(seconds: 7);
     final moved = player.events.firstWhere(
-      (e) => e is PositionChanged && e.position >= const Duration(seconds: 1),
+      (e) =>
+          e is PositionChanged &&
+          (e.position - target).abs() < const Duration(milliseconds: 250),
     );
-    player.seek(const Duration(seconds: 2));
-    player.pause(false);
+    player.seek(target);
     await moved;
+    expect(events.whereType<PhaseChanged>().last.phase, PlaybackPhase.paused);
+    final resumed = player.events.firstWhere(
+      (e) => e is PhaseChanged && e.phase == PlaybackPhase.playing,
+    );
+    player.pause(false);
+    await resumed;
     expect(events.every((e) => e.generation == id), isTrue);
     player.stop();
     expect(() => player.pause(false), throwsA(PlayerFailure.unavailable));
