@@ -47,9 +47,20 @@ void main() {
         final saved = DateTime.utc(2026, 12, 5, 19, 30);
         var now = saved;
         final db = MemoryDatabase();
+        db.beginGuide(GuideSource.provider)
+          ..stage([
+            GuideStation('a'),
+            GuideInterval(
+              'a',
+              saved,
+              saved.add(const Duration(hours: 1)),
+              'Evening news',
+            ),
+          ])
+          ..commit(saved);
         for (final kind in LibraryKind.values) {
           db.beginSection(kind)
-            ..stage([ListingRow('9', 'Saved programme')])
+            ..stage([ListingRow('9', 'Saved programme', guideId: 'a')])
             ..commit(success: saved);
         }
         final account = VaultAccount.generate();
@@ -121,11 +132,13 @@ void main() {
         expect(find.text('Saved programme'), findsOneWidget);
         expect(find.textContaining('Showing saved listings'), findsOneWidget);
         await key(LogicalKeyboardKey.arrowDown);
+        expect(find.textContaining('Evening news'), findsOneWidget);
         await capture('warning');
         await key(choose);
         expect(network.requests, 7);
         await key(LogicalKeyboardKey.arrowDown);
         await key(LogicalKeyboardKey.arrowDown);
+        await capture('guide');
         final focus = FocusManager.instance.primaryFocus;
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.inactive,
@@ -135,7 +148,7 @@ void main() {
           AppLifecycleState.resumed,
         );
         await tester.pumpAndSettle();
-        expect(network.requests, 10);
+        expect(network.requests, 11);
         expect(db.lastSuccess(LibraryKind.live), saved);
         expect(FocusManager.instance.primaryFocus, same(focus));
         await key(choose);
@@ -144,9 +157,13 @@ void main() {
           findsOneWidget,
         );
         await key(choose);
+        await key(LogicalKeyboardKey.arrowDown);
+        await key(choose);
+        expect(find.textContaining('Guide unavailable'), findsOneWidget);
+        await capture('guide_error');
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
         await tester.pump(const Duration(days: 2));
-        expect(network.requests, 10);
+        expect(network.requests, 12);
       },
     );
 

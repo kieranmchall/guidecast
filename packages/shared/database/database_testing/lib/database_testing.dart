@@ -5,6 +5,71 @@ import 'package:test/test.dart';
 
 final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
+  GuideLoad? _guide;
+  final _schedules = <GuideSource, List<GuideEntry>>{};
+  final _times = <GuideSource, DateTime>{};
+  @override
+  String? guideIdFor(String liveId) {
+    _check();
+    final rows = _rows[LibraryKind.live] ?? const <ListingRow>[];
+    final id = rows.where((row) => row.id == liveId).firstOrNull?.guideId;
+    return id != null && rows.where((row) => row.guideId == id).length == 1
+        ? id
+        : null;
+  }
+
+  @override
+  BatchLoad<GuideEntry> beginGuideLoad(GuideSource source) =>
+      beginGuide(source);
+  @override
+  GuideLoad beginGuide(GuideSource source) {
+    _check();
+    if (_guide != null) throw DatabaseFailure.busy;
+    final stage = <GuideEntry>[];
+    return _guide = GuideLoad(
+      stage.addAll,
+      (time) {
+        _schedules[source] = stage;
+        _times[source] = time;
+        _guide = null;
+        _events.add(DatabaseChange.guide);
+      },
+      () {
+        _guide = null;
+      },
+    );
+  }
+
+  @override
+  DateTime? guideSuccess(GuideSource source) {
+    _check();
+    return _times[source];
+  }
+
+  @override
+  List<GuideInterval> programmes(GuideWindow window) {
+    _check();
+    final entries = _schedules[window.source] ?? const <GuideEntry>[];
+    if (entries
+            .whereType<GuideStation>()
+            .where((s) => s.channel == window.channel)
+            .length !=
+        1)
+      return const [];
+    final result =
+        entries
+            .whereType<GuideInterval>()
+            .where(
+              (entry) =>
+                  entry.channel == window.channel &&
+                  entry.start.isBefore(window.end) &&
+                  entry.end.isAfter(window.start),
+            )
+            .toList()
+          ..sort((a, b) => a.start.compareTo(b.start));
+    return List.unmodifiable(result.take(window.limit));
+  }
+
   final _favourites = <LibraryKey>{};
   final _published = <LibraryKind, DateTime?>{};
   @override
@@ -141,7 +206,10 @@ final class MemoryDatabase implements LocalDatabase {
   @override
   void reset() {
     _check();
+    _guide?.rollback();
     _pending?.rollback();
+    _schedules.clear();
+    _times.clear();
     _rows.clear();
     _published.clear();
     _groups.clear();
@@ -152,6 +220,7 @@ final class MemoryDatabase implements LocalDatabase {
   @override
   void close() {
     if (_events.isClosed) return;
+    _guide?.rollback();
     _pending?.rollback();
     _events.close();
   }
@@ -185,6 +254,91 @@ void databaseContract(LocalDatabase Function() open) {
     addTearDown(subscription.cancel);
   });
 
+  test('only unambiguous exact provider guide IDs can be assigned', () {
+    db.beginSection(LibraryKind.live)
+      ..stage([
+        ListingRow('1', 'First', guideId: 'x'),
+        ListingRow('2', 'Second', guideId: 'x'),
+        ListingRow('3', 'Third', guideId: 'X'),
+        ListingRow('4', 'Fourth'),
+      ])
+      ..commit();
+    expect(db.guideIdFor('1'), isNull);
+    expect(db.guideIdFor('2'), isNull);
+    expect(db.guideIdFor('3'), 'X');
+    expect(db.guideIdFor('4'), isNull);
+    expect(db.guideIdFor('5'), isNull);
+  });
+
+  test(
+    'guide background load rolls back, then publishes only at finish',
+    () async {
+      const source = GuideSource.provider;
+      final start = DateTime.utc(2026);
+      final end = start.add(const Duration(hours: 1));
+      final rows = [GuideStation('a'), GuideInterval('a', start, end, 'Saved')];
+      final draft = db.beginGuideLoad(source);
+      await draft.add(rows);
+      expect(db.guideSuccess(source), isNull);
+      draft.rollback();
+      final publish = db.beginGuideLoad(source);
+      await publish.add(rows);
+      await publish.finish(success: start);
+      final next = db.beginGuideLoad(source);
+      await next.add([GuideStation('a')]);
+      await expectLater(
+        next.finish(success: end),
+        throwsA(DatabaseFailure.invalid),
+      );
+      expect(db.guideSuccess(source), start);
+      expect(
+        db.programmes(GuideWindow(source, 'a', start, end)).single.title,
+        'Saved',
+      );
+    },
+  );
+
+  test(
+    'guide staging, ambiguous IDs, bounded overlap, cancellation and reset',
+    () async {
+      const source = GuideSource.provider;
+      final start = DateTime.utc(2026);
+      final end = start.add(const Duration(hours: 1));
+      final window = GuideWindow(source, 'a', start, end, limit: 1);
+      db.beginGuide(source)
+        ..stage([
+          GuideStation('a'),
+          GuideStation('b'),
+          GuideStation('b'),
+          GuideInterval('b', start, end, 'Ambiguous'),
+          GuideInterval('c', start, end, 'Missing'),
+          GuideInterval(
+            'a',
+            start.subtract(const Duration(hours: 1)),
+            start,
+            'Ended',
+          ),
+          GuideInterval('a', start, end, 'News'),
+          GuideInterval('a', start, end, 'Weather'),
+        ])
+        ..commit(start);
+      expect(db.programmes(window).single.title, 'News');
+      for (final id in ['b', 'c']) {
+        expect(db.programmes(GuideWindow(source, id, start, end)), isEmpty);
+      }
+      final aborted = db.beginGuide(source)..stage([GuideStation('d')]);
+      expect(db.programmes(window).single.title, 'News');
+      expect(() => aborted.commit(end), throwsA(DatabaseFailure.invalid));
+      expect(db.guideSuccess(source), start);
+      final active = db.beginGuide(source);
+      db.reset();
+      expect(() => active.commit(end), throwsA(DatabaseFailure.finished));
+      expect(db.guideSuccess(source), isNull);
+      expect(db.programmes(window), isEmpty);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, [DatabaseChange.guide, DatabaseChange.reset]);
+    },
+  );
   test('namespaces, memberships, order, empty snapshots and reset', () async {
     for (final kind in LibraryKind.values) {
       expect(db.count(kind), isNull);

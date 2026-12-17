@@ -1,0 +1,16 @@
+name: guide_data
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  guide_domain: any
+  database_core: any
+  vault_core: any
+  network_core: any
+  xml: ^6.6.1
+dev_dependencies:
+  test: ^1.32.0
+  vault_testing: any
+  network_testing: any
+  database_testing: any

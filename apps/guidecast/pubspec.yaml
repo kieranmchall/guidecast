@@ -17,6 +17,10 @@ dependencies:
   design_system: any
   flutter:
     sdk: flutter
+  guide_application: any
+  guide_domain: any
+  guide_data: any
+  guide_presentation: any
   player_core: any
   player_mpv: any
   navigation_presentation: any

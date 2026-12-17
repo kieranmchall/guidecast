@@ -23,3 +23,7 @@ done < <(dart pub workspace list | awk 'NR > 1 {print $2}')
 dart build cli --target=apps/guidecast/integration_test/xtream_provider.dart \
   --output=build/provider --verbosity=error
 (cd apps/guidecast && dart test integration_test/xtream_provider_test.dart --reporter expanded)
+
+dart build cli --target=apps/guidecast/integration_test/provider_guide.dart \
+  --output=build/guide --verbosity=error
+(cd apps/guidecast && dart test integration_test/provider_guide_test.dart --reporter expanded)
