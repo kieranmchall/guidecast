@@ -31,6 +31,37 @@ final class OriginPolicy {
       allows(destination) &&
       source.origin == destination.origin;
 
+  /// Callers validate the stored reference and check for provider echoes.
+  /// External images use a distinct, pinned transport with no redirects.
+  NetworkRequest artwork(Uri source, Uri target) {
+    if (!allows(source) ||
+        !allows(target) ||
+        target.hasQuery ||
+        target.authority.contains('@') ||
+        !_staticImage.hasMatch(target.path)) {
+      throw NetworkFailure.refused;
+    }
+    if (allowsForwarding(source, target))
+      return NetworkRequest(target, allowRedirects: false);
+    if (!allowsPublicArtwork(target)) throw NetworkFailure.refused;
+    return NetworkRequest.anonymousArtwork(target);
+  }
+
+  bool allowsPublicArtwork(Uri target) =>
+      allows(target) &&
+      target.scheme == 'https' &&
+      target.port == 443 &&
+      !target.hasQuery &&
+      !target.authority.contains('@') &&
+      _hostCandidate(target.host) &&
+      RegExp(r'\.[a-z]{2,63}$').hasMatch(target.host) &&
+      _staticImage.hasMatch(target.path);
+
+  static final _staticImage = RegExp(
+    r'^/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:png|jpe?g|webp|gif|avif)$',
+    caseSensitive: false,
+  );
+
   /// Shape only. Media transport must also check the active tune, credentials,
   /// and connect directly to a validated public address. Normal grants persist
   /// only for the original provider. HTTP never follows an HTTPS request.
@@ -44,12 +75,15 @@ final class OriginPolicy {
       target.path.length > 1 &&
       RegExp(r'^/[a-zA-Z0-9._~/-]+$').hasMatch(target.path) &&
       !target.path.contains('//') &&
-      target.host.length <= 253 &&
-      target.host.contains('.') &&
+      _hostCandidate(target.host);
+
+  static bool _hostCandidate(String host) =>
+      host.length <= 253 &&
+      host.contains('.') &&
       !RegExp(
         r'(?:^|\.)(?:localhost|local|home|internal|lan|onion|invalid|test|example)$',
-      ).hasMatch(target.host) &&
-      target.host
+      ).hasMatch(host) &&
+      host
           .split('.')
           .every(
             (part) =>
@@ -67,4 +101,31 @@ final class OriginPolicy {
     }
     throw NetworkFailure.refused;
   }
+}
+
+/// Only globally routable unicast addresses. Reject mixed answers, mapped
+/// addresses, transition technologies and special-purpose allocations.
+bool publicNetworkAddress(List<int> bytes) {
+  if (bytes.length != 4 && bytes.length != 16) return false;
+  final a = bytes[0], b = bytes[1], c = bytes[2];
+  if (bytes.length == 16) {
+    return a >= 32 &&
+        a < 64 &&
+        !(a == 32 &&
+            (b == 2 || (b == 1 && (c < 2 || (c == 13 && bytes[3] == 184))))) &&
+        !(a == 63 && (b & 240) == 240);
+  }
+  return a != 0 &&
+      a != 10 &&
+      a != 127 &&
+      a < 224 &&
+      !(a == 100 && b >= 64 && b <= 127) &&
+      !(a == 169 && b == 254) &&
+      !(a == 172 && b >= 16 && b <= 31) &&
+      !(a == 192 &&
+          (b == 168 ||
+              (b == 0 && (c == 0 || c == 2)) ||
+              (b == 88 && c == 99))) &&
+      !(a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) &&
+      !(a == 203 && b == 0 && c == 113);
 }

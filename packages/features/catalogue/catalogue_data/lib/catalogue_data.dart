@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -73,13 +74,13 @@ final class XtreamCatalogue implements CatalogueRepository {
       final rows = _database.listings(
         LibraryPage(kind, offset: start, limit: limit, group: group),
       );
-      if (shelf != Shelf.live) titles?.remember(shelf, rows);
+
       return ListingPage(
         shelf,
         start,
         total,
-        rows.map(
-          (row) => Listing(
+        rows.map((row) {
+          final item = Listing(
             (shelf: shelf, providerId: row.id),
             row.title,
             groups: row.groups,
@@ -87,8 +88,10 @@ final class XtreamCatalogue implements CatalogueRepository {
             format: row.format,
             year: row.year,
             rating: row.rating,
-          ),
-        ),
+          );
+          if (shelf != Shelf.live) titles?._remember(item, row.artwork);
+          return item;
+        }),
         savedTotal: _database.count(kind),
         lastSuccess: _database.lastSuccess(kind),
       );

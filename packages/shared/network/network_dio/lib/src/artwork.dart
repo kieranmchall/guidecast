@@ -1,0 +1,44 @@
+import 'dart:io';
+
+import 'package:network_core/network_core.dart';
+
+/// Resolve once. Never reconnect by name after the public-address check.
+/// Preserve the requested hostname for the platform TLS verifier and SNI.
+Future<ConnectionTask<Socket>> connectArtwork(
+  Uri uri,
+  bool Function() active, {
+  Future<List<InternetAddress>> Function(String) resolve =
+      InternetAddress.lookup,
+  Future<ConnectionTask<Socket>> Function(InternetAddress, int) connect =
+      Socket.startConnect,
+}) async {
+  if (!active() || !OriginPolicy().allowsPublicArtwork(uri))
+    throw NetworkFailure.refused;
+  final answers = await resolve(uri.host);
+  if (answers.isEmpty ||
+      !answers.every((a) => publicNetworkAddress(a.rawAddress)) ||
+      !active()) {
+    throw NetworkFailure.refused;
+  }
+  final pending = await connect(answers.first, uri.port);
+  Socket? current;
+  var cancelled = false;
+  Future<Socket> secure() async {
+    final socket = current = await pending.socket;
+    try {
+      if (cancelled || !active()) throw NetworkFailure.cancelled;
+      final tls = current = await SecureSocket.secure(socket, host: uri.host);
+      if (cancelled || !active()) throw NetworkFailure.cancelled;
+      return tls;
+    } catch (_) {
+      current?.destroy();
+      rethrow;
+    }
+  }
+
+  return ConnectionTask.fromSocket(secure(), () {
+    cancelled = true;
+    current?.destroy();
+    pending.cancel();
+  });
+}

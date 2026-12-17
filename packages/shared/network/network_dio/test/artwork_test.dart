@@ -1,0 +1,75 @@
+import 'dart:io';
+
+import 'package:network_core/network_core.dart';
+import 'package:network_dio/src/artwork.dart';
+import 'package:test/test.dart';
+
+void main() {
+  final target = Uri.parse('https://static.example.org/i/a.jpg');
+  final public = InternetAddress('93.184.216.34');
+  test('no socket for mixed, special or empty artwork DNS answers', () async {
+    var connections = 0;
+    for (final address in [
+      '127.0.0.1',
+      '10.0.0.1',
+      '169.254.169.254',
+      '172.16.1.1',
+      '192.168.1.2',
+      '100.64.0.1',
+      '::1',
+      'fc00::1',
+      'fe80::1',
+      '::ffff:127.0.0.1',
+      '2001:db8::1',
+      '2002::1',
+      '64:ff9b::1',
+      null,
+    ]) {
+      await expectLater(
+        connectArtwork(
+          target,
+          () => true,
+          resolve: (_) async =>
+              address == null ? [] : [public, InternetAddress(address)],
+          connect: (_, _) async {
+            connections++;
+            throw NetworkFailure.offline;
+          },
+        ),
+        throwsA(NetworkFailure.refused),
+      );
+    }
+    expect(connections, 0);
+  });
+  test(
+    'pin validated IPv4 and IPv6 answers and stop after cancellation',
+    () async {
+      for (final address in [public, InternetAddress('2606:4700:4700::1111')]) {
+        var lookups = 0, connections = 0;
+        for (final cancel in [true, false]) {
+          bool active = true;
+          await expectLater(
+            connectArtwork(
+              target,
+              () => active,
+              resolve: (_) async {
+                lookups++;
+                active = !cancel;
+                return [address];
+              },
+              connect: (answer, port) async {
+                expect(answer, same(address));
+                expect(port, 443);
+                connections++;
+                throw NetworkFailure.offline;
+              },
+            ),
+            throwsA(cancel ? NetworkFailure.refused : NetworkFailure.offline),
+          );
+        }
+        expect(lookups, 2);
+        expect(connections, 1);
+      }
+    },
+  );
+}

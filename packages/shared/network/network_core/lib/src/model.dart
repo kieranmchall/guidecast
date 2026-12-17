@@ -36,7 +36,8 @@ final class NetworkRequest {
     this.allowRedirects = true,
     Map<String, String> headers = const {},
     List<int>? body,
-  }) : headers = RequestHeaders(headers),
+  }) : publicArtwork = false,
+       headers = RequestHeaders(headers),
        body = body == null ? null : List.unmodifiable(body) {
     if (method != NetworkMethod.post && body != null)
       throw NetworkFailure.refused;
@@ -57,6 +58,15 @@ final class NetworkRequest {
     }
   }
 
+  /// No way to attach a body, provider metadata, cookies or redirect grants.
+  NetworkRequest.anonymousArtwork(this.uri)
+    : publicArtwork = true,
+      method = NetworkMethod.get,
+      allowRedirects = false,
+      headers = RequestHeaders(const {}),
+      body = null;
+
+  final bool publicArtwork;
   final Uri uri;
   final NetworkMethod method;
   final bool allowRedirects;

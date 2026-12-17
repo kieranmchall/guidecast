@@ -18,6 +18,81 @@ void main() {
     'synthetic-user',
     'synthetic-password',
   );
+  test('independent artwork checks discard oversized, redirected and late responses', () async {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(login);
+    const kind = LibraryKind.movies;
+    const art = 'https://static.example.org/';
+    db.beginSection(kind)
+      ..stage([
+        GroupRow('g', 'Group'),
+        for (var i = 1; i <= 140; i++)
+          ListingRow('$i', 'Card $i', groups: ['g'], artwork: '$art$i.png'),
+      ])
+      ..commit();
+    final arrived = Completer<void>(), blocked = Completer<void>();
+    var unsafe = 0;
+    final transport = FakeNetworkTransport((request, _) async {
+      if (!request.publicArtwork ||
+          request.headers.isNotEmpty ||
+          request.body != null ||
+          request.allowRedirects ||
+          request.uri.host != 'static.example.org')
+        unsafe++;
+      switch (request.uri.path) {
+        case '/1.png':
+          arrived.complete();
+          await blocked.future;
+        case '/2.png':
+          return NetworkResponse(
+            302,
+            NetworkHeaders({
+              'location': ['/redirect.png'],
+            }),
+            const Stream.empty(),
+          );
+        case '/3.png':
+          return NetworkResponse(
+            200,
+            NetworkHeaders({}),
+            Stream.value(List.filled(512 * 1024 + 1, 0)),
+          );
+      }
+      return NetworkResponse(200, NetworkHeaders({}), Stream.value([12]));
+    });
+    final policy = OriginPolicy();
+    final client = ScopedNetworkClient(
+      transport,
+      policy,
+      NetworkLimits(maxRetries: 0),
+    );
+    addTearDown(client.close);
+    final titles = XtreamTitles(db, client, vault, policy);
+    addTearDown(titles.dispose);
+    final repo = XtreamCatalogue(db, client, vault, titles: titles);
+    final items = repo.read(Shelf.movies, 0, 10).items;
+    for (int offset = 10; offset < 140; offset += 10) {
+      repo.read(Shelf.movies, offset, 10);
+    }
+    final delayed = titles.poster(items[0]);
+    await arrived.future;
+    expect(await titles.poster(items[1]), isNull);
+    expect(await titles.poster(items[2]), isNull);
+    expect(await titles.poster(items[3]), [12]);
+    expect(await titles.poster(items[3]), [12]);
+    final lock = LibraryKey(kind, 'g');
+    db.setProtected(lock, enabled: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(await titles.poster(items[3]), isNull);
+    db.unlockGroup(lock);
+    blocked.complete();
+    expect(await delayed, isNull);
+    expect(transport.requests, 4);
+    expect(unsafe, 0);
+  });
   test('movie detail and artwork stay bounded, private and independent of playback', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);

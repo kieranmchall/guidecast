@@ -24,6 +24,53 @@ void main() {
   final https = Uri.parse('https://provider.invalid');
   final policy = OriginPolicy(consentedHttp: [http]);
 
+  test(
+    'only anonymous static HTTPS artwork leaves the provider origin',
+    () async {
+      final image = Uri.parse('https://static.example.org/cards/item.jpg');
+      final request = policy.artwork(https, image);
+      expect(request.publicArtwork, isTrue);
+      expect(request.headers, isEmpty);
+      expect(request.body, isNull);
+      expect(request.method, NetworkMethod.get);
+      expect(request.allowRedirects, isFalse);
+      expect(
+        policy.artwork(http, http.resolve('/art.png')).publicArtwork,
+        isFalse,
+      );
+      final transport = _Unavailable();
+      final client = ScopedNetworkClient(
+        transport,
+        policy,
+        NetworkLimits(maxRetries: 0),
+      );
+      addTearDown(client.close);
+      for (final uri in [
+        'http://static.example.org/art.png',
+        'https://static.example.org:444/art.png',
+        image.replace(userInfo: 'synthetic').toString(),
+        'https://static.example.org/art.png?auth=value',
+        'https://static.example.org/art.png#key',
+        'https://static.example.org/index.php',
+        'https://static.example.org/foo%2Fbar.jpg',
+        'https://localhost/art.png',
+        'https://host.internal/art.png',
+        'https://127.0.0.1/art.png',
+        'https://[::1]/art.png',
+        'https://other.invalid/art.png',
+      ].map(Uri.parse)) {
+        expect(
+          () => policy.artwork(https, uri),
+          throwsA(NetworkFailure.refused),
+        );
+        await expectLater(
+          client.send(NetworkRequest.anonymousArtwork(uri)).response,
+          throwsA(NetworkFailure.refused),
+        );
+      }
+      expect(transport.count, 0);
+    },
+  );
   test('consent is specific to the exact HTTP origin', () {
     expect(OriginPolicy().allows(http), isFalse);
     expect(policy.allows(https), isTrue);

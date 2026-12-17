@@ -3,9 +3,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:network_core/network_core.dart';
 
-/// One connection pool per session. Use platform certificate and hostname
+import 'src/artwork.dart';
+
+/// Separate provider and anonymous image pools per session. Use platform certificate and hostname
 /// verification unchanged. Never attach a logging interceptor.
 NetworkClient createNetworkClient(
   OriginPolicy policy, {
@@ -28,6 +31,16 @@ class _DioTransport implements NetworkTransport {
         ),
       );
   final Dio _dio;
+  bool _closed = false;
+  late final _images = Dio(_dio.options.copyWith(headers: const {}))
+    ..httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () => HttpClient()
+        ..findProxy = ((_) => 'DIRECT')
+        ..connectionFactory = (uri, proxy, _) {
+          if (proxy != null || _closed) throw NetworkFailure.refused;
+          return connectArtwork(uri, () => !_closed);
+        },
+    );
 
   @override
   Future<NetworkResponse> dispatch(
@@ -37,7 +50,8 @@ class _DioTransport implements NetworkTransport {
     final token = CancelToken();
     unawaited(abort.then((_) => token.cancel()));
     try {
-      final reply = await _dio.requestUri<ResponseBody>(
+      final pool = request.publicArtwork ? _images : _dio;
+      final reply = await pool.requestUri<ResponseBody>(
         request.uri,
         options: Options(
           method: request.method.name.toUpperCase(),
@@ -63,6 +77,7 @@ class _DioTransport implements NetworkTransport {
 
   NetworkFailure _failure(Object error, {bool streaming = false}) {
     final cause = error is DioException ? error.error : error;
+    if (cause is NetworkFailure) return cause;
     if (cause is TlsException) return NetworkFailure.tls;
     if (error is DioException) {
       switch (error.type) {
@@ -89,5 +104,9 @@ class _DioTransport implements NetworkTransport {
   }
 
   @override
-  void close() => _dio.close(force: true);
+  void close() {
+    _closed = true;
+    _images.close(force: true);
+    _dio.close(force: true);
+  }
 }
