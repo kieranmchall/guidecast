@@ -32,3 +32,6 @@ dart build cli --target=apps/guidecast/integration_test/xtream_playback.dart \
 dart build cli --target=apps/guidecast/integration_test/provider_guide.dart \
   --output=build/guide --verbosity=error
 (cd apps/guidecast && dart test integration_test/provider_guide_test.dart --reporter expanded)
+dart build cli --target=apps/guidecast/integration_test/private_playback_fixture.dart \
+  --output=build/private-fixture --verbosity=error
+(cd apps/guidecast && dart test integration_test/private_playback_test.dart --reporter expanded)
