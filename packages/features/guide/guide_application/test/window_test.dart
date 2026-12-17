@@ -56,7 +56,7 @@ class _Source implements ScheduleSource {
 }
 
 void main() {
-  test('backward movement stops at the first interval and in an empty gap', () {
+  test('held Back stops at the first interval and in an empty gap', () {
     final source = _Source();
     final window = WatchGuideWindow(source, now: () => start);
     addTearDown(window.dispose);
@@ -64,10 +64,11 @@ void main() {
     expect(window.canMoveEarlier(view), isTrue);
     view = window.move(view, GuideDirection.earlier);
     expect(window.canMoveEarlier(view), isFalse);
-    expect(window.move(view, GuideDirection.earlier), same(view));
     view = window.move(view, GuideDirection.down);
     expect(view.selected?.show, isNull);
-    expect(window.move(view, GuideDirection.earlier), same(view));
+    expect(window.canMoveEarlier(view), isFalse);
+    final previous = window.move(view, GuideDirection.earlier);
+    expect(previous.anchor.isBefore(view.anchor), isTrue);
   });
   test(
     'retain instant across uneven rows and midnight, now and focus restoration',

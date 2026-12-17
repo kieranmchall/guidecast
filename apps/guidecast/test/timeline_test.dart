@@ -240,11 +240,11 @@ void main() {
         }
         await paint(0);
         final bound = preview.subscriptions;
-        Future<void> wheel(String label, double dy) async {
+        Future<void> wheel(String label, Offset delta) async {
           await tester.sendEventToBinding(
             PointerScrollEvent(
               position: tester.getCenter(find.text(label).first),
-              scrollDelta: Offset(0, dy),
+              scrollDelta: delta,
             ),
           );
           await tester.pumpAndSettle();
@@ -292,7 +292,7 @@ void main() {
         expect(find.text('Station 0'), findsOneWidget);
         expect(find.text('Station 4'), findsOneWidget);
         for (var i = 0; i < 14; i++) {
-          await wheel('No listings', 40);
+          await wheel('No listings', const Offset(0, 40));
         }
         expect(find.text('Station 14'), findsOneWidget);
         expect(find.text('Station 0'), findsNothing);
@@ -347,6 +347,16 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
         expect(place.focusNode.hasPrimaryFocus, isTrue);
         expect(timeline().start, heldStart);
+        // A pointer can still scroll either way on this same empty row.
+        await wheel('No listings', const Offset(40, 0));
+        final future = timeline().start;
+        expect(future.isAfter(place.now), isTrue);
+        await wheel('No listings', const Offset(-40, 0));
+        expect(timeline().start.isBefore(future), isTrue);
+        expect(timeline().start.isBefore(place.now), isTrue);
+        expect(timeline().end.isAfter(place.now), isTrue);
+        expect(timeline().description, contains('Station 14'));
+        expect(place.focusNode.hasPrimaryFocus, isTrue);
         expect(preview.subscriptions, bound);
         expect(selections, isEmpty);
         await key(LogicalKeyboardKey.home);
