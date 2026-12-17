@@ -231,7 +231,28 @@ void main() {
         await tap('World News');
         expect(selections, ['3', '2', '2']);
         expect(find.text('Open TV guide'), findsOneWidget);
+        now = at(5);
         await tap('Open TV guide');
+        await tap('Today / Now');
+        await tap('Later');
+        await tap('Programme details');
+        expect(find.text('Close'), findsOneWidget);
+        expect(
+          find.textContaining('World News · Across Europe'),
+          findsOneWidget,
+        );
+        await capture('timeline_details');
+        final keyGroup = LibraryKey(LibraryKind.live, 'g');
+        db.setProtected(keyGroup, enabled: true);
+        await tester.pumpAndSettle();
+        expect(find.text('Freeview'), findsOneWidget);
+        expect(find.text('Close'), findsNothing);
+        expect(find.textContaining('World News'), findsNothing);
+        expect(find.textContaining('Across Europe'), findsNothing);
+        expect(find.textContaining('Channel One'), findsNothing);
+        expect(find.textContaining('Midnight stories'), findsNothing);
+        expect(find.byType(GcTimeline), findsNothing);
+        expect(selections, ['3', '2', '2']);
         await tap('Back to Home');
         expect(find.byType(GcTimeline), findsNothing);
         expect(find.text('Explore'), findsOneWidget);

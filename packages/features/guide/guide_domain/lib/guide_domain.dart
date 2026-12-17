@@ -95,3 +95,13 @@ abstract interface class ScheduleSource {
   Future<Uint8List?> logo(String id);
   void cancelLogos();
 }
+
+/// Only the operation accepting a new address takes sensitive input.
+/// Consumers receive timestamps and typed failures, never a stored URL.
+abstract interface class ExtraGuideRepository {
+  DateTime? get saved;
+  Future<void> replace(String address);
+  Future<void> refresh();
+  Future<void> remove();
+  void cancel();
+}

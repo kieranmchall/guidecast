@@ -6,6 +6,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('locked groups keep their label and announce their lock', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      GcApp(
+        home: GcPage(
+          title: 'Groups',
+          body: GcButton(label: 'Films', locked: true, onPressed: () {}),
+        ),
+      ),
+    );
+    expect(find.byIcon(Icons.lock_outline), findsOneWidget);
+    expect(find.text('Films'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('Locked')), findsOneWidget);
+  });
   testWidgets(
     'resizing across the breakpoint retains typed content and focus',
     (tester) async {

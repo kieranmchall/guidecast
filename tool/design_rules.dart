@@ -137,6 +137,20 @@ class DesignRules extends GeneralizingAstVisitor<void> {
           !{'core', 'async', 'collection'}.contains(uri.path)) {
         fail('library-layer', node, raw);
       }
+      if (!test &&
+          package.path.startsWith('$protectionRoot/') &&
+          !{
+            'core',
+            'async',
+            'collection',
+            if (package.name == 'protection_data') ...[
+              'convert',
+              'math',
+              'isolate',
+            ],
+          }.contains(uri.path)) {
+        fail('protection-layer', node, raw);
+      }
       if (uri.path == 'ffi') {
         if (!nativeAdapters.contains(package.path)) fail('vendor', node, raw);
         if (node is ExportDirective) fail('vendor-api', node, raw);

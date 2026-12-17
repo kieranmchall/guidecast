@@ -53,9 +53,11 @@ class GuidecastRoot extends StatefulWidget {
     required this.signIn,
     required this.onClose,
     this.openSession,
+    this.now = DateTime.now,
   });
   final GuidecastSession Function()? openSession;
   final SignIn signIn;
+  final DateTime Function() now;
   final VoidCallback onClose;
   @override
   State<GuidecastRoot> createState() => _SetupState();
@@ -81,6 +83,10 @@ class _SetupState extends State<GuidecastRoot> {
     bloc: _bloc,
     signedIn: widget.openSession == null
         ? const GuidecastNavigation()
-        : SignedInLibrary(openSession: widget.openSession!),
+        : SignedInLibrary(
+            openSession: widget.openSession!,
+            now: widget.now,
+            onReset: () => _bloc.add(LocalResetCompleted()),
+          ),
   );
 }

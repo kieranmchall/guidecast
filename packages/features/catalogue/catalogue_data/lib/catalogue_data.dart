@@ -75,6 +75,7 @@ final class XtreamCatalogue implements CatalogueRepository {
           (row) => Listing(
             (shelf: shelf, providerId: row.id),
             row.title,
+            groups: row.groups,
             year: row.year,
             rating: row.rating,
           ),

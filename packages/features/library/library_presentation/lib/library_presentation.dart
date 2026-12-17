@@ -95,11 +95,17 @@ class LibraryGroups extends StatefulWidget {
     required this.select,
     required this.child,
     required this.back,
+    this.locked,
+    this.unlock,
+    this.protection,
   });
   final OrganiseGroups groups;
   final void Function(String?) select;
   final Widget child;
   final FocusNode back;
+  final bool Function(String)? locked;
+  final void Function(String)? unlock;
+  final Widget Function(String)? protection;
   @override
   State<LibraryGroups> createState() => _GroupState();
 }
@@ -187,12 +193,16 @@ class _GroupState extends State<LibraryGroups> {
               for (final row in page.rows)
                 GcButton(
                   key: ValueKey((group: row.id)),
+                  locked: widget.locked?.call(row.id) ?? false,
                   label: row.hidden ? '${row.title} · Hidden' : row.title,
                   kind: GcButtonKind.secondary,
                   selected:
                       row.id == (page.managing ? editing?.id : page.selected),
                   onPressed: () {
                     _bloc.add(_Select(row.id));
+                    if (!page.managing &&
+                        (widget.locked?.call(row.id) ?? false))
+                      widget.unlock?.call(row.id);
                     if (page.managing) GcFocus.afterLayout(_hide);
                   },
                 ),
@@ -230,6 +240,8 @@ class _GroupState extends State<LibraryGroups> {
             ),
           GcForm(
             children: [
+              if (editing != null && widget.protection != null)
+                widget.protection!(editing.id),
               if (page.previous)
                 GcButton(
                   label: 'Previous groups',

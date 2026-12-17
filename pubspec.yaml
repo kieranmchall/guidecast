@@ -34,6 +34,10 @@ workspace:
   - packages/features/library/library_application
   - packages/features/library/library_data
   - packages/features/library/library_presentation
+  - packages/features/protection/protection_domain
+  - packages/features/protection/protection_application
+  - packages/features/protection/protection_data
+  - packages/features/protection/protection_presentation
   - apps/guidecast
 dev_dependencies:
   analyzer: ^14.0.0

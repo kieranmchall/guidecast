@@ -76,6 +76,8 @@ final class LocalSchedule implements ScheduleSource {
 
   @override
   Future<Uint8List?> logo(String id) async {
+    bool allowed() => _db.canAccessListing(LibraryKey(LibraryKind.live, id));
+    if (!allowed()) return null;
     final reference = _references[id];
     if (reference == null || _cache.containsKey(id)) return _cache[id];
     final generation = _generation;
@@ -85,6 +87,7 @@ final class LocalSchedule implements ScheduleSource {
       final login = await _vault.read(VaultKey.login);
       if (generation != _generation ||
           _references[id] != reference ||
+          !allowed() ||
           login.containsCredential(reference))
         return null;
       final base = Uri.parse(login.server);
@@ -101,7 +104,8 @@ final class LocalSchedule implements ScheduleSource {
       }
       if (bytes.isNotEmpty &&
           generation == _generation &&
-          _loading[id] == call) {
+          _loading[id] == call &&
+          allowed()) {
         image = bytes.takeBytes();
         return image;
       }

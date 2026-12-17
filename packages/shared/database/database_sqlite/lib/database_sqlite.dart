@@ -31,6 +31,9 @@ _SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
     );
     if (!writer) {
       _migrate(db);
+      db.execute(
+        'CREATE TEMP TABLE session_unlocks(kind TEXT,id TEXT,PRIMARY KEY(kind,id))',
+      );
       // Readers keep browsing the last publication during a large write.
       db.execute('PRAGMA journal_mode = WAL');
     }
@@ -133,7 +136,7 @@ void _validateLegacyRows(Database db) {
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 6 || version < 0) throw DatabaseFailure.migration;
+    if (version > 7 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -195,6 +198,18 @@ void _migrate(Database db) {
       db.execute('CREATE INDEX group_ranks ON group_preferences(kind,rank)');
       db.userVersion = 6;
     }
+    if (version < 7) {
+      db.execute(
+        'CREATE TABLE IF NOT EXISTS protected_groups(kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))',
+      );
+      db.execute(
+        'CREATE TABLE IF NOT EXISTS pin_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER NOT NULL DEFAULT 0,retry_us INTEGER,reset_pending INTEGER NOT NULL DEFAULT 0)',
+      );
+      db.userVersion = 7;
+    }
+    db.select(
+      'SELECT g.kind,g.id,s.failures,s.retry_us,s.reset_pending FROM protected_groups g,pin_state s LIMIT 0',
+    );
     db.select(
       '''SELECT c.kind,c.id,c.title,c.artwork,c.position,m.group_id,g.title,f.kind,f.id,p.total,p.success_ms
       FROM channels c,memberships m,provider_groups g,favourites f,published p LIMIT 0''',
@@ -229,6 +244,143 @@ final class _SqliteStore implements LocalDatabase {
     });
   }
 
+  // A single locked membership wins over a different visible or unlocked
+  // group. Filter in each query before ordering, paging and projections.
+  static const _allowed = '''
+    NOT EXISTS (SELECT 1 FROM pin_state WHERE reset_pending=1)
+    AND NOT EXISTS (SELECT 1 FROM memberships mx JOIN protected_groups pg
+      ON pg.kind=mx.kind AND pg.id=mx.group_id
+      LEFT JOIN session_unlocks u ON u.kind=pg.kind AND u.id=pg.id
+      WHERE mx.kind=c.kind AND mx.id=c.id AND u.id IS NULL)''';
+
+  @override
+  bool get resetPending {
+    _check();
+    return _storage(
+      () => _db
+          .select('SELECT 1 FROM pin_state WHERE reset_pending=1')
+          .isNotEmpty,
+    );
+  }
+
+  @override
+  void markResetPending() {
+    _check();
+    _storage(
+      () => _db.execute(
+        'INSERT INTO pin_state(singleton,reset_pending) VALUES(1,1) ON CONFLICT(singleton) DO UPDATE SET reset_pending=1',
+      ),
+    );
+  }
+
+  @override
+  PinAttempts get pinAttempts {
+    _check();
+    return _storage(() {
+      final row = _db
+          .select('SELECT failures,retry_us FROM pin_state WHERE singleton=1')
+          .firstOrNull;
+      final time = row?['retry_us'];
+      return (
+        failures: row?['failures'] as int? ?? 0,
+        retryAfter: time == null ? null : _instant(time),
+      );
+    });
+  }
+
+  @override
+  void recordAttempts(PinAttempts attempts) {
+    _check();
+    _storage(
+      () => _db.execute(
+        'INSERT INTO pin_state(singleton,failures,retry_us) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET failures=excluded.failures,retry_us=excluded.retry_us',
+        [attempts.failures, attempts.retryAfter?.microsecondsSinceEpoch],
+      ),
+    );
+  }
+
+  @override
+  bool get hasProtection {
+    _check();
+    return _storage(
+      () => _db.select('SELECT 1 FROM protected_groups LIMIT 1').isNotEmpty,
+    );
+  }
+
+  @override
+  GroupAccess groupAccess(LibraryKey key) {
+    _check();
+    return _storage(() {
+      final match = _db.select(
+        'SELECT u.id AS grant_id FROM protected_groups g LEFT JOIN session_unlocks u ON g.kind=u.kind AND g.id=u.id WHERE g.kind=? AND g.id=?',
+        [key.kind.name, key.id],
+      ).firstOrNull;
+      return match == null
+          ? GroupAccess.normal
+          : match['grant_id'] == null
+          ? GroupAccess.locked
+          : GroupAccess.unlocked;
+    });
+  }
+
+  @override
+  void setProtected(LibraryKey key, {required bool enabled}) {
+    _check();
+    final args = [key.kind.name, key.id];
+    _storage(
+      () => _atomic(_db, () {
+        _db.execute('DELETE FROM session_unlocks WHERE kind=? AND id=?', args);
+        _db.execute(
+          enabled
+              ? 'INSERT OR IGNORE INTO protected_groups VALUES(?,?)'
+              : 'DELETE FROM protected_groups WHERE kind=? AND id=?',
+          args,
+        );
+      }),
+    );
+    _events.add(DatabaseChange.groups);
+  }
+
+  @override
+  void unlockGroup(LibraryKey key) {
+    _check();
+    if (groupAccess(key) == GroupAccess.normal) throw DatabaseFailure.invalid;
+    _storage(
+      () => _db.execute('INSERT OR IGNORE INTO session_unlocks VALUES(?,?)', [
+        key.kind.name,
+        key.id,
+      ]),
+    );
+    _events.add(DatabaseChange.groups);
+  }
+
+  @override
+  void relockGroups([LibraryKey? only]) {
+    _check();
+    _storage(() {
+      if (only == null) {
+        _db.execute('DELETE FROM session_unlocks');
+      } else {
+        _db.execute('DELETE FROM session_unlocks WHERE kind=? AND id=?', [
+          only.kind.name,
+          only.id,
+        ]);
+      }
+    });
+    _events.add(DatabaseChange.groups);
+  }
+
+  @override
+  bool canAccessListing(LibraryKey key) {
+    _check();
+    return _storage(
+      () => _db.select(
+        'SELECT 1 FROM channels c WHERE c.kind=? AND c.id=? AND $_allowed',
+        [key.kind.name, key.id],
+      ).isNotEmpty,
+    );
+  }
+
   @override
   String? guideIdFor(String liveId) {
     _check();
@@ -237,7 +389,7 @@ final class _SqliteStore implements LocalDatabase {
           _db
                   .select(
                     '''
-      SELECT guide_id FROM channels c WHERE c.kind='live' AND c.id=? AND c.guide_id IS NOT NULL
+      SELECT guide_id FROM channels c WHERE c.kind='live' AND c.id=? AND c.guide_id IS NOT NULL AND $_allowed
       AND NOT EXISTS (SELECT 1 FROM channels x WHERE x.kind='live' AND x.guide_id=c.guide_id AND x.id<>c.id)
     ''',
                     [liveId],
@@ -341,6 +493,32 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
+  bool hasStation(GuideSource source, String channel) {
+    _check();
+    return _storage(
+      () => _db.select(
+        'SELECT 1 FROM guide_stations WHERE source=? AND channel=? AND occurrences=1',
+        [source.name, channel],
+      ).isNotEmpty,
+    );
+  }
+
+  @override
+  void removeExtraGuide() {
+    _check();
+    if (_guide != null) throw DatabaseFailure.busy;
+    final args = [GuideSource.extra.name];
+    _storage(
+      () => _atomic(_db, () {
+        _db.execute('DELETE FROM guide_entries WHERE source=?', args);
+        _db.execute('DELETE FROM guide_stations WHERE source=?', args);
+        _db.execute('DELETE FROM guide_sources WHERE source=?', args);
+      }),
+    );
+    _events.add(DatabaseChange.guide);
+  }
+
+  @override
   List<GuideInterval> programmes(GuideWindow window) {
     _check();
     return _storage(
@@ -351,6 +529,8 @@ final class _SqliteStore implements LocalDatabase {
       SELECT p.start,p.stop,p.title FROM guide_entries p
       JOIN guide_stations s ON s.source=p.source AND s.channel=p.channel
       WHERE p.source=? AND p.channel=? AND s.occurrences=1
+      AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.kind='live' AND c.guide_id=p.channel AND NOT ($_allowed))
+      AND NOT EXISTS (SELECT 1 FROM pin_state WHERE reset_pending=1)
       AND p.start<? AND p.stop>? ORDER BY p.start,p.rowid LIMIT ?
     ''',
               [
@@ -398,7 +578,7 @@ final class _SqliteStore implements LocalDatabase {
         SELECT c.numeric_id, c.title, f.id AS favourite,
           (SELECT group_id FROM memberships WHERE kind=c.kind AND id=c.id ORDER BY position LIMIT 1) AS group_id
         FROM channels c LEFT JOIN favourites f ON c.kind=f.kind AND c.id=f.id
-        WHERE c.kind='live' AND c.numeric_id > ? $filter
+        WHERE c.kind='live' AND c.numeric_id > ? AND $_allowed $filter
         ORDER BY c.numeric_id LIMIT ?
       ''',
         [page.after?.value ?? 0, if (group != null) group.value, page.limit],
@@ -577,7 +757,10 @@ final class _SqliteStore implements LocalDatabase {
 
   static const _joinedGroups = '''
     FROM provider_groups g LEFT JOIN group_preferences p ON p.kind=g.kind AND p.id=g.id
-    WHERE g.kind=? AND (? OR COALESCE(p.hidden,0)=0)''';
+    WHERE g.kind=? AND (? OR COALESCE(p.hidden,0)=0 OR EXISTS (
+      SELECT 1 FROM protected_groups pg LEFT JOIN session_unlocks u
+      ON u.kind=pg.kind AND u.id=pg.id
+      WHERE pg.kind=g.kind AND pg.id=g.id AND u.id IS NULL))''';
 
   @override
   List<GroupRow> groups(LibraryPage page) {
@@ -680,6 +863,11 @@ final class _SqliteStore implements LocalDatabase {
       OR EXISTS(SELECT 1 FROM memberships m LEFT JOIN group_preferences p
       ON p.kind=m.kind AND p.id=m.group_id WHERE m.kind=c.kind AND m.id=c.id AND COALESCE(p.hidden,0)=0))''';
   String _filter(LibraryPage page) {
+    final filter = _visibility(page);
+    return hasProtection || resetPending ? '($_allowed) AND ($filter)' : filter;
+  }
+
+  String _visibility(LibraryPage page) {
     if (page.group != null)
       return '''EXISTS(SELECT 1 FROM memberships m LEFT JOIN group_preferences p
       ON p.kind=m.kind AND p.id=m.group_id WHERE m.kind=c.kind AND m.id=c.id AND m.group_id=?
@@ -791,7 +979,7 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
-  void reset() {
+  void reset({bool keepPending = false}) {
     _check();
     _guide?.rollback();
     _pending?.rollback();
@@ -802,6 +990,9 @@ final class _SqliteStore implements LocalDatabase {
           ..._schemas.keys,
           'published',
           'group_preferences',
+          'session_unlocks',
+          'protected_groups',
+          'pin_state',
           'guide_stations',
           'guide_entries',
           'guide_sources',
@@ -809,6 +1000,10 @@ final class _SqliteStore implements LocalDatabase {
           _db.execute('DELETE FROM $table');
         }
         _db.execute('DELETE FROM favourites');
+        if (keepPending)
+          _db.execute(
+            'INSERT INTO pin_state(singleton, reset_pending) VALUES(1,1)',
+          );
       }),
     );
     _events.add(DatabaseChange.reset);

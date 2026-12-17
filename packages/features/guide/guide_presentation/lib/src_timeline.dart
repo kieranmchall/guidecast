@@ -144,8 +144,10 @@ class ScheduleBrowser extends StatefulWidget {
     required this.navigation,
     required this.list,
     required this.onTune,
+    required this.allowed,
   });
   final WatchGuideWindow window;
+  final bool Function(String id) allowed;
   final ScheduleNavigation navigation;
   final Widget list;
   final void Function(String id, String label) onTune;
@@ -156,9 +158,19 @@ class ScheduleBrowser extends StatefulWidget {
 class _BrowserState extends State<ScheduleBrowser> {
   final _open = FocusNode(), _grid = FocusNode(), _exit = FocusNode();
   _ScheduleBloc? _bloc;
-  final _today = FocusNode();
+  final _today = FocusNode(), _closeDetails = FocusNode();
+
+  String? _detailChannel;
+  void _dismiss() {
+    setState(() => _detailChannel = null);
+    GcFocus.afterLayout(_grid);
+  }
 
   bool _back() {
+    if (_detailChannel != null) {
+      _dismiss();
+      return true;
+    }
     if (_bloc == null) return false;
     if (_grid.hasFocus && _today.context != null) {
       _today.requestFocus();
@@ -175,6 +187,7 @@ class _BrowserState extends State<ScheduleBrowser> {
   }
 
   void _close() {
+    _detailChannel = null;
     widget.navigation._back = null;
     _bloc?.close();
     setState(() => _bloc = null);
@@ -189,6 +202,7 @@ class _BrowserState extends State<ScheduleBrowser> {
     _grid.dispose();
     _exit.dispose();
     _today.dispose();
+    _closeDetails.dispose();
     super.dispose();
   }
 
@@ -202,16 +216,14 @@ class _BrowserState extends State<ScheduleBrowser> {
 
   void _activate(ScheduleView view) {
     final row = view.current;
-    if (row == null) return;
+    if (row == null || !widget.allowed(row.id)) return;
     if (view.live) {
       widget.onTune(row.id, row.label);
     } else {
-      GcConfirmation.ask(
-        context,
-        title: 'Programme details',
-        message: _detail(view),
-        cancel: 'Close',
-      );
+      // Keep details inside the live projection. A modal carrying a snapshot
+      // could outlive a relock or a provider refresh.
+      setState(() => _detailChannel = row.id);
+      GcFocus.afterLayout(_closeDetails);
     }
   }
 
@@ -235,6 +247,10 @@ class _BrowserState extends State<ScheduleBrowser> {
         }
 
         final current = view?.current;
+        if (view != null &&
+            view.channels.any((row) => !widget.allowed(row.id))) {
+          return const GcStatus(message: 'Updating visible channels…');
+        }
         if (current == null) {
           if (state.failed || view != null) GcFocus.afterLayout(_exit);
           return GcForm(
@@ -253,6 +269,25 @@ class _BrowserState extends State<ScheduleBrowser> {
           );
         }
         final data = view!;
+        if (_detailChannel != null)
+          return GcPanel(
+            title: 'Programme details',
+            child: GcForm(
+              children: [
+                GcStatus(
+                  message: current.id == _detailChannel
+                      ? _detail(data)
+                      : 'This programme is no longer available.',
+                ),
+                GcButton(
+                  label: 'Close',
+                  focusNode: _closeDetails,
+                  autofocus: true,
+                  onPressed: _dismiss,
+                ),
+              ],
+            ),
+          );
         final previous = data.above || current.id != data.channels.first.id;
         final next = data.below || current.id != data.channels.last.id;
         final description = _detail(data);

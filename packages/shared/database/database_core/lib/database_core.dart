@@ -11,6 +11,10 @@ enum DatabaseFailure implements Exception {
   migration,
 }
 
+enum GroupAccess { normal, locked, unlocked }
+
+typedef PinAttempts = ({int failures, DateTime? retryAfter});
+
 enum DatabaseChange { catalogue, groups, favourites, guide, reset }
 
 final class ChannelId {
@@ -131,10 +135,26 @@ final class CatalogueTransaction {
 /// One app-private database for the current installation. Changes are
 /// non-replaying invalidations. Re-read a bounded page after each commit.
 abstract interface class LocalDatabase {
+  /// Protection is independent of group order and hidden status. Grants
+  /// expire with this handle and must never be persisted or shared.
+  GroupAccess groupAccess(LibraryKey key);
+  bool get hasProtection;
+  void setProtected(LibraryKey key, {required bool enabled});
+  void unlockGroup(LibraryKey key);
+  void relockGroups([LibraryKey? only]);
+  bool canAccessListing(LibraryKey key);
+  PinAttempts get pinAttempts;
+  void recordAttempts(PinAttempts attempts);
+  bool get resetPending;
+  void markResetPending();
   String? guideIdFor(String liveId);
   GuideLoad beginGuide(GuideSource source);
   BatchLoad<GuideEntry> beginGuideLoad(GuideSource source);
   DateTime? guideSuccess(GuideSource source);
+
+  /// Match a station independently of programmes in a particular time window.
+  bool hasStation(GuideSource source, String channel);
+  void removeExtraGuide();
   List<GuideInterval> programmes(GuideWindow window);
   List<ChannelView> channels(ChannelPage page);
   Stream<DatabaseChange> get changes;
@@ -157,7 +177,9 @@ abstract interface class LocalDatabase {
   void changeGroup(LibraryKey key, GroupChange change);
   void resetGroups(LibraryKind kind);
   void setFavourite(ChannelId id, {required bool enabled});
-  void reset();
+
+  /// Keep the recovery barrier until the vault has also been cleared.
+  void reset({bool keepPending = false});
   void close();
 }
 
