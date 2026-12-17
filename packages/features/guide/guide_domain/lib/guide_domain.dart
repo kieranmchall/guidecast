@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 enum GuideFailure implements Exception {
   unavailable,
   denied,
@@ -13,13 +15,19 @@ final class Programme {
   }
   final String title;
   final DateTime start, stop;
-  String get localTime {
-    String clock(DateTime utc) {
-      final value = utc.toLocal();
-      return '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
-    }
+  String get datedTime {
+    String date(DateTime t) => t.toLocal().toIso8601String().split('T').first;
+    final from = date(start), until = date(stop);
+    return from == until
+        ? '$from · $localTime'
+        : '$from ${_clock(start)} – $until ${_clock(stop)}';
+  }
 
-    return '${clock(start)} – ${clock(stop)}';
+  String get localTime => '${_clock(start)} – ${_clock(stop)}';
+
+  String _clock(DateTime utc) {
+    final value = utc.toLocal();
+    return '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
   }
 }
 
@@ -28,6 +36,64 @@ abstract interface class GuideRepository {
   Future<void> refresh();
   List<Programme> read(String channel, DateTime from, DateTime until);
   void cancel();
+}
+
+/// A half-open, visible slice of an original programme or a schedule gap.
+/// At an overlap prefer the most recently started show. Equal starts retain
+/// the provider's stable order. Never fabricate start or end times for detail.
+final class GuideSlot {
+  const GuideSlot(this.from, this.until, this.show);
+  final DateTime from, until;
+  final Programme? show;
+  bool contains(DateTime instant) =>
+      !instant.isBefore(from) && instant.isBefore(until);
+}
+
+List<GuideSlot> scheduleSlots(
+  DateTime from,
+  DateTime until,
+  List<Programme> shows,
+) {
+  if (!from.isUtc || !until.isUtc || !from.isBefore(until))
+    throw GuideFailure.invalid;
+  final boundaries = <DateTime>{from, until};
+  for (final show in shows) {
+    for (final t in [show.start, show.stop]) {
+      if (t.isAfter(from) && t.isBefore(until)) boundaries.add(t);
+    }
+  }
+  final points = boundaries.toList()..sort();
+  final result = <GuideSlot>[];
+  for (var i = 1; i < points.length; i++) {
+    final start = points[i - 1];
+    Programme? active;
+    for (final show in shows) {
+      if (!show.start.isAfter(start) &&
+          show.stop.isAfter(start) &&
+          (active == null || show.start.isAfter(active.start)))
+        active = show;
+    }
+    final same = result.isNotEmpty && identical(result.last.show, active);
+    result.add(
+      GuideSlot(same ? result.removeLast().from : start, points[i], active),
+    );
+  }
+  return List.unmodifiable(result);
+}
+
+typedef GuideChannel = ({String id, String label, List<GuideSlot> slots});
+
+abstract interface class ScheduleSource {
+  Stream<void> get changes;
+  List<GuideChannel> readWindow(
+    String? group,
+    int offset,
+    int limit,
+    DateTime from,
+    DateTime until,
+  );
+  Future<Uint8List?> logo(String id);
+  void cancelLogos();
 }
 
 /// Only the operation accepting a new address takes sensitive input.

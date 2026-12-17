@@ -36,9 +36,11 @@ class SignedInLibrary extends StatefulWidget {
     required this.openSession,
     this.now = DateTime.now,
     this.onReset,
+    this.onTune,
   });
   final DateTime Function() now;
   final void Function()? onReset;
+  final void Function(String id, String label)? onTune;
   final GuidecastSession Function() openSession;
   @override
   State<SignedInLibrary> createState() => _LibraryState();
@@ -49,6 +51,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   CatalogueBloc? _bloc;
   late Map<Shelf, OrganiseGroups> _groups;
   GuideBloc? _guide;
+  WatchGuideWindow? _window;
+  final _navigation = ScheduleNavigation();
   ExtraGuideBloc? _extra;
   ProtectionBloc? _protection;
   bool _resetting = false, _failed = false, _lockedOut = false;
@@ -103,16 +107,24 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         RefreshCatalogue(ImportCatalogue(repository), now: widget.now),
         movies: BrowseMovies(movies),
       );
-      _guide = GuideBloc(
-        RefreshGuide(
-          ProviderGuide(
-            session.database,
-            session.network,
-            session.vault,
-            now: widget.now,
-          ),
-          now: widget.now,
+      final guide = ProviderGuide(
+        session.database,
+        session.network,
+        session.vault,
+        now: widget.now,
+      );
+      _window = WatchGuideWindow(
+        LocalSchedule(
+          session.database,
+          guide,
+          session.network,
+          session.vault,
+          session.origins,
         ),
+        now: widget.now,
+      );
+      _guide = GuideBloc(
+        RefreshGuide(guide, now: widget.now),
         catalogue.stream
             .map((state) => state[Shelf.live]?.page)
             .distinct()
@@ -199,6 +211,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     // Closing invalidates each producer synchronously. View subscriptions
     // may remain attached until the reset frame unmounts the library.
     pin?.close();
+    _window?.dispose();
     _extra?.close();
     _guide?.close();
     _bloc?.close();
@@ -329,9 +342,29 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         );
       },
       back: back,
-      select: (id) => bloc.add(SelectGroup(shelf, id)),
+      select: (id) {
+        if (shelf == Shelf.live) _window?.selectGroup(id);
+        bloc.add(SelectGroup(shelf, id));
+      },
       child: child,
     );
+    bool available(String id) =>
+        protection.policy.mayOpen(key(Shelf.live, id), const []);
+    void tune(String id, String label) {
+      if (!available(id)) return;
+      final play = widget.onTune;
+      if (play == null) {
+        GcConfirmation.ask(
+          context,
+          title: 'Playback unavailable',
+          message: 'Playback is not connected to the guide yet. You can still browse saved listings.',
+          cancel: 'Close',
+        );
+      } else {
+        play(id, label);
+      }
+    }
+
     Widget Function(FocusNode) section(Shelf shelf) =>
         (back) => groups(
           shelf,
@@ -350,19 +383,27 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         ),
         status: LibraryProgress(bloc: bloc),
         extraGuide: ExtraGuideSettings(bloc: _extra!),
+        leaveGuide: _navigation.back,
         live: (back) => groups(
           Shelf.live,
           back,
-          GuideListings(
-            bloc: _guide!,
-            builder: (details, footer) => CatalogueList(
-              bloc: bloc,
-              shelf: Shelf.live,
-              allowed: allowed,
-              back: back,
-              details: details,
-              localDetail: _guide!.localDetail,
-              footer: footer,
+          GcScrollablePane(
+            child: ScheduleBrowser(
+              navigation: _navigation,
+              window: _window!,
+              onTune: tune,
+              allowed: available,
+              status: GuideListings(
+                bloc: _guide!,
+                builder: (_, footer) => CatalogueList(
+                  bloc: bloc,
+                  shelf: Shelf.live,
+                  allowed: allowed,
+                  back: back,
+                  statusOnly: true,
+                  footer: footer,
+                ),
+              ),
             ),
           ),
         ),

@@ -166,21 +166,40 @@ void main() {
           await capture(name);
           if (label == 'Live TV')
             expect(find.textContaining('Evening news'), findsWidgets);
-          await tester.scrollUntilVisible(
-            find.text('$name 440'),
-            420,
-            maxScrolls: 60,
-            scrollable: find
-                .descendant(
-                  of: find.byType(GcCollection),
-                  matching: find.byType(Scrollable),
-                )
-                .first,
-          );
-          await tester.pumpAndSettle();
-          if (label == 'Live TV')
-            expect(find.textContaining('Deep window news'), findsOneWidget);
-          await tester.tap(find.text('$name 440'));
+          if (label == 'Live TV') {
+            await tester.tap(find.text('Today / Now'));
+            await tester.pumpAndSettle();
+            for (var i = 1; i < 220; i++) {
+              await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+              await tester.pump();
+            }
+            await tester.pumpAndSettle();
+          } else {
+            await tester.scrollUntilVisible(
+              find.text('$name 440'),
+              420,
+              maxScrolls: 60,
+              scrollable: find
+                  .descendant(
+                    of: find.byType(GcCollection),
+                    matching: find.byType(Scrollable),
+                  )
+                  .first,
+            );
+            await tester.pumpAndSettle();
+          }
+          if (label == 'Live TV') {
+            expect(find.text('Deep window news'), findsOneWidget);
+            expect(
+              find.textContaining('Channel 440 · Deep window news'),
+              findsOneWidget,
+            );
+            await tester.sendKeyEvent(
+              tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+            );
+          } else {
+            await tester.tap(find.text('$name 440'));
+          }
           await tester.pumpAndSettle();
           if (label == 'Movies') {
             expect(find.text('Refresh details'), findsOneWidget);

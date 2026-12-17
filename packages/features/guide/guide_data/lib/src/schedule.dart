@@ -1,0 +1,134 @@
+part of '../guide_data.dart';
+
+/// Read only the requested rows. Artwork is optional and never delays
+/// schedule reads. No address or provider response is exposed to the UI.
+final class LocalSchedule implements ScheduleSource {
+  LocalSchedule(
+    this._db,
+    this._guide,
+    this._network,
+    this._vault,
+    this._policy,
+  );
+  final LocalDatabase _db;
+  final GuideRepository _guide;
+  final NetworkClient _network;
+  final CredentialVault _vault;
+  final OriginPolicy _policy;
+  final _references = <String, String>{};
+  final _loading = <String, NetworkCall>{};
+  final _cache = <String, Uint8List?>{};
+  int _generation = 0;
+  static const _maxBytes = 256 * 1024;
+  @override
+  Stream<void> get changes => _db.changes
+      .where((e) => e != DatabaseChange.favourites)
+      .map<void>((event) {
+        if (event != DatabaseChange.guide) cancelLogos();
+      });
+
+  @override
+  List<GuideChannel> readWindow(
+    String? group,
+    int offset,
+    int limit,
+    DateTime from,
+    DateTime until,
+  ) {
+    try {
+      final rows = _db.listings(
+        LibraryPage(
+          LibraryKind.live,
+          group: group,
+          offset: offset,
+          limit: limit,
+        ),
+      );
+      final ids = rows.map((row) => row.id).toSet();
+      _references.removeWhere((id, _) => !ids.contains(id));
+      _cache.removeWhere((id, _) => !ids.contains(id));
+      for (final id in _loading.keys.toList()) {
+        if (!ids.contains(id)) _loading.remove(id)?.cancel();
+      }
+      final channels = <GuideChannel>[];
+      for (final row in rows) {
+        if (row.artwork case final String reference) {
+          if (ListingRow.publicArtwork(reference))
+            _references[row.id] = reference;
+        }
+        List<Programme> shows;
+        try {
+          shows = _guide.read(row.id, from, until);
+        } on GuideFailure {
+          shows = const [];
+        }
+        channels.add((
+          id: row.id,
+          label: row.title,
+          slots: scheduleSlots(from, until, shows),
+        ));
+      }
+      return List.unmodifiable(channels);
+    } on DatabaseFailure {
+      throw GuideFailure.storage;
+    }
+  }
+
+  @override
+  Future<Uint8List?> logo(String id) async {
+    bool allowed() => _db.canAccessListing(LibraryKey(LibraryKind.live, id));
+    if (!allowed()) return null;
+    final reference = _references[id];
+    if (reference == null || _cache.containsKey(id)) return _cache[id];
+    final generation = _generation;
+    NetworkCall? call;
+    Uint8List? image;
+    try {
+      final login = await _vault.read(VaultKey.login);
+      if (generation != _generation ||
+          _references[id] != reference ||
+          !allowed() ||
+          login.containsCredential(reference))
+        return null;
+      final base = Uri.parse(login.server);
+      final target = base.resolve(reference);
+      if (!_policy.allowsForwarding(base, target)) return null;
+      _loading.remove(id)?.cancel();
+      call = _loading[id] = _network.send(NetworkRequest(target));
+      final response = await call.response;
+      if (response.status != 200) return null;
+      final bytes = BytesBuilder(copy: false);
+      await for (final part in response.bytes) {
+        if (bytes.length + part.length > _maxBytes) return null;
+        bytes.add(part);
+      }
+      if (bytes.isNotEmpty &&
+          generation == _generation &&
+          _loading[id] == call &&
+          allowed()) {
+        image = bytes.takeBytes();
+        return image;
+      }
+    } catch (_) {
+      // No diagnostics for untrusted image payloads.
+    } finally {
+      if (call != null && _loading[id] == call) {
+        _loading.remove(id);
+        _cache[id] = image;
+      }
+      call?.cancel();
+    }
+    return null;
+  }
+
+  @override
+  void cancelLogos() {
+    _generation++;
+    for (final call in _loading.values) {
+      call.cancel();
+    }
+    _loading.clear();
+    _cache.clear();
+    _references.clear();
+  }
+}

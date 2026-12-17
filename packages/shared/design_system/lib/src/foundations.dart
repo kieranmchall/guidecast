@@ -16,9 +16,15 @@ const _artExtent = 108.0;
 const _artOpacity = 0.24;
 const _outline = 2.0;
 const _dialogLimit = 480.0;
+const _previewWidth = 184.0;
 const _wideLayout = 800.0;
 const _baseFont = 16.0;
 const _previewShare = 0.8;
+const _timeDivisions = 4;
+const _compactDivisions = 2;
+const _logoPixels = 64;
+const _labelFraction = 0.29;
+const _zero = '0';
 const _videoRatio = 16 / 9;
 
 final scheme = ColorScheme.fromSeed(
@@ -49,6 +55,18 @@ class Roles extends ThemeExtension<Roles> {
     return (available + cardGap) / columns - cardGap;
   }
 
+  double get previewWidth => _previewWidth;
+  double get summaryWidth => _tileWidth;
+  int get clockDigits => _compactDivisions;
+  String get clockZero => _zero;
+  int get timelineLines => _compactDivisions;
+  int get logoPixels => _logoPixels;
+  int timelineTicks(bool narrow) => narrow ? _compactDivisions : _timeDivisions;
+  double timelineLabel(double available, bool narrow) =>
+      narrow ? available * _labelFraction : _tileWidth;
+  double timelineRow(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(target + controlGap);
+  double get timelineInset => _unit;
   double get dialogLimit => _dialogLimit;
   double get pageMargin => tv ? _wide : _large;
   double get target => tv ? _jumbo : _wide;
