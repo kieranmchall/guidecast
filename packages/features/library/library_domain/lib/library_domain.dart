@@ -21,3 +21,14 @@ abstract interface class GroupRepository {
   void change(String id, GroupAction action);
   void reset();
 }
+
+/// Provider IDs are unique only within their own section.
+typedef FavouriteId = ({GroupFamily family, String id});
+
+enum FavouriteFailure implements Exception { unavailable }
+
+abstract interface class FavouriteRepository {
+  Stream<void> get changes;
+  bool? saved(FavouriteId item);
+  void setSaved(FavouriteId item, {required bool enabled});
+}

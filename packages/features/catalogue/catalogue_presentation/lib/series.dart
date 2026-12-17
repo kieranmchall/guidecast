@@ -54,12 +54,14 @@ class _SeriesView extends StatefulWidget {
   const _SeriesView({
     super.key,
     required this.item,
+    required this.favourite,
     required this.supports,
     required this.play,
     required this.info,
     required this.refresh,
   });
   final Listing item;
+  final Widget? favourite;
   final bool Function(Episode) supports;
   final Future<void> Function(Episode) play;
   final _Info info;
@@ -145,6 +147,7 @@ class _SeriesViewState extends State<_SeriesView> {
                         ),
                     ],
                   ),
+                if (widget.favourite case final action?) action,
                 if (!widget.info.busy)
                   GcButton(
                     label: widget.info.failed

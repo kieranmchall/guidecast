@@ -327,6 +327,7 @@ class CatalogueList extends StatelessWidget {
     this.canPlayEpisode,
     this.playEpisode,
     this.canPlay,
+    this.favourite,
     this.statusOnly = false,
     this.footer,
   });
@@ -342,6 +343,13 @@ class CatalogueList extends StatelessWidget {
   final Future<void> Function(BuildContext, Listing, Episode, bool Function())?
   playEpisode;
   final String? Function(String)? localDetail;
+  final Widget Function(
+    String id,
+    String title, {
+    required bool compact,
+    void Function()? afterRemoval,
+  })?
+  favourite;
   final bool statusOnly;
   final Widget? footer;
 
@@ -415,6 +423,13 @@ class CatalogueList extends StatelessWidget {
             return;
           if (bloc._openDetails != null) return;
           var requested = false;
+          var removed = false;
+          final save = favourite?.call(
+            item.id.providerId,
+            item.title,
+            compact: false,
+            afterRemoval: () => removed = true,
+          );
           final play = playMovie;
           final info = bloc._openDetails = _TitleBloc(titles, item);
           try {
@@ -439,6 +454,7 @@ class CatalogueList extends StatelessWidget {
                       return _SeriesView(
                         key: ValueKey(state.details?.seasons),
                         item: item,
+                        favourite: save,
                         supports: (episode) =>
                             canPlayEpisode?.call(item, episode) == true,
                         play: (episode) async {
@@ -478,6 +494,7 @@ class CatalogueList extends StatelessWidget {
                                 item.summary ??
                                 'No synopsis available.',
                           ),
+                          if (save != null) save,
                           if (play != null && canPlay?.call(item) == true)
                             GcButton(
                               label: 'Play',
@@ -518,6 +535,7 @@ class CatalogueList extends StatelessWidget {
             bloc._openDetails = null;
             unawaited(info.close());
           }
+          if (removed && context.mounted) GcFocus.afterLayout(back);
           if (requested &&
               context.mounted &&
               play != null &&
@@ -537,6 +555,9 @@ class CatalogueList extends StatelessWidget {
           section: shelf.symbol,
           group: bloc.selectedGroup(shelf),
           header: header,
+          favourite: favourite == null
+              ? null
+              : (id, title) => favourite!(id, title, compact: true),
           feed: _Posters(
             page.total ?? page.items.length,
             (index) {

@@ -166,6 +166,7 @@ class GcGroupsPane extends StatelessWidget {
     super.key,
     required this.title,
     required this.selected,
+    this.favouritesGroup,
     required this.back,
     required this.groups,
     required this.select,
@@ -175,7 +176,7 @@ class GcGroupsPane extends StatelessWidget {
     required this.child,
   });
   final String title;
-  final String? selected;
+  final String? selected, favouritesGroup;
   final FocusNode back;
   final GcGroupFeed groups;
   final void Function(String?) select;
@@ -203,7 +204,7 @@ class GcGroupsPane extends StatelessWidget {
       });
     }
     final pages = <int, List<_Group>>{};
-    Widget? group(BuildContext context, int index) {
+    Widget? group(BuildContext context, int index, {String? saved}) {
       final first = index == browse.first;
       _Group? g;
       if (!first) {
@@ -214,13 +215,14 @@ class GcGroupsPane extends StatelessWidget {
         if (pos - offset >= batch.length) return null;
         g = batch[pos - offset];
       }
-      final label = g?.label ?? 'All visible';
-      final active = selected == g?.id;
+      final label = saved != null ? 'Favourites' : g?.label ?? 'All visible';
+      final id = saved ?? g?.id;
+      final active = selected == id;
       return _Choice(
-        focus: first ? back : null,
-        identity: (group: true, id: g?.id),
+        focus: first && saved == null ? back : null,
+        identity: (group: true, id: id),
         selected: active,
-        press: () => select(g?.id),
+        press: () => select(id),
         builder: (focused) => Container(
           constraints: BoxConstraints(minHeight: r.target),
           padding: EdgeInsets.symmetric(
@@ -238,6 +240,12 @@ class GcGroupsPane extends StatelessWidget {
           child: Row(
             spacing: r.iconGap,
             children: [
+              if (saved != null)
+                Icon(
+                  Icons.star,
+                  color: focused ? cinema.background : cinema.accent,
+                  size: r.cardGap,
+                ),
               if (g?.locked == true)
                 Icon(
                   Icons.lock_outline,
@@ -288,6 +296,11 @@ class GcGroupsPane extends StatelessWidget {
                 if (failure case final status?)
                   Expanded(child: SingleChildScrollView(child: status))
                 else ...[
+                  if (favouritesGroup case final saved?)
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: r.controlGap),
+                      child: group(context, browse.first, saved: saved),
+                    ),
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: r.controlGap),
                     child: group(context, browse.first),
@@ -408,11 +421,33 @@ class _ChoiceState extends State<_Choice> {
   );
 }
 
+// A star overlays its poster, so directional geometry alone skips the star.
+// Right enters it, then continues to the next card. Left retraces that step.
+KeyEventResult _posterAction(FocusNode pair, KeyEvent event) {
+  if (event is KeyUpEvent) return KeyEventResult.ignored;
+  final key = event.logicalKey;
+  if (key != LogicalKeyboardKey.arrowRight &&
+      key != LogicalKeyboardKey.arrowLeft) {
+    return KeyEventResult.ignored;
+  }
+  final toStar = key == LogicalKeyboardKey.arrowRight;
+  for (final node in pair.traversalDescendants) {
+    final poster =
+        node.context?.findAncestorWidgetOfExactType<_Choice>() != null;
+    if (poster != toStar && !node.hasFocus) {
+      node.requestFocus();
+      return KeyEventResult.handled;
+    }
+  }
+  return KeyEventResult.ignored;
+}
+
 class GcCollection extends StatelessWidget {
   const GcCollection({
     super.key,
     required this.section,
     required this.feed,
+    this.favourite,
     this.group,
     this.header,
     this.footer,
@@ -420,6 +455,7 @@ class GcCollection extends StatelessWidget {
   final GcSymbol section;
   final String? group;
   final GcListingFeed feed;
+  final Widget Function(String, String)? favourite;
   final Widget? header, footer;
   @override
   Widget build(BuildContext context) {
@@ -454,7 +490,7 @@ class GcCollection extends StatelessWidget {
                 itemBuilder: (context, index) {
                   final entry = posters.itemAt(index);
                   if (entry == null) return const SizedBox.shrink();
-                  return _Choice(
+                  final tile = _Choice(
                     identity: (group: false, id: entry.id),
                     selected: false,
                     press: entry.activate,
@@ -504,6 +540,29 @@ class GcCollection extends StatelessWidget {
                           ),
                         ],
                       ),
+                    ),
+                  );
+                  if (favourite == null) return tile;
+                  // Adjacent posters stay the arrow targets. Only expose the
+                  // active tile's secondary control to keyboard traversal.
+                  return Focus(
+                    canRequestFocus: false,
+                    onKeyEvent: _posterAction,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        tile,
+                        PositionedDirectional(
+                          top: roles.controlGap,
+                          end: roles.controlGap,
+                          child: Builder(
+                            builder: (context) => ExcludeFocusTraversal(
+                              excluding: !Focus.of(context).hasFocus,
+                              child: favourite!(entry.id, entry.label),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   );
                 },

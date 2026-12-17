@@ -358,3 +358,52 @@ class _ChoicesState extends State<GcChoices> {
     );
   }
 }
+
+/// The same saved state has a poster-sized control and a labelled action.
+class GcFavourite extends StatelessWidget {
+  const GcFavourite({
+    super.key,
+    required this.title,
+    required this.saved,
+    required this.failed,
+    required this.compact,
+    required this.onPressed,
+  });
+  final String title;
+  final bool saved, failed, compact;
+  final VoidCallback? onPressed;
+  @override
+  Widget build(BuildContext context) {
+    final label = failed
+        ? 'Retry favourites'
+        : saved
+        ? 'Remove from favourites'
+        : 'Add to favourites';
+    if (!compact)
+      return GcButton(
+        label: label,
+        selected: saved,
+        kind: GcButtonKind.secondary,
+        onPressed: onPressed,
+      );
+    final roles = Roles.of(context);
+    return FocusRing(
+      child: IconButton.filledTonal(
+        tooltip: '$label · $title',
+        style: IconButton.styleFrom(
+          minimumSize: Size.square(roles.target),
+          backgroundColor: scheme.surfaceContainerHighest,
+          foregroundColor: saved ? scheme.primary : scheme.onSurface,
+        ),
+        icon: Icon(
+          failed
+              ? Icons.refresh
+              : saved
+              ? Icons.star
+              : Icons.star_border,
+        ),
+        onPressed: onPressed,
+      ),
+    );
+  }
+}

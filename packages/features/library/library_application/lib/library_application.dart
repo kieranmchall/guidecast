@@ -15,7 +15,8 @@ typedef GroupView = ({
 /// Only request a page and one lookahead. Retain the selected group
 /// independently of the management cursor and its hidden entries.
 final class OrganiseGroups {
-  OrganiseGroups(this._store);
+  OrganiseGroups(this._store, {this.favouritesGroup});
+  final String? favouritesGroup;
   final GroupRepository _store;
   static const _step = 6;
   Stream<void> get changes => _store.changes;
@@ -32,7 +33,10 @@ final class OrganiseGroups {
 
   void select(String? id) {
     if (_managing) {
-      _editing = id;
+      // Favourites is a filter, never a provider group the editor may mutate.
+      _editing = id != null && id == favouritesGroup
+          ? editable(0, 1).firstOrNull?.id
+          : id;
     } else {
       _selected = id;
     }
@@ -87,7 +91,7 @@ final class OrganiseGroups {
 
   GroupView read() {
     final selected = _selected;
-    if (selected != null) {
+    if (selected != null && selected != favouritesGroup) {
       final index = _store.index(selected, includeHidden: false);
       if (index != null) {
         if (!_managing && _selectedIndex ~/ _step == _offset ~/ _step)
@@ -140,5 +144,20 @@ final class OrganiseGroups {
       canMoveUp: editing != null && _editorIndex > 0,
       canMoveDown: editing != null && _editorIndex < _offset + page.length - 1,
     );
+  }
+}
+
+/// Writes use the requested state, never a toggle on potentially stale data.
+final class ManageFavourites {
+  ManageFavourites(this._repository, this._allowed);
+  final FavouriteRepository _repository;
+  final bool Function(FavouriteId) _allowed;
+  Stream<void> get changes => _repository.changes;
+  bool? saved(FavouriteId item) =>
+      _allowed(item) ? _repository.saved(item) : null;
+  void setSaved(FavouriteId item, {required bool enabled}) {
+    final previous = saved(item);
+    if (previous == null) throw FavouriteFailure.unavailable;
+    if (previous != enabled) _repository.setSaved(item, enabled: enabled);
   }
 }
