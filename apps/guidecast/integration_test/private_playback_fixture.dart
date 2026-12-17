@@ -1,7 +1,12 @@
 // The routine test executable can target only the synthetic local simulator.
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'private_playback.dart';
+
+String get simulatedHost =>
+    InternetAddress.fromRawAddress(Uint8List.fromList([93, 184, 216, 34]))
+        .address;
 
 Future<void> main(List<String> args) async {
   final env = Platform.environment;
@@ -35,7 +40,9 @@ final class _Loopback extends IOOverrides {
     int sourcePort = 0,
   }) {
     final host = address is InternetAddress ? address.address : address;
-    if (host != '127.0.0.1' || port != _port) throw Outcome.refused;
+    final pinned = address is InternetAddress && host == simulatedHost;
+    if ((!pinned && host != '127.0.0.1') || port != _port)
+      throw Outcome.refused;
     return super.socketStartConnect(InternetAddress.loopbackIPv4, port);
   }
 }

@@ -23,6 +23,8 @@ import 'package:vault_testing/vault_testing.dart';
 enum PlaybackCase {
   liveHls(Shelf.live),
   liveTs(Shelf.live),
+  movieHandoff(Shelf.movies),
+  episodeHandoff(Shelf.series),
   movie(Shelf.movies),
   episode(Shelf.series),
   movieMp4(Shelf.movies, 'mp4'),
@@ -31,6 +33,7 @@ enum PlaybackCase {
   episodeMkv(Shelf.series, 'mkv');
 
   const PlaybackCase(this.shelf, [this.format]);
+  bool get requiresHandoff => this == movieHandoff || this == episodeHandoff;
   final Shelf shelf;
   final String? format;
 }
@@ -47,6 +50,7 @@ enum Outcome {
   catalogue,
   missingMedia,
   blockedRedirect,
+  missingHandoff,
   transport,
   unsupported,
   noFrames,
@@ -338,7 +342,7 @@ final class _Check {
     );
     XtreamOnDemandSession? session;
     var playing = false, seekable = false;
-    int? beforeSeek;
+    var seeking = false;
     const destination = Duration(seconds: 90);
     _subscriptions.add(
       player.events.listen((event) {
@@ -374,17 +378,23 @@ final class _Check {
           case PositionChanged(:final position):
             if (!allowed(item)) return _complete(Outcome.refused);
             if (!playing) return;
-            if (beforeSeek != null &&
-                (position < destination ||
-                    diagnostics.rangeResponses <= beforeSeek!))
-              return;
+            if (seeking) {
+              final range = diagnostics.delegatedRange;
+              if (range == null || position < destination) return;
+              if (which.requiresHandoff && !range) {
+                return _complete(Outcome.missingHandoff);
+              }
+            }
             evidence.sample(position, diagnostics.decodedFrames);
             if (evidence.result != Outcome.passed) return;
             if (target == null) {
               _complete(Outcome.passed);
-            } else if (beforeSeek == null) {
+            } else if (!seeking) {
+              if (which.requiresHandoff && !diagnostics.delegatedOpen) {
+                return _complete(Outcome.missingHandoff);
+              }
               if (!seekable) return _complete(Outcome.seek);
-              beforeSeek = diagnostics.rangeResponses;
+              seeking = true;
               evidence.reset(diagnostics.decodedFrames);
               try {
                 session!.seek(destination);
@@ -434,7 +444,7 @@ final class _Check {
     }
     return _done.future.timeout(
       const Duration(seconds: 40),
-      onTimeout: () => beforeSeek != null
+      onTimeout: () => seeking
           ? Outcome.seek
           : evidence.result == Outcome.passed
           ? Outcome.timeout

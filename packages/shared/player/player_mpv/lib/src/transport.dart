@@ -211,12 +211,16 @@ final class _MediaInput {
     throw PlayerFailure.refused;
   }
 
+  // Only count the final successful response, never a proposed redirect.
+  bool delegatedOpen = false;
+
   Future<void> start() async {
     if (source.format == StreamFormat.hls) {
       final page = await _page();
       _iterator = StreamIterator(_hls(page));
     } else {
       final reply = await _get(source.uri);
+      delegatedOpen = reply.uri.origin != source.uri.origin;
       if ((source.format == StreamFormat.mp4 ||
               source.format == StreamFormat.mkv) &&
           reply.response.headers.value(HttpHeaders.acceptRangesHeader) ==
@@ -228,11 +232,12 @@ final class _MediaInput {
     }
   }
 
-  Future<void> reposition(int offset) async {
+  Future<bool> reposition(int offset) async {
     if (length <= 0) throw PlayerFailure.unsupported;
     await _iterator?.cancel();
     final reply = await _get(source.uri, offset);
     _iterator = StreamIterator(reply.response.timeout(_timeout));
+    return reply.uri.origin != source.uri.origin;
   }
 
   Future<List<int>?> next() async {

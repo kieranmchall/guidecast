@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:test/test.dart';
 
 import 'private_playback.dart';
+import 'private_playback_fixture.dart' show simulatedHost;
 
 const _head = '0000000000000000000000000000000000000000';
 
@@ -74,7 +75,21 @@ void main() {
           streams++;
           if (!opened.isCompleted) opened.complete();
           if (mode == 'hold') return;
-          if (mode == 'redirect') {
+          if ((mode == 'delegated' ||
+                  mode == 'directRange' &&
+                      request.headers.value('range') == null) &&
+              path != '/ticket') {
+            reply.statusCode = 302;
+            reply.headers.set(
+              'location',
+              Uri(
+                scheme: 'http',
+                host: simulatedHost,
+                port: server.port,
+                path: '/ticket',
+              ).toString(),
+            );
+          } else if (mode == 'redirect') {
             reply.statusCode = 302;
             reply.headers.set('location', 'http://127.0.0.1:1/forbidden');
           } else if (mode == 'limit' || mode == 'denied' || mode == 'failure') {
@@ -90,6 +105,10 @@ void main() {
             );
           } else {
             final name = switch (path) {
+              '/ticket' =>
+                env['GUIDECAST_PLAYBACK_CASE']!.startsWith('movie')
+                    ? 'fixture.mp4'
+                    : 'fixture.mkv',
               '/part.ts' ||
               '/live/example-user/example-secret/7.ts' => 'fixture.ts',
               '/movie/example-user/example-secret/8.mp4' => 'fixture.mp4',
@@ -261,8 +280,21 @@ void main() {
     result.sample(const Duration(seconds: 95), 10);
     expect(result.result, Outcome.noFrames);
   });
-  for (final which in ['liveHls', 'liveTs', 'movie', 'episode']) {
-    test('real decode and advancement using a synthetic $which', () async {
+  final cases = <(String, String)>[
+    for (final which in ['liveHls', 'liveTs', 'movie', 'episode'])
+      (which, 'normal'),
+    for (final which in ['movieHandoff', 'episodeHandoff'])
+      (which, 'directOnly'),
+    // Additional compatibility checks on a candidate containing #101.
+    if (Platform.environment['GUIDECAST_TEST_HANDOFF'] == '1') ...[
+      ('movieHandoff', 'delegated'),
+      ('episodeHandoff', 'delegated'),
+      ('movieHandoff', 'directRange'),
+    ],
+  ];
+  for (final (which, scenario) in cases) {
+    test('synthetic playback $which $scenario', () async {
+      mode = scenario;
       env['GUIDECAST_PLAYBACK_CASE'] = which;
       final live = which.startsWith('live');
       final duration = live ? 8 : 100;
@@ -285,7 +317,7 @@ void main() {
           '-f',
           'mpegts',
           'fixture.ts',
-        ] else if (which == 'movie') ...[
+        ] else if (which.startsWith('movie')) ...[
           '-movflags',
           '+faststart',
           'fixture.mp4',
@@ -293,6 +325,11 @@ void main() {
           'fixture.mkv',
       ], workingDirectory: home.path);
       expect(fixture.exitCode, 0);
+      if (scenario == 'directOnly' || scenario == 'directRange') {
+        await verify(await start(), 1, Outcome.missingHandoff);
+        if (scenario == 'directRange') expect(ranges, greaterThan(0));
+        return;
+      }
       await verify(await start(), 0, Outcome.passed);
       if (live) {
         expect(streams, which == 'liveHls' ? 2 : 1);

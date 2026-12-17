@@ -35,9 +35,14 @@ enum MediaRefusal {
 /// Optional per-engine observation for the trusted single-tune smoke check.
 final class MpvDiagnostics {
   // Per tune. A redraw, repeat or metadata update is not a decoded picture.
-  int _frames = 0, _ranges = 0;
+  int _frames = 0, _seek = 0;
+  bool _delegatedOpen = false;
+  bool? _delegatedRange;
+  bool get delegatedOpen => _delegatedOpen;
+  // Null until a validated range request initiated after the last seek.
+  // False if even one such response came from the original provider.
+  bool? get delegatedRange => _delegatedRange;
   int get decodedFrames => _frames;
-  int get rangeResponses => _ranges;
   MediaRefusal? _refusal;
   MediaRefusal? get refusal => _refusal;
   MediaStage? _failureStage;
@@ -87,7 +92,9 @@ final class _Engine extends SessionPlayer {
   @override
   void load(Tune tune, MediaSource source) {
     _diagnostics?._frames = 0;
-    _diagnostics?._ranges = 0;
+    _diagnostics?._seek = 0;
+    _diagnostics?._delegatedOpen = false;
+    _diagnostics?._delegatedRange = null;
     _diagnostics?._failureStage = null;
     _diagnostics?._refusal = null;
     if (!_policy.allows(source.uri)) {
@@ -129,7 +136,12 @@ final class _Engine extends SessionPlayer {
   @override
   void setPaused(bool paused) => _send(0, paused ? 1 : 0);
   @override
-  void setPosition(Duration position) => _send(1, position.inMilliseconds);
+  void setPosition(Duration position) {
+    _send(1, position.inMilliseconds);
+    _diagnostics?._seek++;
+    _diagnostics?._delegatedRange = null;
+  }
+
   @override
   void setTrack(TrackKind kind, int? id) =>
       _send(kind == TrackKind.audio ? 2 : 3, id ?? 0);
@@ -153,6 +165,7 @@ final class _Playback {
     try {
       await input.start().timeout(_timeout);
       if (!tune.active) return;
+      engine._diagnostics?._delegatedOpen = input.delegatedOpen;
       _buffer = malloc<Uint8>(_chunk);
       handle = _create(
         switch (input.source.format) {
@@ -205,9 +218,17 @@ final class _Playback {
           return;
         }
         if (requested != _offset) {
-          await input.reposition(requested);
+          final diagnostics = engine._diagnostics;
+          final seek = diagnostics?._seek;
+          final delegated = await input.reposition(requested);
           if (!tune.active) return;
-          if (requested > 0) engine._diagnostics?._ranges++;
+          if (diagnostics != null &&
+              requested > 0 &&
+              seek != 0 &&
+              seek == diagnostics._seek) {
+            diagnostics._delegatedRange =
+                delegated && (diagnostics._delegatedRange ?? true);
+          }
           _pending = const [];
           _offset = requested;
           _consumed = 0;
