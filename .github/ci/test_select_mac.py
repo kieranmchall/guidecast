@@ -35,6 +35,19 @@ class Selection(unittest.TestCase):
             with self.subTest(pr=number):
                 self.assertEqual(selection(paths)[0], expected)
 
+    def test_cloud_loop_is_root_documentation_only(self):
+        runbook = "CLOUD_LOOP.md"
+        for paths, expected in [
+            ([runbook], set()),
+            ([runbook, "packages/shared/player/player_mpv/src/bridge.c"], {"player"}),
+            ([runbook, ".github/ci/select_mac.py"], ALL),
+            (["docs/CLOUD_LOOP.md"], ALL),
+            (["cloud_loop.md"], ALL),
+            (["CLOUD_LOOP.md.bak"], ALL),
+        ]:
+            with self.subTest(paths=paths):
+                self.assertEqual(selection(paths)[0], expected)
+
     def test_boundaries(self):
         cases = {
             "packages/features/account/account_data/lib/account_data.dart": set(),

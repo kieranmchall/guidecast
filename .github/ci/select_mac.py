@@ -14,7 +14,7 @@ CI = {
     ".github/actions/toolchain/flutter.sh",
     ".github/actions/toolchain/packages.py",
 }
-DOCS = {"AGENTS.md", "ARCHITECTURE.md", "DESIGN_SYSTEM.md", "PLAN.md", "README.md"}
+DOCS = {"AGENTS.md", "ARCHITECTURE.md", "CLOUD_LOOP.md", "DESIGN_SYSTEM.md", "PLAN.md", "README.md"}
 # Each adapter consumes its core contracts and runs its reusable contract
 # tests on macOS. A feature using a public interface doesn't change the
 # adapter. The network policy is also used by the native player transport.
