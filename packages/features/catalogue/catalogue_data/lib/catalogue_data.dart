@@ -43,6 +43,20 @@ Stream<String> _chunks(Stream<List<int>> stream) async* {
   if (buffer.isNotEmpty) yield buffer.toString();
 }
 
+/// A fixed stage only. No request, item or provider values are exposed.
+enum CatalogueStage { groups, listings, publication }
+
+ImportFailure _importFailure(Object error) => switch (error) {
+  ImportFailure reason => reason,
+  NetworkFailure.refused || NetworkFailure.tls => ImportFailure.blocked,
+  NetworkFailure.closed || NetworkFailure.cancelled => ImportFailure.cancelled,
+  NetworkFailure() => ImportFailure.unreachable,
+  VaultFailure() => ImportFailure.denied,
+  DatabaseFailure.invalid => ImportFailure.malformed,
+  DatabaseFailure() => ImportFailure.storage,
+  _ => ImportFailure.malformed,
+};
+
 final class XtreamCatalogue implements CatalogueRepository {
   XtreamCatalogue(
     this._database,
@@ -103,7 +117,10 @@ final class XtreamCatalogue implements CatalogueRepository {
   }
 
   @override
-  Stream<int> importSection(Shelf shelf) async* {
+  Stream<int> importSection(
+    Shelf shelf, {
+    void Function(CatalogueStage)? onStage,
+  }) async* {
     _check();
     if (_writing != null) throw ImportFailure.storage;
     SectionLoad? tx;
@@ -125,6 +142,9 @@ final class XtreamCatalogue implements CatalogueRepository {
       var groups = 0;
       for (final categories in [true, false]) {
         _check();
+        onStage?.call(
+          categories ? CatalogueStage.groups : CatalogueStage.listings,
+        );
         final action = categories
             ? 'get_${family}_categories'
             : shelf == Shelf.series
@@ -170,27 +190,13 @@ final class XtreamCatalogue implements CatalogueRepository {
         }
       }
       _check();
+      onStage?.call(CatalogueStage.publication);
       if ((hadListings && count == 0) || (hadGroups && groups == 0)) {
         throw ImportFailure.unexpectedEmpty;
       }
       await tx.finish(success: _now().toUtc());
-    } on ImportFailure {
-      rethrow;
-    } on NetworkFailure catch (reason) {
-      throw switch (reason) {
-        NetworkFailure.refused || NetworkFailure.tls => ImportFailure.blocked,
-        NetworkFailure.closed ||
-        NetworkFailure.cancelled => ImportFailure.cancelled,
-        _ => ImportFailure.unreachable,
-      };
-    } on VaultFailure {
-      throw ImportFailure.denied;
-    } on DatabaseFailure catch (reason) {
-      throw reason == DatabaseFailure.invalid
-          ? ImportFailure.malformed
-          : ImportFailure.storage;
-    } catch (_) {
-      throw ImportFailure.malformed;
+    } catch (error) {
+      throw _importFailure(error);
     } finally {
       tx?.rollback();
       _writing = null;

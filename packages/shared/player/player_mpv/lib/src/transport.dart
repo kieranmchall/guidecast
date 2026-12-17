@@ -114,6 +114,7 @@ final class _MediaInput {
         ? MediaRefusal.sameOriginPolicy
         : MediaRefusal.crossOrigin;
     if (_unsafeReference(location)) {
+      redirectDetail = RedirectDetail.unsafeReference;
       throw PlayerFailure.refused;
     }
     // A fresh range grant permits the exact target only.
@@ -151,6 +152,20 @@ final class _MediaInput {
       if (!root) throw PlayerFailure.refused;
     }
     if (_delegated(next)) return next;
+    // Diagnose only after rejection. The session stays bound to the original
+    // origin and no lookup or connection is attempted for the refused target.
+    final origin = _mediaOrigin;
+    if (delegatedResponse && next.origin != from.origin) {
+      // A temporary range host cannot redirect back to the opening host.
+      redirectDetail = RedirectDetail.onwardRedirect;
+    } else if (!delegatedResponse && origin != null && next.origin != origin) {
+      final bound = Uri.parse(origin);
+      redirectDetail = next.host != bound.host
+          ? RedirectDetail.providerHostChange
+          : next.scheme != bound.scheme
+          ? RedirectDetail.providerSchemeChange
+          : RedirectDetail.providerPortChange;
+    }
     throw PlayerFailure.refused;
   }
 
@@ -159,6 +174,8 @@ final class _MediaInput {
   Completer<void>? _refresh;
   late final HttpClient _client;
   bool _closed = false;
+  RedirectDetail? redirectDetail;
+  bool delegatedResponse = false;
   MediaStage stage = MediaStage.connection;
   int length = -1;
   int? _remaining;
@@ -208,13 +225,15 @@ final class _MediaInput {
     var uri = start;
     for (var hop = 0; hop <= 5; hop++) {
       if (_closed) throw PlayerFailure.cancelled;
+      redirectDetail = null;
+      stage = MediaStage.connection;
       refusal = MediaRefusal.localPolicy;
       final client = policy.allowsForwarding(source.uri, uri)
           ? _client
           : _delegated(uri)
           ? _mediaClient!
           : throw PlayerFailure.refused;
-      stage = MediaStage.connection;
+      delegatedResponse = identical(client, _mediaClient);
       final request = await client.getUrl(uri).timeout(_timeout);
       if (_closed) {
         request.abort();
@@ -329,12 +348,16 @@ final class _MediaInput {
     throw PlayerFailure.refused;
   }
 
+  // Only count the final successful response, never a proposed redirect.
+  bool delegatedOpen = false;
+
   Future<void> start() async {
     if (source.format == StreamFormat.hls) {
       final page = await _page();
       _iterator = StreamIterator(_hls(page));
     } else {
       final reply = await _get(source.uri);
+      delegatedOpen = reply.uri.origin != source.uri.origin;
       if ((source.format == StreamFormat.mp4 ||
               source.format == StreamFormat.mkv) &&
           reply.response.statusCode == HttpStatus.ok &&
@@ -356,11 +379,12 @@ final class _MediaInput {
     }
   }
 
-  Future<void> reposition(int offset) async {
+  Future<bool> reposition(int offset) async {
     if (length <= 0) throw PlayerFailure.unsupported;
     await _iterator?.cancel();
     final reply = await _get(source.uri, offset);
     _iterator = StreamIterator(reply.response.timeout(_timeout));
+    return reply.uri.origin != source.uri.origin;
   }
 
   Future<List<int>?> next() async {
