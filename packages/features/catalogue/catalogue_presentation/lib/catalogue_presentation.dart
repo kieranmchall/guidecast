@@ -6,8 +6,17 @@ import 'package:catalogue_application/catalogue_application.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, FocusNode, StatelessWidget, Widget;
+    show
+        BuildContext,
+        FocusNode,
+        StatelessWidget,
+        StatefulWidget,
+        State,
+        ValueKey,
+        Widget;
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder, BlocSelector;
+
+part 'series.dart';
 
 sealed class CatalogueIntent {}
 
@@ -50,17 +59,17 @@ typedef LibraryState = Map<Shelf, SectionView>;
 /// Subscribe before setup. The queue only reduces events. Import work and
 /// database invalidations come back through typed events.
 final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
-  CatalogueBloc(this._refresh, {this.movies}) : super(const {}) {
+  CatalogueBloc(this._refresh, {this.titles}) : super(const {}) {
     on<CatalogueIntent>(
       _handle,
       transformer: (events, mapper) => events.asyncExpand(mapper),
     );
   }
   final RefreshCatalogue _refresh;
-  final BrowseMovies? movies;
-  _MovieBloc? _openMovie;
-  void concealMovie() {
-    _openMovie?.revoke();
+  final BrowseTitles? titles;
+  _TitleBloc? _openDetails;
+  void concealDetails() {
+    _openDetails?.revoke();
   }
 
   ImportCatalogue get _import => _refresh.library;
@@ -179,8 +188,8 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   @override
   Future<void> close() async {
     _closed = true;
-    concealMovie();
-    movies?.dispose();
+    concealDetails();
+    titles?.dispose();
     _refresh.dispose();
     final observations = _changes?.cancel();
     final task = _work?.cancel();
@@ -266,15 +275,15 @@ final class _Posters extends _Listings implements GcPosterFeed {
   Future<Uint8List?> Function(int) get poster => load;
 }
 
-typedef _Info = ({MovieDetails? details, bool busy, bool failed});
+typedef _Info = ({TitleDetails? details, bool busy, bool failed});
 
-enum _MovieAction { refresh, revoke }
+enum _TitleAction { refresh, revoke }
 
-final class _MovieBloc extends Bloc<_MovieAction, _Info?> {
-  _MovieBloc(BrowseMovies movies, Listing movie)
-    : super((details: movies.cached(movie), busy: false, failed: false)) {
-    on<_MovieAction>((event, emit) async {
-      if (event == _MovieAction.revoke) {
+final class _TitleBloc extends Bloc<_TitleAction, _Info?> {
+  _TitleBloc(BrowseTitles titles, Listing movie)
+    : super((details: titles.cached(movie), busy: false, failed: false)) {
+    on<_TitleAction>((event, emit) async {
+      if (event == _TitleAction.revoke) {
         emit(null);
         return;
       }
@@ -282,11 +291,11 @@ final class _MovieBloc extends Bloc<_MovieAction, _Info?> {
       if (revoked ||
           previous == null ||
           previous.busy ||
-          !movies.visible(movie))
+          !titles.visible(movie))
         return;
       emit((details: previous.details, busy: true, failed: false));
       try {
-        final updated = await movies.refresh(movie);
+        final updated = await titles.refresh(movie);
         if (!revoked && !emit.isDone)
           emit((details: updated, busy: false, failed: false));
       } catch (_) {
@@ -294,14 +303,14 @@ final class _MovieBloc extends Bloc<_MovieAction, _Info?> {
           emit((details: previous.details, busy: false, failed: true));
       }
     });
-    if (state?.details == null) add(_MovieAction.refresh);
+    if (state?.details == null) add(_TitleAction.refresh);
   }
 
   // Invalidate immediately even when the database cannot publish a relock.
   bool revoked = false;
   void revoke() {
     revoked = true;
-    if (!isClosed) add(_MovieAction.revoke);
+    if (!isClosed) add(_TitleAction.revoke);
   }
 }
 
@@ -386,8 +395,8 @@ class CatalogueList extends StatelessWidget {
             GcStatus(message: 'No visible ${shelf.label} listings.'),
         ],
       );
-      final movies = bloc.movies;
-      if (shelf == Shelf.movies && movies != null && page != null) {
+      final titles = bloc.titles;
+      if (shelf != Shelf.live && titles != null && page != null) {
         Listing? itemAt(int index) {
           if (page != bloc.state[shelf]?.page) return null;
           final item = bloc.listing(page, index);
@@ -397,28 +406,38 @@ class CatalogueList extends StatelessWidget {
         Future<void> open(Listing item) async {
           if (page != bloc.state[shelf]?.page ||
               !accessible(item) ||
-              !movies.visible(item))
+              !titles.visible(item))
             return;
-          if (bloc._openMovie != null) return;
+          if (bloc._openDetails != null) return;
           var requested = false;
           final play = playMovie;
-          final info = bloc._openMovie = _MovieBloc(movies, item);
+          final info = bloc._openDetails = _TitleBloc(titles, item);
           try {
             await GcDetails.open(
               context,
               BlocBuilder<CatalogueBloc, LibraryState>(
                 bloc: bloc,
-                builder: (_, library) => BlocBuilder<_MovieBloc, _Info?>(
+                builder: (_, library) => BlocBuilder<_TitleBloc, _Info?>(
                   bloc: info,
                   builder: (dialog, state) {
                     if (state == null ||
                         info.revoked ||
                         bloc.isClosed ||
-                        !movies.visible(item) ||
+                        !titles.visible(item) ||
                         !accessible(item))
-                      return const GcStatus(
-                        message: 'This movie is no longer available.',
+                      return GcStatus(
+                        message: shelf == Shelf.series
+                            ? 'This series is no longer available.'
+                            : 'This movie is no longer available.',
                       );
+                    if (shelf == Shelf.series) {
+                      return _SeriesView(
+                        key: ValueKey(state.details?.seasons),
+                        item: item,
+                        info: state,
+                        refresh: () => info.add(_TitleAction.refresh),
+                      );
+                    }
                     final d = state.details;
                     final rating = d?.rating ?? item.rating;
                     final facts = [
@@ -444,7 +463,7 @@ class CatalogueList extends StatelessWidget {
                                 if (requested ||
                                     info.revoked ||
                                     !accessible(item) ||
-                                    !movies.visible(item))
+                                    !titles.visible(item))
                                   return;
                                 requested = true;
                                 GcTheatre.dismissDetails(dialog);
@@ -463,7 +482,7 @@ class CatalogueList extends StatelessWidget {
                             GcButton(
                               label: 'Refresh details',
                               kind: GcButtonKind.secondary,
-                              onPressed: () => info.add(_MovieAction.refresh),
+                              onPressed: () => info.add(_TitleAction.refresh),
                             ),
                           ],
                         ],
@@ -474,7 +493,7 @@ class CatalogueList extends StatelessWidget {
               ),
             );
           } finally {
-            bloc._openMovie = null;
+            bloc._openDetails = null;
             await info.close();
           }
           if (requested &&
@@ -483,11 +502,11 @@ class CatalogueList extends StatelessWidget {
               !info.revoked &&
               !bloc.isClosed &&
               accessible(item) &&
-              movies.visible(item)) {
+              titles.visible(item)) {
             await play(
               context,
               item,
-              () => !bloc.isClosed && accessible(item) && movies.visible(item),
+              () => !bloc.isClosed && accessible(item) && titles.visible(item),
             );
           }
         }
@@ -511,7 +530,7 @@ class CatalogueList extends StatelessWidget {
             },
             (index) async {
               final item = itemAt(index);
-              return item == null ? null : movies.poster(item);
+              return item == null ? null : titles.poster(item);
             },
           ),
         );

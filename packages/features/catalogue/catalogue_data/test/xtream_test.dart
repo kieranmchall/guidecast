@@ -93,13 +93,13 @@ void main() {
       NetworkLimits(maxRetries: 0),
     );
     addTearDown(network.close);
-    final movies = XtreamMovies(db, network, vault, policy);
+    final movies = XtreamTitles(db, network, vault, policy);
     addTearDown(movies.dispose);
     final items = XtreamCatalogue(
       db,
       network,
       vault,
-      movies: movies,
+      titles: movies,
     ).read(Shelf.movies, 0, 10).items;
     expect(items.first.format, 'mkv');
     expect(await movies.poster(items.first), png);
@@ -132,6 +132,134 @@ void main() {
     expect(calls, 4);
     expect(unexpected, 0);
   });
+  test('series accept keyed, grouped, nested and flat episodes and keep last good metadata', () async {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(login);
+    db.beginSection(LibraryKind.series)
+      ..stage([
+        GroupRow('a', 'Group'),
+        ListingRow('8', 'Show', groups: ['a']),
+      ])
+      ..commit();
+    final first = {
+      'id': '021',
+      'episode_num': 1,
+      'title': 'Same',
+      'container_extension': 'mkv',
+      'info': {'plot': 'First'},
+    };
+    final other = {'id': 22, 'title': 'Same', 'plot': 'synthetic-password'};
+    Object? episodes = [];
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final transport = FakeNetworkTransport((request, _) async {
+      if (!started.isCompleted) started.complete();
+      await release.future;
+      if (request.uri.queryParameters['action'] != 'get_series_info' ||
+          request.uri.queryParameters['series_id'] != '8')
+        fail('Unexpected request');
+      return NetworkResponse(
+        200,
+        NetworkHeaders({}),
+        Stream.value(utf8.encode(jsonEncode({'episodes': episodes}))),
+      );
+    });
+    final policy = OriginPolicy();
+    final client = ScopedNetworkClient(
+      transport,
+      policy,
+      NetworkLimits(maxRetries: 0),
+    );
+    addTearDown(client.close);
+    final repo = XtreamTitles(db, client, vault, policy);
+    addTearDown(repo.dispose);
+    final item = XtreamCatalogue(
+      db,
+      client,
+      vault,
+      titles: repo,
+    ).read(Shelf.series, 0, 10).items.single;
+    final original = repo.refresh(item);
+    await started.future;
+    // A reopened dialog asks to refresh before its predecessor completes.
+    final reopened = repo.refresh(item);
+    release.complete();
+    for (final result in await Future.wait([original, reopened])) {
+      expect(result.seasons, isEmpty);
+    }
+    expect(transport.requests, 1);
+    expect(repo.cached(item)?.seasons, isEmpty);
+    for (final shape in [
+      {
+        '2': [other, first],
+      },
+      [
+        {
+          'season_number': 2,
+          'episodes': [other, first],
+        },
+      ],
+      [
+        [
+          {...other, 'season': 2},
+          {...first, 'season': 2},
+        ],
+      ],
+      [
+        {...other, 'season': 2},
+        {...first, 'season': '2'},
+      ],
+    ]) {
+      episodes = shape;
+      final season = (await repo.refresh(item)).seasons!.single;
+      expect(season.number, 2);
+      expect(season.episodes.map((e) => e.id.providerId), ['21', '22']);
+      expect(season.episodes.first.format, 'mkv');
+      expect(season.episodes.first.id.series, item.id);
+      expect(season.episodes.last.summary, isNull);
+    }
+    for (final bad in [
+      null,
+      <Object?>[],
+      [first, first],
+      [
+        {'season': 1},
+      ],
+      [
+        {...first, 'series_id': 9},
+      ],
+      [
+        {
+          'series_id': 9,
+          'season_number': 2,
+          'episodes': [first],
+        },
+      ],
+      [
+        {
+          ...first,
+          'info': {'series_id': 9, 'plot': 'Wrong show'},
+        },
+      ],
+      {
+        '2': [null],
+      },
+    ]) {
+      episodes = bad;
+      await expectLater(repo.refresh(item), throwsA(isA<ImportFailure>()));
+      expect(
+        repo.cached(item)?.seasons?.single.episodes.first.summary,
+        'First',
+      );
+    }
+    db.setProtected(LibraryKey(LibraryKind.series, 'a'), enabled: true);
+    expect(repo.cached(item), isNull);
+    await expectLater(repo.refresh(item), throwsA(ImportFailure.blocked));
+  });
+
   final live = XtreamMapper(Shelf.live, false, login);
   test('map only safe metadata and normalise multiple group IDs', () {
     final item = live.parse(

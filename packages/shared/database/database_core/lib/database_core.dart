@@ -172,8 +172,16 @@ abstract interface class LocalDatabase {
   void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);
   bool visibleMovie(String id, String title);
-  MovieExtras? movieExtras(String id, String title);
-  void cacheMovie(String id, String title, MovieExtras extras);
+  bool visibleSeries(String id, String title);
+  SeriesCache? seriesDetails(String id, String title);
+  void cacheEpisodes(
+    String id,
+    String title,
+    List<EpisodeRow> rows, {
+    TitleExtras? extras,
+  });
+  TitleExtras? movieExtras(String id, String title);
+  void cacheMovie(String id, String title, TitleExtras extras);
   List<GroupRow> groups(LibraryPage page);
   int? visibleCount(LibraryKind kind, {String? group});
   int? groupIndex(LibraryKey key, {required bool includeHidden});
@@ -240,8 +248,8 @@ sealed class LibraryRow {
 }
 
 /// Only display fields. Never store the provider response or a media route.
-final class MovieExtras {
-  MovieExtras({this.summary, this.duration, this.year, this.rating}) {
+final class TitleExtras {
+  TitleExtras({this.summary, this.duration, this.year, this.rating}) {
     if ([summary, duration, year, rating].whereType<String>().any(
       (s) => s.trim().isEmpty || !LibraryRow._safe(s),
     )) {
@@ -249,6 +257,30 @@ final class MovieExtras {
     }
   }
   final String? summary, duration, year, rating;
+}
+
+typedef SeriesCache = ({List<EpisodeRow> rows, TitleExtras? extras});
+
+/// Sanitised episode metadata. Episode identity never depends on ordinal.
+final class EpisodeRow {
+  final String id, title;
+  EpisodeRow(
+    this.id,
+    this.title, {
+    this.season,
+    this.number,
+    this.format,
+    this.summary,
+  }) {
+    if (!LibraryRow._identifier.hasMatch(id) ||
+        title.trim().isEmpty ||
+        !LibraryRow._safe(title) ||
+        [season, number].whereType<int>().any((n) => n < 0 || n > 999999) ||
+        [format, summary].whereType<String>().any((s) => !LibraryRow._safe(s)))
+      throw DatabaseFailure.invalid;
+  }
+  final int? season, number;
+  final String? format, summary;
 }
 
 final class GroupRow extends LibraryRow {

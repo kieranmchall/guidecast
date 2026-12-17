@@ -280,3 +280,81 @@ abstract final class GcDetails {
         ),
       );
 }
+
+/// A bounded keyboard/remote list that reveals the previous opener on Back.
+class GcChoices extends StatefulWidget {
+  const GcChoices({super.key, required this.entries, this.restore});
+  final List<({String id, String label, VoidCallback choose})> entries;
+  final String? restore;
+  @override
+  State<GcChoices> createState() => _ChoicesState();
+}
+
+class _ChoicesState extends State<GcChoices> {
+  final _focus = FocusNode();
+  ScrollController? _scroll;
+  @override
+  void dispose() {
+    _scroll?.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final roles = Roles.of(context);
+    final extent = MediaQuery.textScalerOf(context)
+        .scale(roles.target + roles.panelInset);
+    final rows = widget.entries.length.clamp(browse.step, browse.choiceRows);
+    final index = widget.entries
+        .indexWhere((e) => e.id == widget.restore)
+        .clamp(browse.first, widget.entries.length - browse.step);
+    if (_scroll == null) {
+      final saved = PageStorage.maybeOf(context)
+          ?.readState(context, identifier: widget.key);
+      final first = switch (saved) {
+        (String id, double start) when id == widget.restore => start,
+        _ => index.toDouble(),
+      };
+      _scroll = ScrollController(
+        initialScrollOffset:
+            extent * first.clamp(browse.first, widget.entries.length - rows),
+        keepScrollOffset: false,
+      );
+      GcFocus.afterLayout(_focus);
+    }
+    return SizedBox(
+      height: extent * rows,
+      child: ListView.builder(
+        controller: _scroll,
+        itemExtent: extent,
+        itemCount: widget.entries.length,
+        itemBuilder: (_, i) {
+          final entry = widget.entries[i];
+          return Padding(
+            padding: EdgeInsets.symmetric(vertical: roles.ringInset),
+            child: FocusRing(
+              child: FilledButton(
+                key: ValueKey(entry.id),
+                focusNode: i == index ? _focus : null,
+                onPressed: () {
+                  // Remember the top row per list, scoped to this dialog.
+                  PageStorage.maybeOf(context)?.writeState(context, (
+                    entry.id,
+                    _scroll!.offset / extent,
+                  ), identifier: widget.key);
+                  entry.choose();
+                },
+                child: Text(
+                  entry.label,
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: browse.labelLines,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

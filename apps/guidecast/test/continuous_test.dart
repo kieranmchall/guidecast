@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -118,7 +119,58 @@ void main() {
         );
         handle.close();
         final player = ScriptedPlayer();
-        final network = FakeNetworkTransport((request, attempt) {
+        var seriesRequests = 0;
+        final pending = Completer<void>();
+        final network = FakeNetworkTransport((request, attempt) async {
+          if (request.uri.queryParameters['action'] == 'get_series_info' &&
+              request.uri.queryParameters['series_id'] == '440') {
+            seriesRequests++;
+            if (seriesRequests == 3) {
+              await pending.future;
+            } else if (seriesRequests != 2) {
+              throw NetworkFailure.offline;
+            }
+            return NetworkResponse(
+              200,
+              NetworkHeaders({}),
+              Stream.value(
+                utf8.encode(
+                  jsonEncode({
+                    'info': {
+                      'plot': 'Travels along the coast.',
+                      'year': 2026,
+                      'rating': 8,
+                    },
+                    'episodes': {
+                      '10': [
+                        {'id': 900, 'title': 'Finale', 'episode_num': 1},
+                      ],
+                      '2': [
+                        for (var i = 12; i > 0; i--)
+                          {
+                            'id': 100 + i,
+                            'episode_num': i,
+                            'title': 'Journey',
+                            'info': {
+                              'plot': i == 10
+                                  ? 'A day beside the sea.'
+                                  : 'Journey $i',
+                            },
+                            'container_extension': 'mkv',
+                          },
+                      ],
+                      '0': [
+                        {'id': 901, 'title': 'Behind the scenes'},
+                      ],
+                      '1': [
+                        {'id': 902, 'title': 'Pilot', 'episode_num': 1},
+                      ],
+                    },
+                  }),
+                ),
+              ),
+            );
+          }
           if (request.uri.queryParameters['action'] != 'get_vod_info')
             fail('Unexpected request');
           if (attempt != 1 || request.uri.queryParameters['vod_id'] != '440')
@@ -226,9 +278,79 @@ void main() {
             expect(find.textContaining('An expedition'), findsOneWidget);
             expect(find.textContaining('1 h 38 min'), findsOneWidget);
             await capture('movie_details');
+          } else if (label == 'Series') {
+            Future<void> press(LogicalKeyboardKey key) async {
+              await tester.sendKeyEvent(key);
+              await tester.pumpAndSettle();
+            }
+
+            final choose = tv
+                ? LogicalKeyboardKey.select
+                : LogicalKeyboardKey.enter;
+            final back = LogicalKeyboardKey.escape;
+            expect(find.text('Retry episodes'), findsOneWidget);
+            await tester.tap(find.text('Retry episodes'));
+            await tester.pumpAndSettle();
+            expect(find.text('Specials'), findsOneWidget);
+            expect(find.text('Play'), findsNothing);
+            expect(find.textContaining('2026 · Rating 8'), findsOneWidget);
+            expect(
+              find.textContaining('Travels along the coast.'),
+              findsOneWidget,
+            );
+            await capture('seasons');
+            await press(LogicalKeyboardKey.arrowDown);
+            await press(LogicalKeyboardKey.arrowDown);
+            await press(choose);
+            expect(find.text('Episode 1 · Journey'), findsOneWidget);
+            for (var i = 1; i < 10; i++)
+              await press(LogicalKeyboardKey.arrowDown);
+            final selected = find.text('Episode 10 · Journey');
+            final prior = tester.getCenter(selected);
+            await capture('episodes');
+            await press(choose);
+            expect(find.text('Episode 10 · Journey'), findsOneWidget);
+            expect(find.text('A day beside the sea.'), findsOneWidget);
+            await capture('episode_details');
+            await press(back);
+            expect(tester.getCenter(selected), prior);
+            await press(choose);
+            expect(find.text('A day beside the sea.'), findsOneWidget);
+            await press(back);
+            await press(back);
+            await press(choose);
+            expect(find.text('Back to seasons'), findsOneWidget);
+            await press(back);
+            await press(back);
+            expect(find.text('Show 440'), findsOneWidget);
+            await press(choose);
+            expect(find.text('Specials'), findsOneWidget);
+            expect(seriesRequests, 2);
+            expect(
+              find.textContaining('Travels along the coast.'),
+              findsOneWidget,
+            );
+            await tester.tap(find.text('Refresh episodes'));
+            await tester.pump();
+            await tester.pump();
+            expect(find.text('Loading episodes…'), findsOneWidget);
+            expect(find.text('Season 1'), findsNothing);
+            pending.complete();
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Season 1'));
+            await tester.pumpAndSettle();
+            expect(find.text('Episode 1 · Pilot'), findsOneWidget);
+            await tester.tap(find.text('Back to seasons'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Refresh episodes'));
+            await tester.pumpAndSettle();
+            expect(find.text('Retry episodes'), findsOneWidget);
+            expect(find.text('Specials'), findsOneWidget);
           } else {
             expect(find.text('Playback unavailable'), findsOneWidget);
           }
+          await tester.ensureVisible(find.text('Close'));
+          await tester.pumpAndSettle();
           await tester.tap(find.text('Close'));
           await tester.pumpAndSettle();
           expect(find.text('$name 440'), findsOneWidget);
@@ -248,6 +370,28 @@ void main() {
           expect(find.text('All visible'), findsOneWidget);
           expect(find.text('$name 440'), findsOneWidget);
           await capture('${name}_scroll');
+          if (label == 'Series') {
+            await tester.tap(find.text('Show 440'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Season 1'));
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Episode 1 · Pilot'));
+            await tester.pumpAndSettle();
+            expect(find.text('Back to episodes'), findsOneWidget);
+            db.setProtected(
+              LibraryKey(LibraryKind.series, 'g1'),
+              enabled: true,
+            );
+            await tester.pumpAndSettle();
+            expect(
+              find.text('This series is no longer available.'),
+              findsOneWidget,
+            );
+            expect(find.text('Episode 1 · Pilot'), findsNothing);
+            expect(find.text('Show 440'), findsNothing);
+            await tester.tap(find.text('Close'));
+            await tester.pumpAndSettle();
+          }
         }
         await tester.tap(find.byTooltip('Movies'));
         await tester.pumpAndSettle();
@@ -364,7 +508,8 @@ void main() {
         expect(player.commands, ['open', 'stop', 'open', 'stop']);
         expect(find.text('This movie is no longer available.'), findsOneWidget);
         expect(find.textContaining('An expedition'), findsNothing);
-        expect(network.requests, 2);
+        expect(seriesRequests, 4);
+        expect(network.requests, 6);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       },
     );

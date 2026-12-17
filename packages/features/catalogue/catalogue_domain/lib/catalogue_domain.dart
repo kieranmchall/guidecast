@@ -77,17 +77,57 @@ abstract interface class CatalogueRepository {
   void cancel();
 }
 
-typedef MovieDetails = ({
+typedef EpisodeId = ({ListingId series, String providerId});
+typedef Episode = ({
+  EpisodeId id,
+  String title,
+  int? season,
+  int? number,
+  String? summary,
+  String? format,
+});
+const specialSeason = 0;
+
+typedef Season = ({int? number, List<Episode> episodes});
+
+/// Numeric order with missing ordinals last. Ties keep provider order.
+List<Season> orderedSeasons(List<Episode> source) {
+  int compare(int? a, int? b) => a == b
+      ? 0
+      : a == null
+      ? 1
+      : b == null
+      ? -1
+      : a.compareTo(b);
+  final indexed = source.indexed.toList()
+    ..sort((a, b) {
+      final season = compare(a.$2.season, b.$2.season);
+      if (season != 0) return season;
+      final episode = compare(a.$2.number, b.$2.number);
+      return episode != 0 ? episode : a.$1.compareTo(b.$1);
+    });
+  final groups = <int?, List<Episode>>{};
+  for (final (_, episode) in indexed) {
+    (groups[episode.season] ??= []).add(episode);
+  }
+  return List.unmodifiable([
+    for (final entry in groups.entries)
+      (number: entry.key, episodes: List<Episode>.unmodifiable(entry.value)),
+  ]);
+}
+
+typedef TitleDetails = ({
+  List<Season>? seasons,
   String? summary,
   String? year,
   String? duration,
   String? rating,
 });
 
-abstract interface class MovieRepository {
+abstract interface class TitleRepository {
   bool visible(Listing movie);
-  MovieDetails? cached(Listing movie);
-  Future<MovieDetails> refresh(Listing movie);
+  TitleDetails? cached(Listing movie);
+  Future<TitleDetails> refresh(Listing movie);
   Future<Uint8List?> poster(Listing movie);
   void dispose();
 }
