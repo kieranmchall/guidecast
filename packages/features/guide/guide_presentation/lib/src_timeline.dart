@@ -15,7 +15,10 @@ final class _Point extends _Intent {
   final DateTime at;
 }
 
-final class _Activate extends _Intent {}
+final class _Activate extends _Intent {
+  _Activate({required this.watch});
+  final bool watch;
+}
 
 final class _Badge extends _Intent {
   _Badge(this.id, this.bytes, this.epoch);
@@ -43,7 +46,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
     add(_Refresh());
   }
   final WatchGuideWindow _window;
-  final void Function(ScheduleView) _activate;
+  final void Function(ScheduleView, bool) _activate;
   late final StreamSubscription<void> _groups, _updates;
   late final Timer _tick;
   bool _closed = false;
@@ -111,7 +114,9 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
           previous.selected?.from == view.selected?.from &&
           previous.selected?.until == view.selected?.until &&
           previous.selected?.show?.title == view.selected?.show?.title) {
-        _activate(view);
+        // A clock boundary must never turn a displayed details-only action
+        // into playback. Also account for movement queued before activation.
+        _activate(view, event.watch && previous.live && view.live);
       }
     } on GuideFailure {
       emit((view: null, logos: const {}, failed: true));
@@ -215,10 +220,10 @@ class _BrowserState extends State<ScheduleBrowser> {
         : '$label · ${show.title} · ${show.datedTime}';
   }
 
-  void _activate(ScheduleView view) {
+  void _activate(ScheduleView view, bool watch) {
     final row = view.current;
     if (row == null || !widget.allowed(row.id)) return;
-    if (view.live) {
+    if (watch) {
       widget.onTune(row.id, row.label);
     } else {
       // Keep details inside the live projection. A modal carrying a snapshot
@@ -304,7 +309,7 @@ class _BrowserState extends State<ScheduleBrowser> {
               down: next ? () => move(GuideDirection.down) : null,
               earlier: () => move(GuideDirection.earlier),
               later: () => move(GuideDirection.later),
-              activate: () => bloc.add(_Activate()),
+              activate: () => bloc.add(_Activate(watch: data.live)),
               rows: [
                 for (final row in data.channels)
                   GcTimeRow(
@@ -362,7 +367,7 @@ class _BrowserState extends State<ScheduleBrowser> {
                 GcButton(
                   key: const ValueKey('activate'),
                   label: data.live ? 'Watch channel' : 'Programme details',
-                  onPressed: () => bloc.add(_Activate()),
+                  onPressed: () => bloc.add(_Activate(watch: data.live)),
                 ),
                 GcButton(
                   key: const ValueKey('down'),

@@ -212,6 +212,24 @@ void main() {
           findsOneWidget,
         );
         expect(selections, ['3']);
+        // Both pointer and Enter/OK must preserve the displayed intent if
+        // the selected future show starts between clock ticks.
+        for (final pointer in [true, false]) {
+          now = saved;
+          await tap('Today / Now');
+          await tap('Later');
+          expect(find.text('Programme details'), findsOneWidget);
+          now = at(15);
+          if (pointer) {
+            await tap('Programme details');
+          } else {
+            await key(choose);
+          }
+          expect(selections, ['3']);
+          expect(find.text('Close'), findsOneWidget);
+          await key(choose);
+        }
+        now = saved;
         await tap('Today / Now');
         now = at(16);
         await key(choose);
