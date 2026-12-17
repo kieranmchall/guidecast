@@ -1,0 +1,8 @@
+name: database_testing
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  database_core: any
+  test: ^1.32.0

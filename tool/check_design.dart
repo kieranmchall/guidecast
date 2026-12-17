@@ -32,6 +32,8 @@ Future<void> main() async {
       file.copySync(source.path);
       fixtures[source.path] = (
         path: switch (parts[1]) {
+          'database' => '$databaseAdapter/lib/database_sqlite.dart',
+          'dbcore' => '$databaseCore/lib/database_core.dart',
           'vault' => '$vaultAdapter/lib/vault_platform.dart',
           'vaultcore' => '$vaultCore/lib/vault_core.dart',
           'adapter' => '$adapterPath/lib/network_dio.dart',
