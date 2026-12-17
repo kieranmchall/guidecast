@@ -27,6 +27,20 @@ class Selection(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(selection(["README.md", path])[0], expected)
 
+    @patch("select_mac.git")
+    def test_ci_boundary_across_deletions_and_moves(self, git):
+        ci = b".github/workflows/checks.yml"
+        helper = b".github/ci/select_mac.py"
+        app = b"apps/guidecast/lib/library.dart"
+        for paths, expected in [
+            ([ci], {"ci"}), ([helper], {"ci"}), ([ci, helper], {"ci"}),
+            ([app, ci], ALL), ([ci, app], ALL), ([ci, b"README.md"], ALL),
+            ([ci, b".github/ci/unknown.py"], ALL),
+            ([helper, b"examples/gallery/lib/main.dart"], ALL),
+        ]:
+            git.side_effect = [b"false", b"b" * 40, b"\0".join(paths) + b"\0"]
+            self.assertEqual(plan("a" * 40, "c" * 40)[0], expected)
+
     def test_private_input_and_credential_dependencies(self):
         cases = {
             "features/guide/guide_domain/lib/guide_domain.dart": set(),

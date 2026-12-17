@@ -8,7 +8,11 @@ on:
 permissions:
   contents: read
 jobs:
-  verify:
+  linux:
+    needs: mac-plan
+    if: needs.mac-plan.outputs.suites != 'ci'
+    outputs:
+      app: ${{ steps.app.outcome }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -27,11 +31,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang libmpv-dev ffmpeg
       - name: Verify workspace, boundaries, fixtures and widget tests
+        id: app
         run: ./tool/check.sh
   mac-plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      focused: ${{ steps.focused.outcome }}
       suites: ${{ steps.full.outputs.suites || steps.diff.outputs.suites }}
     steps:
       - name: Full suites outside owner PRs, including nightly
@@ -57,9 +63,18 @@ jobs:
         run: |
           python3 -B .github/ci/test_select_mac.py
           python3 -B .github/ci/select_mac.py
+      - name: Exercise CI policy and validate workflow syntax
+        id: focused
+        if: steps.diff.outputs.suites == 'ci'
+        run: |
+          if ! /usr/bin/python3 -c 'import yaml'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+          /usr/bin/python3 -B .github/ci/check_workflow.py
   mac:
     needs: mac-plan
-    if: needs.mac-plan.outputs.suites != 'none'
+    if: needs.mac-plan.outputs.suites != 'none' && needs.mac-plan.outputs.suites != 'ci'
     outputs:
       player: ${{ steps.player.outcome }}
       vault: ${{ steps.vault.outcome }}
@@ -110,6 +125,35 @@ jobs:
         if: contains(needs.mac-plan.outputs.suites, 'host')
         working-directory: apps/guidecast
         run: flutter test --no-pub --reporter expanded
+  verify:
+    needs: [mac-plan, linux]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require focused CI checks or Linux application verification
+        env:
+          PLAN: ${{ needs.mac-plan.result }}
+          SUITES: ${{ needs.mac-plan.outputs.suites }}
+          FOCUSED: ${{ needs.mac-plan.outputs.focused }}
+          RESULT: ${{ needs.linux.result }}
+          APP: ${{ needs.linux.outputs.app }}
+        run: |
+          set -eu
+          test "$PLAN" = success
+          if [[ "$SUITES" == ci && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$FOCUSED" = success
+            test "$RESULT" = skipped
+            echo "CI-only PR. Focused checks passed. No app tests requested or run."
+            exit 0
+          fi
+          [[ "$SUITES" =~ ^(none|host(,player)?(,sqlite)?(,vault)?)$ ]]
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            test "$SUITES" = host,player,sqlite,vault
+          fi
+          test "$RESULT" = success
+          test "$APP" = success
+          echo "Linux application verification passed."
   keychain:
     needs: [mac-plan, mac]
     if: always()
@@ -120,6 +164,7 @@ jobs:
         env:
           PLAN: ${{ needs.mac-plan.result }}
           SUITES: ${{ needs.mac-plan.outputs.suites }}
+          FOCUSED: ${{ needs.mac-plan.outputs.focused }}
           RESULT: ${{ needs.mac.result }}
           PLAYER: ${{ needs.mac.outputs.player }}
           VAULT: ${{ needs.mac.outputs.vault }}
@@ -129,6 +174,12 @@ jobs:
         run: |
           set -eu
           test "$PLAN" = success
+          if [[ "$SUITES" == ci && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$FOCUSED" = success
+            test "$RESULT" = skipped
+            echo "CI-only PR. Focused checks passed. No Mac suites requested or run."
+            exit 0
+          fi
           if [[ "$SUITES" == none && "$GITHUB_EVENT_NAME" == pull_request ]]; then
             test "$RESULT" = skipped
             echo "Linux-only PR. No Mac suites requested or run."

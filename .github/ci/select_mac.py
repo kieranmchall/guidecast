@@ -5,6 +5,15 @@ import re
 import subprocess
 
 ALL = frozenset({"vault", "player", "sqlite", "host"})
+CI = {
+    ".github/workflows/checks.yml",
+    ".github/ci/select_mac.py",
+    ".github/ci/test_select_mac.py",
+    ".github/ci/check_workflow.py",
+    ".github/actions/toolchain/action.yml",
+    ".github/actions/toolchain/flutter.sh",
+    ".github/actions/toolchain/packages.py",
+}
 DOCS = {"AGENTS.md", "ARCHITECTURE.md", "DESIGN_SYSTEM.md", "PLAN.md", "README.md"}
 # Leaf Dart logic with no native calls. Linux runs its unit and host tests.
 PURE = {
@@ -84,6 +93,8 @@ def suites(path):
 
 
 def selection(paths):
+    if paths and all(path in CI for path in paths):
+        return {"ci"}, {"only recognised CI files, no app tests"}
     selected = set()
     reasons = set()
     for path in paths:
@@ -130,6 +141,6 @@ def plan(base, head):
 if __name__ == "__main__":
     selected, reasons = plan(os.environ.get("BASE_SHA", ""), os.environ.get("HEAD_SHA", ""))
     value = ",".join(sorted(selected)) or "none"
-    print("Mac suites", value, "because", ", ".join(sorted(reasons)))
+    print("Verification plan", value, "because", ", ".join(sorted(reasons)))
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         print(f"suites={value}", file=output)
