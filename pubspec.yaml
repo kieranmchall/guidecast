@@ -8,6 +8,9 @@ workspace:
   - packages/shared/network/network_core
   - packages/shared/network/network_dio
   - packages/shared/network/network_testing
+  - packages/shared/vault/vault_core
+  - packages/shared/vault/vault_platform
+  - packages/shared/vault/vault_testing
   - apps/guidecast
 dev_dependencies:
   analyzer: ^14.0.0

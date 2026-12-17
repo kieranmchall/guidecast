@@ -3,6 +3,15 @@ import 'package:analyzer/dart/element/type.dart';
 
 import 'workspace.dart';
 
+const vaultAdapter = 'packages/shared/vault/vault_platform';
+const vaultCore = 'packages/shared/vault/vault_core';
+const vaultTesting = 'packages/shared/vault/vault_testing';
+const vaultVendors = {
+  'ffi',
+  'flutter_secure_storage',
+  'flutter_secure_storage_macos',
+  'flutter_keychain',
+};
 const networkRoot = 'packages/shared/network';
 const adapterPath = '$networkRoot/network_dio';
 const corePath = '$networkRoot/network_core';
@@ -10,7 +19,21 @@ const testingPath = '$networkRoot/network_testing';
 const hostPath = 'apps/guidecast';
 
 /// Used for manifest edges, imports (including conditional ones) and exports.
-String? networkBoundary(String path, String dependency, {required bool test}) {
+String? infrastructureBoundary(
+  String path,
+  String dependency, {
+  required bool test,
+}) {
+  if (vaultVendors.contains(dependency) && path != vaultAdapter)
+    return 'vendor';
+  if (dependency == 'vault_platform' &&
+      path != vaultAdapter &&
+      path != hostPath)
+    return 'adapter';
+  if (!test && dependency == 'vault_testing' && path != vaultTesting)
+    return 'test-only';
+  if (path == vaultCore && !test && dependency != 'vault_core')
+    return 'pure-core';
   if (dependency == 'dio' && path != adapterPath) return 'vendor';
   if (dependency == 'network_dio' && path != adapterPath && path != hostPath)
     return 'adapter';
@@ -21,10 +44,10 @@ String? networkBoundary(String path, String dependency, {required bool test}) {
   return null;
 }
 
-void checkNetworkManifest(Package package, List<String> failures) {
+void checkInfrastructureManifest(Package package, List<String> failures) {
   final regular = package.dependencies();
   for (final name in package.dependencies(tests: true)) {
-    final rule = networkBoundary(
+    final rule = infrastructureBoundary(
       package.path,
       name,
       test: !regular.contains(name),
@@ -39,8 +62,17 @@ bool isDio(Element? element) {
   return uri?.scheme == 'package' && uri!.pathSegments.first == 'dio';
 }
 
+bool isVaultVendor(Element? element) {
+  final uri = element?.library?.uri;
+  return uri?.toString() == 'dart:ffi' ||
+      (uri?.scheme == 'package' &&
+          vaultVendors.contains(uri!.pathSegments.first));
+}
+
+bool _vendor(Element? element) => isDio(element) || isVaultVendor(element);
+
 /// Inspect the resolved public surface, including inferred returns, typedefs,
-/// nested generics and barrels. A private implementation may freely use Dio.
+/// nested generics and barrels. A private implementation may use its vendor.
 bool exposesVendor(LibraryElement library, {required bool adapter}) {
   final seen = <DartType>{};
   bool contains(DartType type) {
@@ -51,7 +83,7 @@ bool exposesVendor(LibraryElement library, {required bool adapter}) {
             (type is InterfaceType && type.element.isPrivate)))
       return true;
     if (!seen.add(type)) return false;
-    if (isDio(type.element) || isDio(type.alias?.element)) return true;
+    if (_vendor(type.element) || _vendor(type.alias?.element)) return true;
     if (type is FunctionType) {
       return contains(type.returnType) ||
           type.formalParameters.any((p) => contains(p.type)) ||
@@ -67,7 +99,7 @@ bool exposesVendor(LibraryElement library, {required bool adapter}) {
 
   bool exposed(Element element) {
     if (element.isPrivate) return false;
-    if (isDio(element)) return true;
+    if (_vendor(element)) return true;
     if (element is TypeParameterizedElement &&
         element.typeParameters.any(
           (p) => p.bound != null && contains(p.bound!),

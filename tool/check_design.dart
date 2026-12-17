@@ -6,7 +6,7 @@ import 'package:analyzer/diagnostic/diagnostic.dart';
 import 'package:path/path.dart' as p;
 
 import 'design_rules.dart';
-import 'network_rules.dart';
+import 'infrastructure_rules.dart';
 import 'workspace.dart';
 
 // The file is resolved by Dart in the workspace. Its logical location selects
@@ -17,7 +17,7 @@ Future<void> main() async {
   final workspace = Workspace();
   final failures = workspace.violations;
   for (final package in workspace.packages.values) {
-    checkNetworkManifest(package, failures);
+    checkInfrastructureManifest(package, failures);
   }
   final fixtures = <String, Fixture>{};
   final temp = Directory('tool').createTempSync('cases_');
@@ -32,6 +32,8 @@ Future<void> main() async {
       file.copySync(source.path);
       fixtures[source.path] = (
         path: switch (parts[1]) {
+          'vault' => '$vaultAdapter/lib/vault_platform.dart',
+          'vaultcore' => '$vaultCore/lib/vault_core.dart',
           'adapter' => '$adapterPath/lib/network_dio.dart',
           'contract' => '$corePath/lib/network_core.dart',
           'hostlib' => '$hostPath/lib/test/case.dart',

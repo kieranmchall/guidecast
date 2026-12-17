@@ -1,0 +1,14 @@
+name: vault_platform
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  vault_core: any
+  ffi: ^2.2.0
+  code_assets: ^2.1.0
+  hooks: ^2.2.0
+  native_toolchain_c: ^0.19.5
+dev_dependencies:
+  test: ^1.32.0
+  vault_testing: any

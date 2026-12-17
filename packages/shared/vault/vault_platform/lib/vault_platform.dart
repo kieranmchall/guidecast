@@ -1,0 +1,181 @@
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:ffi/ffi.dart';
+import 'package:vault_core/vault_core.dart';
+
+CredentialVault createCredentialVault(VaultAccount account) => _Vault(account);
+
+enum _Action { read, replace, delete, clear }
+
+@Native<
+  Int32 Function(
+    Pointer<Utf8>,
+    Int32,
+    Pointer<Utf8>,
+    Pointer<Uint8>,
+    Pointer<Uint32>,
+    Uint32,
+  )
+>(symbol: 'guidecast_vault')
+external int _keychain(
+  Pointer<Utf8> account,
+  int action,
+  Pointer<Utf8> slot,
+  Pointer<Uint8> data,
+  Pointer<Uint32> length,
+  int capacity,
+);
+
+List<Object> _fields(VaultSecret value) => switch (value) {
+  ProviderCredentials() => [value.server, value.username, value.password],
+  GuideAddress() => [value.url],
+  PinVerifier() => [value.salt, value.digest, value.iterations],
+};
+
+VaultSecret _decode(String slot, List<int> bytes) {
+  try {
+    return switch ((slot, jsonDecode(utf8.decode(bytes)))) {
+      ('login', [String server, String user, String password]) =>
+        ProviderCredentials(server, user, password),
+      ('guide', [String address]) => GuideAddress(address),
+      ('verifier', [String salt, String digest, int iterations]) => PinVerifier(
+        salt,
+        digest,
+        iterations,
+      ),
+      _ => throw VaultFailure.failed,
+    };
+  } catch (_) {
+    throw VaultFailure.failed;
+  }
+}
+
+const _capacity = 64 * 1024;
+
+VaultSecret? _perform(
+  String id,
+  _Action action,
+  String slot,
+  VaultSecret? value,
+) {
+  if (!Platform.isMacOS) throw VaultFailure.inaccessible;
+  return using((arena) {
+    final data = arena<Uint8>(_capacity);
+    final bytes = data.asTypedList(_capacity);
+    final length = arena<Uint32>();
+    try {
+      if (value != null) {
+        final encoded = utf8.encode(jsonEncode(_fields(value)));
+        try {
+          if (encoded.length > _capacity) throw VaultFailure.invalid;
+          length.value = encoded.length;
+          bytes.setAll(0, encoded);
+        } finally {
+          encoded.fillRange(0, encoded.length, 0);
+        }
+      }
+      final result = _keychain(
+        id.toNativeUtf8(allocator: arena),
+        action.index,
+        slot.toNativeUtf8(allocator: arena),
+        data,
+        length,
+        _capacity,
+      );
+      switch (result) {
+        case 0:
+          return action == _Action.read
+              ? _decode(slot, bytes.sublist(0, length.value))
+              : null;
+        case 1:
+          throw VaultFailure.missing;
+        case 2:
+          throw VaultFailure.inaccessible;
+        case 3:
+          throw VaultFailure.denied;
+        case 5:
+          throw VaultFailure.cleanupRequired;
+        default:
+          throw VaultFailure.failed;
+      }
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
+  });
+}
+
+// Keep the isolate closure free of session objects and outstanding futures.
+Future<VaultSecret?> _dispatch(
+  String id,
+  _Action action,
+  String slot,
+  VaultSecret? value,
+) => Isolate.run(() => _perform(id, action, slot, value));
+
+final class _Vault implements CredentialVault {
+  _Vault(this._account);
+  final VaultAccount _account;
+  bool _closed = false;
+  int _generation = 0;
+  bool _cleanupRequired = false;
+
+  // Serialize native calls across session handovers in the host isolate.
+  static Future<void> _tail = Future.value();
+
+  Future<VaultSecret?> _run(
+    _Action action, [
+    String slot = '',
+    VaultSecret? value,
+  ]) {
+    if (_closed) return Future.error(VaultFailure.closed);
+    final clearing = action == _Action.clear;
+    if (clearing) _generation++;
+    final generation = _generation;
+    final operation = _tail.then((_) async {
+      // Reset outranks queued work and survives scope disposal. Once a native
+      // mutation starts its result is authoritative, even if the scope closes.
+      if (!clearing) {
+        if (_closed || generation != _generation) throw VaultFailure.closed;
+        if (_cleanupRequired) throw VaultFailure.cleanupRequired;
+      }
+      try {
+        final result = await _dispatch(_account.id, action, slot, value);
+        if (clearing) _cleanupRequired = false;
+        if (action == _Action.read && (_closed || generation != _generation)) {
+          throw VaultFailure.closed;
+        }
+        return result;
+      } catch (error) {
+        if (clearing) {
+          _cleanupRequired = true;
+          throw VaultFailure.cleanupRequired;
+        }
+        if (error is VaultFailure) rethrow;
+        throw VaultFailure.failed;
+      }
+    });
+    _tail = operation.then<void>((_) {}, onError: (Object _) {});
+    return operation;
+  }
+
+  @override
+  Future<T> read<T extends VaultSecret>(VaultKey<T> key) async =>
+      (await _run(_Action.read, key.name)) as T;
+
+  @override
+  Future<void> replace(VaultSecret candidate) =>
+      _run(_Action.replace, candidate.key.name, candidate);
+
+  @override
+  Future<void> delete(VaultKey<VaultSecret> key) =>
+      _run(_Action.delete, key.name);
+
+  @override
+  Future<void> clear() => _run(_Action.clear);
+
+  @override
+  void close() => _closed = true;
+}

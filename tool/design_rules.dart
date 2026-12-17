@@ -5,7 +5,7 @@ import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
 import 'package:path/path.dart' as p;
 
-import 'network_rules.dart';
+import 'infrastructure_rules.dart';
 import 'workspace.dart';
 
 const _plumbing = {
@@ -91,8 +91,12 @@ class DesignRules extends GeneralizingAstVisitor<void> {
       fail('private', node, 'Foundations cannot be exported');
     }
     if (uri.scheme == 'dart') {
+      if (uri.path == 'ffi') {
+        if (package.path != vaultAdapter) fail('vendor', node, raw);
+        if (node is ExportDirective) fail('vendor-api', node, raw);
+      }
       if (!test &&
-          package.path == corePath &&
+          {corePath, vaultCore}.contains(package.path) &&
           !{
             'async',
             'collection',
@@ -120,9 +124,11 @@ class DesignRules extends GeneralizingAstVisitor<void> {
       return;
     }
     final name = uri.pathSegments.first;
-    final violation = networkBoundary(package.path, name, test: test);
+    final violation = infrastructureBoundary(package.path, name, test: test);
     if (violation != null) fail(violation, node, raw);
-    if (node is ExportDirective && name == 'dio') fail('vendor-api', node, raw);
+    if (node is ExportDirective &&
+        (name == 'dio' || vaultVendors.contains(name)))
+      fail('vendor-api', node, raw);
     if (name != package.name &&
         !package.dependencies(tests: test).contains(name)) {
       fail('dependency', node, 'Undeclared dependency $name');
@@ -166,6 +172,9 @@ class DesignRules extends GeneralizingAstVisitor<void> {
   // A prefix or barrel changes the spelling but not the declaring library.
   void checkElement(AstNode node, Element? element) {
     if (element == null) return;
+    if (package.path != vaultAdapter && isVaultVendor(element)) {
+      fail('vendor-symbol', node, 'Keychain and FFI belong to vault_platform');
+    }
     if (package.path != adapterPath && isDio(element)) {
       fail('vendor-symbol', node, 'Dio belongs to network_dio');
     }
@@ -335,12 +344,12 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     if (!test &&
         exposesVendor(
           result.libraryElement,
-          adapter: package.path == adapterPath,
+          adapter: {adapterPath, vaultAdapter}.contains(package.path),
         )) {
       fail(
         'vendor-api',
         result.unit,
-        'Dio or an untyped adapter handle leaked through a public declaration',
+        'Vendor or an untyped adapter handle leaked through a public declaration',
       );
     }
     result.unit.accept(this);
