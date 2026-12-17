@@ -38,6 +38,9 @@ final class MpvDiagnostics {
   int _frames = 0, _seek = 0;
   bool _delegatedOpen = false;
   bool? _delegatedRange;
+  // The single-seek verifier must await the native command reply.
+  bool? _seekAccepted;
+  bool? get seekAccepted => _seekAccepted;
   bool get delegatedOpen => _delegatedOpen;
   // Null until a validated range request initiated after the last seek.
   // False if even one such response came from the original provider.
@@ -95,6 +98,7 @@ final class _Engine extends SessionPlayer {
     _diagnostics?._seek = 0;
     _diagnostics?._delegatedOpen = false;
     _diagnostics?._delegatedRange = null;
+    _diagnostics?._seekAccepted = null;
     _diagnostics?._failureStage = null;
     _diagnostics?._refusal = null;
     if (!_policy.allows(source.uri)) {
@@ -140,6 +144,7 @@ final class _Engine extends SessionPlayer {
     _send(1, position.inMilliseconds);
     _diagnostics?._seek++;
     _diagnostics?._delegatedRange = null;
+    _diagnostics?._seekAccepted = null;
   }
 
   @override
@@ -276,6 +281,9 @@ final class _Playback {
           }
         } else if (event == 3) {
           return engine.ended(tune);
+        } else if (event == 4 || event == -2) {
+          engine._diagnostics?._seekAccepted = event == 4;
+          if (event == -2) throw PlayerFailure.decode;
         } else {
           throw PlayerFailure.decode;
         }

@@ -27,7 +27,7 @@ The 40-second playback deadline covers initial playback, late native seek capabi
 | --- | --- |
 | `missingHandoff` | The handoff case opened directly. |
 | `seekUnavailable` | Initial playback passed, but seek capability was unavailable when needed. No command was issued. |
-| `seekCommand` | The player rejected the 90-second seek command. |
+| `seekCommand` | The 90-second seek command failed immediately, received a negative native reply or lacked a successful reply by the deadline. |
 | `missingRange` | After the command, no validated range arrived by the deadline, or a handoff case used a direct range. |
 | `postSeekTimeout` | A qualifying range arrived, but playback at or beyond the destination did not meet every requirement by the deadline. |
 

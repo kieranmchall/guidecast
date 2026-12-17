@@ -12,6 +12,7 @@
 
 #define API __attribute__((visibility("default")))
 #define CAPACITY (512 * 1024)
+#define SEEK_REPLY 1u
 
 typedef struct {
     mpv_handle *mpv;
@@ -168,6 +169,10 @@ error:
 API int gc_event(Player *p) {
     while (1) {
         mpv_event *event = mpv_wait_event(p->mpv, 0);
+        // Queueing a seek does not prove that the player accepted it.
+        if (event->event_id == MPV_EVENT_COMMAND_REPLY &&
+            event->reply_userdata == SEEK_REPLY)
+            return event->error < 0 ? -2 : 4;
         if (event->error < 0) return -1;
         switch (event->event_id) {
         case MPV_EVENT_NONE: return 0;
@@ -263,7 +268,7 @@ API int gc_command(Player *p, int op, int64_t value) {
     if (op == 1) {
         snprintf(arg, sizeof(arg), "%.3f", value / 1000.0);
         const char *cmd[] = {"seek", arg, "absolute+exact", NULL};
-        return mpv_command_async(p->mpv, 0, cmd);
+        return mpv_command_async(p->mpv, SEEK_REPLY, cmd);
     }
     snprintf(arg, sizeof(arg), "%lld", (long long)value);
     return mpv_set_property_string(p->mpv, op == 2 ? "aid" : "sid", value ? arg : "no");

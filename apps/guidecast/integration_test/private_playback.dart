@@ -126,9 +126,12 @@ final class SeekCheck {
     required bool seekable,
     required bool delegatedOpen,
     required bool? delegatedRange,
+    required bool? seekAccepted,
     required void Function(Duration) seek,
   }) {
     if (_stage == _SeekStage.sent) {
+      if (seekAccepted == false) return Outcome.seekCommand;
+      if (seekAccepted == null) return null;
       if (requiresHandoff && delegatedRange == false) {
         return Outcome.missingRange;
       }
@@ -152,9 +155,10 @@ final class SeekCheck {
     return null;
   }
 
-  Outcome timeout(bool? delegatedRange) => switch (_stage) {
+  Outcome timeout(bool? delegatedRange, bool? seekAccepted) => switch (_stage) {
     _SeekStage.initial => evidence.timeout,
     _SeekStage.waitingForCapability => Outcome.seekUnavailable,
+    _SeekStage.sent when seekAccepted != true => Outcome.seekCommand,
     _SeekStage.sent =>
       _validRange(delegatedRange)
           ? Outcome.postSeekTimeout
@@ -419,7 +423,11 @@ final class _Check {
         switch (event) {
           case PlaybackFailed(:final failure):
             _complete(switch (failure) {
+              PlayerFailure.decode when diagnostics.seekAccepted == false =>
+                Outcome.seekCommand,
               PlayerFailure.authentication => Outcome.authentication,
+              // #101 adds a distinct refusal that is absent on standalone main.
+              _ when failure.name == 'serverRejected' => Outcome.refused,
               PlayerFailure.redirectBlocked => Outcome.blockedRedirect,
               PlayerFailure.providerLimit => Outcome.backoff,
               PlayerFailure.refused => Outcome.refused,
@@ -451,6 +459,7 @@ final class _Check {
                 seekable: seekable,
                 delegatedOpen: diagnostics.delegatedOpen,
                 delegatedRange: diagnostics.delegatedRange,
+                seekAccepted: diagnostics.seekAccepted,
                 seek: session!.seek,
               );
               if (result != null) _complete(result);
@@ -496,7 +505,10 @@ final class _Check {
     // Complete the gate itself on expiry. Late player events must not seek
     // while the session is being torn down.
     final deadline = Timer(const Duration(seconds: 40), () {
-      _complete(check?.timeout(diagnostics.delegatedRange) ?? evidence.timeout);
+      _complete(
+        check?.timeout(diagnostics.delegatedRange, diagnostics.seekAccepted) ??
+            evidence.timeout,
+      );
     });
     try {
       return await _done.future;

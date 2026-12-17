@@ -300,6 +300,7 @@ void main() {
       int seconds, {
       bool seekable = true,
       bool? range,
+      bool? accepted = true,
       bool reject = false,
       int? frames,
     }) => check.sample(
@@ -308,6 +309,7 @@ void main() {
       seekable: seekable,
       delegatedOpen: true,
       delegatedRange: range,
+      seekAccepted: accepted,
       seek: (position) {
         commands.add(position);
         if (reject) throw StateError('Synthetic command failure');
@@ -318,10 +320,10 @@ void main() {
       commands = [];
       evidence = Observation()..audio = true;
       check = SeekCheck(evidence, requiresHandoff: true);
-      expect(check.timeout(null), Outcome.noFrames);
+      expect(check.timeout(null, true), Outcome.noFrames);
       expect(sample(0), isNull);
       expect(sample(1), isNull);
-      expect(check.timeout(null), Outcome.stalled);
+      expect(check.timeout(null, true), Outcome.stalled);
       expect(commands, isEmpty);
     });
 
@@ -330,7 +332,7 @@ void main() {
       expect(sample(3, seekable: false), isNull);
       expect(commands, isEmpty);
       expect(evidence.result, Outcome.passed);
-      expect(check.timeout(null), Outcome.seekUnavailable);
+      expect(check.timeout(null, true), Outcome.seekUnavailable);
     });
 
     test('a rejected seek command has its own fixed result', () {
@@ -339,15 +341,27 @@ void main() {
       expect(evidence.result, Outcome.noFrames);
     });
 
+    test('a queued seek needs a successful native command reply', () {
+      expect(sample(2), isNull);
+      for (var i = 90; i <= 93; i++) {
+        expect(sample(i, range: true, accepted: null), isNull);
+      }
+      expect(evidence.result, Outcome.noFrames);
+      expect(check.timeout(true, null), Outcome.seekCommand);
+      expect(sample(94, range: true, accepted: false), Outcome.seekCommand);
+      expect(check.timeout(true, false), Outcome.seekCommand);
+      expect(commands, [const Duration(seconds: 90)]);
+    });
+
     test('initial ranges and unconfirmed seeks cannot prove a range', () {
       expect(sample(2, range: true), isNull);
       for (var i = 90; i <= 93; i++) {
         expect(sample(i), isNull);
       }
-      expect(check.timeout(null), Outcome.missingRange);
+      expect(check.timeout(null, true), Outcome.missingRange);
       expect(evidence.result, Outcome.noFrames);
       expect(sample(94, range: false), Outcome.missingRange);
-      expect(check.timeout(false), Outcome.missingRange);
+      expect(check.timeout(false, true), Outcome.missingRange);
       expect(commands, [const Duration(seconds: 90)]);
     });
 
@@ -357,15 +371,15 @@ void main() {
       expect(sample(4, range: true), isNull);
       expect(sample(90, range: true, frames: 5), isNull);
       expect(evidence.result, Outcome.noFrames);
-      expect(check.timeout(true), Outcome.postSeekTimeout);
+      expect(check.timeout(true, true), Outcome.postSeekTimeout);
       expect(sample(91, range: true), isNull);
       expect(sample(92, range: true), isNull);
       expect(evidence.result, Outcome.stalled);
-      expect(check.timeout(true), Outcome.postSeekTimeout);
+      expect(check.timeout(true, true), Outcome.postSeekTimeout);
       evidence.audio = false;
       expect(sample(93, range: true), isNull);
       expect(evidence.result, Outcome.noAudio);
-      expect(check.timeout(true), Outcome.postSeekTimeout);
+      expect(check.timeout(true, true), Outcome.postSeekTimeout);
       evidence.audio = true;
       expect(sample(94, range: true), Outcome.passed);
       expect(commands, [const Duration(seconds: 90)]);
@@ -423,7 +437,12 @@ void main() {
         'denyRange' => Outcome.refused,
         _ => Outcome.passed,
       };
-      await verify(await start(), expected == Outcome.passed ? 0 : 1, expected);
+      final status = switch (expected) {
+        Outcome.passed => 0,
+        Outcome.refused => 64,
+        _ => 1,
+      };
+      await verify(await start(), status, expected);
       if (scenario == 'directOnly') return;
       if (which.endsWith('Handoff')) expect(initialRanges, greaterThan(0));
       if (scenario == 'denyRange') expect(ranges, 1);
