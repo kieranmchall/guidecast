@@ -29,6 +29,10 @@ dependencies:
   library_application: any
   library_data: any
   library_presentation: any
+  protection_domain: any
+  protection_application: any
+  protection_data: any
+  protection_presentation: any
   player_core: any
   player_mpv: any
   navigation_presentation: any

@@ -100,7 +100,7 @@ final class GuideBloc extends Bloc<GuideIntent, GuideState> {
     } on GuideFailure {
       emit((
         status: (saved: status.saved, busy: false, error: GuideFailure.storage),
-        current: state.current,
+        current: const {},
       ));
     }
   }

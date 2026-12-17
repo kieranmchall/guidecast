@@ -45,6 +45,16 @@ final class XtreamAccounts implements AccountRepository {
       return true;
     } on VaultFailure catch (error) {
       if (error == VaultFailure.missing) return false;
+      if (error == VaultFailure.cleanupRequired) {
+        // Database deletion precedes vault cleanup. Complete an interrupted
+        // vault clear before allowing another login.
+        try {
+          await _vault.clear();
+        } catch (_) {
+          throw SignInFailure.storage;
+        }
+        return false;
+      }
       throw SignInFailure.storage;
     } catch (_) {
       throw SignInFailure.storage;

@@ -80,7 +80,8 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
           : _import.next(page, forward: forward, group: group);
       return (page: next, failure: old?.failure, staged: old?.staged);
     } on ImportFailure catch (error) {
-      return (page: page, failure: error, staged: null);
+      // A failed re-read may follow a restriction change.
+      return (page: null, failure: error, staged: null);
     }
   }
 
@@ -213,6 +214,7 @@ class CatalogueList extends StatelessWidget {
     required this.shelf,
     required this.back,
     this.onPlay,
+    this.allowed,
     this.details = const {},
     this.footer,
   });
@@ -220,6 +222,7 @@ class CatalogueList extends StatelessWidget {
   final Shelf shelf;
   final FocusNode back;
   final void Function(String)? onPlay;
+  final bool Function(Listing)? allowed;
   final Map<String, String> details;
   final Widget? footer;
 
@@ -232,6 +235,11 @@ class CatalogueList extends StatelessWidget {
     builder: (context, view) {
       final page = view?.page;
       final error = view?.failure;
+      bool accessible(Listing item) => allowed?.call(item) ?? true;
+      if (page != null && page.items.any((item) => !accessible(item))) {
+        // The in-memory page may predate the latest synchronous relock.
+        return const GcStatus(message: 'Updating visible listings…');
+      }
       void navigate(bool forward) {
         bloc.add(TurnPage(shelf, forward: forward));
         GcFocus.afterLayout(back);
@@ -295,14 +303,19 @@ class CatalogueList extends StatelessWidget {
                           Shelf.movies => 'Movie',
                           Shelf.series => 'Series',
                         },
-                    onPressed: onPlay != null
-                        ? () => onPlay!(item.id.providerId)
-                        : () => GcConfirmation.ask(
-                            context,
-                            title: item.title,
-                            message: 'Playback requires a connection to your provider. Your saved listings are available offline.',
-                            cancel: 'Close',
-                          ),
+                    onPressed: () {
+                      if (!accessible(item)) return;
+                      if (onPlay case final play?) {
+                        play(item.id.providerId);
+                        return;
+                      }
+                      GcConfirmation.ask(
+                        context,
+                        title: 'Playback unavailable',
+                        message: 'Playback requires a connection to your provider. Your saved listings are available offline.',
+                        cancel: 'Close',
+                      );
+                    },
                   ),
               ],
             ),

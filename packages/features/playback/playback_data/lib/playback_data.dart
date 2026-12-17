@@ -14,6 +14,7 @@ final class XtreamLive implements LiveTransport {
   final CredentialVault _vault;
   final OriginPolicy _policy;
   StreamSubscription<PlayerEvent>? _subscription;
+  StreamSubscription<DatabaseChange>? _membership;
   StreamController<LiveEvent>? _events;
 
   @override
@@ -21,6 +22,26 @@ final class XtreamLive implements LiveTransport {
     stop();
     final events = _events = StreamController<LiveEvent>();
     int? generation;
+    final key = LibraryKey(LibraryKind.live, channel.id);
+    bool permitted() {
+      try {
+        return _database.containsListing(key);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    // A refresh may move a playing channel into a protected group. Invalidate
+    // the engine even while source resolution is waiting for secure storage.
+    _membership = _database.changes.listen((change) {
+      if (events.isClosed ||
+          change == DatabaseChange.favourites ||
+          change == DatabaseChange.guide ||
+          permitted())
+        return;
+      events.add(LiveEvent.blocked);
+      stop();
+    });
     _subscription = _engine.events.listen((event) {
       if (events.isClosed || event.generation != generation) return;
       switch (event) {
@@ -43,9 +64,7 @@ final class XtreamLive implements LiveTransport {
           if (!tune.active || events.isClosed) throw PlayerFailure.cancelled;
           // A refresh can remove the channel while the vault or retry timer
           // is pending. Check the current library on every resolution.
-          if (!_database.containsListing(
-            LibraryKey(LibraryKind.live, channel.id),
-          )) {
+          if (!permitted()) {
             throw PlayerFailure.refused;
           }
           final base = Uri.parse(credentials.server);
@@ -93,6 +112,8 @@ final class XtreamLive implements LiveTransport {
 
   @override
   void stop() {
+    unawaited(_membership?.cancel());
+    _membership = null;
     unawaited(_subscription?.cancel());
     _subscription = null;
     unawaited(_events?.close());

@@ -42,6 +42,8 @@ Future<void> main() async {
           'catalogueapp' =>
             '$catalogueRoot/catalogue_application/lib/case.dart',
           'cataloguedata' => '$catalogueRoot/catalogue_data/lib/case.dart',
+          'protectionapp' =>
+            '$protectionRoot/protection_application/lib/case.dart',
           'libraryapp' => '$libraryRoot/library_application/lib/case.dart',
           'guideapp' => '$guideRoot/guide_application/lib/case.dart',
           'navigation' => '$navigationPath/lib/case.dart',

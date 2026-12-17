@@ -1,0 +1,9 @@
+name: protection_application
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  protection_domain: any
+dev_dependencies:
+  test: ^1.32.0

@@ -61,6 +61,39 @@ void main() {
       ProviderCredentials(base.toString(), 'user+', 'secret? &#'),
     );
   });
+  test(
+    'refresh into a restricted group stops playback and blocks every new tune',
+    () async {
+      final player = ScriptedPlayer();
+      addTearDown(player.dispose);
+      final transport = XtreamLive(player, vault, policy, db);
+      addTearDown(transport.stop);
+      const live = LibraryKind.live;
+      db.setProtected(LibraryKey(live, 'a'), enabled: true);
+      final stream = StreamIterator(
+        transport.start(LiveChannel('1'), LiveFormat.hls).distinct(),
+      );
+      addTearDown(stream.cancel);
+      expect(await stream.moveNext(), isTrue);
+      expect(stream.current, LiveEvent.playing);
+      db.beginSection(live)
+        ..stage([
+          GroupRow('a', 'Group'),
+          ListingRow('1', 'First', groups: ['a']),
+        ])
+        ..commit();
+      expect(await stream.moveNext(), isTrue);
+      expect(stream.current, LiveEvent.blocked);
+      expect(player.commands, ['open', 'stop']);
+      expect(
+        await transport
+            .start(LiveChannel('1'), LiveFormat.transportStream)
+            .first,
+        LiveEvent.blocked,
+      );
+      expect(player.commands, ['open', 'stop']);
+    },
+  );
   test('a late first resolution cannot open after switching', () async {
     final player = _Delayed();
     addTearDown(player.dispose);

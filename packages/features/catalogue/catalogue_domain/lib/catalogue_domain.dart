@@ -14,9 +14,16 @@ typedef ListingId = ({Shelf shelf, String providerId});
 
 /// A display projection, never a playable address or provider payload.
 final class Listing {
-  const Listing(this.id, this.title, {this.year, this.rating});
+  const Listing(
+    this.id,
+    this.title, {
+    this.year,
+    this.rating,
+    this.groups = const [],
+  });
   final ListingId id;
   final String title;
+  final List<String> groups;
   final String? year, rating;
   String? get subtitle {
     final parts = [
