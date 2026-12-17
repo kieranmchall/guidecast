@@ -71,6 +71,42 @@ void main() {
       expect(transport.count, 0);
     },
   );
+  test('interactive live candidate never grants ordinary HTTP access', () {
+    final media = Uri.parse('http://cdn.example.org:8888/live/part.ts');
+    bool candidate(Uri target) =>
+        policy.isMediaCandidate(http, target, interactiveLive: true);
+    expect(policy.isMediaCandidate(http, media), isFalse);
+    expect(candidate(media), isTrue);
+    expect(policy.allows(media), isFalse);
+    expect(policy.allowsForwarding(http, media), isFalse);
+    expect(
+      () => policy.redirect(http, media.toString()),
+      throwsA(NetworkFailure.refused),
+    );
+    expect(() => policy.artwork(http, media), throwsA(NetworkFailure.refused));
+    expect(
+      OriginPolicy().isMediaCandidate(http, media, interactiveLive: true),
+      isFalse,
+    );
+    expect(
+      policy.isMediaCandidate(https, media, interactiveLive: true),
+      isFalse,
+    );
+    for (final invalid in [
+      http.resolve('/ticket'),
+      media.replace(scheme: 'ftp'),
+      media.replace(userInfo: 'user'),
+      media.replace(fragment: 'fragment'),
+      media.replace(query: 'ticket=x'),
+      media.replace(port: 0),
+      media.replace(host: 'router.local'),
+      media.replace(path: '/a//b'),
+      media.replace(path: '/'),
+    ]) {
+      expect(candidate(invalid), isFalse);
+    }
+  });
+
   test('consent is specific to the exact HTTP origin', () {
     expect(OriginPolicy().allows(http), isFalse);
     expect(policy.allows(https), isTrue);

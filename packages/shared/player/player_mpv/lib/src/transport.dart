@@ -13,7 +13,18 @@ typedef _Page = ({
 /// A per-tune, non-Dio media transport. No cookies, automatic redirects,
 /// certificate overrides or forwarded provider headers.
 final class _MediaInput {
-  _MediaInput(this.policy, this._source, {required bool useEnvironmentProxy}) {
+  _MediaInput(
+    this.policy,
+    MediaSource source, {
+    required MediaKind kind,
+    required bool useEnvironmentProxy,
+  }) : _source = source,
+       _interactiveLive =
+           !useEnvironmentProxy &&
+           kind == MediaKind.live &&
+           (source.format == StreamFormat.hls ||
+               source.format == StreamFormat.transportStream) &&
+           source.permitsHandoff != null {
     _client = HttpClient()
       ..autoUncompress = false
       ..connectionTimeout = _timeout;
@@ -23,21 +34,49 @@ final class _MediaInput {
   }
 
   final OriginPolicy policy;
+  final bool _interactiveLive;
   String? _mediaOrigin;
   HttpClient? _mediaClient;
+
+  bool _candidate(Uri uri) =>
+      policy.isMediaCandidate(
+        source.uri,
+        uri,
+        interactiveLive: _interactiveLive,
+      ) &&
+      source.permitsHandoff?.call(uri) == true;
 
   bool _delegated(Uri uri) =>
       _mediaOrigin != null &&
       uri.hasAuthority &&
       uri.origin == _mediaOrigin &&
-      policy.isMediaCandidate(source.uri, uri) &&
-      source.permitsHandoff?.call(uri) == true;
+      _candidate(uri);
 
   MediaRefusal refusal = MediaRefusal.localPolicy;
+  // Keep ordinary media and unattended failures unchanged. Only fixed
+  // categories leave the adapter. No response or destination is exposed.
+  PlayerFailure get refusalFailure {
+    if (!_interactiveLive) return PlayerFailure.refused;
+    return switch (refusal) {
+      MediaRefusal.rateLimit ||
+      MediaRefusal.backoff => PlayerFailure.providerLimit,
+      MediaRefusal.restricted || MediaRefusal.tls => PlayerFailure.refused,
+      MediaRefusal.localPolicy when _mediaOrigin == null =>
+        PlayerFailure.refused,
+      _ => PlayerFailure.redirectBlocked,
+    };
+  }
+
   Never _refuse(MediaRefusal reason) {
     refusal = reason;
     throw PlayerFailure.refused;
   }
+
+  // Check before URI resolution removes dot segments and decodes escapes.
+  bool _unsafeReference(String value) =>
+      value.contains(RegExp(r'[%?#@\\\x00-\x20\x7f]')) ||
+      value.startsWith('//') ||
+      value.contains(RegExp(r'(^|/)\.{1,2}(/|$)'));
 
   Uri _redirect(Uri from, String location, bool root) {
     if (location.trim().isEmpty) _refuse(MediaRefusal.emptyRedirect);
@@ -57,17 +96,12 @@ final class _MediaInput {
     refusal = from.origin == next.origin
         ? MediaRefusal.sameOriginPolicy
         : MediaRefusal.crossOrigin;
-    if (location.contains(RegExp(r'[%?#@]')) ||
-        location.startsWith('//') ||
-        location.contains(RegExp(r'(^|/)\.{1,2}(/|$)'))) {
+    if (_unsafeReference(location)) {
       throw PlayerFailure.refused;
     }
     if (policy.allowsForwarding(source.uri, from)) {
       if (policy.allowsForwarding(from, next)) return next;
-      if (root &&
-          _mediaOrigin == null &&
-          policy.isMediaCandidate(source.uri, next) &&
-          source.permitsHandoff?.call(next) == true) {
+      if (root && _mediaOrigin == null && _candidate(next)) {
         _mediaOrigin = next.origin;
         _mediaClient = HttpClient()
           ..findProxy = ((_) => 'DIRECT')
@@ -76,7 +110,7 @@ final class _MediaInput {
           ..connectionFactory = (uri, proxy, port) {
             if (_closed || proxy != null || !_delegated(uri))
               throw PlayerFailure.refused;
-            return connectMedia(uri, () => !_closed);
+            return connectMedia(uri, () => !_closed && _delegated(uri));
           };
       }
       if (!root) throw PlayerFailure.refused;
@@ -252,6 +286,11 @@ final class _MediaInput {
         // A rejected target is terminal, including URI and handoff validation
         // failures. Never let those become a format fallback or reconnect.
         try {
+          if (_interactiveLive &&
+              _mediaOrigin != null &&
+              _unsafeReference(line)) {
+            throw PlayerFailure.refused;
+          }
           final segment = uri.resolve(line);
           if (!{'http', 'https'}.contains(segment.scheme) ||
               !segment.hasAuthority ||

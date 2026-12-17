@@ -222,6 +222,22 @@ void main() {
         expect(find.text('Harbour TV'), findsOneWidget);
         await key(LogicalKeyboardKey.escape);
         expect(feed.active, isFalse);
+        for (final refusal in {
+          LiveEvent.redirectBlocked:
+              'Guidecast blocked a stream redirect for your safety.',
+          LiveEvent.providerLimit:
+              'The streaming server is limiting requests. Try again later.',
+        }.entries) {
+          await tester.tap(find.text('Harbour TV'));
+          await tester.pumpAndSettle();
+          feed.current.add(refusal.key);
+          await tester.pumpAndSettle();
+          expect(find.text(refusal.value), findsOneWidget);
+          expect(find.text('Retry'), findsNothing);
+          expect(feed.active, isFalse);
+          await key(choose);
+          expect(find.text('Exit playback'), findsNothing);
+        }
         await tester.tap(find.text('Harbour TV'));
         await tester.pumpAndSettle();
         feed.current.add(LiveEvent.rejected);

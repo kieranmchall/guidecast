@@ -95,7 +95,12 @@ void main() {
       expect(transport.calls, hasLength(2));
     });
   });
-  for (final failure in [LiveEvent.rejected, LiveEvent.blocked]) {
+  for (final failure in [
+    LiveEvent.rejected,
+    LiveEvent.blocked,
+    LiveEvent.redirectBlocked,
+    LiveEvent.providerLimit,
+  ]) {
     test('never retries $failure', () {
       fakeAsync((time) {
         session.tune(channel);
