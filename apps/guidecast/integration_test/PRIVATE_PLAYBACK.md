@@ -34,10 +34,22 @@ The fixed `result` identifies where verification stopped. A failed sign-in ends 
 | `configuration` or `invalidConfiguration` | A required local setting is missing or the login failed local validation. No authentication request was made. |
 | `initialLoginRejected`, `initialLoginMalformed` and other `initialLogin` results | The first sign-in failed before import. |
 | `preTuneLoginRejected`, `preTuneLoginMalformed` and other `preTuneLogin` results | The second sign-in failed before the player opened a stream. |
-| `busy` | The lock was unavailable or the account did not confirm zero active connections. |
+| `localLockBusy` | Another process holds the exclusive lock. No login request was sent. |
+| `localLockUnavailable` | The lock could not be opened or acquired for an unclassified reason. Check access to the private home and lock file. |
+| `initialActivityMissing` or `preTuneActivityMissing` | The sign-in response omitted the activity field. |
+| `initialActivityInvalid` or `preTuneActivityInvalid` | A value was present but could not establish a reliable whole count. |
+| `initialActivityActive` or `preTuneActivityActive` | The account reported active connections. Their owner and freshness are unknown. |
 | `playerAuthentication` | The player reported an authentication failure after both idle checks. This alone cannot establish why playback was denied. |
 
 Both login stages use only the fixed suffixes `Rejected`, `Expired`, `Unreachable`, `Certificate`, `Redirect`, `Malformed`, `Storage`, `AccessDenied`, `DifferentAccount` and `Cancelled`. Keep all response data, exception text and account details out of the record.
+
+### Activity and channel switching
+
+All lock and activity stops exit 77 with no tune. The initial check precedes catalogue import and the pre-tune check follows it. Only a reported integer zero or an unsigned decimal string representing zero with no nonzero fractional digits establishes idle. A JSON floating-point zero can also result from underflow, so the verifier treats it as unknown. Normal app sign-in remains independent of this optional field. Earlier `busy` records cannot distinguish these causes.
+
+The signed-in app keeps a catalogue network client and one player for the library session. Selecting another channel immediately releases the previous tune and starts a fresh one. The private command holds the shared lock for one case, creates and closes a client per sign-in, uses a separate client for catalogue work and disposes its player before releasing the lock. Both paths use a per-tune HTTP client for media, request identity encoding and disable automatic redirects. Neither relies on cookies, forwarded authorization or a referrer. Delegated media requires the same destination checks and an isolated client. No address or user agent can establish ownership.
+
+The [synthetic switch test](../test/live_switch_test.dart) keeps generated media in flight across each selection and checks reader cancellation, generation order and playback progress. The [verifier fixtures](private_playback_test.dart) separately model a delayed count after cleanup and an active client. Both observations must stop verification. A successful cleanup records local teardown only. Neither the time until the provider updates its count nor the reason for an earlier busy result can be inferred from a fixed wait. Keep the batch stopped. Distinguishing those causes needs separately authorised provider evidence.
 
 ### Catalogue and episode selection
 
