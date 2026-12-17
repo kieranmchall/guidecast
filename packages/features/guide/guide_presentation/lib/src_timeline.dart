@@ -15,6 +15,8 @@ final class _Point extends _Intent {
   final DateTime at;
 }
 
+final class _Activate extends _Intent {}
+
 final class _Badge extends _Intent {
   _Badge(this.id, this.bytes, this.epoch);
   final String id;
@@ -29,7 +31,7 @@ typedef _GridState = ({
 });
 
 final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
-  _ScheduleBloc(this._window)
+  _ScheduleBloc(this._window, this._activate)
     : super((view: null, logos: const {}, failed: false)) {
     on<_Intent>(
       _handle,
@@ -41,6 +43,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
     add(_Refresh());
   }
   final WatchGuideWindow _window;
+  final void Function(ScheduleView) _activate;
   late final StreamSubscription<void> _groups, _updates;
   late final Timer _tick;
   bool _closed = false;
@@ -99,6 +102,17 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
         }
       }
       emit((view: view, logos: Map.unmodifiable(logos), failed: false));
+      // Handle activation after queued movement. A refresh that replaced
+      // the channel or show must never activate a different item.
+      if (event is _Activate &&
+          previous != null &&
+          previous.channel == view.channel &&
+          previous.anchor == view.anchor &&
+          previous.selected?.from == view.selected?.from &&
+          previous.selected?.until == view.selected?.until &&
+          previous.selected?.show?.title == view.selected?.show?.title) {
+        _activate(view);
+      }
     } on GuideFailure {
       emit((view: null, logos: const {}, failed: true));
     }
@@ -156,7 +170,7 @@ class _BrowserState extends State<ScheduleBrowser> {
 
   void _show() {
     widget.navigation._back = _back;
-    setState(() => _bloc = _ScheduleBloc(widget.window));
+    setState(() => _bloc = _ScheduleBloc(widget.window, _activate));
     GcFocus.afterLayout(_grid);
   }
 
@@ -254,7 +268,7 @@ class _BrowserState extends State<ScheduleBrowser> {
               down: next ? () => move(GuideDirection.down) : null,
               earlier: () => move(GuideDirection.earlier),
               later: () => move(GuideDirection.later),
-              activate: () => _activate(data),
+              activate: () => bloc.add(_Activate()),
               rows: [
                 for (final row in data.channels)
                   GcTimeRow(
@@ -312,7 +326,7 @@ class _BrowserState extends State<ScheduleBrowser> {
                 GcButton(
                   key: const ValueKey('activate'),
                   label: data.live ? 'Watch channel' : 'Programme details',
-                  onPressed: () => _activate(data),
+                  onPressed: () => bloc.add(_Activate()),
                 ),
                 GcButton(
                   key: const ValueKey('down'),

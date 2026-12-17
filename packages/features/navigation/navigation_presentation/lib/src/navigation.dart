@@ -185,7 +185,7 @@ class _NavigationState extends State<GuidecastNavigation> {
   Widget _return() => GcButton(
     label: 'Back to Home',
     focusNode: _focus[Anchor.back],
-    onPressed: _back,
+    onPressed: () => _bloc.add(const NavigationAction(ActionKind.back)),
   );
 
   Widget _empty(Section section) => GcForm(

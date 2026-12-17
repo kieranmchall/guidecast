@@ -23,7 +23,11 @@ final class RefreshGuide {
     final end = moment.add(const Duration(microseconds: 1));
     return Map.unmodifiable({
       for (final id in ids)
-        if (_repository.read(id, moment, end).firstOrNull
+        if (scheduleSlots(
+              moment,
+              end,
+              _repository.read(id, moment, end),
+            ).single.show
             case final Programme row)
           id: row,
     });

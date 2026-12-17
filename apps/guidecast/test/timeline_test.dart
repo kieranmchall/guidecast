@@ -44,7 +44,7 @@ void main() {
             : const Size(1024, 768);
         addTearDown(tester.view.reset);
         final saved = DateTime(2026, 12, 31, 23, 40).toUtc();
-        final now = saved;
+        var now = saved;
         final db = MemoryDatabase();
         final midnight = DateTime(2027).toUtc();
         DateTime at(int m) => midnight.add(Duration(minutes: m));
@@ -153,9 +153,14 @@ void main() {
           findsOneWidget,
         );
         await capture('timeline');
-        await key(LogicalKeyboardKey.arrowRight);
-        expect(find.textContaining('2027-01-01'), findsOneWidget);
+        // No frame between the directional input and confirmation.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
         await key(choose);
+        expect(selections, isEmpty);
+        expect(
+          find.textContaining('Midnight stories · 2027-01-01'),
+          findsWidgets,
+        );
         expect(find.text('Close'), findsOneWidget);
         expect(find.textContaining('Playback requires'), findsNothing);
         await key(choose);
@@ -208,6 +213,13 @@ void main() {
         );
         expect(selections, ['3']);
         await tap('Today / Now');
+        now = at(16);
+        await key(choose);
+        expect(find.text('Programme details'), findsWidgets);
+        expect(find.text('Close'), findsOneWidget);
+        expect(selections, ['3']);
+        await key(choose);
+        await tap('Today / Now');
         await tap('Watch channel');
         expect(selections, ['3', '2']);
         await tester.binding.handlePopRoute();
@@ -219,6 +231,10 @@ void main() {
         await tap('World News');
         expect(selections, ['3', '2', '2']);
         expect(find.text('Open TV guide'), findsOneWidget);
+        await tap('Open TV guide');
+        await tap('Back to Home');
+        expect(find.byType(GcTimeline), findsNothing);
+        expect(find.text('Explore'), findsOneWidget);
         expect(network.requests, 0);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       },
