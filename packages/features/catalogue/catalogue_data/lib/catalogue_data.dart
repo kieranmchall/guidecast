@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:database_core/database_core.dart';
@@ -77,6 +78,8 @@ final class XtreamCatalogue implements CatalogueRepository {
             row.title,
             groups: row.groups,
             year: row.year,
+            summary: row.summary,
+            artwork: row.artwork == null ? null : () => _artwork(row.artwork!),
             rating: row.rating,
           ),
         ),
@@ -85,6 +88,35 @@ final class XtreamCatalogue implements CatalogueRepository {
       );
     } on DatabaseFailure {
       throw ImportFailure.storage;
+    }
+  }
+
+  // Only prevalidated static resources. No ambient headers or forwarded login.
+  static const _maximumImageBytes = 2 * 1024 * 1024;
+  Future<Uint8List?> _artwork(String path) async {
+    if (_closed || !ListingRow.publicArtwork(path)) return null;
+    NetworkCall? call;
+    try {
+      final login = await _vault.read(VaultKey.login);
+      final base = Uri.parse(login.server);
+      final url = base.resolve(path);
+      if (_closed ||
+          (url.origin != base.origin && url.origin != 'https://image.tmdb.org'))
+        return null;
+      call = _network.send(NetworkRequest(url));
+      final response = await call.response;
+      if (response.status != 200) return null;
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in response.bytes) {
+        if (_closed || bytes.length + chunk.length > _maximumImageBytes)
+          return null;
+        bytes.add(chunk);
+      }
+      return bytes.takeBytes();
+    } catch (_) {
+      return null;
+    } finally {
+      call?.cancel();
     }
   }
 

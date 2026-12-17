@@ -114,3 +114,67 @@ class Roles extends ThemeExtension<Roles> {
     );
   }
 }
+
+/// Shared metrics for the guide, group sidebar and on-demand grids.
+const browse = (
+  rail: 68.0,
+  narrowRail: 52.0,
+  compact: 940.0,
+  groupWidth: 264.0,
+  groupMin: 160.0,
+  groupShare: .235,
+  channelShare: .31,
+  channelLimit: 260.0,
+  posterWidth: 174.0,
+  posterRatio: 2 / 3,
+  posterCaption: 54.0,
+  timeScale: Duration(minutes: 30),
+  ticks: 3,
+  window: Duration(minutes: 90),
+  heroLimit: 236.0,
+  heroShare: .31,
+  row: 58.0,
+  groupRows: 48,
+  cache: 5,
+  separator: 1.0,
+  line: 2.0,
+  artSize: 384,
+  labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+
+  first: 0,
+  step: 1,
+  clockDigits: 2,
+  coverLines: 4,
+  singleLine: 1,
+  labelLines: 2,
+  maxPosters: 12,
+  empty: 0.0,
+  full: 1.0,
+  pictureShare: .47,
+  logoScale: 2,
+);
+
+final _night = ColorScheme.fromSeed(
+  seedColor: Colors.blue,
+  brightness: Brightness.dark,
+);
+final cinema = (
+  background: _night.surface,
+  nav: _night.surfaceContainer,
+  groups: _night.surfaceContainerHigh,
+  active: _night.secondaryContainer,
+  accent: _night.primary,
+  muted: _night.onSurfaceVariant,
+  rule: _night.outlineVariant,
+  cell: _night.surfaceContainerLow,
+  highlight: _night.onSurface,
+  screen: Colors.black,
+  clear: Colors.transparent,
+  tones: [
+    Colors.blueGrey.shade700,
+    Colors.deepPurple.shade800,
+    Colors.teal.shade900,
+    Colors.pink.shade900,
+    Colors.indigo.shade700,
+  ],
+);

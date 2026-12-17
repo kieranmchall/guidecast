@@ -49,9 +49,11 @@ class GuidecastRoot extends StatefulWidget {
     required this.signIn,
     required this.onClose,
     this.openSession,
+    this.continuous = false,
     this.now = DateTime.now,
   });
   final GuidecastSession Function()? openSession;
+  final bool continuous;
   final SignIn signIn;
   final DateTime Function() now;
   final VoidCallback onClose;
@@ -81,6 +83,7 @@ class _SetupState extends State<GuidecastRoot> {
         ? const GuidecastNavigation()
         : SignedInLibrary(
             openSession: widget.openSession!,
+            continuous: widget.continuous,
             now: widget.now,
             onReset: () => _bloc.add(LocalResetCompleted()),
           ),
@@ -94,6 +97,7 @@ class _MacHost extends StatelessWidget {
   @override
   Widget build(BuildContext context) => GuidecastRoot(
     signIn: host.signIn,
+    continuous: true,
     onClose: host.close,
     openSession: () => GuidecastSession(
       host.activePolicy,

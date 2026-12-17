@@ -56,6 +56,10 @@ final class GuideBloc extends Bloc<GuideIntent, GuideState> {
     add(CheckGuide());
   }
   final RefreshGuide _refresh;
+  List<GcAiring> schedule(String id, DateTime from, DateTime until) => [
+    for (final p in _refresh.window(id, from, until))
+      (title: p.title, start: p.start, stop: p.stop),
+  ];
   late final StreamSubscription<List<String>> _channels;
   late final StreamSubscription<GuideStatus> _changes;
   Timer? _clock;

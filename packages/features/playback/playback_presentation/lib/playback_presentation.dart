@@ -58,6 +58,7 @@ class LiveBrowser extends StatefulWidget {
     required this.back,
     required this.home,
     required this.channels,
+    this.browser,
     required this.openSettings,
   });
   final PlaybackSession session;
@@ -65,6 +66,7 @@ class LiveBrowser extends StatefulWidget {
   final FocusNode back;
   final Widget home;
   final Widget Function(void Function(String)) channels;
+  final Widget Function(void Function(String), Widget?, String?)? browser;
   final void Function() openSettings;
 
   @override
@@ -81,6 +83,7 @@ class _LiveState extends State<LiveBrowser> {
   void initState() {
     super.initState();
     _status = widget.session.states.listen((status) {
+      if (widget.browser != null) return;
       switch (status) {
         case LiveStatus.idle:
           GcFocus.afterLayout(widget.back);
@@ -103,6 +106,7 @@ class _LiveState extends State<LiveBrowser> {
     super.dispose();
   }
 
+  String? _playing;
   void _play(String id) {
     _bloc.add(_Play(id));
   }
@@ -114,9 +118,59 @@ class _LiveState extends State<LiveBrowser> {
   @override
   Widget build(BuildContext context) => BlocBuilder<_LiveBloc, LiveStatus>(
     bloc: _bloc,
-    builder: (context, status) => status == LiveStatus.idle
-        ? GcSectionsList(children: [widget.home, widget.channels(_play)])
-        : _player(status),
+    builder: (context, status) {
+      if (widget.browser case final browser?) {
+        void expand() {
+          if (status == LiveStatus.playing)
+            GcCinema.open(
+              context,
+              widget.surface,
+              widget.session.states.map(
+                (s) => s == LiveStatus.playing || s == LiveStatus.reconnecting,
+              ),
+            );
+        }
+
+        return browser(
+          (id) {
+            if (_playing == id && status == LiveStatus.playing) {
+              expand();
+              return;
+            }
+            setState(() => _playing = id);
+            _play(id);
+          },
+          switch (status) {
+            LiveStatus.idle => null,
+            LiveStatus.playing => GcVideoSlot(
+              surface: widget.surface,
+              label: 'Full screen',
+              onPressed: expand,
+            ),
+            LiveStatus.loading || LiveStatus.reconnecting => const GcStatus(
+              message: 'Connecting…',
+              kind: GcStatusKind.loading,
+            ),
+            LiveStatus.rejected => GcButton(
+              label: 'Check account',
+              onPressed: widget.openSettings,
+            ),
+            LiveStatus.failed => GcButton(
+              label: 'Retry playback',
+              onPressed: () => _bloc.add(_Retry()),
+            ),
+            LiveStatus.blocked => const GcStatus(
+              message: 'Stream refused',
+              kind: GcStatusKind.error,
+            ),
+          },
+          status == LiveStatus.idle ? null : _playing,
+        );
+      }
+      return status == LiveStatus.idle
+          ? GcSectionsList(children: [widget.home, widget.channels(_play)])
+          : _player(status);
+    },
   );
 
   Widget _player(LiveStatus status) => GcForm(

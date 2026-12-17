@@ -31,6 +31,7 @@ class GuidecastNavigation extends StatefulWidget {
   const GuidecastNavigation({
     super.key,
     this.status,
+    this.continuous = false,
     this.extraGuide,
     this.protection,
     this.challenge,
@@ -41,6 +42,7 @@ class GuidecastNavigation extends StatefulWidget {
     this.series,
   });
   final Widget? extraGuide, protection, challenge;
+  final bool continuous;
   final Widget? status, account;
   final bool Function()? leavePlayback;
   final Widget Function(FocusNode, Widget, void Function())? live;
@@ -100,6 +102,37 @@ class _NavigationState extends State<GuidecastNavigation> {
                   title: 'Display check',
                   exitLabel: 'Exit full screen',
                   onExit: _back,
+                )
+              : widget.continuous
+              ? GcBrowseShell(
+                  section: state.section.symbol,
+                  title: state.section.label,
+                  items: [
+                    for (final s in Section.values)
+                      (
+                        label: s.label,
+                        icon: s.symbol,
+                        open: () => _bloc.add(OpenSection(s)),
+                        focus: s == Section.home ? _focus[Anchor.home] : null,
+                      ),
+                  ],
+                  child: switch (state.section) {
+                    Section.live => widget.live!(
+                      _focus[Anchor.back]!,
+                      _return(),
+                      () => _bloc.add(const OpenSection(Section.settings)),
+                    ),
+                    Section.movies => widget.movies!(_focus[Anchor.back]!),
+                    Section.series => widget.series!(_focus[Anchor.back]!),
+                    Section.home => _home(),
+                    Section.settings => GcSectionsList(
+                      children: [
+                        if (widget.account case final account?) account,
+                        _settings(state),
+                      ],
+                    ),
+                    Section.search => _empty(Section.search),
+                  },
                 )
               : GcPage(
                   navigation: GcNavigationBar(

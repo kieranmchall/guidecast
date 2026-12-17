@@ -40,9 +40,11 @@ class SignedInLibrary extends StatefulWidget {
     this.now = DateTime.now,
     this.onReset,
     this.surface,
+    this.continuous = false,
   });
   final DateTime Function() now;
   final void Function()? onReset;
+  final bool continuous;
   final GcVideoSurface? surface;
   final GuidecastSession Function() openSession;
   @override
@@ -311,6 +313,13 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     Widget groups(Shelf shelf, FocusNode back, Widget child) => LibraryGroups(
       key: ValueKey(shelf),
       groups: _groups[shelf]!,
+      sidebarTitle: widget.continuous
+          ? switch (shelf) {
+              Shelf.live => 'Live TV',
+              Shelf.movies => 'Movies',
+              Shelf.series => 'Series',
+            }
+          : null,
       locked: (id) => protection.policy.access(key(shelf, id)) == Access.locked,
       unlock: (id) => protection.ask(Action.unlock, key(shelf, id)),
       protection: (id) {
@@ -331,13 +340,20 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         (back) => groups(
           shelf,
           back,
-          CatalogueList(bloc: bloc, shelf: shelf, back: back, allowed: allowed),
+          CatalogueList(
+            bloc: bloc,
+            shelf: shelf,
+            back: back,
+            allowed: allowed,
+            continuous: widget.continuous,
+          ),
         );
     return ProtectionGate(
       bloc: protection,
       reset: _reset,
       builder: (challenge) => GuidecastNavigation(
         challenge: challenge,
+        continuous: widget.continuous,
         protection: ProtectionSettings(
           bloc: protection,
           reset: _reset,
@@ -363,6 +379,27 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           surface: _surface,
           back: back,
           openSettings: settings,
+          browser: !widget.continuous
+              ? null
+              : (play, preview, playingId) => groups(
+                  Shelf.live,
+                  back,
+                  GuideListings(
+                    bloc: _guide!,
+                    builder: (_, footer) => CatalogueList(
+                      bloc: bloc,
+                      shelf: Shelf.live,
+                      allowed: allowed,
+                      back: back,
+                      continuous: true,
+                      onPlay: play,
+                      preview: preview,
+                      playingId: playingId,
+                      schedule: _guide!.schedule,
+                      footer: footer,
+                    ),
+                  ),
+                ),
           channels: (play) => groups(
             Shelf.live,
             back,

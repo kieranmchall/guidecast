@@ -88,10 +88,17 @@ final class _Groups extends Bloc<_Intent, _State> {
   }
 }
 
-class LibraryGroups extends StatefulWidget {
+class LibraryGroups extends StatefulWidget implements GcGroupFeed {
+  @override
+  List<({String id, String label, bool locked})> Function(int, int) get rows =>
+      (offset, limit) => [
+        for (final g in groups.visible(offset, limit))
+          (id: g.id, label: g.title, locked: locked?.call(g.id) ?? false),
+      ];
   const LibraryGroups({
     super.key,
     required this.groups,
+    this.sidebarTitle,
     required this.select,
     required this.child,
     required this.back,
@@ -99,6 +106,7 @@ class LibraryGroups extends StatefulWidget {
     this.unlock,
     this.protection,
   });
+  final String? sidebarTitle;
   final OrganiseGroups groups;
   final void Function(String?) select;
   final Widget child;
@@ -159,7 +167,28 @@ class _GroupState extends State<LibraryGroups> {
             widget.child,
           ],
         );
+      final label = widget.sidebarTitle;
       if (page == null) return widget.child;
+      if (label != null && !page.managing) {
+        return GcGroupsPane(
+          title: label,
+          selected: page.selected,
+          back: widget.back,
+          groups: widget,
+          manage: () {
+            _bloc.add(_Manage());
+            GcFocus.afterLayout(_manage);
+          },
+          select: (id) {
+            if (id != null && (widget.locked?.call(id) ?? false)) {
+              widget.unlock?.call(id);
+              return;
+            }
+            _bloc.add(_Select(id));
+          },
+          child: widget.child,
+        );
+      }
       // Keep the current shelf mounted through a replacement so that
       // removing its last group still has a visible focus destination.
       if (!state.showControls) return widget.child;
@@ -170,7 +199,7 @@ class _GroupState extends State<LibraryGroups> {
         GcFocus.afterLayout(_hide);
       }
 
-      return GcSectionsList(
+      final editor = GcSectionsList(
         children: [
           GcShelf(
             key: const ValueKey('groups'),
@@ -269,6 +298,9 @@ class _GroupState extends State<LibraryGroups> {
           if (!page.managing) widget.child,
         ],
       );
+      return label == null
+          ? editor
+          : GcPage(title: 'Manage $label', body: editor);
     },
   );
 }

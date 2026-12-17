@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:bloc/bloc.dart';
 import 'package:catalogue_application/catalogue_application.dart';
@@ -61,6 +62,29 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   StreamSubscription<void>? _changes;
   StreamSubscription<ImportProgress>? _work;
 
+  final _windows = <(Shelf, String?, int), ListingPage>{};
+
+  String? selectedGroup(Shelf shelf) => _groups[shelf];
+  Listing? listing(ListingPage page, int index) {
+    if (index < ImportCatalogue.firstOffset ||
+        index >= (page.total ?? page.items.length) ||
+        page.items.isEmpty)
+      return null;
+    if (index < page.items.length) return page.items[index];
+    final offset = index ~/ page.items.length * page.items.length;
+    final key = (page.shelf, _groups[page.shelf], offset);
+    try {
+      final window = _windows[key] ??= _import.read(page.shelf, offset, key.$2);
+      if (_windows.length > ImportCatalogue.cachedWindows)
+        _windows.remove(_windows.keys.first);
+      if (window.offset != offset || index - offset >= window.items.length)
+        return null;
+      return window.items[index - offset];
+    } on ImportFailure {
+      return null;
+    }
+  }
+
   final _groups = <Shelf, String?>{};
   bool _closed = false;
 
@@ -69,6 +93,7 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   }
 
   SectionView _read(Shelf shelf, {bool? forward, bool reset = false}) {
+    _windows.removeWhere((key, _) => key.$1 == shelf);
     final old = state[shelf];
     final page = reset ? null : old?.page;
     final group = _groups[shelf];
@@ -207,6 +232,24 @@ class LibraryProgress extends StatelessWidget {
       );
 }
 
+final class _Listings implements GcListingFeed {
+  _Listings({required this.count, required this.itemAt, this.schedule});
+  @override
+  final int count;
+  @override
+  final ({
+    String id,
+    String title,
+    String? summary,
+    String? detail,
+    Future<Uint8List?> Function()? artwork,
+  })?
+  Function(int)
+  itemAt;
+  @override
+  final List<GcAiring> Function(String, DateTime, DateTime)? schedule;
+}
+
 class CatalogueList extends StatelessWidget {
   const CatalogueList({
     super.key,
@@ -214,6 +257,10 @@ class CatalogueList extends StatelessWidget {
     required this.shelf,
     required this.back,
     this.onPlay,
+    this.continuous = false,
+    this.schedule,
+    this.preview,
+    this.playingId,
     this.allowed,
     this.details = const {},
     this.footer,
@@ -222,6 +269,11 @@ class CatalogueList extends StatelessWidget {
   final Shelf shelf;
   final FocusNode back;
   final void Function(String)? onPlay;
+  final bool continuous;
+  final String? playingId;
+  final Widget? preview;
+  final List<GcAiring> Function(String id, DateTime from, DateTime until)?
+  schedule;
   final bool Function(Listing)? allowed;
   final Map<String, String> details;
   final Widget? footer;
@@ -239,6 +291,31 @@ class CatalogueList extends StatelessWidget {
       if (page != null && page.items.any((item) => !accessible(item))) {
         // The in-memory page may predate the latest synchronous relock.
         return const GcStatus(message: 'Updating visible listings…');
+      }
+      if (continuous && page != null && page.items.isNotEmpty) {
+        return GcCollection(
+          key: ValueKey((shelf, bloc.selectedGroup(shelf))),
+          section: shelf.symbol,
+          title: shelf.label,
+          preview: preview,
+          playingId: playingId,
+          onPlay: onPlay,
+          feed: _Listings(
+            count: page.total ?? page.items.length,
+            schedule: schedule,
+            itemAt: (index) {
+              final item = bloc.listing(page, index);
+              if (item == null || !accessible(item)) return null;
+              return (
+                id: item.id.providerId,
+                title: item.title,
+                summary: item.summary,
+                detail: item.subtitle,
+                artwork: item.artwork,
+              );
+            },
+          ),
+        );
       }
       void navigate(bool forward) {
         bloc.add(TurnPage(shelf, forward: forward));

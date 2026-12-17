@@ -14,6 +14,7 @@ final class ImportCatalogue {
   const ImportCatalogue(this._repository);
   final CatalogueRepository _repository;
   ListingPage first(Shelf shelf, String? group) => read(shelf, 0, group);
+  static const cachedWindows = 6, firstOffset = 0;
   static const _recordsPerPage = 12;
   ListingPage read(Shelf shelf, [int offset = 0, String? group]) =>
       _repository.read(shelf, offset, _recordsPerPage, group: group);

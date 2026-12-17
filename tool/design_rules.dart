@@ -384,9 +384,18 @@ class DesignRules extends GeneralizingAstVisitor<void> {
       return semanticType(type.returnType) &&
           type.formalParameters.every((p) => semanticType(p.type));
     }
+    if (type is RecordType) {
+      return type.namedFields.every((f) => semanticType(f.type)) &&
+          type.positionalFields.every((f) => semanticType(f.type));
+    }
     if (type is! InterfaceType) return false;
     final element = type.element;
     final uri = element.library.uri;
+    if (uri.toString() == 'dart:async' && element.name == 'Stream')
+      return type.typeArguments.single.isDartCoreBool;
+    if (uri.toString() == 'package:design_system/src/navigation.dart' &&
+        {'GcListingFeed', 'GcGroupFeed'}.contains(element.name))
+      return true;
     if (uri.toString() == 'dart:core') {
       return {'String', 'bool', 'List'}.contains(element.name) &&
           type.typeArguments.every(semanticType);

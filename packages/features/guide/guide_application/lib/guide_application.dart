@@ -18,6 +18,14 @@ final class RefreshGuide {
   Timer? _timer;
   bool _busy = false, _active = true, _disposed = false, _denied = false;
 
+  List<Programme> window(String id, DateTime from, DateTime until) {
+    try {
+      return _repository.read(id, from, until);
+    } on GuideFailure {
+      return const [];
+    }
+  }
+
   Map<String, Programme> current(Iterable<String> ids) {
     final moment = _now().toUtc();
     final end = moment.add(const Duration(microseconds: 1));

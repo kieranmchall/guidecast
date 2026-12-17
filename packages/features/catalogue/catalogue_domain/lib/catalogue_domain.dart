@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 enum Shelf { live, movies, series }
 
 enum ImportFailure implements Exception {
@@ -18,13 +20,16 @@ final class Listing {
     this.id,
     this.title, {
     this.year,
+    this.summary,
+    this.artwork,
     this.rating,
     this.groups = const [],
   });
   final ListingId id;
   final String title;
   final List<String> groups;
-  final String? year, rating;
+  final String? year, rating, summary;
+  final Future<Uint8List?> Function()? artwork;
   String? get subtitle {
     final parts = [
       if (year != null) year,
