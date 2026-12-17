@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'controls.dart';
 import 'focus.dart';
 import 'foundations.dart';
 import 'layout.dart';
@@ -18,6 +19,7 @@ class GcVideoSlot extends StatefulWidget {
     required this.label,
     required this.onPressed,
     this.controls,
+    this.focusNode,
     this.fullScreen = false,
   });
 
@@ -25,6 +27,7 @@ class GcVideoSlot extends StatefulWidget {
   final String label;
   final VoidCallback onPressed;
   final Widget? controls;
+  final FocusNode? focusNode;
   final bool fullScreen;
 
   @override
@@ -56,7 +59,11 @@ class _SlotState extends State<GcVideoSlot> {
             child: FocusRing(
               child: Material(
                 type: MaterialType.transparency,
-                child: InkWell(onTap: widget.onPressed),
+                child: InkWell(
+                  focusNode: widget.focusNode,
+                  autofocus: widget.focusNode != null,
+                  onTap: widget.onPressed,
+                ),
               ),
             ),
           ),
@@ -162,4 +169,48 @@ final class _PictureState extends State<GcVideoPicture> {
   @override
   Widget build(BuildContext context) =>
       RawImage(image: _image, fit: BoxFit.contain);
+}
+
+/// A modal surface above the existing route. The caller retains the sole
+/// engine and decides when Back dismisses the controls or closes playback.
+abstract final class GcTheatre {
+  static Future<void> open(
+    BuildContext context,
+    Widget Function(VoidCallback close) build,
+  ) => showGeneralDialog<void>(
+    context: context,
+    transitionDuration: Duration.zero,
+    pageBuilder: (route, _, _) => build(() {
+      if (route.mounted && ModalRoute.of(route)?.isCurrent == true)
+        Navigator.of(route).pop();
+    }),
+  );
+  static void dismissDetails(BuildContext context) =>
+      Navigator.of(context).pop();
+}
+
+class GcTransportBar extends StatelessWidget {
+  const GcTransportBar({super.key, required this.actions, this.message});
+  final String? message;
+  final List<Widget> actions;
+  @override
+  Widget build(BuildContext context) {
+    final roles = Roles.of(context);
+    return Material(
+      color: roles.scrim,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.all(roles.panelInset),
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: roles.controlGap,
+          runSpacing: roles.controlGap,
+          children: [
+            if (message case final value?) GcStatus(message: value),
+            ...actions,
+          ],
+        ),
+      ),
+    );
+  }
 }

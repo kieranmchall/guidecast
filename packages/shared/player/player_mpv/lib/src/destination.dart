@@ -8,12 +8,12 @@ bool publicMediaAddress(InternetAddress address) {
   final bytes = address.rawAddress;
   final a = bytes[0], b = bytes[1], c = bytes[2];
   if (bytes.length == 16) {
-    return a >= 0x20 &&
-        a < 0x40 &&
-        !(a == 0x20 &&
+    return a >= 32 &&
+        a < 64 &&
+        !(a == 32 &&
             (b == 2 ||
-                (b == 1 && (c < 2 || (c == 0x0d && bytes[3] == 0xb8))))) &&
-        !(a == 0x3f && (b & 0xf0) == 0xf0);
+                (b == 1 && (c < 2 || (c == 13 && bytes[3] == 184))))) &&
+        !(a == 63 && (b & 240) == 240);
   }
   return a != 0 &&
       a != 10 &&

@@ -8,6 +8,10 @@ dependencies:
   account_application: any
   account_data: any
   account_presentation: any
+  playback_domain: any
+  playback_application: any
+  playback_data: any
+  playback_presentation: any
   catalogue_domain: any
   catalogue_application: any
   catalogue_data: any

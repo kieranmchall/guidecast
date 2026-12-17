@@ -22,6 +22,10 @@ workspace:
   - packages/features/account/account_data
   - packages/features/account/account_presentation
   - packages/features/navigation/navigation_presentation
+  - packages/features/playback/playback_domain
+  - packages/features/playback/playback_application
+  - packages/features/playback/playback_data
+  - packages/features/playback/playback_presentation
   - packages/features/catalogue/catalogue_domain
   - packages/features/catalogue/catalogue_application
   - packages/features/catalogue/catalogue_data

@@ -28,7 +28,13 @@ import 'package:protection_data/protection_data.dart';
 import 'package:protection_domain/protection_domain.dart';
 import 'package:protection_presentation/protection_presentation.dart';
 
+import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_data/playback_data.dart';
+import 'package:playback_presentation/playback_presentation.dart';
+
 import 'guidecast.dart';
+import 'video.dart';
 
 class SignedInLibrary extends StatefulWidget {
   const SignedInLibrary({
@@ -37,8 +43,10 @@ class SignedInLibrary extends StatefulWidget {
     this.now = DateTime.now,
     this.onReset,
     this.onTune,
+    this.video,
   });
   final DateTime Function() now;
+  final GcVideoSurface? video;
   final void Function()? onReset;
   final void Function(String id, String label)? onTune;
   final GuidecastSession Function() openSession;
@@ -49,6 +57,8 @@ class SignedInLibrary extends StatefulWidget {
 class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
+  WatchMovie? _watch;
+  GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
   GuideBloc? _guide;
   WatchGuideWindow? _window;
@@ -73,6 +83,15 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _resetJob = _erase();
         return;
       }
+      _watch = WatchMovie(
+        XtreamMovieSession(
+          session.player,
+          session.database,
+          session.vault,
+          session.origins,
+        ),
+      );
+      _video = widget.video ?? GuidecastVideo(session).surface;
       _protection = ProtectionBloc(
         ManageProtection(
           SecureProtection(session.database, session.vault),
@@ -161,6 +180,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   void _relock() {
     if (!mounted || _resetting) return;
+    _watch?.stop();
     _bloc?.concealMovie();
     setState(() {
       try {
@@ -215,6 +235,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     _window?.dispose();
     _extra?.close();
     _guide?.close();
+    _watch?.stop();
     _bloc?.close();
     _draining = Future.wait<void>([
       if (_extra?.pending case final pending?) pending,
@@ -366,11 +387,22 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       }
     }
 
+    MovieTarget target(Listing item) =>
+        MovieTarget(item.id.providerId, item.title, format: item.format);
     Widget Function(FocusNode) section(Shelf shelf) =>
         (back) => groups(
           shelf,
           back,
-          CatalogueList(bloc: bloc, shelf: shelf, back: back, allowed: allowed),
+          CatalogueList(
+            bloc: bloc,
+            shelf: shelf,
+            back: back,
+            allowed: allowed,
+            canPlay: (item) =>
+                item.id.shelf == Shelf.movies && target(item).supported,
+            playMovie: (context, item, allowed) =>
+                showMovie(context, _watch!, target(item), _video!, allowed),
+          ),
         );
     return ProtectionGate(
       bloc: protection,

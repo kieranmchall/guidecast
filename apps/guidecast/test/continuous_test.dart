@@ -14,6 +14,7 @@ import 'package:guidecast/library.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
 
+import 'package:player_core/player_core.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
@@ -92,6 +93,9 @@ void main() {
                       ? "Movie"
                       : "Show"} $i',
                   groups: [i.isEven ? 'g1' : 'g2'],
+                  format: kind == LibraryKind.movies
+                      ? (i == 438 ? 'mkv' : 'mp4')
+                      : null,
                   guideId: i == 2
                       ? 'a'
                       : i == 440
@@ -141,6 +145,7 @@ void main() {
           GcApp(
             tv: tv,
             home: SignedInLibrary(
+              video: (_) => const GcStatus(message: 'Synthetic picture'),
               now: () => now,
               openSession: () => GuidecastSession(
                 OriginPolicy(),
@@ -217,7 +222,7 @@ void main() {
           await tester.pumpAndSettle();
           if (label == 'Movies') {
             expect(find.text('Refresh details'), findsOneWidget);
-            expect(find.text('Play'), findsNothing);
+            expect(find.text('Play'), findsOneWidget);
             expect(find.textContaining('An expedition'), findsOneWidget);
             expect(find.textContaining('1 h 38 min'), findsOneWidget);
             await capture('movie_details');
@@ -269,6 +274,40 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('Refresh details'), findsOneWidget);
+        expect(find.textContaining('Couldn’t update details'), findsOneWidget);
+        await tester.tap(find.text('Play'));
+        await tester.pumpAndSettle();
+        expect(find.byType(GcVideoSlot), findsOneWidget);
+        expect(find.text('Playback unavailable.'), findsNothing);
+        expect(player.commands, ['open']);
+        final choose = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        await tester.sendKeyEvent(choose);
+        await tester.pumpAndSettle();
+        expect(find.text('Pause'), findsOneWidget);
+        expect(find.text('Resume'), findsNothing);
+        expect(player.commands, ['open']);
+        await capture('movie_controls');
+        await tester.tap(find.text('Pause'));
+        await tester.pumpAndSettle();
+        expect(find.text('Resume'), findsOneWidget);
+        await tester.tap(find.text('Forward 10 seconds'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Resume'));
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('Pause'), findsNothing);
+        expect(player.commands, ['open']);
+        await tester.tap(find.byType(GcVideoSlot));
+        await tester.pumpAndSettle();
+        expect(find.text('Pause'), findsOneWidget);
+        player.interrupt(PlayerFailure.decode);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Retry'));
+        await tester.pumpAndSettle();
+        expect(player.commands, ['open', 'stop', 'open']);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(focused('Movie 438'), isTrue);
@@ -322,7 +361,7 @@ void main() {
         }
         await tester.pumpAndSettle();
         expect(find.text('Movie 440'), findsNothing);
-        expect(player.commands.where((c) => c == 'open'), isEmpty);
+        expect(player.commands, ['open', 'stop', 'open', 'stop']);
         expect(find.text('This movie is no longer available.'), findsOneWidget);
         expect(find.textContaining('An expedition'), findsNothing);
         expect(network.requests, 2);
