@@ -1,0 +1,11 @@
+name: network_dio
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  network_core: any
+  dio: ^5.11.1
+dev_dependencies:
+  network_testing: any
+  test: ^1.32.0

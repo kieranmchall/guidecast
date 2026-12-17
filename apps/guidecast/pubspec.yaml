@@ -1,0 +1,11 @@
+name: guidecast
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  network_core: any
+  network_dio: any
+dev_dependencies:
+  network_testing: any
+  test: ^1.32.0

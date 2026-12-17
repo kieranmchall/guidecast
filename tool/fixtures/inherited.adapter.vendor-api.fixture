@@ -1,0 +1,3 @@
+import 'package:dio/dio.dart';
+class _Base { Dio get underlying => Dio(); }
+class Leaky extends _Base {}

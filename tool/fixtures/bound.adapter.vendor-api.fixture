@@ -1,0 +1,1 @@
+import 'package:dio/dio.dart' as impl; class Api<T extends impl.Dio> {}

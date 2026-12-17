@@ -5,6 +5,10 @@ environment:
 workspace:
   - packages/shared/design_system
   - examples/gallery
+  - packages/shared/network/network_core
+  - packages/shared/network/network_dio
+  - packages/shared/network/network_testing
+  - apps/guidecast
 dev_dependencies:
   analyzer: ^14.0.0
   path: ^1.9.0

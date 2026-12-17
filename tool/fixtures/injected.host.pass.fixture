@@ -1,0 +1,1 @@
+import 'package:network_core/network_core.dart'; NetworkCall fetch(NetworkClient client, NetworkRequest request) => client.send(request);

@@ -1,0 +1,128 @@
+import 'dart:async';
+
+import 'package:fake_async/fake_async.dart';
+import 'package:network_core/network_core.dart';
+import 'package:test/test.dart';
+
+class _Unavailable implements NetworkTransport {
+  int count = 0;
+  @override
+  Future<NetworkResponse> dispatch(
+    NetworkRequest request,
+    Future<void> abort,
+  ) async {
+    count++;
+    throw NetworkFailure.offline;
+  }
+
+  @override
+  void close() {}
+}
+
+void main() {
+  final http = Uri.parse('http://provider.invalid:8080/base');
+  final https = Uri.parse('https://provider.invalid');
+  final policy = OriginPolicy(consentedHttp: [http]);
+
+  test('consent is specific to the exact HTTP origin', () {
+    expect(OriginPolicy().allows(http), isFalse);
+    expect(policy.allows(https), isTrue);
+    expect(policy.allows(http.resolve('/guide')), isTrue);
+    for (final text in [
+      'http://provider.invalid',
+      'http://provider.invalid:8081',
+      'http://cdn.provider.invalid:8080',
+      'file:///etc',
+      'https://user:secret@provider.invalid',
+      '/relative',
+      'https://provider.invalid:65536',
+    ]) {
+      expect(policy.allows(Uri.parse(text)), isFalse);
+    }
+  });
+  test(
+    'redirect and native subrequest policy refuse downgrade or unrelated hosts',
+    () {
+      expect(policy.allowsForwarding(https, http), isFalse);
+      expect(policy.allowsForwarding(http, https), isFalse);
+      expect(policy.redirect(https, '/asset'), https.resolve('/asset'));
+      for (final target in [
+        '//other.invalid',
+        'http://provider.invalid:8080',
+        'https://provider.invalid:443@other.invalid',
+        'https://[bad',
+        '',
+      ]) {
+        expect(
+          () => policy.redirect(https, target),
+          throwsA(NetworkFailure.refused),
+        );
+      }
+    },
+  );
+  test('rejects routing overrides and injection before dispatch', () {
+    for (final headers in [
+      {'HoSt': 'elsewhere.invalid'},
+      {'X-Note': 'x\r\ny'},
+      {'content-length': '3'},
+    ]) {
+      expect(
+        () => NetworkRequest(http, headers: headers),
+        throwsA(NetworkFailure.refused),
+      );
+    }
+  });
+  test('backoff doubles, caps, and stops at the shared deadline', () {
+    fakeAsync((time) {
+      final transport = _Unavailable();
+      final client = ScopedNetworkClient(
+        transport,
+        policy,
+        NetworkLimits(
+          maxRetries: 6,
+          initialDelay: const Duration(milliseconds: 10),
+          delayCap: const Duration(milliseconds: 25),
+          budget: const Duration(milliseconds: 60),
+        ),
+      );
+      Object? failure;
+      client
+          .send(NetworkRequest(https))
+          .response
+          .then<void>(
+            (_) => fail('unexpected success'),
+            onError: (Object e) {
+              failure = e;
+            },
+          );
+      for (final step in [9, 1, 19, 1, 24, 1, 5].indexed) {
+        time.elapse(Duration(milliseconds: step.$2));
+        expect(transport.count, [1, 2, 2, 3, 3, 4, 4][step.$1]);
+      }
+      expect(failure, NetworkFailure.timeout);
+      expect(time.nonPeriodicTimerCount, 0);
+      client.close();
+    });
+  });
+  test('cancelling during backoff prevents further attempts', () {
+    fakeAsync((time) {
+      final transport = _Unavailable();
+      final client = ScopedNetworkClient(transport, policy, NetworkLimits());
+      final call = client.send(NetworkRequest(https));
+      Object? failure;
+      call.response.then<void>(
+        (_) => fail('unexpected success'),
+        onError: (Object e) {
+          failure = e;
+        },
+      );
+      time.flushMicrotasks();
+      call.cancel();
+      time.elapse(const Duration(minutes: 10));
+      expect(failure, NetworkFailure.cancelled);
+      expect(transport.count, 1);
+      expect(time.nonPeriodicTimerCount, 0);
+      client.close();
+    });
+  });
+}
