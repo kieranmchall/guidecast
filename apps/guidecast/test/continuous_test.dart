@@ -185,12 +185,38 @@ void main() {
             ),
           );
         });
+        bool focused(String label) {
+          final c = FocusManager.instance.primaryFocus?.context;
+          return c != null &&
+              find
+                  .descendant(
+                    of: find.byWidget(c.widget),
+                    matching: find.text(label),
+                  )
+                  .evaluate()
+                  .isNotEmpty;
+        }
+
         Future<void> capture(String name) async {
           if (Platform.isLinux)
             await expectLater(
               find.byType(GcApp),
               matchesGoldenFile('goldens/shell_${platform}_$name.png'),
             );
+        }
+
+        Future<void> captureControls(String name) async {
+          // Advance fake time past focus and ink transitions. Require the
+          // same pixels again while controls are still inside the idle window.
+          final step = GcVideoSlot.inactivity ~/ 4;
+          for (var frame = 0; frame < 2; frame++) {
+            await tester.pump(step);
+            await tester.pumpAndSettle();
+            expect(find.text('Pause'), findsOneWidget);
+            expect(focused('Pause'), isTrue);
+            expect(player.commands, ['open']);
+            await capture(name);
+          }
         }
 
         await tester.pumpWidget(
@@ -315,9 +341,9 @@ void main() {
             await capture('episode_details');
             await press(choose);
             expect(player.commands, ['open']);
-            await press(choose);
-            expect(find.text('Pause'), findsOneWidget);
-            await capture('episode_controls');
+            await tester.sendKeyEvent(choose);
+            await tester.pump();
+            await captureControls('episode_controls');
             await press(choose);
             expect(find.text('Resume'), findsOneWidget);
             await tester.tap(find.text('Forward 10 seconds'));
@@ -412,18 +438,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Group 72'), findsOneWidget);
         expect(find.text('Movie 440'), findsOneWidget);
-        bool focused(String label) {
-          final c = FocusManager.instance.primaryFocus?.context;
-          return c != null &&
-              find
-                  .descendant(
-                    of: find.byWidget(c.widget),
-                    matching: find.text(label),
-                  )
-                  .evaluate()
-                  .isNotEmpty;
-        }
-
         expect(focused('Movie 440'), isTrue);
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
         await tester.pumpAndSettle();
@@ -444,12 +458,9 @@ void main() {
             ? LogicalKeyboardKey.select
             : LogicalKeyboardKey.enter;
         await tester.sendKeyEvent(choose);
-        await tester.pumpAndSettle();
-        expect(find.text('Pause'), findsOneWidget);
-        expect(focused('Pause'), isTrue);
+        await tester.pump();
+        await captureControls('movie_controls');
         expect(find.text('Resume'), findsNothing);
-        expect(player.commands, ['open']);
-        await capture('movie_controls');
         await tester.sendKeyEvent(choose);
         await tester.pumpAndSettle();
         expect(find.text('Resume'), findsOneWidget);

@@ -23,15 +23,22 @@ void main() {
     const playing = (
       phase: OnDemandPhase.playing,
       position: position,
+      information: null,
       seek: true,
     );
     use.toggle(playing);
-    use.toggle((phase: OnDemandPhase.paused, position: position, seek: true));
+    use.toggle((
+      phase: OnDemandPhase.paused,
+      position: position,
+      information: null,
+      seek: true,
+    ));
     use.jump(playing, false);
     use.jump(playing, true);
     use.jump((
       phase: OnDemandPhase.playing,
       position: position,
+      information: null,
       seek: false,
     ), true);
     use.stop();

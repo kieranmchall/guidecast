@@ -45,12 +45,20 @@ final class XtreamOnDemandSession implements OnDemandSession {
 
     int? generation;
     var seek = false;
+    PlaybackInformation? information;
     var position = Duration.zero;
     var phase = OnDemandPhase.loading;
     void report(OnDemandPhase next) {
       if (out.isClosed) return;
       phase = next;
-      out.add((phase: phase, position: position, seek: seek));
+      final active =
+          phase == OnDemandPhase.playing || phase == OnDemandPhase.paused;
+      out.add((
+        phase: phase,
+        position: position,
+        seek: seek,
+        information: active ? information : null,
+      ));
       if (phase == OnDemandPhase.ended ||
           phase == OnDemandPhase.failed ||
           phase == OnDemandPhase.denied) {
@@ -87,6 +95,16 @@ final class XtreamOnDemandSession implements OnDemandSession {
         case PositionChanged(position: final current):
           position = current;
           report(phase);
+        case VideoChanged(:final video):
+          information = PlaybackInformation(
+            event.generation,
+            item.identity,
+            codec: video.codec?.label,
+            width: video.width,
+            height: video.height,
+            fps: video.fps,
+          );
+          report(phase);
         case TracksChanged(:final capabilities):
           seek = capabilities.seek;
           report(phase);
@@ -99,6 +117,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
           throw PlayerFailure.refused;
         await _engine.open(MediaKind.onDemand, (tune) async {
           generation = tune.generation;
+          information = PlaybackInformation(tune.generation, item.identity);
           final login = await _vault.read(VaultKey.login);
           if (!tune.active || !permitted()) throw PlayerFailure.refused;
           final base = Uri.parse(login.server);
@@ -155,6 +174,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
       phase: OnDemandPhase.denied,
       position: Duration.zero,
       seek: false,
+      information: null,
     ));
     _release();
   }

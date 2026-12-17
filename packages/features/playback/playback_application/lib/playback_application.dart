@@ -27,6 +27,3 @@ final class WatchOnDemand {
 
   void stop() => _session.stop();
 }
-
-/// Do not hide controls while a key or pointer is down or a submenu is open.
-const playbackInactivity = Duration(seconds: 5);

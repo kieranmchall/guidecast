@@ -16,6 +16,17 @@ final class OnDemandTarget {
   final String providerId, title;
   final String? format;
   final EpisodeSelection? episode;
+  String get identity {
+    final row = episode;
+    if (row == null) return title;
+    return [
+      title,
+      if (row.season != null) 'Season ${row.season}',
+      if (row.number != null) 'Episode ${row.number}',
+      row.title,
+    ].join(' · ');
+  }
+
   String get streamId => episode?.id ?? providerId;
   static final _id = RegExp(r'^[1-9][0-9]*$');
   bool get supported =>
@@ -34,7 +45,38 @@ enum OnDemandPhase {
   ended,
 }
 
+/// Public playback state. Identity comes from the authorised catalogue row,
+/// never from the player or its media tags. An update replaces all fields,
+/// including values which became unavailable during a quality change.
+final class PlaybackInformation {
+  const PlaybackInformation(
+    this.generation,
+    this.identity, {
+    this.codec,
+    this.width,
+    this.height,
+    this.fps,
+  });
+  final int generation;
+  final String identity;
+  final String? codec;
+  final int? width, height;
+  final double? fps;
+
+  String get format {
+    final rate = fps;
+    final resolution = width != null && height != null
+        ? '$width × $height'
+        : 'Resolution unavailable';
+    final frames = rate == null || !rate.isFinite || rate <= 0
+        ? 'Frame rate unavailable'
+        : '${rate.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '')} fps';
+    return [codec ?? 'Codec unavailable', resolution, frames].join(' · ');
+  }
+}
+
 typedef OnDemandProgress = ({
+  PlaybackInformation? information,
   OnDemandPhase phase,
   Duration position,
   bool seek,

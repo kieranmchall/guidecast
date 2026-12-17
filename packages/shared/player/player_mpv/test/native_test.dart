@@ -43,6 +43,33 @@ void main() {
   PlayerEngine create() => createMpvPlayer(fixtures.policy, silent: true);
   final movie = fixtures.source('/movie.mp4', StreamFormat.mp4);
   final live = fixtures.source('/index.m3u8', StreamFormat.hls);
+  test('source pixels and fractional rates survive a switch from HLS to a 4:3 film', () async {
+    final player = create();
+    addTearDown(player.dispose);
+    final events = <PlayerEvent>[];
+    final subscription = player.events.listen(events.add);
+    addTearDown(subscription.cancel);
+    final channel = await player.open(MediaKind.live, live);
+    final first = events.whereType<VideoChanged>().last;
+    expect(first.generation, channel);
+    expect(first.video, (
+      codec: VideoEncoding.mpeg2,
+      width: 1280,
+      height: 720,
+      fps: 24.0,
+    ));
+    final film = await player.open(
+      MediaKind.onDemand,
+      fixtures.source('/classic.mp4', StreamFormat.mp4),
+    );
+    final next = events.whereType<VideoChanged>().last;
+    expect(next.generation, film);
+    expect(next.video.codec, VideoEncoding.mpeg4);
+    expect(next.video.width, 640);
+    expect(next.video.height, 480);
+    expect(next.video.fps, closeTo(30000 / 1001, 0.001));
+    expect(fixtures.requests.where((p) => p == '/classic.mp4'), hasLength(1));
+  });
   group('libmpv MP4', () => playerContract(create, movie, live));
   group(
     'libmpv MKV',

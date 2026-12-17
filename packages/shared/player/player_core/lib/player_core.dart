@@ -71,6 +71,37 @@ final class PositionChanged extends PlayerEvent {
   final Duration position;
 }
 
+/// Capture only known video formats. No native diagnostics or media paths
+/// can cross the player boundary through a format description.
+enum VideoEncoding {
+  h264('H.264'),
+  hevc('HEVC'),
+  av1('AV1'),
+  vp9('VP9'),
+  vp8('VP8'),
+  mpeg2('MPEG-2'),
+  mpeg4('MPEG-4'),
+  mpeg1('MPEG-1'),
+  vc1('VC-1'),
+  theora('Theora');
+
+  const VideoEncoding(this.label);
+  final String label;
+}
+
+/// Coded pixel dimensions, independent of viewport size and pixel aspect.
+typedef SourceVideo = ({
+  VideoEncoding? codec,
+  int? width,
+  int? height,
+  double? fps,
+});
+
+final class VideoChanged extends PlayerEvent {
+  const VideoChanged(super.generation, this.video);
+  final SourceVideo video;
+}
+
 final class TracksChanged extends PlayerEvent {
   const TracksChanged(
     super.generation,

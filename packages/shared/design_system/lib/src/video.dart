@@ -13,12 +13,14 @@ import 'layout.dart';
 typedef GcVideoSurface = Widget Function(BuildContext context);
 
 class GcVideoSlot extends StatefulWidget {
+  static const inactivity = playbackInactivity;
   const GcVideoSlot({
     super.key,
     required this.surface,
     required this.label,
     required this.onPressed,
     this.controls,
+    this.information,
     this.focusNode,
     this.fullScreen = false,
     this.controlFocus = false,
@@ -28,6 +30,7 @@ class GcVideoSlot extends StatefulWidget {
   final String label;
   final VoidCallback onPressed;
   final Widget? controls;
+  final ({String title, String format})? information;
   final FocusNode? focusNode;
   final bool fullScreen;
   final bool controlFocus;
@@ -72,6 +75,55 @@ class _SlotState extends State<GcVideoSlot> {
               ),
             ),
           ),
+          if (widget.information case final info?)
+            IgnorePointer(
+              child: SafeArea(
+                minimum: roles.pageInsets,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  // Keep the scrim's rounded edge on the spacing grid even
+                  // when a title has a fractional intrinsic width.
+                  child: IntrinsicWidth(
+                    stepWidth: roles.metadataGap,
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: Opacity(
+                            opacity: roles.transportOpacity,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: roles.scrim,
+                                borderRadius: BorderRadius.all(roles.corner),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: EdgeInsets.all(roles.panelInset),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: roles.metadataGap,
+                            children: [
+                              Text(
+                                info.title,
+                                maxLines: roles.informationLines,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleLarge,
+                              ),
+                              Text(
+                                info.format,
+                                style: Theme.of(context).textTheme.bodyLarge,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           if (widget.controls case final controls?)
             SafeArea(
               minimum: fullScreen

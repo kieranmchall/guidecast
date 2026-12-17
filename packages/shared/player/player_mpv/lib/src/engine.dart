@@ -213,8 +213,35 @@ final class _Playback {
   PlaybackPhase? _phase;
   int? _lastPosition;
   String? _lastTracks;
+  SourceVideo? _lastVideo;
+  void _observeVideo() {
+    final fps = _frameRate(handle);
+    final SourceVideo video = (
+      width: _selected(9),
+      height: _selected(10),
+      fps: fps.isFinite && fps > 0 ? fps : null,
+      codec: switch (_status(handle, 11)) {
+        1 => VideoEncoding.h264,
+        2 => VideoEncoding.hevc,
+        3 => VideoEncoding.av1,
+        4 => VideoEncoding.vp9,
+        5 => VideoEncoding.vp8,
+        6 => VideoEncoding.mpeg2,
+        7 => VideoEncoding.mpeg4,
+        8 => VideoEncoding.mpeg1,
+        9 => VideoEncoding.vc1,
+        10 => VideoEncoding.theora,
+        _ => null,
+      },
+    );
+    if (video != _lastVideo) {
+      _lastVideo = video;
+      engine.publish(VideoChanged(id, video));
+    }
+  }
 
   void _observe() {
+    _observeVideo();
     final count = _status(handle, 8);
     if (count > 256) throw PlayerFailure.unsupported;
     final audio = <int>[], subtitles = <int>[];
