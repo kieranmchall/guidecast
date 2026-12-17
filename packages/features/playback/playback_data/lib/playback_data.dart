@@ -191,7 +191,14 @@ final class XtreamOnDemandSession implements OnDemandSession {
 
 /// Borrows the host's one engine. Never save an address between attempts.
 final class XtreamLive implements LiveTransport {
-  XtreamLive(this._engine, this._vault, this._policy, this._database);
+  XtreamLive(
+    this._engine,
+    this._vault,
+    this._policy,
+    this._database, {
+    this.interactive = false,
+  });
+  final bool interactive;
   final LocalDatabase _database;
   final PlayerEngine _engine;
   final CredentialVault _vault;
@@ -244,6 +251,7 @@ final class XtreamLive implements LiveTransport {
       try {
         generation = await _engine.open(MediaKind.live, (tune) async {
           final credentials = await _vault.read(VaultKey.login);
+          generation = tune.generation;
           if (!tune.active || events.isClosed) throw PlayerFailure.cancelled;
           // A refresh can remove the channel while the vault or retry timer
           // is pending. Check the current library on every resolution.
@@ -273,6 +281,19 @@ final class XtreamLive implements LiveTransport {
           return MediaSource(
             uri,
             hls ? StreamFormat.hls : StreamFormat.transportStream,
+            permitsHandoff: !interactive
+                ? null
+                : (target) {
+                    final destination = target.toString().toLowerCase();
+                    return tune.active &&
+                        !events.isClosed &&
+                        permitted() &&
+                        !target.hasQuery &&
+                        !destination.contains('%') &&
+                        ![credentials.username, credentials.password].any(
+                          (part) => destination.contains(part.toLowerCase()),
+                        );
+                  },
           );
         });
         if (!events.isClosed) events.add(LiveEvent.playing);

@@ -62,7 +62,7 @@ final class GuidecastSession {
   final LocalDatabase database;
   final PlayerEngine player;
   late final playback = PlaybackSession(
-    XtreamLive(player, vault, origins, database),
+    XtreamLive(player, vault, origins, database, interactive: true),
   );
 
   void close() {

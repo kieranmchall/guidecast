@@ -228,7 +228,9 @@ final class _MediaInput {
         throw PlayerFailure.unsupported;
       } else {
         final segment = uri.resolve(line);
-        if (!policy.allowsForwarding(source.uri, segment))
+        if (segment.origin != uri.origin ||
+            (!policy.allowsForwarding(source.uri, segment) &&
+                !_delegated(segment)))
           throw PlayerFailure.refused;
         segments.add(segment);
         pending = false;
