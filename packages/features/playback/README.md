@@ -1,7 +1,9 @@
 # Live playback
 
 Choose Live TV, a group and a channel. Selecting a channel opens the shared
-video surface. Back stops it. Switching sections or backgrounding the app
+video surface. The live list uses the same group controls and visibility
+rules as the rest of the library. Every tune rechecks that the listing is
+still visible, including a retry after a catalogue refresh. Back stops it. Switching sections or backgrounding the app
 also stops the session. An unavailable or incompatible HLS manifest permits
 one direct MPEG-TS fallback. Up to two automatic attempts share the same
 budget, including fallback. A buffering event gets five seconds to recover.
@@ -14,7 +16,8 @@ Run `./tool/check.sh` with the pinned SDK and the [native playback test
 dependencies](../../shared/player/README.md). The suite uses generated
 fixtures and checks the standalone smoke command with a loopback server.
 Review the [simulated desktop and TV captures](playback_presentation/test/goldens)
-for group, player and retry focus. The fixture renderer and silent sink cannot
+for player and retry focus and the [host captures](../../../apps/guidecast/test/goldens)
+for the selected group and focused live channel. The fixture renderer and silent sink cannot
 verify speaker output or an installed Mac application.
 
 For the private Guidecast Cloud loop, after validating the exact revision

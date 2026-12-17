@@ -100,27 +100,3 @@ final class XtreamLive implements LiveTransport {
     _engine.stop();
   }
 }
-
-final class LocalChannels implements LiveDirectory {
-  LocalChannels(this._database);
-  final LocalDatabase _database;
-
-  @override
-  Stream<void> get changes => _database.changes
-      .where((change) => change != DatabaseChange.favourites)
-      .map<void>((_) {});
-
-  @override
-  List<LiveChoice> read(String? group, int offset, int limit) {
-    final query = LibraryPage(
-      LibraryKind.live,
-      offset: offset,
-      limit: limit,
-      group: group,
-    );
-    final rows = group == null
-        ? _database.groups(query)
-        : _database.listings(query);
-    return [for (final row in rows) (id: row.id, label: row.title)];
-  }
-}

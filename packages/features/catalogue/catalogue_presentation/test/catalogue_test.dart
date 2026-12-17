@@ -25,7 +25,7 @@ class _Repository implements CatalogueRepository {
   @override
   Stream<void> get changes => events.stream;
   @override
-  ListingPage read(Shelf shelf, int offset, int limit) {
+  ListingPage read(Shelf shelf, int offset, int limit, {String? group}) {
     final total = totals[shelf];
     return ListingPage(
       shelf,
@@ -115,7 +115,7 @@ void main() {
       repo.gate.complete();
       await tester.pumpAndSettle();
       expect(repo.runs, [Shelf.movies, Shelf.series, Shelf.movies]);
-      expect(find.textContaining('no Movies listings'), findsOneWidget);
+      expect(find.textContaining('No visible Movies listings'), findsOneWidget);
       expect(back.hasFocus, isTrue);
       expect(bloc.state[Shelf.series]!.page!.total, 4);
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));

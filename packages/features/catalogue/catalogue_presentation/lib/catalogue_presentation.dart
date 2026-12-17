@@ -17,6 +17,12 @@ final class RetrySection extends CatalogueIntent {
   final Shelf shelf;
 }
 
+final class SelectGroup extends CatalogueIntent {
+  SelectGroup(this.shelf, this.id);
+  final Shelf shelf;
+  final String? id;
+}
+
 final class TurnPage extends CatalogueIntent {
   TurnPage(this.shelf, {required this.forward});
   final Shelf shelf;
@@ -55,21 +61,23 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   StreamSubscription<void>? _changes;
   StreamSubscription<ImportProgress>? _work;
 
+  final _groups = <Shelf, String?>{};
   bool _closed = false;
 
   void _send(CatalogueIntent event) {
     if (!_closed) add(event);
   }
 
-  SectionView _read(Shelf shelf, {bool? forward}) {
+  SectionView _read(Shelf shelf, {bool? forward, bool reset = false}) {
     final old = state[shelf];
-    final page = old?.page;
+    final page = reset ? null : old?.page;
+    final group = _groups[shelf];
     try {
       final next = page == null
-          ? _import.read(shelf)
+          ? _import.first(shelf, group)
           : forward == null
-          ? _import.read(shelf, page.offset)
-          : _import.next(page, forward: forward);
+          ? _import.read(shelf, page.offset, group)
+          : _import.next(page, forward: forward, group: group);
       return (page: next, failure: old?.failure, staged: old?.staged);
     } on ImportFailure catch (error) {
       return (page: page, failure: error, staged: null);
@@ -117,6 +125,10 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
           final view = next[shelf]!;
           next[shelf] = (page: view.page, failure: view.failure, staged: null);
         }
+      case SelectGroup(:final shelf, :final id):
+        if (_groups[shelf] == id) return;
+        _groups[shelf] = id;
+        next[shelf] = _read(shelf, reset: true);
       case TurnPage(:final shelf, :final forward):
         next[shelf] = _read(shelf, forward: forward);
     }
@@ -149,7 +161,7 @@ extension on Shelf {
 }
 
 String _progress(Shelf shelf, SectionView? view) {
-  final total = view?.page?.total;
+  final total = view?.page?.savedTotal;
   final count = view?.staged;
   final status = view?.failure != null
       ? 'Open to retry'
@@ -263,7 +275,7 @@ class CatalogueList extends StatelessWidget {
               message: _progress(shelf, view),
             )
           else if (page!.items.isEmpty)
-            GcStatus(message: 'Your provider has no ${shelf.label} listings.'),
+            GcStatus(message: 'No visible ${shelf.label} listings.'),
           if (page != null && page.items.isNotEmpty) ...[
             GcShelf(
               key: ValueKey(shelf),

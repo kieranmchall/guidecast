@@ -59,13 +59,13 @@ final class XtreamCatalogue implements CatalogueRepository {
       .map<void>((_) {});
 
   @override
-  ListingPage read(Shelf shelf, int offset, int limit) {
+  ListingPage read(Shelf shelf, int offset, int limit, {String? group}) {
     try {
       final kind = _kind(shelf);
-      final total = _database.count(kind);
+      final total = _database.visibleCount(kind, group: group);
       final start = offset > 0 && offset >= (total ?? 0) ? 0 : offset;
       final rows = _database.listings(
-        LibraryPage(kind, offset: start, limit: limit),
+        LibraryPage(kind, offset: start, limit: limit, group: group),
       );
       return ListingPage(
         shelf,
@@ -79,6 +79,7 @@ final class XtreamCatalogue implements CatalogueRepository {
             rating: row.rating,
           ),
         ),
+        savedTotal: _database.count(kind),
         lastSuccess: _database.lastSuccess(kind),
       );
     } on DatabaseFailure {
@@ -99,7 +100,7 @@ final class XtreamCatalogue implements CatalogueRepository {
       final kind = _kind(shelf);
       final hadListings = (_database.count(kind) ?? 0) > 0;
       final hadGroups = _database
-          .groups(LibraryPage(kind, limit: 1))
+          .groups(LibraryPage(kind, limit: 1, includeHidden: true))
           .isNotEmpty;
       tx = _writing = _database.beginLoad(kind);
       final login = await _vault.read(VaultKey.login);

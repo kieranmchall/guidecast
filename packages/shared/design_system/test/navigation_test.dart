@@ -97,7 +97,7 @@ void main() {
           node.dispose();
         }
       });
-      Future<void> render(List<String> ids) async {
+      Future<void> render(List<String> ids, {String? selected}) async {
         await tester.pumpWidget(
           GcApp(
             home: GcPage(
@@ -112,6 +112,7 @@ void main() {
                   GcShelf(
                     title: 'Sample',
                     fallback: nodes['Menu']!,
+                    selectedKey: selected == null ? null : ValueKey(selected),
                     children: [
                       for (final id in ids)
                         GcTile(
@@ -143,8 +144,12 @@ void main() {
       expect(nodes['Three']!.hasPrimaryFocus, isTrue);
       await render([]);
       expect(nodes['Menu']!.hasPrimaryFocus, isTrue);
-      await render(['Two']);
+      await render(['Two'], selected: 'Two');
       expect(nodes['Menu']!.hasPrimaryFocus, isTrue);
+      nodes['Two']!.requestFocus();
+      await tester.pumpAndSettle();
+      await render(['One', 'Three'], selected: 'Three');
+      expect(nodes['Three']!.hasPrimaryFocus, isTrue);
     },
   );
 

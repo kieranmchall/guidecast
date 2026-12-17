@@ -10,15 +10,6 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
-final class _Directory implements LiveDirectory {
-  @override
-  Stream<void> get changes => const Stream.empty();
-  @override
-  List<LiveChoice> read(String? group, int offset, int limit) => group == null
-      ? [(id: 'region', label: 'Regional')]
-      : [(id: '41', label: 'Harbour TV')];
-}
-
 final class _Feed implements LiveTransport {
   final calls = <String>[];
   late StreamController<LiveEvent> current;
@@ -61,7 +52,7 @@ void main() {
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
-      '$platform group, tune, stall, retry, back and account recovery',
+      '$platform channel, tune, stall, retry, back and account recovery',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = tv
@@ -106,10 +97,12 @@ void main() {
                     onPressed: () {},
                   ),
                   session: session,
-                  browse: BrowseLive(_Directory()),
                   surface: (_) => const GcStatus(message: 'Test signal'),
                   back: back,
-                  allChannels: (_) => const GcStatus(message: 'All channels'),
+                  channels: (play) => GcButton(
+                    label: 'Harbour TV',
+                    onPressed: () => play('41'),
+                  ),
                   openSettings: () => settings = true,
                 ),
               ),
@@ -117,10 +110,6 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await key(LogicalKeyboardKey.arrowDown);
-        await key(choose);
-        expect(find.text('Harbour TV'), findsOneWidget);
-        await key(LogicalKeyboardKey.arrowDown);
         await key(LogicalKeyboardKey.arrowDown);
         await capture('group');
         expect(feed.calls, isEmpty);

@@ -1,0 +1,11 @@
+name: library_data
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  library_domain: any
+  database_core: any
+dev_dependencies:
+  test: ^1.32.0
+  database_testing: any

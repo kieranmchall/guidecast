@@ -16,7 +16,7 @@ class _Source implements CatalogueRepository {
   int active = 0;
 
   @override
-  ListingPage read(Shelf shelf, int offset, int limit) =>
+  ListingPage read(Shelf shelf, int offset, int limit, {String? group}) =>
       ListingPage(shelf, 0, 0, [], lastSuccess: dates[shelf]);
   @override
   Stream<int> importSection(Shelf shelf) async* {

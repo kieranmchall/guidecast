@@ -85,7 +85,7 @@ final class MemoryDatabase implements LocalDatabase {
   @override
   bool containsListing(LibraryKey key) {
     _check();
-    return _rows[key.kind]?.any((item) => item.id == key.id) ?? false;
+    return _visible(LibraryPage(key.kind)).any((item) => item.id == key.id);
   }
 
   @override
@@ -104,26 +104,100 @@ final class MemoryDatabase implements LocalDatabase {
     return _rows[kind]?.length;
   }
 
-  @override
-  List<GroupRow> groups(LibraryPage page) {
+  final _order = <LibraryKind, List<String>>{};
+  final _hidden = <LibraryKey>{};
+
+  void _append(LibraryKind kind) {
+    final order = _order[kind];
+    if (order == null) return;
+    final known = order.toSet();
+    for (final row in _groups[kind] ?? const <GroupRow>[]) {
+      if (known.add(row.id)) order.add(row.id);
+    }
+  }
+
+  Iterable<GroupRow> _ordered(LibraryKind kind, bool includeHidden) sync* {
     _check();
-    return List<GroupRow>.unmodifiable(
-      (_groups[page.kind] ?? const <GroupRow>[])
-          .skip(page.offset)
-          .take(page.limit),
-    );
+    final rows = {
+      for (final row in _groups[kind] ?? const <GroupRow>[]) row.id: row,
+    };
+    for (final id in _order[kind] ?? rows.keys) {
+      final row = rows[id];
+      if (row == null) continue;
+      final hidden = _hidden.contains(LibraryKey(kind, id));
+      if (!hidden || includeHidden)
+        yield GroupRow(id, row.title, hidden: hidden);
+    }
   }
 
   @override
-  List<ListingRow> listings(LibraryPage page) {
-    _check();
-    return List<ListingRow>.unmodifiable(
-      (_rows[page.kind] ?? const <ListingRow>[])
-          .where((row) => page.group == null || row.groups.contains(page.group))
-          .skip(page.offset)
-          .take(page.limit),
-    );
+  List<GroupRow> groups(LibraryPage page) => List.unmodifiable(
+    _ordered(page.kind, page.includeHidden).skip(page.offset).take(page.limit),
+  );
+
+  @override
+  int? groupIndex(LibraryKey key, {required bool includeHidden}) {
+    final i = _ordered(
+      key.kind,
+      includeHidden,
+    ).map((g) => g.id).toList().indexOf(key.id);
+    return i < 0 ? null : i;
   }
+
+  @override
+  void changeGroup(LibraryKey key, GroupChange change) {
+    final kind = key.kind;
+    final rows = _ordered(kind, true).map((g) => g.id).toList();
+    final index = rows.indexOf(key.id);
+    if (index < 0) throw DatabaseFailure.invalid;
+    final order = _order.putIfAbsent(kind, () => rows.toList());
+    switch (change) {
+      case GroupChange.up || GroupChange.down:
+        final other = rows.elementAtOrNull(
+          index + (change == GroupChange.up ? -1 : 1),
+        );
+        if (other == null) return;
+        final i = order.indexOf(key.id), j = order.indexOf(other);
+        order[i] = other;
+        order[j] = key.id;
+      case GroupChange.hide:
+        _hidden.add(key);
+      case GroupChange.restore:
+        _hidden.remove(key);
+    }
+    _events.add(DatabaseChange.groups);
+  }
+
+  @override
+  void resetGroups(LibraryKind kind) {
+    _check();
+    _hidden.removeWhere((key) => key.kind == kind);
+    _order.remove(kind);
+    _events.add(DatabaseChange.groups);
+  }
+
+  Iterable<ListingRow> _visible(LibraryPage page) {
+    _check();
+    final kind = page.kind;
+    return (_rows[kind] ?? const <ListingRow>[]).where((row) {
+      if (page.group case final String id) {
+        return row.groups.contains(id) &&
+            (page.includeHidden || !_hidden.contains(LibraryKey(kind, id)));
+      }
+      return page.includeHidden ||
+          row.groups.isEmpty ||
+          row.groups.any((id) => !_hidden.contains(LibraryKey(kind, id)));
+    });
+  }
+
+  @override
+  int? visibleCount(LibraryKind kind, {String? group}) => count(kind) == null
+      ? null
+      : _visible(LibraryPage(kind, group: group)).length;
+
+  @override
+  List<ListingRow> listings(LibraryPage page) =>
+      List.unmodifiable(_visible(page).skip(page.offset).take(page.limit));
 
   void _check() {
     if (_events.isClosed) throw DatabaseFailure.closed;
@@ -194,6 +268,7 @@ final class MemoryDatabase implements LocalDatabase {
         _published[kind] = success;
         _rows[kind] = listings.values.toList();
         _groups[kind] = groups.values.toList();
+        _append(kind);
         _pending = null;
         _events.add(DatabaseChange.catalogue);
       },
@@ -224,6 +299,8 @@ final class MemoryDatabase implements LocalDatabase {
     _rows.clear();
     _published.clear();
     _groups.clear();
+    _order.clear();
+    _hidden.clear();
     _favourites.clear();
     _events.add(DatabaseChange.reset);
   }
@@ -269,6 +346,8 @@ void databaseContract(LocalDatabase Function() open) {
     const live = LibraryKind.live;
     db.beginSection(live)
       ..stage([
+        GroupRow('news', 'News'),
+        GroupRow('regional', 'Regional'),
         ListingRow('first', 'One'),
         ListingRow('next', 'Two', groups: ['news']),
         ListingRow('last', 'Three', groups: ['news', 'regional']),
@@ -282,6 +361,88 @@ void databaseContract(LocalDatabase Function() open) {
     expect(result.single.id, 'last');
     expect(result.single.groups, ['news', 'regional']);
     expect(db.listings(LibraryPage(live, group: 'other')), isEmpty);
+    db.changeGroup(LibraryKey(live, 'news'), GroupChange.hide);
+    expect(db.containsListing(LibraryKey(live, 'next')), isFalse);
+    expect(db.containsListing(LibraryKey(live, 'last')), isTrue);
+    db.changeGroup(LibraryKey(live, 'regional'), GroupChange.hide);
+    expect(db.containsListing(LibraryKey(live, 'last')), isFalse);
+  });
+
+  test(
+    'typed group ranks survive shuffle, dormancy, append and reset',
+    () async {
+      const movie = LibraryKind.movies;
+      void publish(LibraryKind kind, List<String> ids) => db.beginSection(kind)
+        ..stage([for (final id in ids) GroupRow(id, 'Same name')])
+        ..commit();
+      List<String> ids(LibraryKind kind, {bool all = false}) => db
+          .groups(LibraryPage(kind, includeHidden: all))
+          .map((r) => r.id)
+          .toList();
+      for (final kind in LibraryKind.values) {
+        publish(kind, ['a', 'b', 'c']);
+      }
+      final key = LibraryKey(movie, 'b');
+      db.changeGroup(key, GroupChange.up);
+      db.changeGroup(LibraryKey(movie, 'c'), GroupChange.hide);
+      expect(ids(movie), ['b', 'a']);
+      expect(db.groupIndex(key, includeHidden: false), 0);
+      expect(
+        db.groupIndex(LibraryKey(movie, 'c'), includeHidden: false),
+        isNull,
+      );
+      expect(ids(LibraryKind.live), ['a', 'b', 'c']);
+      expect(ids(LibraryKind.series), ['a', 'b', 'c']);
+      publish(movie, ['a', 'd', 'e']);
+      expect(ids(movie), ['a', 'd', 'e']);
+      publish(movie, ['e', 'd', 'c', 'a', 'b', 'f']);
+      expect(ids(movie, all: true), ['b', 'a', 'c', 'd', 'e', 'f']);
+      expect(ids(movie), ['b', 'a', 'd', 'e', 'f']);
+      db.changeGroup(LibraryKey(movie, 'c'), GroupChange.restore);
+      db.changeGroup(key, GroupChange.down);
+      expect(ids(movie), ['a', 'b', 'c', 'd', 'e', 'f']);
+      db.resetGroups(movie);
+      expect(ids(movie), ['e', 'd', 'c', 'a', 'b', 'f']);
+      expect(
+        () => db.changeGroup(LibraryKey(movie, 'missing'), GroupChange.hide),
+        throwsA(DatabaseFailure.invalid),
+      );
+      db.reset();
+      publish(movie, ['c', 'b', 'a']);
+      expect(ids(movie), ['c', 'b', 'a']);
+    },
+  );
+
+  test('apply membership and visibility before paging without changing saved or raw data', () async {
+    const kind = LibraryKind.series;
+    final tx = db.beginLoad(kind);
+    await tx.add([
+      GroupRow('a', 'Drama'),
+      GroupRow('b', 'News'),
+      ListingRow('1', 'First', groups: ['a']),
+      ListingRow('2', 'Shared', groups: ['a', 'b']),
+      ListingRow('3', 'Third', groups: ['b']),
+      ListingRow('4', 'Ungrouped'),
+    ]);
+    await tx.finish();
+    final saved = LibraryKey(kind, '1');
+    db.save(saved, enabled: true);
+    db.changeGroup(LibraryKey(kind, 'a'), GroupChange.hide);
+    expect(db.visibleCount(kind), 3);
+    expect(db.visibleCount(kind, group: 'a'), 0);
+    expect(db.visibleCount(kind, group: 'b'), 2);
+    expect(
+      db.listings(LibraryPage(kind, group: 'b', limit: 1, offset: 1)).single.id,
+      '3',
+    );
+    expect(db.listings(LibraryPage(kind, limit: 1)).single.groups, ['a', 'b']);
+    expect(db.isSaved(saved), isTrue);
+    expect(db.count(kind), 4);
+    expect(db.listings(LibraryPage(kind, includeHidden: true)), hasLength(4));
+    db.changeGroup(LibraryKey(kind, 'b'), GroupChange.hide);
+    expect(db.listings(LibraryPage(kind)).single.id, '4');
+    db.resetGroups(kind);
+    expect(db.visibleCount(kind), 4);
   });
 
   test('only unambiguous exact provider guide IDs can be assigned', () {

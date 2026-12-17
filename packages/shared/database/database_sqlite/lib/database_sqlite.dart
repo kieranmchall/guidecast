@@ -133,7 +133,7 @@ void _validateLegacyRows(Database db) {
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 5 || version < 0) throw DatabaseFailure.migration;
+    if (version > 6 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -187,6 +187,13 @@ void _migrate(Database db) {
         'CREATE INDEX IF NOT EXISTS by_guide_id ON channels(kind,guide_id)',
       );
       db.userVersion = 5;
+    }
+    if (version < 6) {
+      db.execute(
+        'CREATE TABLE group_preferences(kind TEXT NOT NULL,id TEXT NOT NULL,rank INTEGER NOT NULL,hidden INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,id))',
+      );
+      db.execute('CREATE INDEX group_ranks ON group_preferences(kind,rank)');
+      db.userVersion = 6;
     }
     db.select(
       '''SELECT c.kind,c.id,c.title,c.artwork,c.position,m.group_id,g.title,f.kind,f.id,p.total,p.success_ms
@@ -527,6 +534,7 @@ final class _SqliteStore implements LocalDatabase {
             [kind.name],
           );
         }
+        if (_custom(kind)) _appendGroups(kind);
         _db.execute(
           'INSERT OR REPLACE INTO published(kind,total,success_ms) SELECT ?,COUNT(*),? FROM incoming_channels',
           [kind.name, success?.millisecondsSinceEpoch],
@@ -550,41 +558,166 @@ final class _SqliteStore implements LocalDatabase {
     );
   }
 
+  bool _custom(LibraryKind kind) => _db.select(
+    'SELECT 1 FROM group_preferences WHERE kind=? LIMIT 1',
+    [kind.name],
+  ).isNotEmpty;
+
+  // Ranks are independent of provider positions. Missing IDs retain their
+  // slot and new IDs follow all known groups, in the incoming order.
+  void _appendGroups(LibraryKind kind) {
+    _db.execute(
+      '''
+      INSERT OR IGNORE INTO group_preferences(kind,id,rank)
+      SELECT kind,id,position+COALESCE((SELECT MAX(rank) FROM group_preferences WHERE kind=?),0)
+      FROM provider_groups WHERE kind=? ORDER BY position''',
+      [kind.name, kind.name],
+    );
+  }
+
+  static const _joinedGroups = '''
+    FROM provider_groups g LEFT JOIN group_preferences p ON p.kind=g.kind AND p.id=g.id
+    WHERE g.kind=? AND (? OR COALESCE(p.hidden,0)=0)''';
+
   @override
   List<GroupRow> groups(LibraryPage page) {
     _check();
     return _storage(
-      () => List<GroupRow>.unmodifiable(
+      () => List.unmodifiable(
         _db
             .select(
-              'SELECT id,title FROM provider_groups WHERE kind=? AND position>? ORDER BY position LIMIT ?',
-              [page.kind.name, page.offset, page.limit],
+              'SELECT g.id,g.title,p.hidden $_joinedGroups ORDER BY COALESCE(p.rank,g.position) LIMIT ? OFFSET ?',
+              [
+                page.kind.name,
+                page.includeHidden ? 1 : 0,
+                page.limit,
+                page.offset,
+              ],
             )
             .map(
-              (row) => GroupRow(row['id'] as String, row['title'] as String),
+              (r) => GroupRow(
+                r['id'] as String,
+                r['title'] as String,
+                hidden: r['hidden'] == 1,
+              ),
             ),
       ),
     );
   }
 
   @override
+  int? groupIndex(LibraryKey key, {required bool includeHidden}) {
+    _check();
+    return _storage(
+      () =>
+          _db
+                  .select(
+                    '''
+      SELECT idx FROM (SELECT g.id,ROW_NUMBER() OVER(ORDER BY COALESCE(p.rank,g.position))-1 idx
+      $_joinedGroups) WHERE id=?''',
+                    [key.kind.name, includeHidden ? 1 : 0, key.id],
+                  )
+                  .firstOrNull?['idx']
+              as int?,
+    );
+  }
+
+  @override
+  void changeGroup(LibraryKey key, GroupChange change) {
+    _check();
+    final kind = key.kind.name;
+    _storage(
+      () => _atomic(_db, () {
+        if (groupIndex(key, includeHidden: true) == null)
+          throw DatabaseFailure.invalid;
+        _appendGroups(key.kind);
+        switch (change) {
+          case GroupChange.hide || GroupChange.restore:
+            _db.execute(
+              'UPDATE group_preferences SET hidden=? WHERE kind=? AND id=?',
+              [change == GroupChange.hide ? 1 : 0, kind, key.id],
+            );
+          case GroupChange.up || GroupChange.down:
+            final up = change == GroupChange.up;
+            final rank = _db.select(
+              'SELECT rank FROM group_preferences WHERE kind=? AND id=?',
+              [kind, key.id],
+            ).single['rank'];
+            final target = _db
+                .select(
+                  '''
+            SELECT p.id,p.rank FROM group_preferences p JOIN provider_groups g ON g.kind=p.kind AND g.id=p.id
+            WHERE p.kind=? AND p.rank ${up ? '<' : '>'} ? ORDER BY p.rank ${up ? 'DESC' : 'ASC'} LIMIT 1''',
+                  [kind, rank],
+                )
+                .firstOrNull;
+            if (target == null) return;
+            _db.execute(
+              'UPDATE group_preferences SET rank=CASE id WHEN ? THEN ? ELSE ? END WHERE kind=? AND id IN (?,?)',
+              [key.id, target['rank'], rank, kind, key.id, target['id']],
+            );
+        }
+      }),
+    );
+    _events.add(DatabaseChange.groups);
+  }
+
+  @override
+  void resetGroups(LibraryKind kind) {
+    _check();
+    _storage(
+      () => _db.execute('DELETE FROM group_preferences WHERE kind=?', [
+        kind.name,
+      ]),
+    );
+    _events.add(DatabaseChange.groups);
+  }
+
+  // Filter before LIMIT. A listing shared with another visible group is
+  // still browsable. Favourites and raw catalogue counts remain untouched.
+  static const _visible = '''
+    (NOT EXISTS(SELECT 1 FROM memberships m WHERE m.kind=c.kind AND m.id=c.id)
+      OR EXISTS(SELECT 1 FROM memberships m LEFT JOIN group_preferences p
+      ON p.kind=m.kind AND p.id=m.group_id WHERE m.kind=c.kind AND m.id=c.id AND COALESCE(p.hidden,0)=0))''';
+  String _filter(LibraryPage page) {
+    if (page.group != null)
+      return '''EXISTS(SELECT 1 FROM memberships m LEFT JOIN group_preferences p
+      ON p.kind=m.kind AND p.id=m.group_id WHERE m.kind=c.kind AND m.id=c.id AND m.group_id=?
+      AND (${page.includeHidden ? 1 : 0} OR COALESCE(p.hidden,0)=0))''';
+    return page.includeHidden || !_custom(page.kind) ? '1' : _visible;
+  }
+
+  @override
+  int? visibleCount(LibraryKind kind, {String? group}) {
+    final total = count(kind);
+    if (total == null) return null;
+    return _storage(() {
+      final where = _filter(LibraryPage(kind, group: group));
+      if (where == '1') return total;
+      return _db.select(
+            'SELECT COUNT(*) n FROM channels c WHERE c.kind=? AND $where',
+            [kind.name, if (group != null) group],
+          ).single['n']
+          as int;
+    });
+  }
+
+  @override
   List<ListingRow> listings(LibraryPage page) {
     _check();
     return _storage(() {
-      final group = page.group;
-      final slice = group == null
-          ? 'SELECT * FROM channels WHERE kind=? AND position>? ORDER BY position LIMIT ?'
-          : 'SELECT c.* FROM channels c JOIN memberships g ON c.kind=g.kind AND c.id=g.id '
-                'WHERE c.kind=? AND g.group_id=? ORDER BY c.position LIMIT ? OFFSET ?';
       final rows = _db.select(
         '''
-        WITH slice AS ($slice)
+        WITH slice AS (SELECT * FROM channels c WHERE c.kind=? AND ${_filter(page)} ORDER BY position LIMIT ? OFFSET ?)
         SELECT s.*,m.group_id FROM slice s LEFT JOIN memberships m
         ON s.kind=m.kind AND s.id=m.id ORDER BY s.position,m.position
       ''',
-        group == null
-            ? [page.kind.name, page.offset, page.limit]
-            : [page.kind.name, group, page.limit, page.offset],
+        [
+          page.kind.name,
+          if (page.group != null) page.group,
+          page.limit,
+          page.offset,
+        ],
       );
       final result = <String, Row>{};
       final groups = <String, List<String>>{};
@@ -633,10 +766,10 @@ final class _SqliteStore implements LocalDatabase {
   bool containsListing(LibraryKey key) {
     _check();
     return _storage(
-      () => _db.select('SELECT 1 FROM channels WHERE kind=? AND id=?', [
-        key.kind.name,
-        key.id,
-      ]).isNotEmpty,
+      () => _db.select(
+        'SELECT 1 FROM channels c WHERE c.kind=? AND c.id=? AND $_visible',
+        [key.kind.name, key.id],
+      ).isNotEmpty,
     );
   }
 
@@ -679,6 +812,7 @@ final class _SqliteStore implements LocalDatabase {
         for (final table in [
           ..._schemas.keys,
           'published',
+          'group_preferences',
           'guide_stations',
           'guide_entries',
           'guide_sources',

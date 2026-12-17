@@ -12,14 +12,17 @@ import 'package:flutter/widgets.dart'
         FocusNode,
         State,
         StatefulWidget,
+        ValueKey,
         Widget;
 import 'package:guide_application/guide_application.dart';
 import 'package:guide_data/guide_data.dart';
 import 'package:guide_presentation/guide_presentation.dart';
+import 'package:library_application/library_application.dart';
+import 'package:library_data/library_data.dart';
+import 'package:library_domain/library_domain.dart';
+import 'package:library_presentation/library_presentation.dart';
 import 'package:navigation_presentation/navigation_presentation.dart';
-
 import 'package:playback_application/playback_application.dart';
-import 'package:playback_data/playback_data.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
 import 'guidecast.dart';
@@ -43,6 +46,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
   late GcVideoSurface _surface;
+  late Map<Shelf, OrganiseGroups> _groups;
   GuideBloc? _guide;
   @override
   void initState() {
@@ -55,6 +59,16 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     try {
       final session = _session = widget.openSession();
       _surface = widget.surface ?? GuidecastVideo(session).surface;
+      _groups = {
+        for (final shelf in Shelf.values)
+          shelf: OrganiseGroups(
+            StoredGroups(session.database, switch (shelf) {
+              Shelf.live => GroupFamily.live,
+              Shelf.movies => GroupFamily.movies,
+              Shelf.series => GroupFamily.series,
+            }),
+          ),
+      };
       final repository = XtreamCatalogue(
         session.database,
         session.network,
@@ -136,8 +150,19 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         ),
       );
     }
+    Widget groups(Shelf shelf, FocusNode back, Widget child) => LibraryGroups(
+      key: ValueKey(shelf),
+      groups: _groups[shelf]!,
+      back: back,
+      select: (id) => bloc.add(SelectGroup(shelf, id)),
+      child: child,
+    );
     Widget Function(FocusNode) section(Shelf shelf) =>
-        (back) => CatalogueList(bloc: bloc, shelf: shelf, back: back);
+        (back) => groups(
+          shelf,
+          back,
+          CatalogueList(bloc: bloc, shelf: shelf, back: back),
+        );
     return GuidecastNavigation(
       status: LibraryProgress(bloc: bloc),
       leavePlayback: () {
@@ -155,19 +180,22 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       live: (back, home, settings) => LiveBrowser(
         home: home,
         session: _session!.playback,
-        browse: BrowseLive(LocalChannels(_session!.database)),
         surface: _surface,
         back: back,
         openSettings: settings,
-        allChannels: (play) => GuideListings(
-          bloc: _guide!,
-          builder: (details, footer) => CatalogueList(
-            bloc: bloc,
-            shelf: Shelf.live,
-            back: back,
-            onPlay: play,
-            details: details,
-            footer: footer,
+        channels: (play) => groups(
+          Shelf.live,
+          back,
+          GuideListings(
+            bloc: _guide!,
+            builder: (details, footer) => CatalogueList(
+              bloc: bloc,
+              shelf: Shelf.live,
+              back: back,
+              onPlay: play,
+              details: details,
+              footer: footer,
+            ),
           ),
         ),
       ),
