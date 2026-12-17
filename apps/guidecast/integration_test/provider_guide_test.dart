@@ -69,7 +69,7 @@ void main() {
         'missing' => (77, 'Guide not run (unconfigured)'),
         'redirect' => (1, 'Guide failed (unavailable)'),
         'denied' => (1, 'Guide failed (denied)'),
-        'broken' => (1, 'Guide failed (invalid)'),
+        'broken' => (1, 'Guide failed (document)'),
         _ => (0, 'Guide passed'),
       };
       expect(result.exitCode, code);

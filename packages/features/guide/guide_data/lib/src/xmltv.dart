@@ -1,12 +1,16 @@
 part of '../guide_data.dart';
 
+/// Fixed diagnostic categories only. Never propagate parser exceptions,
+/// which can contain untrusted XML or credentials.
+enum GuideDataProblem { document, timestamp, limit }
+
 final _stamp = RegExp(
   r'^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?(?:\s*(Z|UTC|GMT|([+-])(\d\d):?(\d\d)))?$',
 );
 
 DateTime _instant(String text) {
   final parts = _stamp.firstMatch(text.trim());
-  if (parts == null) throw GuideFailure.invalid;
+  if (parts == null) throw GuideDataProblem.timestamp;
   int field(int i) => int.parse(parts[i] ?? '0');
   final date = DateTime.utc(
     field(1),
@@ -24,7 +28,7 @@ DateTime _instant(String text) {
       date.second != field(6) ||
       field(9) > 23 ||
       field(10) > 59)
-    throw GuideFailure.invalid;
+    throw GuideDataProblem.timestamp;
   // Unzoned provider dates use the device's local rules for that date.
   if (parts[7] == null)
     return DateTime(
@@ -47,12 +51,13 @@ final class _Xmltv {
   String? _channel;
   DateTime? _start, _stop;
   final _title = StringBuffer();
+  bool _oversized = false, _readingTitle = false;
   bool complete = false;
 
   bool _unsafe(String value) =>
       value.length > 1024 ||
       RegExp(
-        r'://|//|[\x00-\x1f]|(?:password|username|token|signature)=',
+        r'://|//|[\x00-\x1f]|[?&][^\s=]+=|(?:password|username|token|signature)\s*=',
         caseSensitive: false,
       ).hasMatch(value) ||
       _login.containsCredential(value);
@@ -60,22 +65,44 @@ final class _Xmltv {
   void accept(XmlEvent event) {
     switch (event) {
       case XmlStartElementEvent():
-        if (_path.length >= 32 || complete) throw GuideFailure.invalid;
+        if (_path.length >= 32 || complete) throw GuideDataProblem.limit;
         _path.add(event.name);
-        String attribute(String name) =>
-            event.attributes.where((a) => a.name == name).single.value.trim();
+        String attribute(String name) {
+          final matches = event.attributes.where((a) => a.name == name);
+          if (matches.length != 1) throw GuideDataProblem.document;
+          return matches.single.value.trim();
+        }
+        // Without a safe, exact identifier there can be no assignment.
+        // Discard both the station and any programmes keyed to it.
+        String? station(String name) {
+          final value = attribute(name);
+          if (value.isEmpty || value.length > 512 || _unsafe(value))
+            return null;
+          return value;
+        }
         if (_path.length == 1 && event.name != 'tv') throw GuideFailure.invalid;
         if (_path.length == 2 && event.name == 'channel') {
-          final id = attribute('id');
-          if (_unsafe(id)) throw GuideFailure.invalid;
-          pending.add(GuideStation(id));
+          final id = station('id');
+          if (id != null) pending.add(GuideStation(id));
         }
         if (_path.length == 2 && event.name == 'programme') {
-          _channel = attribute('channel');
-          if (_unsafe(_channel!)) throw GuideFailure.invalid;
-          _start = _instant(attribute('start'));
-          _stop = _instant(attribute('stop'));
+          _channel = station('channel');
+          if (_channel != null) {
+            _start = _instant(attribute('start'));
+            _stop = _instant(attribute('stop'));
+            // A zero or reversed span has no place on a timeline.
+            // Never guess its duration or advance the last-good clock
+            // if every programme was unusable.
+            if (!_stop!.isAfter(_start!)) _channel = null;
+          }
           _title.clear();
+          _oversized = false;
+        }
+        if (_path.length == 3 &&
+            _path[1] == 'programme' &&
+            event.name == 'title') {
+          if (_title.toString().trim().isEmpty) _title.clear();
+          _readingTitle = _title.isEmpty && !_oversized;
         }
         if (event.isSelfClosing) _end();
       case XmlEndElementEvent():
@@ -84,8 +111,14 @@ final class _Xmltv {
         if (_path.length == 3 &&
             _path[1] == 'programme' &&
             _path.last == 'title') {
-          if (_title.length + value.length > 1024) throw GuideFailure.invalid;
-          _title.write(value);
+          if (_readingTitle) {
+            if (_title.length + value.length > 1024) {
+              _oversized = true;
+              _readingTitle = false;
+            } else {
+              _title.write(value);
+            }
+          }
         }
       default:
         break;
@@ -93,15 +126,15 @@ final class _Xmltv {
   }
 
   void _end() {
-    if (_path.length == 2 && _path.last == 'programme') {
+    if (_path.length == 2 && _path.last == 'programme' && _channel != null) {
       final title = _title.toString().trim();
-      if (title.isEmpty) throw GuideFailure.invalid;
+
       pending.add(
         GuideInterval(
           _channel!,
           _start!,
           _stop!,
-          _unsafe(title) ? 'Programme' : title,
+          _oversized || title.isEmpty || _unsafe(title) ? 'Programme' : title,
         ),
       );
     }
@@ -150,15 +183,17 @@ Future<void> _decode((SendPort, ProviderCredentials) input) async {
         sink.close();
       } else {
         events.unparsed += (bytes as List<int>).length;
-        if (events.unparsed > 1024 * 1024) throw GuideFailure.invalid;
+        if (events.unparsed > 1024 * 1024) throw GuideDataProblem.limit;
         sink.add(bytes);
       }
       replies.send(decoder.pending);
       decoder.pending.clear();
       if (bytes == null) return;
     }
+  } on GuideDataProblem catch (problem) {
+    replies.send(problem);
   } catch (_) {
-    replies.send(GuideFailure.invalid);
+    replies.send(GuideDataProblem.document);
   } finally {
     commands.close();
   }
@@ -183,8 +218,10 @@ Future<void> _parse(
     final commands = messages.current as SendPort;
     Future<void> process(List<int>? chunk) async {
       commands.send(chunk);
-      if (!await messages.moveNext() || messages.current is! List<GuideEntry>)
-        throw GuideFailure.invalid;
+      if (!await messages.moveNext()) throw GuideDataProblem.document;
+      if (messages.current case final GuideDataProblem problem) throw problem;
+      if (messages.current is! List<GuideEntry>)
+        throw GuideDataProblem.document;
       final rows = messages.current as List<GuideEntry>;
       for (var i = 0; i < rows.length; i += GuideLoad.maximum) {
         await tx.add(

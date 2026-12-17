@@ -42,6 +42,7 @@ final class _OnlyGuide implements NetworkClient {
 
 Future<void> main(List<String> args) async {
   _OnlyGuide? client;
+  GuideTransfer? transfer;
   try {
     final env = Platform.environment;
     if (args.isNotEmpty ||
@@ -64,7 +65,8 @@ Future<void> main(List<String> args) async {
     ).validate();
     final check = client = _OnlyGuide(login);
     final batch = GuideLoad((_) {}, (_) {}, () {});
-    await GuideTransfer(check).import(
+    transfer = GuideTransfer(check);
+    await transfer.import(
       ProviderCredentials(
         login.server.toString(),
         login.username,
@@ -76,11 +78,13 @@ Future<void> main(List<String> args) async {
     batch.commit(DateTime.now().toUtc());
     stdout.writeln('Guide passed');
   } catch (error) {
-    final kind = error is GuideFailure
-        ? error.name
-        : error == DatabaseFailure.invalid
-        ? 'invalid'
-        : 'setup';
+    final kind =
+        transfer?.problem?.name ??
+        (error is GuideFailure
+            ? error.name
+            : error == DatabaseFailure.invalid
+            ? 'invalid'
+            : 'setup');
     stdout.writeln('Guide failed ($kind)');
     exitCode = 1;
   } finally {

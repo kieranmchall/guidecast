@@ -90,6 +90,7 @@ void main() {
         'x',
         '<tv/>',
         '<error/>',
+        feed.replaceFirst('id="a"', 'id="/watch?sig=marker"'),
         feed.replaceFirst('20261025', '20260230'),
         feed.replaceFirst('</tv>', row * 300),
         feed.replaceFirst('</title>', '</other>'),
@@ -104,6 +105,66 @@ void main() {
       expect(duplicate.read('1', start, end), isEmpty);
     },
   );
+  test('select one translation and never display blank, unsafe or oversized labels', () async {
+    for (final text in [
+      '',
+      'x' * 1025,
+      'prefix %73ynthetic-user',
+      'https://example.invalid/private',
+      '/watch?sig=marker',
+      'token = marker',
+    ]) {
+      final guide = setup(
+        Stream.value(utf8.encode(feed.replaceFirst('Été &amp; Fall', text))),
+      );
+      await guide.refresh();
+      expect(guide.read('1', start, end).single.title, 'Programme');
+    }
+    final translated = setup(
+      Stream.value(
+        utf8.encode(
+          feed.replaceFirst('</title>', '</title><title>Other</title>'),
+        ),
+      ),
+    );
+    await translated.refresh();
+    expect(translated.read('1', start, end).single.title, 'Été & Fall');
+  });
+  test('ignore a blank translation and preserve CDATA', () async {
+    final xml = feed.replaceFirst(
+      'Été &amp; Fall',
+      '   </title><title>Local <![CDATA[News]]>',
+    );
+    final guide = setup(Stream.value(utf8.encode(xml)));
+    await guide.refresh();
+    expect(guide.read('1', start, end).single.title, 'Local News');
+  });
+  test('unassignable station IDs cannot poison or contaminate a safe schedule', () async {
+    for (final bad in ['', 'x' * 513, '/watch?sig=marker', 'synthetic-user']) {
+      final mixed = feed.replaceFirst(
+        row,
+        '<channel id="$bad"/>$row${row.replaceFirst('channel="a"', 'channel="$bad"')}',
+      );
+      final guide = setup(Stream.value(utf8.encode(mixed)));
+      await guide.refresh();
+      expect(guide.read('1', start, end), hasLength(1));
+      expect(
+        db.programmes(GuideWindow(GuideSource.provider, bad, start, end)),
+        isEmpty,
+      );
+    }
+  });
+  test('reject a replacement with no usable spans and keep only positive intervals in a mixed feed', () async {
+    final bad = row.replaceFirst('+0000', '+0100');
+    final mixed = setup(
+      Stream.value(utf8.encode(feed.replaceFirst(row, '$bad$row'))),
+    );
+    await mixed.refresh();
+    expect(mixed.read('1', start, end), hasLength(1));
+    final empty = setup(Stream.value(utf8.encode(feed.replaceFirst(row, bad))));
+    await expectLater(empty.refresh(), throwsA(GuideFailure.invalid));
+    expect(empty.read('1', start, end), hasLength(1));
+  });
   test('refusal and transport failure keep last good records', () async {
     await setup(Stream.value(utf8.encode(feed))).refresh();
     final blocked = setup(const Stream.empty(), status: 403);

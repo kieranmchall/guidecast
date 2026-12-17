@@ -57,6 +57,7 @@ final class ProviderGuide implements GuideRepository {
     } on VaultFailure {
       throw GuideFailure.denied;
     } on DatabaseFailure catch (error) {
+      if (_closed) throw GuideFailure.cancelled;
       throw error == DatabaseFailure.invalid
           ? GuideFailure.invalid
           : GuideFailure.storage;
@@ -79,6 +80,8 @@ final class ProviderGuide implements GuideRepository {
 /// discard these as they arrive, without persisting a real schedule.
 final class GuideTransfer {
   GuideTransfer(this._network);
+  GuideDataProblem? _problem;
+  GuideDataProblem? get problem => _problem;
   final NetworkClient _network;
   NetworkCall? _call;
   bool _closed = false;
@@ -97,6 +100,7 @@ final class GuideTransfer {
   ) async {
     _check();
     if (_call != null) throw GuideFailure.unavailable;
+    _problem = null;
     try {
       final base = Uri.parse(credentials.server);
       final uri = base.replace(
@@ -113,11 +117,16 @@ final class GuideTransfer {
       if (response.status != 200) throw GuideFailure.unavailable;
       await _parse(response.bytes, credentials, tx);
       _check();
+    } on GuideDataProblem catch (problem) {
+      if (_closed) throw GuideFailure.cancelled;
+      _problem = problem;
+      throw GuideFailure.invalid;
     } on GuideFailure {
       rethrow;
     } on NetworkFailure {
       throw _closed ? GuideFailure.cancelled : GuideFailure.unavailable;
     } on DatabaseFailure catch (error) {
+      if (_closed) throw GuideFailure.cancelled;
       throw error == DatabaseFailure.invalid
           ? GuideFailure.invalid
           : GuideFailure.storage;

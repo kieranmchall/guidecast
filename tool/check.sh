@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 unset XTREAM_BASE_URL XTREAM_USERNAME XTREAM_PASSWORD
+# Fixed wall time for Linux schedule captures.
+export TZ=UTC
 cd "$(dirname "$0")/.."
 flutter pub get --enforce-lockfile
 dart pub workspace list

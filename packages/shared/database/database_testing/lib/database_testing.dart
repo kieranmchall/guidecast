@@ -65,9 +65,13 @@ final class MemoryDatabase implements LocalDatabase {
                   entry.start.isBefore(window.end) &&
                   entry.end.isAfter(window.start),
             )
+            .indexed
             .toList()
-          ..sort((a, b) => a.start.compareTo(b.start));
-    return List.unmodifiable(result.take(window.limit));
+          ..sort((a, b) {
+            final order = a.$2.start.compareTo(b.$2.start);
+            return order == 0 ? a.$1.compareTo(b.$1) : order;
+          });
+    return List.unmodifiable(result.take(window.limit).map((item) => item.$2));
   }
 
   final _favourites = <LibraryKey>{};
