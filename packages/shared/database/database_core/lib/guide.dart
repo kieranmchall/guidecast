@@ -1,6 +1,6 @@
 import 'database_core.dart' show DatabaseFailure, BatchLoad;
 
-enum GuideSource { provider }
+enum GuideSource { provider, extra }
 
 sealed class GuideEntry {
   GuideEntry(this.channel) {

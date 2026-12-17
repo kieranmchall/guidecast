@@ -133,6 +133,25 @@ final class MemoryDatabase implements LocalDatabase {
   }
 
   @override
+  bool hasStation(GuideSource source, String channel) {
+    _check();
+    return (_schedules[source] ?? const <GuideEntry>[])
+            .whereType<GuideStation>()
+            .where((s) => s.channel == channel)
+            .length ==
+        1;
+  }
+
+  @override
+  void removeExtraGuide() {
+    _check();
+    if (_guide != null) throw DatabaseFailure.busy;
+    _times.remove(GuideSource.extra);
+    _schedules.remove(GuideSource.extra);
+    _events.add(DatabaseChange.guide);
+  }
+
+  @override
   List<GuideInterval> programmes(GuideWindow window) {
     _check();
     if (_resetPending ||
@@ -142,12 +161,7 @@ final class MemoryDatabase implements LocalDatabase {
         ))
       return const [];
     final entries = _schedules[window.source] ?? const <GuideEntry>[];
-    if (entries
-            .whereType<GuideStation>()
-            .where((s) => s.channel == window.channel)
-            .length !=
-        1)
-      return const [];
+    if (!hasStation(window.source, window.channel)) return const [];
     final result =
         entries
             .whereType<GuideInterval>()
@@ -591,6 +605,49 @@ void databaseContract(LocalDatabase Function() open) {
       },
     );
   }
+
+  test('extra station matching and removal are isolated from provider and catalogue', () async {
+    final start = DateTime.utc(2026), end = start.add(const Duration(hours: 1));
+    db.beginSection(LibraryKind.live)
+      ..stage([ListingRow('1', 'First', guideId: 'a')])
+      ..commit();
+    for (final source in [GuideSource.provider, GuideSource.extra]) {
+      final tx = db.beginGuideLoad(source);
+      await tx.add([
+        GuideStation('a'),
+        GuideStation('dup'),
+        GuideStation('dup'),
+        GuideInterval('a', start, end, source.name),
+      ]);
+      await tx.finish(success: start);
+      expect(db.hasStation(source, 'a'), isTrue);
+      expect(db.hasStation(source, 'dup'), isFalse);
+      expect(
+        db.programmes(GuideWindow(source, 'a', start, end)).single.title,
+        source.name,
+      );
+    }
+    final pending = db.beginGuide(GuideSource.provider);
+    expect(db.removeExtraGuide, throwsA(DatabaseFailure.busy));
+    pending.rollback();
+    expect(db.hasStation(GuideSource.extra, 'a'), isTrue);
+    db.removeExtraGuide();
+    expect(db.guideSuccess(GuideSource.extra), isNull);
+    expect(db.hasStation(GuideSource.extra, 'a'), isFalse);
+    expect(
+      db.programmes(GuideWindow(GuideSource.extra, 'a', start, end)),
+      isEmpty,
+    );
+    expect(db.guideSuccess(GuideSource.provider), start);
+    expect(
+      db
+          .programmes(GuideWindow(GuideSource.provider, 'a', start, end))
+          .single
+          .title,
+      'provider',
+    );
+    expect(db.guideIdFor('1'), 'a');
+  });
 
   test('only unambiguous exact provider guide IDs can be assigned', () {
     db.beginSection(LibraryKind.live)
