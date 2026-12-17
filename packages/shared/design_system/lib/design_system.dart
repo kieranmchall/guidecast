@@ -34,4 +34,10 @@ export 'src/navigation.dart'
 export 'src/timeline.dart'
     show GcGuideActions, GcTimeline, GcTimeRow, GcTimeCell, GcScrollablePane;
 export 'src/video.dart'
-    show GcVideoSlot, GcVideoSurface, GcVideoPicture, GcVideoFeed;
+    show
+        GcTheatre,
+        GcTransportBar,
+        GcVideoSlot,
+        GcVideoSurface,
+        GcVideoPicture,
+        GcVideoFeed;

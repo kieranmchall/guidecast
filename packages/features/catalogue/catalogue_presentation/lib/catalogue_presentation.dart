@@ -323,6 +323,8 @@ class CatalogueList extends StatelessWidget {
     this.allowed,
     this.details = const {},
     this.localDetail,
+    this.playMovie,
+    this.canPlay,
     this.statusOnly = false,
     this.footer,
   });
@@ -331,6 +333,9 @@ class CatalogueList extends StatelessWidget {
   final FocusNode back;
   final bool Function(Listing)? allowed;
   final Map<String, String> details;
+  final Future<void> Function(BuildContext, Listing, bool Function())?
+  playMovie;
+  final bool Function(Listing)? canPlay;
   final String? Function(String)? localDetail;
   final bool statusOnly;
   final Widget? footer;
@@ -404,6 +409,8 @@ class CatalogueList extends StatelessWidget {
               !titles.visible(item))
             return;
           if (bloc._openDetails != null) return;
+          var requested = false;
+          final play = playMovie;
           final info = bloc._openDetails = _TitleBloc(titles, item);
           try {
             await GcDetails.open(
@@ -412,7 +419,7 @@ class CatalogueList extends StatelessWidget {
                 bloc: bloc,
                 builder: (_, library) => BlocBuilder<_TitleBloc, _Info?>(
                   bloc: info,
-                  builder: (_, state) {
+                  builder: (dialog, state) {
                     if (state == null ||
                         info.revoked ||
                         bloc.isClosed ||
@@ -449,6 +456,19 @@ class CatalogueList extends StatelessWidget {
                                 item.summary ??
                                 'No synopsis available.',
                           ),
+                          if (play != null && canPlay?.call(item) == true)
+                            GcButton(
+                              label: 'Play',
+                              onPressed: () {
+                                if (requested ||
+                                    info.revoked ||
+                                    !accessible(item) ||
+                                    !titles.visible(item))
+                                  return;
+                                requested = true;
+                                GcTheatre.dismissDetails(dialog);
+                              },
+                            ),
                           if (state.busy)
                             const GcStatus(
                               message: 'Loading movie details…',
@@ -474,7 +494,20 @@ class CatalogueList extends StatelessWidget {
             );
           } finally {
             bloc._openDetails = null;
-            await info.close();
+            unawaited(info.close());
+          }
+          if (requested &&
+              context.mounted &&
+              play != null &&
+              !info.revoked &&
+              !bloc.isClosed &&
+              accessible(item) &&
+              titles.visible(item)) {
+            await play(
+              context,
+              item,
+              () => !bloc.isClosed && accessible(item) && titles.visible(item),
+            );
           }
         }
 

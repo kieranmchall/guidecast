@@ -27,6 +27,26 @@ const testingPath = '$networkRoot/network_testing';
 const hostPath = 'apps/guidecast';
 
 const navigationPath = 'packages/features/navigation/navigation_presentation';
+const playbackRoot = 'packages/features/playback';
+const _playbackDependencies = {
+  'playback_domain': <String>{},
+  'playback_application': {'playback_domain'},
+  'playback_presentation': {
+    'playback_application',
+    'playback_domain',
+    'bloc',
+    'flutter_bloc',
+    'design_system',
+    'flutter',
+  },
+  'playback_data': {
+    'database_core',
+    'playback_domain',
+    'network_core',
+    'player_core',
+    'vault_core',
+  },
+};
 const libraryRoot = 'packages/features/library';
 const _libraryDependencies = {
   'library_domain': <String>{},
@@ -166,6 +186,13 @@ String? infrastructureBoundary(
           'flutter_bloc',
         }.contains(dependency))
       return 'navigation-layer';
+    for (final entry in _playbackDependencies.entries) {
+      if (path == '$playbackRoot/${entry.key}' &&
+          dependency != entry.key &&
+          !entry.value.contains(dependency)) {
+        return 'playback-layer';
+      }
+    }
     for (final entry in _catalogueDependencies.entries) {
       if (path == '$catalogueRoot/${entry.key}' &&
           dependency != entry.key &&

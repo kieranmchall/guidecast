@@ -2,7 +2,7 @@ import 'dart:async';
 
 enum MediaKind { live, onDemand }
 
-enum StreamFormat { transportStream, hls, mp4 }
+enum StreamFormat { transportStream, hls, mp4, mkv }
 
 enum TrackKind { audio, subtitle }
 
@@ -22,7 +22,11 @@ enum PlaybackPhase { opening, playing, buffering, paused, ended, stopped }
 
 /// Short-lived data-layer input. Never place it in an event or UI state.
 final class MediaSource {
-  MediaSource(this.uri, this.format);
+  MediaSource(this.uri, this.format, {this.permitsHandoff});
+
+  /// Interactive sources only. A caller must reject any echoed login data.
+  /// This predicate cannot override the transport's destination checks.
+  final bool Function(Uri target)? permitsHandoff;
   final Uri uri;
   final StreamFormat format;
   @override

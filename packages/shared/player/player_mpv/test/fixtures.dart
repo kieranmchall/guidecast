@@ -20,29 +20,30 @@ final class Fixtures {
     directory = await Directory.systemTemp.createTemp('guidecast_media_');
     await File('${directory.path}/captions.srt')
         .writeAsString('1\n00:00:00,100 --> 00:00:06,000\nFixture\n');
-    await _generate([
-      '-f',
-      'srt',
-      '-i',
-      'captions.srt',
-      '-map',
-      '0:v',
-      '-map',
-      '1:a',
-      '-map',
-      '1:a',
-      '-map',
-      '2:s',
-      '-c:v',
-      'mpeg4',
-      '-c:a',
-      'aac',
-      '-c:s',
-      'mov_text',
-      '-movflags',
-      '+faststart',
-      'movie.mp4',
-    ]);
+    for (final mkv in [false, true]) {
+      await _generate([
+        '-f',
+        'srt',
+        '-i',
+        'captions.srt',
+        '-map',
+        '0:v',
+        '-map',
+        '1:a',
+        '-map',
+        '1:a',
+        '-map',
+        '2:s',
+        '-c:v',
+        'mpeg4',
+        '-c:a',
+        'aac',
+        '-c:s',
+        mkv ? 'srt' : 'mov_text',
+        if (!mkv) ...['-movflags', '+faststart'],
+        mkv ? 'movie.mkv' : 'movie.mp4',
+      ]);
+    }
     await _generate([
       '-c:v',
       'mpeg2video',
@@ -92,7 +93,7 @@ final class Fixtures {
         response.headers.set('location', target);
       } else if (manifests[path] case final content?) {
         response.write(content);
-      } else if (RegExp(r'^/(index\.m3u8|part\d+\.ts|movie\.mp4)$')
+      } else if (RegExp(r'^/(index\.m3u8|part\d+\.ts|movie\.(mp4|mkv))$')
           .hasMatch(path)) {
         final file = File('${directory.path}$path');
         final length = await file.length();
