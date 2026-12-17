@@ -226,7 +226,8 @@ class _BrowserState extends State<ScheduleBrowser> {
 
   void _activate(ScheduleView view, bool watch) {
     final row = view.current;
-    if (row == null || !widget.allowed(row.id)) return;
+    if (_detailChannel != null || row == null || !widget.allowed(row.id))
+      return;
     if (watch) {
       widget.onTune(row.id, row.label);
     } else {
@@ -271,23 +272,23 @@ class _BrowserState extends State<ScheduleBrowser> {
         final data = view!;
         final epoch = bloc._epoch;
         void activate() => bloc._send(_Activate(epoch, watch: data.live));
-        if (_detailChannel == current.id)
-          return GcPanel(
-            title: 'Programme details',
-            child: GcForm(
-              children: [
-                GcStatus(message: _detail(data)),
-                if (data.selected?.show?.description case final text?)
-                  GcStatus(message: text),
-                GcButton(
-                  label: 'Close',
-                  focusNode: _closeDetails,
-                  autofocus: true,
-                  onPressed: _dismiss,
+        final details = _detailChannel != current.id
+            ? null
+            : GcPanel(
+                title: _detail(data),
+                child: GcForm(
+                  children: [
+                    if (data.selected?.show?.description case final text?)
+                      GcStatus(message: text),
+                    GcButton(
+                      label: 'Close',
+                      focusNode: _closeDetails,
+                      autofocus: true,
+                      onPressed: _dismiss,
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          );
+              );
         final previous = data.above || current.id != data.channels.first.id;
         final next = data.below || current.id != data.channels.last.id;
         final description = _detail(data);
@@ -300,6 +301,7 @@ class _BrowserState extends State<ScheduleBrowser> {
           synopsis: data.selected?.show?.description,
           notice: widget.notice,
           preview: widget.preview,
+          detailsPanel: details,
           returnToNow: () => move(GuideDirection.now),
           details: () => bloc._send(_Activate(epoch, watch: false)),
           up: previous ? () => move(GuideDirection.up) : null,

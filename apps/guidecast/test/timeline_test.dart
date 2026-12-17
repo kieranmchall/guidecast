@@ -314,6 +314,17 @@ void main() {
         expect(find.textContaining('A small boat'), findsOneWidget);
         await capture('timeline');
         await key(LogicalKeyboardKey.keyI);
+        expect(preview.subscriptions, bound);
+        expect(find.byType(GcVideoPicture), findsOneWidget);
+        expect(
+          tester
+              .widget<GcTimeline>(find.byType(GcTimeline))
+              .focusNode
+              .canRequestFocus,
+          isFalse,
+        );
+        await key(LogicalKeyboardKey.arrowRight);
+        expect(selections, isEmpty);
         expect(find.textContaining('A small boat'), findsOneWidget);
         expect(find.text('Close'), findsOneWidget);
         await key(LogicalKeyboardKey.escape);
@@ -344,6 +355,7 @@ void main() {
           find.textContaining('Local Radio · No listings'),
           findsOneWidget,
         );
+        expect(preview.subscriptions, bound);
         await capture('timeline_gap');
         if (tv) {
           await tester.binding.handlePopRoute();
@@ -442,6 +454,7 @@ void main() {
           find.textContaining('World News · Across Europe'),
           findsOneWidget,
         );
+        await paint(75);
         await capture('timeline_details');
         final keyGroup = LibraryKey(LibraryKind.live, 'g');
         db.setProtected(keyGroup, enabled: true);
