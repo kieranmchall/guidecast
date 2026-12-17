@@ -2,6 +2,8 @@ import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_dio/network_dio.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_data/playback_data.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
 import 'package:vault_core/vault_core.dart';
@@ -59,8 +61,10 @@ final class GuidecastSession {
   final CredentialVault vault;
   final LocalDatabase database;
   final PlayerEngine player;
+  late final playback = PlaybackSession(XtreamLive(player, vault, origins));
 
   void close() {
+    playback.dispose();
     player.dispose();
     vault.close();
     network.close();
