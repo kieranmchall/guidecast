@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:database_core/database_core.dart';
+import 'package:database_testing/database_testing.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
@@ -18,6 +20,65 @@ class _Consumer {
 }
 
 void main() {
+  late String path;
+  setUp(() {
+    final directory = Directory.systemTemp.createTempSync('guidecast_session_');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    path = '${directory.path}/library.sqlite';
+  });
+
+  for (final fake in [true, false]) {
+    test('session supplies a single owned database with fake=$fake', () {
+      final account = VaultAccount.generate();
+      final session = fake
+          ? GuidecastSession(
+              OriginPolicy(),
+              account: account,
+              databasePath: path,
+              openDatabase: (_) => MemoryDatabase(),
+            )
+          : GuidecastSession(
+              OriginPolicy(),
+              account: account,
+              databasePath: path,
+            );
+      addTearDown(session.close);
+      void refresh(LocalDatabase database) {
+        database.beginCatalogue()
+          ..stage(
+            ChannelBatch([
+              ChannelRecord(ChannelId(1), ChannelGroupId(1), 'Local'),
+            ]),
+          )
+          ..commit();
+      }
+
+      refresh(session.database);
+      expect(
+        session.database.channels(ChannelPage(limit: 1)).single.channel.title,
+        'Local',
+      );
+      expect(File(path).existsSync(), !fake);
+      session.close();
+      expect(session.database.beginCatalogue, throwsA(DatabaseFailure.closed));
+    });
+  }
+
+  test('construction failure releases the database', () {
+    final db = MemoryDatabase();
+    expect(
+      () => GuidecastSession(
+        OriginPolicy(),
+        account: VaultAccount.generate(),
+        databasePath: path,
+        openDatabase: (_) => db,
+        openVault: (_) => throw VaultFailure.inaccessible,
+      ),
+      throwsA(VaultFailure.inaccessible),
+    );
+    expect(db.beginCatalogue, throwsA(DatabaseFailure.closed));
+  });
+
   for (final fake in [true, if (Platform.isMacOS) false]) {
     test('vault consumer uses the active scope with fake=$fake', () async {
       final account = VaultAccount.generate();
@@ -26,9 +87,14 @@ void main() {
           ? GuidecastSession(
               OriginPolicy(),
               account: account,
+              databasePath: path,
               openVault: store.open,
             )
-          : GuidecastSession(OriginPolicy(), account: account);
+          : GuidecastSession(
+              OriginPolicy(),
+              account: account,
+              databasePath: path,
+            );
       Future<void> restore(CredentialVault vault) async {
         expect(
           (await vault.read(VaultKey.guide)).url == 'https://guide.invalid',
@@ -67,6 +133,7 @@ void main() {
           ? GuidecastSession(
               policy,
               account: VaultAccount.generate(),
+              databasePath: path,
               connect: (origins) => ScopedNetworkClient(
                 FakeNetworkTransport(
                   (_, _) => NetworkResponse(
@@ -79,7 +146,11 @@ void main() {
                 NetworkLimits(),
               ),
             )
-          : GuidecastSession(policy, account: VaultAccount.generate());
+          : GuidecastSession(
+              policy,
+              account: VaultAccount.generate(),
+              databasePath: path,
+            );
       final consumer = _Consumer(session.network);
       expect(await consumer.read(uri), [1, 2]);
       expect(requests, fake ? 0 : 1);

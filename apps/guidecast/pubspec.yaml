@@ -4,11 +4,14 @@ resolution: workspace
 environment:
   sdk: ^3.14.0
 dependencies:
+  database_core: any
+  database_sqlite: any
   network_core: any
   network_dio: any
   vault_core: any
   vault_platform: any
 dev_dependencies:
+  database_testing: any
   vault_testing: any
   network_testing: any
   test: ^1.32.0

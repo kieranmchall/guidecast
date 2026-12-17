@@ -3,6 +3,10 @@ import 'package:analyzer/dart/element/type.dart';
 
 import 'workspace.dart';
 
+const databaseAdapter = 'packages/shared/database/database_sqlite';
+const databaseCore = 'packages/shared/database/database_core';
+const databaseTesting = 'packages/shared/database/database_testing';
+const databaseVendors = {'sqlite3', 'sqflite', 'sqflite_common', 'drift'};
 const vaultAdapter = 'packages/shared/vault/vault_platform';
 const vaultCore = 'packages/shared/vault/vault_core';
 const vaultTesting = 'packages/shared/vault/vault_testing';
@@ -24,6 +28,16 @@ String? infrastructureBoundary(
   String dependency, {
   required bool test,
 }) {
+  if (databaseVendors.contains(dependency) && path != databaseAdapter)
+    return 'vendor';
+  if (dependency == 'database_sqlite' &&
+      path != databaseAdapter &&
+      path != hostPath)
+    return 'adapter';
+  if (!test && dependency == 'database_testing' && path != databaseTesting)
+    return 'test-only';
+  if (path == databaseCore && !test && dependency != 'database_core')
+    return 'pure-core';
   if (vaultVendors.contains(dependency) && path != vaultAdapter)
     return 'vendor';
   if (dependency == 'vault_platform' &&
@@ -69,7 +83,14 @@ bool isVaultVendor(Element? element) {
           vaultVendors.contains(uri!.pathSegments.first));
 }
 
-bool _vendor(Element? element) => isDio(element) || isVaultVendor(element);
+bool isDatabaseVendor(Element? element) {
+  final uri = element?.library?.uri;
+  return uri?.scheme == 'package' &&
+      databaseVendors.contains(uri!.pathSegments.first);
+}
+
+bool _vendor(Element? element) =>
+    isDio(element) || isVaultVendor(element) || isDatabaseVendor(element);
 
 /// Inspect the resolved public surface, including inferred returns, typedefs,
 /// nested generics and barrels. A private implementation may use its vendor.

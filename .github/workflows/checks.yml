@@ -46,6 +46,9 @@ jobs:
         run: |
           clang -fobjc-arc -framework Foundation -framework Security test/interruption.m -o "$RUNNER_TEMP/interruption"
           "$RUNNER_TEMP/interruption"
+      - name: Verify SQLite storage and migrations
+        working-directory: packages/shared/database/database_sqlite
+        run: dart test --reporter expanded
       - name: Verify unchanged host consumers against both bindings
         working-directory: apps/guidecast
         run: dart test --reporter expanded

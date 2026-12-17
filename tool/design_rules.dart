@@ -96,7 +96,7 @@ class DesignRules extends GeneralizingAstVisitor<void> {
         if (node is ExportDirective) fail('vendor-api', node, raw);
       }
       if (!test &&
-          {corePath, vaultCore}.contains(package.path) &&
+          {corePath, vaultCore, databaseCore}.contains(package.path) &&
           !{
             'async',
             'collection',
@@ -127,7 +127,9 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     final violation = infrastructureBoundary(package.path, name, test: test);
     if (violation != null) fail(violation, node, raw);
     if (node is ExportDirective &&
-        (name == 'dio' || vaultVendors.contains(name)))
+        (name == 'dio' ||
+            vaultVendors.contains(name) ||
+            databaseVendors.contains(name)))
       fail('vendor-api', node, raw);
     if (name != package.name &&
         !package.dependencies(tests: test).contains(name)) {
@@ -172,6 +174,9 @@ class DesignRules extends GeneralizingAstVisitor<void> {
   // A prefix or barrel changes the spelling but not the declaring library.
   void checkElement(AstNode node, Element? element) {
     if (element == null) return;
+    if (package.path != databaseAdapter && isDatabaseVendor(element)) {
+      fail('vendor-symbol', node, 'SQLite belongs to database_sqlite');
+    }
     if (package.path != vaultAdapter && isVaultVendor(element)) {
       fail('vendor-symbol', node, 'Keychain and FFI belong to vault_platform');
     }
@@ -344,7 +349,11 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     if (!test &&
         exposesVendor(
           result.libraryElement,
-          adapter: {adapterPath, vaultAdapter}.contains(package.path),
+          adapter: {
+            adapterPath,
+            vaultAdapter,
+            databaseAdapter,
+          }.contains(package.path),
         )) {
       fail(
         'vendor-api',

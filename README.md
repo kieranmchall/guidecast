@@ -22,6 +22,8 @@ See the [network boundary](packages/shared/network/README.md) for host wiring, H
 
 See the [credential vault](packages/shared/vault/README.md) for account scoping, recovery and macOS Keychain tests.
 
+See [local library storage](packages/shared/database/README.md) for staged refreshes, migration and SQLite checks.
+
 ## Story index
 
 The order below is a suggested sequence. Each issue links to its actual prerequisites. Track progress on the issues.

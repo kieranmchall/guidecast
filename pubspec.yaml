@@ -11,6 +11,9 @@ workspace:
   - packages/shared/vault/vault_core
   - packages/shared/vault/vault_platform
   - packages/shared/vault/vault_testing
+  - packages/shared/database/database_core
+  - packages/shared/database/database_sqlite
+  - packages/shared/database/database_testing
   - apps/guidecast
 dev_dependencies:
   analyzer: ^14.0.0

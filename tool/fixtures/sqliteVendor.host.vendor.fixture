@@ -1,0 +1,1 @@
+import 'package:sqlite3/sqlite3.dart' as db; void access() { db.sqlite3.openInMemory(); }

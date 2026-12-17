@@ -1,0 +1,11 @@
+name: database_sqlite
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.14.0
+dependencies:
+  database_core: any
+  sqlite3: ^3.9.3
+dev_dependencies:
+  test: ^1.32.0
+  database_testing: any
