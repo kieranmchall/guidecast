@@ -57,7 +57,7 @@ void main() {
                 GcTimeRow(
                   label: 'Logo',
                   logo: base64Decode(
-                    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+                    'iVBORw0KGgoAAAANSUhEUgAAACAAAAQACAYAAACAmVvRAAACHklEQVR4nO3OIQEAAAgDsMemC/3IQYybifklN1slICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg0A48NZ2OxZ1KRwIAAAAASUVORK5CYII=',
                   ),
                   cells: [cell(30, 120, 'Feed')],
                 ),
@@ -78,7 +78,13 @@ void main() {
         await precacheImage(image.image, tester.element(find.byType(Image)));
       });
       await tester.pumpAndSettle();
-      expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
+      // A translucent synthetic 32 x 1024 portrait must fit on both axes.
+      final decoded = tester.widget<RawImage>(find.byType(RawImage)).image!;
+      final resize =
+          tester.widget<Image>(find.byType(Image)).image as ResizeImage;
+      expect(decoded.height, lessThanOrEqualTo(resize.height!));
+      expect(decoded.width, lessThanOrEqualTo(resize.width!));
+      expect(decoded.height / decoded.width, closeTo(32, 1));
       // The preview and the one row without artwork both have a fallback.
       expect(find.text('Preview unavailable'), findsOneWidget);
       expect(find.byIcon(Icons.live_tv), findsNWidgets(2));

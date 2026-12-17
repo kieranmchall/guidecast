@@ -18,7 +18,7 @@ final class LocalSchedule implements ScheduleSource {
   final _references = <String, String>{};
   final _loading = <String, NetworkCall>{};
   final _cache = <String, Uint8List?>{};
-  int _generation = 0;
+  final _pending = <String, Object>{};
   static const _maxBytes = 256 * 1024;
   @override
   Stream<void> get changes => _db.changes
@@ -51,6 +51,7 @@ final class LocalSchedule implements ScheduleSource {
           .where((id) => current[id] == _references[id])
           .toSet();
       _references.removeWhere((id, _) => !ids.contains(id));
+      _pending.removeWhere((id, _) => !ids.contains(id));
       _cache.removeWhere((id, _) => !ids.contains(id));
       for (final id in _loading.keys.toList()) {
         if (!ids.contains(id)) _loading.remove(id)?.cancel();
@@ -85,20 +86,24 @@ final class LocalSchedule implements ScheduleSource {
     if (!allowed()) return null;
     final reference = _references[id];
     if (reference == null || _cache.containsKey(id)) return _cache[id];
-    final generation = _generation;
+    // Reserve the row before reading the vault. Leaving and re-entering
+    // the same window can restore an identical reference in the meantime.
+    final token = _pending[id] = Object();
+    _loading.remove(id)?.cancel();
     NetworkCall? call;
     Uint8List? image;
     try {
       final login = await _vault.read(VaultKey.login);
-      if (generation != _generation ||
+      if (_pending[id] != token ||
           _references[id] != reference ||
           !allowed() ||
           login.containsCredential(reference))
         return null;
       final base = Uri.parse(login.server);
       final target = base.resolve(reference);
-      if (!_policy.allowsForwarding(base, target)) return null;
-      _loading.remove(id)?.cancel();
+      if (!_policy.allowsForwarding(base, target) ||
+          login.containsCredential(target.toString()))
+        return null;
       call = _loading[id] = _network.send(NetworkRequest(target));
       final response = await call.response;
       if (response.status != 200) return null;
@@ -108,7 +113,7 @@ final class LocalSchedule implements ScheduleSource {
         bytes.add(part);
       }
       if (bytes.isNotEmpty &&
-          generation == _generation &&
+          _pending[id] == token &&
           _loading[id] == call &&
           _references[id] == reference &&
           allowed()) {
@@ -118,6 +123,7 @@ final class LocalSchedule implements ScheduleSource {
     } catch (_) {
       // No diagnostics for untrusted image payloads.
     } finally {
+      if (_pending[id] == token) _pending.remove(id);
       if (call != null && _loading[id] == call) {
         _loading.remove(id);
         _cache[id] = image;
@@ -129,7 +135,7 @@ final class LocalSchedule implements ScheduleSource {
 
   @override
   void cancelLogos() {
-    _generation++;
+    _pending.clear();
     for (final call in _loading.values) {
       call.cancel();
     }

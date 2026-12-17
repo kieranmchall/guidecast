@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:guide_data/guide_data.dart';
@@ -7,7 +9,98 @@ import 'package:test/test.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
+final class _DelayedVault implements CredentialVault {
+  _DelayedVault(this.inner);
+  final CredentialVault inner;
+  final first = Completer<void>();
+  bool delayed = true;
+
+  @override
+  Future<T> read<T extends VaultSecret>(VaultKey<T> key) async {
+    if (delayed) {
+      delayed = false;
+      await first.future;
+    }
+    return inner.read(key);
+  }
+
+  @override
+  Future<void> replace(VaultSecret candidate) => inner.replace(candidate);
+  @override
+  Future<void> delete(VaultKey<VaultSecret> key) => inner.delete(key);
+  @override
+  Future<void> clear() => inner.clear();
+  @override
+  void close() => inner.close();
+}
+
 void main() {
+  test('late vault read cannot cancel a newer logo on re-entry', () async {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    db.beginSection(LibraryKind.live)
+      ..stage([
+        GroupRow('g', 'Stations'),
+        GroupRow('x', 'Other'),
+        ListingRow('1', 'News', groups: ['g'], artwork: '/news.png'),
+        ListingRow('2', 'Elsewhere', groups: ['x']),
+      ])
+      ..commit();
+    final vault = _DelayedVault(FakeVaultStore().open(VaultAccount.generate()));
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials(
+        'https://example.invalid',
+        'synthetic-login',
+        'synthetic-secret',
+      ),
+    );
+    final started = Completer<void>();
+    final reply = Completer<NetworkResponse>();
+    final transport = FakeNetworkTransport((request, _) {
+      if (!started.isCompleted) started.complete();
+      return reply.future;
+    });
+    final policy = OriginPolicy();
+    final client = ScopedNetworkClient(
+      transport,
+      policy,
+      NetworkLimits(maxRetries: 0),
+    );
+    addTearDown(client.close);
+    final data = LocalSchedule(
+      db,
+      ProviderGuide(db, client, vault),
+      client,
+      vault,
+      policy,
+    );
+    addTearDown(data.cancelLogos);
+    final start = DateTime.utc(2026);
+    void show(String group) {
+      data.readWindow(group, 0, 1, start, start.add(const Duration(hours: 2)));
+    }
+
+    show('g');
+    final stale = data.logo('1');
+    show('x');
+    show('g');
+    final current = data.logo('1');
+    await started.future;
+    vault.first.complete();
+    await Future<void>.delayed(Duration.zero);
+    reply.complete(
+      NetworkResponse(200, NetworkHeaders({}), Stream.value([4, 5])),
+    );
+    expect(await stale, isNull);
+    expect(await current, [4, 5]);
+    expect(await data.logo('1'), [4, 5]);
+    expect(transport.requests, 1);
+    db.setProtected(LibraryKey(LibraryKind.live, 'g'), enabled: true);
+    expect(await data.logo('1'), isNull);
+    expect(transport.requests, 1);
+  });
+
   test('only visible group rows, bounded same-origin logos, no tune or credentials', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);
