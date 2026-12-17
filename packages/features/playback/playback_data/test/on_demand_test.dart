@@ -60,18 +60,18 @@ void main() {
     db.beginSection(LibraryKind.series)
       ..stage([
         GroupRow('a', 'Series'),
-        ListingRow('42', 'Show', groups: ['a']),
+        ListingRow('show_A', 'Show', groups: ['a']),
       ])
       ..commit();
     final first = EpisodeRow('101', 'Same', season: 0, format: 'mp4');
     final second = EpisodeRow('102', 'Same', season: 0, format: 'mkv');
-    db.cacheEpisodes('42', 'Show', [first, second]);
+    db.cacheEpisodes('show_A', 'Show', [first, second]);
     final driver = _Probe();
     addTearDown(driver.dispose);
     final session = XtreamOnDemandSession(driver, db, vault, OriginPolicy());
     addTearDown(session.stop);
     const target = OnDemandTarget(
-      '42',
+      'show_A',
       'Show',
       format: 'mkv',
       episode: (id: '102', title: 'Same', season: 0, number: null),
@@ -85,12 +85,12 @@ void main() {
     );
     expect(driver.matched, isTrue);
     session.stop();
-    db.cacheEpisodes('42', 'Show', [first]);
+    db.cacheEpisodes('show_A', 'Show', [first]);
     expect(
       (await session.play(target, () => true).single).phase,
       OnDemandPhase.denied,
     );
-    db.cacheEpisodes('42', 'Show', [second]);
+    db.cacheEpisodes('show_A', 'Show', [second]);
     final pending = session.play(target, () => true).last;
     db.setProtected(LibraryKey(LibraryKind.series, 'a'), enabled: true);
     expect((await pending).phase, OnDemandPhase.denied);

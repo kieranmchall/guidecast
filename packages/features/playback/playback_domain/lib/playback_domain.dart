@@ -19,7 +19,7 @@ final class OnDemandTarget {
   String get streamId => episode?.id ?? providerId;
   static final _id = RegExp(r'^[1-9][0-9]*$');
   bool get supported =>
-      _id.hasMatch(providerId) &&
+      // The show ID is an opaque cache key, never part of a media path.
       _id.hasMatch(streamId) &&
       const {'mp4', 'mkv'}.contains(format?.trim().toLowerCase());
 }
