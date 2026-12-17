@@ -136,7 +136,7 @@ void _validateLegacyRows(Database db) {
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 9 || version < 0) throw DatabaseFailure.migration;
+    if (version > 10 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -221,6 +221,14 @@ void _migrate(Database db) {
         'CREATE TABLE IF NOT EXISTS episodes(series TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, season INTEGER, number INTEGER, format TEXT, summary TEXT, PRIMARY KEY(series,id))',
       );
       db.userVersion = 9;
+    }
+    if (version < 10) {
+      if (!db
+          .select('PRAGMA table_info(guide_entries)')
+          .any((row) => row['name'] == 'description')) {
+        db.execute('ALTER TABLE guide_entries ADD COLUMN description TEXT');
+      }
+      db.userVersion = 10;
     }
     db.select(
       'SELECT g.kind,g.id,s.failures,s.retry_us,s.reset_pending FROM protected_groups g,pin_state s LIMIT 0',
@@ -564,7 +572,7 @@ final class _SqliteStore implements LocalDatabase {
         'CREATE TEMP TABLE IF NOT EXISTS staging_stations(channel TEXT PRIMARY KEY,occurrences INTEGER)',
       );
       _db.execute(
-        'CREATE TEMP TABLE IF NOT EXISTS staging_entries(channel TEXT,start INTEGER,stop INTEGER,title TEXT)',
+        'CREATE TEMP TABLE IF NOT EXISTS staging_entries(channel TEXT,start INTEGER,stop INTEGER,title TEXT,description TEXT)',
       );
       clear();
     });
@@ -574,7 +582,7 @@ final class _SqliteStore implements LocalDatabase {
           'INSERT INTO staging_stations VALUES(?,1) ON CONFLICT(channel) DO UPDATE SET occurrences=occurrences+1',
         );
         final interval = _db.prepare(
-          'INSERT INTO staging_entries VALUES(?,?,?,?)',
+          'INSERT INTO staging_entries VALUES(?,?,?,?,?)',
         );
         try {
           for (final entry in batch) {
@@ -587,6 +595,7 @@ final class _SqliteStore implements LocalDatabase {
                   entry.start.microsecondsSinceEpoch,
                   entry.end.microsecondsSinceEpoch,
                   entry.title,
+                  entry.description,
                 ]);
             }
           }
@@ -676,7 +685,7 @@ final class _SqliteStore implements LocalDatabase {
         _db
             .select(
               '''
-      SELECT p.start,p.stop,p.title FROM guide_entries p
+      SELECT p.start,p.stop,p.title,p.description FROM guide_entries p
       JOIN guide_stations s ON s.source=p.source AND s.channel=p.channel
       WHERE p.source=? AND p.channel=? AND s.occurrences=1
       AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.kind='live' AND c.guide_id=p.channel AND NOT ($_allowed))
@@ -697,6 +706,7 @@ final class _SqliteStore implements LocalDatabase {
                 _instant(row['start']),
                 _instant(row['stop']),
                 row['title'] as String,
+                description: row['description'] as String?,
               ),
             ),
       ),

@@ -122,7 +122,16 @@ final class WatchGuideWindow {
     : _clock = now;
   final ScheduleSource source;
   final DateTime Function() _clock;
-  static const visibleRows = 4;
+  int _visibleRows = 4;
+  int get visibleRows => _visibleRows;
+  void resize(int count, ScheduleView? view) {
+    if (count < 1 || count >= 200) throw GuideFailure.invalid;
+    final selected =
+        view?.channels.indexWhere((row) => row.id == _channel) ?? -1;
+    if (selected >= count) _offset += selected - count + 1;
+    _visibleRows = count;
+  }
+
   static const _halfHour = Duration(minutes: 30);
   static const _range = Duration(hours: 2);
   static const _epsilon = Duration(microseconds: 1);
@@ -171,6 +180,10 @@ final class WatchGuideWindow {
     List<GuideChannel> fetch() =>
         source.readWindow(_group, _offset, visibleRows + 1, from, until);
     var rows = fetch();
+    if (rows.isNotEmpty && rows.length < visibleRows && _offset > 0) {
+      _offset = (_offset - (visibleRows - rows.length)).clamp(0, _offset);
+      rows = fetch();
+    }
     if (rows.isEmpty && _offset > 0) {
       _offset = 0;
       rows = fetch();

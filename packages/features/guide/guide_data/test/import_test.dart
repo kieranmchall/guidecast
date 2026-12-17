@@ -58,6 +58,32 @@ void main() {
     return ProviderGuide(db, network, vault, now: () => start);
   }
 
+  for (final text in [
+    'Local landscapes',
+    'token=unsafe',
+    'https://example.invalid',
+    'synthetic-password',
+    'x' * 1025,
+    '',
+  ]) {
+    test('description policy case ${text.length}', () async {
+      final guide = setup(
+        Stream.value(
+          utf8.encode(
+            feed.replaceFirst(
+              '</programme>',
+              '<desc><![CDATA[$text]]></desc></programme>',
+            ),
+          ),
+        ),
+      );
+      await guide.refresh();
+      final p = guide.read('1', start, end).single;
+      expect(p.title, 'Été & Fall');
+      expect(p.description, text == 'Local landscapes' ? text : null);
+    });
+  }
+
   for (final compressed in [false, true]) {
     test(
       'split bytes, exact IDs and repeated autumn hour, gzip=$compressed',

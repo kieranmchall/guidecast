@@ -41,10 +41,14 @@ class SignedInLibrary extends StatefulWidget {
     this.now = DateTime.now,
     this.onReset,
     this.onTune,
+    this.livePreview,
     this.video,
   });
   final DateTime Function() now;
   final GcVideoSurface? video;
+
+  /// Supplied only while an active live session owns the preview.
+  final GcVideoSurface? livePreview;
   final void Function()? onReset;
   final void Function(String id, String label)? onTune;
   final GuidecastSession Function() openSession;
@@ -442,22 +446,23 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         live: (back) => groups(
           Shelf.live,
           back,
-          GcScrollablePane(
-            child: ScheduleBrowser(
-              navigation: _navigation,
-              window: _window!,
-              onTune: tune,
-              allowed: available,
-              status: GuideListings(
-                bloc: _guide!,
-                builder: (_, footer) => CatalogueList(
-                  bloc: bloc,
-                  shelf: Shelf.live,
-                  allowed: allowed,
-                  back: back,
-                  statusOnly: true,
-                  footer: footer,
-                ),
+          GuideListings(
+            bloc: _guide!,
+            builder: (notice) => GcGuideViewport(
+              status: CatalogueList(
+                bloc: bloc,
+                shelf: Shelf.live,
+                allowed: allowed,
+                back: back,
+                statusOnly: true,
+              ),
+              child: ScheduleBrowser(
+                preview: widget.livePreview,
+                navigation: _navigation,
+                window: _window!,
+                onTune: tune,
+                allowed: available,
+                notice: notice,
               ),
             ),
           ),

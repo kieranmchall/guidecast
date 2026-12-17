@@ -153,15 +153,17 @@ class ScheduleBrowser extends StatefulWidget {
   const ScheduleBrowser({
     super.key,
     required this.window,
+    this.preview,
     required this.navigation,
-    required this.status,
+    this.notice,
     required this.onTune,
     required this.allowed,
   });
   final WatchGuideWindow window;
+  final GcVideoSurface? preview;
   final bool Function(String id) allowed;
   final ScheduleNavigation navigation;
-  final Widget status;
+  final String? notice;
   final void Function(String id, String label) onTune;
   @override
   State<ScheduleBrowser> createState() => _BrowserState();
@@ -170,7 +172,7 @@ class ScheduleBrowser extends StatefulWidget {
 class _BrowserState extends State<ScheduleBrowser> {
   final _grid = FocusNode();
   late final _ScheduleBloc _bloc;
-  final _today = FocusNode(), _closeDetails = FocusNode();
+  final _closeDetails = FocusNode();
 
   String? _detailChannel;
   void _dismiss() {
@@ -183,9 +185,7 @@ class _BrowserState extends State<ScheduleBrowser> {
       _dismiss();
       return true;
     }
-    if (!_grid.hasFocus || _today.context == null) return false;
-    _today.requestFocus();
-    return true;
+    return false;
   }
 
   @override
@@ -197,11 +197,21 @@ class _BrowserState extends State<ScheduleBrowser> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final count = GcGuideViewport.capacityOf(context);
+    if (count != widget.window.visibleRows) {
+      final view = _bloc.state.view;
+      widget.window.resize(count, view);
+      if (view != null) _bloc._reload();
+    }
+  }
+
+  @override
   void dispose() {
     widget.navigation._back = null;
     _bloc.close();
     _grid.dispose();
-    _today.dispose();
     _closeDetails.dispose();
     super.dispose();
   }
@@ -254,7 +264,7 @@ class _BrowserState extends State<ScheduleBrowser> {
                 const GcStatus(
                   message: 'Guide unavailable. Check local storage.',
                 ),
-              widget.status,
+              if (widget.notice case final text?) GcStatus(message: text),
             ],
           );
         }
@@ -267,6 +277,8 @@ class _BrowserState extends State<ScheduleBrowser> {
             child: GcForm(
               children: [
                 GcStatus(message: _detail(data)),
+                if (data.selected?.show?.description case final text?)
+                  GcStatus(message: text),
                 GcButton(
                   label: 'Close',
                   focusNode: _closeDetails,
@@ -279,89 +291,54 @@ class _BrowserState extends State<ScheduleBrowser> {
         final previous = data.above || current.id != data.channels.first.id;
         final next = data.below || current.id != data.channels.last.id;
         final description = _detail(data);
-        return GcSectionsList(
-          children: [
-            GcTimeline(
-              focusNode: _grid,
-              start: data.from,
-              end: data.until,
-              now: data.now,
-              description: description,
-              up: previous ? () => move(GuideDirection.up) : null,
-              down: next ? () => move(GuideDirection.down) : null,
-              earlier: () => move(GuideDirection.earlier),
-              later: () => move(GuideDirection.later),
-              activate: activate,
-              rows: [
-                for (final row in data.channels)
-                  GcTimeRow(
-                    label: row.label,
-                    logo: state.logos[row.id],
-                    cells: [
-                      for (final slot in row.slots)
-                        GcTimeCell(
-                          key: ValueKey((
-                            epoch,
-                            row.id,
-                            slot.from,
-                            slot.until,
-                            row.id == data.channel &&
-                                slot.contains(data.anchor),
-                            slot.contains(data.now),
-                          )),
-                          from: slot.from,
-                          until: slot.until,
-                          title: slot.show?.title ?? 'No listings',
-                          selected:
-                              row.id == data.channel &&
-                              slot.contains(data.anchor),
-                          unscheduled: slot.show == null,
-                          choose: () => bloc._send(
-                            _Point(
-                              epoch,
-                              row.id,
-                              slot.contains(data.now) ? data.now : slot.from,
-                            ),
-                          ),
+        return GcTimeline(
+          focusNode: _grid,
+          start: data.from,
+          end: data.until,
+          now: data.now,
+          description: description,
+          synopsis: data.selected?.show?.description,
+          notice: widget.notice,
+          preview: widget.preview,
+          returnToNow: () => move(GuideDirection.now),
+          details: () => bloc._send(_Activate(epoch, watch: false)),
+          up: previous ? () => move(GuideDirection.up) : null,
+          down: next ? () => move(GuideDirection.down) : null,
+          earlier: () => move(GuideDirection.earlier),
+          later: () => move(GuideDirection.later),
+          activate: activate,
+          rows: [
+            for (final row in data.channels)
+              GcTimeRow(
+                label: row.label,
+                logo: state.logos[row.id],
+                cells: [
+                  for (final slot in row.slots)
+                    GcTimeCell(
+                      key: ValueKey((
+                        epoch,
+                        row.id,
+                        slot.from,
+                        slot.until,
+                        row.id == data.channel && slot.contains(data.anchor),
+                        slot.contains(data.now),
+                      )),
+                      from: slot.from,
+                      until: slot.until,
+                      title: slot.show?.title ?? 'No listings',
+                      selected:
+                          row.id == data.channel && slot.contains(data.anchor),
+                      unscheduled: slot.show == null,
+                      choose: () => bloc._send(
+                        _Point(
+                          epoch,
+                          row.id,
+                          slot.contains(data.now) ? data.now : slot.from,
                         ),
-                    ],
-                  ),
-              ],
-            ),
-            GcGuideActions(
-              children: [
-                GcButton(
-                  key: const ValueKey('earlier'),
-                  label: 'Earlier',
-                  kind: GcButtonKind.secondary,
-                  onPressed: () => move(GuideDirection.earlier),
-                ),
-                GcButton(
-                  key: const ValueKey('now'),
-                  label: 'Today / Now',
-                  focusNode: _today,
-                  onPressed: () => move(GuideDirection.now),
-                ),
-                GcButton(
-                  key: const ValueKey('later'),
-                  label: 'Later',
-                  kind: GcButtonKind.secondary,
-                  onPressed: () => move(GuideDirection.later),
-                ),
-                GcButton(
-                  key: ValueKey((
-                    epoch,
-                    data.channel,
-                    data.selected?.from,
-                    data.selected?.until,
-                    data.live,
-                  )),
-                  label: data.live ? 'Watch channel' : 'Programme details',
-                  onPressed: activate,
-                ),
-              ],
-            ),
-            widget.status,
+                      ),
+                    ),
+                ],
+              ),
           ],
         );
       },

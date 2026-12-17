@@ -32,7 +32,7 @@ export 'src/navigation.dart'
         GcScreenCheck,
         GcSectionsList;
 export 'src/timeline.dart'
-    show GcGuideActions, GcTimeline, GcTimeRow, GcTimeCell, GcScrollablePane;
+    show GcGuideActions, GcTimeline, GcTimeRow, GcTimeCell, GcGuideViewport;
 export 'src/video.dart'
     show
         GcTheatre,

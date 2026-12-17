@@ -18,17 +18,26 @@ final class GuideStation extends GuideEntry {
 }
 
 final class GuideInterval extends GuideEntry {
-  GuideInterval(super.channel, this.start, this.end, this.title) {
+  GuideInterval(
+    super.channel,
+    this.start,
+    this.end,
+    this.title, {
+    this.description,
+  }) {
     if (!start.isUtc ||
         !end.isUtc ||
         !end.isAfter(start) ||
         title.trim().isEmpty ||
         title.length > 1024 ||
-        title.contains('://'))
+        title.contains('://') ||
+        (description != null &&
+            (description!.length > 1024 || description!.contains('://'))))
       throw DatabaseFailure.invalid;
   }
   final DateTime start, end;
   final String title;
+  final String? description;
 }
 
 final class GuideWindow {

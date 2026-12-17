@@ -134,21 +134,12 @@ final class GuideBloc extends Bloc<GuideIntent, GuideState> {
 class GuideListings extends StatelessWidget {
   const GuideListings({super.key, required this.bloc, required this.builder});
   final GuideBloc bloc;
-  final Widget Function(Map<String, String>, Widget) builder;
+  final Widget Function(String? notice) builder;
   @override
   Widget build(BuildContext context) => BlocBuilder<GuideBloc, GuideState>(
     bloc: bloc,
     builder: (_, state) {
       final status = state.status;
-      final local = status.saved
-          ?.toLocal()
-          .toIso8601String()
-          .split('.')
-          .first
-          .replaceFirst('T', ' ');
-      final freshness = local == null
-          ? 'No saved guide'
-          : 'Guide updated $local · Unzoned times use this device’s time zone.';
       final message = switch (status.error) {
         GuideFailure.denied => 'Check your provider account.',
         GuideFailure.storage => 'Check available storage.',
@@ -158,28 +149,9 @@ class GuideListings extends StatelessWidget {
         null => status.busy ? 'Refreshing guide…' : null,
       };
       return builder(
-        {
-          for (final entry in state.current.entries)
-            entry.key: '${entry.value.localTime} · ${entry.value.title}',
-        },
-        GcForm(
-          children: [
-            GcStatus(
-              kind: status.error != null
-                  ? GcStatusKind.error
-                  : status.busy
-                  ? GcStatusKind.loading
-                  : GcStatusKind.info,
-              message: message == null ? freshness : '$message $freshness',
-            ),
-            GcButton(
-              label: 'Refresh guide',
-              onPressed: status.error == GuideFailure.denied
-                  ? null
-                  : () => bloc.add(ReloadGuide()),
-            ),
-          ],
-        ),
+        message == null || status.saved == null
+            ? message
+            : '$message Saved listings remain available.',
       );
     },
   );

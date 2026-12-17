@@ -145,7 +145,12 @@ void main() {
         await capture('warning');
         await tap('Retry Live TV');
         expect(network.requests, 7);
-        await tap('Today / Now');
+        tester
+            .widget<GcTimeline>(find.byType(GcTimeline))
+            .focusNode
+            .requestFocus();
+        await tester.pumpAndSettle();
+        await key(LogicalKeyboardKey.home);
         await capture('guide');
         final focus = FocusManager.instance.primaryFocus;
         tester.binding.handleAppLifecycleStateChanged(
@@ -159,7 +164,12 @@ void main() {
         expect(network.requests, 11);
         expect(db.lastSuccess(LibraryKind.live), saved);
         expect(FocusManager.instance.primaryFocus, same(focus));
-        await tap('Today / Now');
+        tester
+            .widget<GcTimeline>(find.byType(GcTimeline))
+            .focusNode
+            .requestFocus();
+        await tester.pumpAndSettle();
+        await key(LogicalKeyboardKey.home);
         await key(choose);
         expect(
           find.textContaining('Playback is not connected'),
@@ -170,12 +180,14 @@ void main() {
           tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode.hasFocus,
           isTrue,
         );
-        await tap('Refresh guide');
+        expect(find.text('Refresh guide'), findsNothing);
+        await tester.ensureVisible(find.textContaining('Guide unavailable'));
+        await tester.pumpAndSettle();
         expect(find.textContaining('Guide unavailable'), findsOneWidget);
         await capture('guide_error');
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
         await tester.pump(const Duration(days: 2));
-        expect(network.requests, 12);
+        expect(network.requests, 11);
       },
     );
 

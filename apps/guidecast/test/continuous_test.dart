@@ -238,7 +238,16 @@ void main() {
           if (label == 'Live TV')
             expect(find.textContaining('Evening news'), findsWidgets);
           if (label == 'Live TV') {
-            await tester.tap(find.text('Today / Now'));
+            await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+            await tester.pumpAndSettle();
+            expect(
+              tester
+                  .widget<GcTimeline>(find.byType(GcTimeline))
+                  .focusNode
+                  .hasFocus,
+              isTrue,
+            );
+            await tester.sendKeyEvent(LogicalKeyboardKey.home);
             await tester.pumpAndSettle();
             for (var i = 1; i < 220; i++) {
               await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
