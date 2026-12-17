@@ -28,11 +28,15 @@ enum GcPictureShape {
   };
 }
 
+typedef _CaptionArea = ({Size viewport, double bottom});
+
 class _Shape extends InheritedWidget {
-  const _Shape({required this.shape, required super.child});
+  const _Shape({required this.shape, required this.area, required super.child});
+  final _CaptionArea? area;
   final GcPictureShape shape;
   @override
-  bool updateShouldNotify(_Shape oldWidget) => shape != oldWidget.shape;
+  bool updateShouldNotify(_Shape oldWidget) =>
+      shape != oldWidget.shape || area != oldWidget.area;
 }
 
 class GcVideoSlot extends StatefulWidget {
@@ -68,6 +72,33 @@ class _SlotState extends State<GcVideoSlot> {
   // Reparent the same video subtree, including its focused action.
   final _frameKey = GlobalKey();
   final _inputKey = GlobalKey();
+  final _controlsKey = GlobalKey();
+  _CaptionArea? _area;
+  bool _measuring = false;
+
+  // The bar can wrap, resize, or move above a safe inset. Use its actual
+  // top edge rather than guessing how many lines of controls are visible.
+  void _measure() {
+    if (_measuring || widget.controls == null) return;
+    _measuring = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measuring = false;
+      if (!mounted || widget.controls == null) return;
+      final frame = _frameKey.currentContext?.findRenderObject();
+      final bar = _controlsKey.currentContext?.findRenderObject();
+      if (frame is! RenderBox ||
+          bar is! RenderBox ||
+          !frame.hasSize ||
+          !bar.hasSize)
+        return;
+      final top = bar.localToGlobal(Offset.zero, ancestor: frame).dy;
+      final next = (
+        viewport: frame.size,
+        bottom: top - Roles.of(context).controlGap,
+      );
+      if (next != _area) setState(() => _area = next);
+    });
+  }
 
   Object? _activate(Intent intent) {
     widget.onPressed();
@@ -77,6 +108,8 @@ class _SlotState extends State<GcVideoSlot> {
   @override
   Widget build(BuildContext context) {
     final fullScreen = widget.fullScreen;
+    MediaQuery.sizeOf(context);
+    _measure();
     final roles = Roles.of(context);
     // Keep focus and activation when moving in or out of the preview
     // ring. Ink would tint the picture on hover, focus and press.
@@ -107,6 +140,7 @@ class _SlotState extends State<GcVideoSlot> {
               child: IgnorePointer(
                 child: _Shape(
                   shape: widget.shape,
+                  area: widget.controls == null ? null : _area,
                   child: Builder(builder: widget.surface),
                 ),
               ),
@@ -179,7 +213,19 @@ class _SlotState extends State<GcVideoSlot> {
               minimum: fullScreen
                   ? roles.pageInsets
                   : EdgeInsets.all(roles.panelInset),
-              child: Align(alignment: Alignment.bottomCenter, child: controls),
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: NotificationListener<SizeChangedLayoutNotification>(
+                  onNotification: (_) {
+                    _measure();
+                    return false;
+                  },
+                  child: SizeChangedLayoutNotifier(
+                    key: _controlsKey,
+                    child: controls,
+                  ),
+                ),
+              ),
             ),
         ],
       ),
@@ -202,6 +248,9 @@ class _SlotState extends State<GcVideoSlot> {
 /// Frame dimensions describe the composed pixels, never the coded source.
 abstract interface class GcVideoFeed {
   void compose(GcPictureShape shape);
+
+  /// Normalized lower edge within the fitted picture. Null restores default placement.
+  void Function(double? fraction) get positionCaptions;
   Stream<({Uint8List rgba, int columns, int rows})?> get frames;
 }
 
@@ -237,6 +286,28 @@ final class _PictureState extends State<GcVideoPicture> {
   }
 
   GcPictureShape? _shape;
+  _CaptionArea? _area;
+
+  void _place() {
+    final area = _area;
+    final image = _image;
+    if (area == null || image == null || area.viewport.isEmpty) {
+      widget.feed.positionCaptions(null);
+      return;
+    }
+    final source = Size(image.width.toDouble(), image.height.toDouble());
+    final fitted = applyBoxFit(
+      BoxFit.contain,
+      source,
+      area.viewport,
+    ).destination;
+    final bounds = Alignment.center.inscribe(
+      fitted,
+      Offset.zero & area.viewport,
+    );
+    widget.feed.positionCaptions((area.bottom - bounds.top) / bounds.height);
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -244,9 +315,10 @@ final class _PictureState extends State<GcVideoPicture> {
   }
 
   void _configure() {
-    final shape =
-        context.dependOnInheritedWidgetOfExactType<_Shape>()?.shape ??
-        GcPictureShape.automatic;
+    final layout = context.dependOnInheritedWidgetOfExactType<_Shape>();
+    final shape = layout?.shape ?? GcPictureShape.automatic;
+    _area = layout?.area;
+    _place();
     if (_shape == shape) return;
     _shape = shape;
     _decoding = null;
@@ -278,10 +350,13 @@ final class _PictureState extends State<GcVideoPicture> {
             image.dispose();
             return;
           }
+          final resized =
+              image.width != _image?.width || image.height != _image?.height;
           setState(() {
             _clear();
             _image = image;
           });
+          if (resized) _place();
         },
       );
     }, onDone: () => setState(_clear));

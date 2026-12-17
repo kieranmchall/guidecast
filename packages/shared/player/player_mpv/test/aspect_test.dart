@@ -3,7 +3,8 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:design_system/design_system.dart';
-import 'package:flutter/widgets.dart' show Size, GlobalKey;
+import 'package:flutter/services.dart' show FontLoader;
+import 'package:flutter/widgets.dart' show FocusNode, GlobalKey, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
@@ -139,11 +140,46 @@ bool _hasCaption(Uint8List rgba) {
   return false;
 }
 
+({int width, int height, int bottom}) _captionBounds(
+  Uint8List pixels,
+  int width,
+  int bottom,
+) {
+  var minX = width, maxX = 0, minY = bottom, maxY = 0;
+  final height = pixels.length ~/ (4 * width);
+  for (var y = height ~/ 3; y < bottom; y++) {
+    for (var x = 0; x < width; x++) {
+      final i = (y * width + x) * 4;
+      if (pixels[i] > 170 && pixels[i + 1] > 170 && pixels[i + 2] > 170) {
+        minX = min(minX, x);
+        maxX = max(maxX, x);
+        minY = min(minY, y);
+        maxY = max(maxY, y);
+      }
+    }
+  }
+  return (width: maxX - minX, height: maxY - minY, bottom: maxY);
+}
+
 void main() {
   _Binding();
   final fixtures = Fixtures();
   setUpAll(() async {
     await fixtures.start();
+    final fonts =
+        '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts';
+    await (FontLoader('Roboto')
+          ..addFont(
+            File('$fonts/Roboto-Regular.ttf')
+                .readAsBytes()
+                .then(ByteData.sublistView),
+          )
+          ..addFont(
+            File('$fonts/Roboto-Medium.ttf')
+                .readAsBytes()
+                .then(ByteData.sublistView),
+          ))
+        .load();
     for (final wide in [false, true]) {
       await _card(fixtures.directory, wide);
     }
@@ -185,11 +221,53 @@ void main() {
           final surface = mpvSurface(player);
           final original = wide ? 16 / 9 : 4 / 3;
           final slot = GlobalKey();
-          Future<void> show(GcPictureShape mode, {bool full = true}) async {
+          final launcher = FocusNode();
+          addTearDown(launcher.dispose);
+          Future<Uint8List> capture() async {
+            final shot = captureImage(tester.element(find.byType(GcApp)));
+            return (await tester.runAsync(() async {
+              final image = await shot;
+              final data = (await image.toByteData())!.buffer.asUint8List();
+              image.dispose();
+              return data;
+            }))!;
+          }
+
+          Future<void> show(
+            GcPictureShape mode, {
+            bool full = true,
+            bool controls = false,
+          }) async {
             final picture = GcVideoSlot(
               key: slot,
               surface: surface,
               label: 'Card',
+              controlFocus: controls,
+              controls: controls
+                  ? GcTransportBar(
+                      actions: [
+                        for (final label in [
+                          'Pause',
+                          'Back 10 seconds',
+                          'Forward 10 seconds',
+                          'Aspect ratio · ${mode.label}',
+                          'Exit playback',
+                        ])
+                          GcButton(
+                            label: label,
+                            focusNode: label.startsWith('Aspect')
+                                ? launcher
+                                : null,
+                            kind:
+                                label.startsWith('Aspect') ||
+                                    label == 'Exit playback'
+                                ? GcButtonKind.secondary
+                                : GcButtonKind.primary,
+                            onPressed: () => fail('Unexpected action'),
+                          ),
+                      ],
+                    )
+                  : null,
               shape: mode,
               fullScreen: full,
               onPressed: () => fail('Unexpected tap'),
@@ -241,13 +319,7 @@ void main() {
             late Uint8List pixels;
             for (var attempt = 0; attempt < 25; attempt++) {
               await tester.pump();
-              final shot = captureImage(tester.element(find.byType(GcApp)));
-              pixels = (await tester.runAsync(() async {
-                final image = await shot;
-                final data = (await image.toByteData())!.buffer.asUint8List();
-                image.dispose();
-                return data;
-              }))!;
+              pixels = await capture();
               if (_hasCaption(pixels)) break;
               await tester.runAsync(
                 () => Future<void>.delayed(const Duration(milliseconds: 80)),
@@ -275,6 +347,46 @@ void main() {
               closeTo(caption, caption * 0.10),
               reason: 'caption proportions in ${mode.name}',
             );
+            // Capture the actual transport over the running picture. The cue
+            // must fit entirely above it at the same size and proportions.
+            await show(mode, controls: true);
+            launcher.requestFocus();
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
+            final top = tester
+                .getTopLeft(find.byType(GcTransportBar))
+                .dy
+                .floor();
+            final width = size.width.toInt();
+            final height = size.height.toInt();
+            final bare = _captionBounds(pixels, width, height);
+            late Uint8List combined;
+            for (var attempt = 0; attempt < 15; attempt++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 80)),
+              );
+              await tester.pump();
+              combined = await capture();
+              final bounds = _captionBounds(combined, width, top);
+              if ((bounds.width - bare.width).abs() <= 3 &&
+                  (bounds.height - bare.height).abs() <= 2)
+                break;
+            }
+            if (directory != null)
+              await tester.runAsync(
+                () =>
+                    File('$directory/$layout-$name-${mode.name}-controls.rgba')
+                        .writeAsBytes(combined),
+              );
+            expect(launcher.hasPrimaryFocus, isTrue);
+            final visible = _captionBounds(combined, width, top);
+            expect(
+              visible.width,
+              closeTo(bare.width, 3),
+              reason: 'complete caption above transport for ${mode.name}',
+            );
+            expect(visible.height, closeTo(bare.height, 2));
+            expect(visible.bottom, lessThan(top - 2));
             if (mode == GcPictureShape.cinema) {
               final active = tester.element(find.byType(GcVideoPicture));
               await show(mode, full: false);

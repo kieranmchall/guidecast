@@ -267,6 +267,7 @@ API int gc_command(Player *p, int op, int64_t value) {
         return mpv_command_async(p->mpv, 0, cmd);
     }
     snprintf(arg, sizeof(arg), "%lld", (long long)value);
+    if (op == 4) return mpv_set_property_string(p->mpv, "sub-pos", arg);
     return mpv_set_property_string(p->mpv, op == 2 ? "aid" : "sid", value ? arg : "no");
 }
 

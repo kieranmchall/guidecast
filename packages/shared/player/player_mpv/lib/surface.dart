@@ -11,6 +11,9 @@ final class _Feed implements GcVideoFeed {
   @override
   void compose(GcPictureShape shape) => composeFor(player, shape.ratio);
   @override
+  void Function(double?) get positionCaptions =>
+      (bottom) => positionCaptionsFor(player, bottom);
+  @override
   Stream<({Uint8List rgba, int columns, int rows})?> get frames =>
       framesFor(player).map(
         (frame) => frame == null

@@ -64,6 +64,12 @@ void composeFor(PlayerEngine player, double? ratio) {
   engine._currentPlayback?._resized = true;
 }
 
+void positionCaptionsFor(PlayerEngine player, double? bottom) {
+  (player as _Engine)._captionPosition = bottom == null
+      ? 100
+      : (bottom * 100).floor().clamp(0, 100);
+}
+
 /// Private to this package. Only the Flutter bridge subscribes to frames.
 Stream<Frame?> framesFor(PlayerEngine player) {
   final engine = player as _Engine;
@@ -94,6 +100,7 @@ final class _Engine extends SessionPlayer {
   final _frames = StreamController<Frame?>.broadcast();
   Frame? _latest;
   double? _ratio;
+  int _captionPosition = 100;
   _Playback? _currentPlayback;
 
   @override
@@ -154,6 +161,7 @@ final class _Playback {
   Pointer<Uint8> _buffer = nullptr, _pixels = nullptr;
   int _pixelBytes = 0;
   bool _resized = false;
+  int _captionPosition = 100;
   Timer? _clock, _deadline;
   bool _pumping = false, _started = false, _ready = false;
   int _offset = 0, _consumed = 0;
@@ -374,6 +382,11 @@ final class _Playback {
       _pixels = nullptr;
       _pixels = malloc<Uint8>(length);
       _pixelBytes = length;
+    }
+    if (_captionPosition != engine._captionPosition) {
+      _captionPosition = engine._captionPosition;
+      // Subtitle placement must never interrupt the active playback session.
+      if (_command(handle, 4, _captionPosition) >= 0) _resized = true;
     }
     final result = _draw(handle, w, h, _pixels, _resized ? 1 : 0);
     _resized = false;
