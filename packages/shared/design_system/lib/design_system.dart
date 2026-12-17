@@ -5,6 +5,7 @@ export 'src/controls.dart'
     show
         GcButton,
         GcDetails,
+        GcChoices,
         GcConfirmation,
         GcButtonKind,
         GcPasswordField,

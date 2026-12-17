@@ -136,7 +136,7 @@ void _validateLegacyRows(Database db) {
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 8 || version < 0) throw DatabaseFailure.migration;
+    if (version > 9 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -212,6 +212,15 @@ void _migrate(Database db) {
         'CREATE TABLE IF NOT EXISTS movie_extras(id TEXT PRIMARY KEY, title TEXT NOT NULL, summary TEXT, duration TEXT, year TEXT, rating TEXT)',
       );
       db.userVersion = 8;
+    }
+    if (version < 9) {
+      db.execute(
+        'CREATE TABLE IF NOT EXISTS series_cache(id TEXT PRIMARY KEY,title TEXT NOT NULL)',
+      );
+      db.execute(
+        'CREATE TABLE IF NOT EXISTS episodes(series TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, season INTEGER, number INTEGER, format TEXT, summary TEXT, PRIMARY KEY(series,id))',
+      );
+      db.userVersion = 9;
     }
     db.select(
       'SELECT g.kind,g.id,s.failures,s.retry_us,s.reset_pending FROM protected_groups g,pin_state s LIMIT 0',
@@ -384,6 +393,80 @@ final class _SqliteStore implements LocalDatabase {
         'SELECT 1 FROM channels c WHERE c.kind=? AND c.id=? AND $_allowed',
         [key.kind.name, key.id],
       ).isNotEmpty,
+    );
+  }
+
+  @override
+  bool visibleSeries(String id, String title) {
+    _check();
+    final filter = _filter(LibraryPage(LibraryKind.series));
+    return _storage(
+      () => _db.select(
+        "SELECT 1 FROM channels c WHERE c.kind='series' AND c.id=? AND c.title=? AND ($filter)",
+        [id, title],
+      ).isNotEmpty,
+    );
+  }
+
+  @override
+  List<EpisodeRow>? episodes(String id, String title) {
+    if (!visibleSeries(id, title)) return null;
+    return _storage(() {
+      if (_db.select('SELECT 1 FROM series_cache WHERE id=? AND title=?', [
+        id,
+        title,
+      ]).isEmpty)
+        return null;
+      return List<EpisodeRow>.unmodifiable(
+        _db
+            .select('SELECT * FROM episodes WHERE series=? ORDER BY rowid', [
+              id,
+            ])
+            .map(
+              (r) => EpisodeRow(
+                r['id'] as String,
+                r['title'] as String,
+                season: r['season'] as int?,
+                number: r['number'] as int?,
+                format: r['format'] as String?,
+                summary: r['summary'] as String?,
+              ),
+            ),
+      );
+    });
+  }
+
+  @override
+  void cacheEpisodes(String id, String title, List<EpisodeRow> rows) {
+    if (!visibleSeries(id, title) ||
+        rows.map((row) => row.id).toSet().length != rows.length)
+      throw DatabaseFailure.invalid;
+    _storage(
+      () => _atomic(_db, () {
+        _db.execute(
+          'INSERT OR REPLACE INTO series_cache(id,title) VALUES (?,?)',
+          [id, title],
+        );
+        _db.execute('DELETE FROM episodes WHERE series=?', [id]);
+        final insert = _db.prepare(
+          'INSERT INTO episodes(series,id,title,season,number,format,summary) VALUES (?,?,?,?,?,?,?)',
+        );
+        try {
+          for (final row in rows) {
+            insert.execute([
+              id,
+              row.id,
+              row.title,
+              row.season,
+              row.number,
+              row.format,
+              row.summary,
+            ]);
+          }
+        } finally {
+          insert.close();
+        }
+      }),
     );
   }
 
@@ -773,6 +856,14 @@ final class _SqliteStore implements LocalDatabase {
             "DELETE FROM movie_extras WHERE NOT EXISTS (SELECT 1 FROM channels c WHERE c.kind='movies' AND c.id=movie_extras.id AND c.title=movie_extras.title)",
           );
         }
+        if (kind == LibraryKind.series) {
+          _db.execute(
+            "DELETE FROM series_cache WHERE NOT EXISTS (SELECT 1 FROM channels c WHERE c.kind='series' AND c.id=series_cache.id AND c.title=series_cache.title)",
+          );
+          _db.execute(
+            'DELETE FROM episodes WHERE NOT EXISTS (SELECT 1 FROM series_cache s WHERE s.id=episodes.series)',
+          );
+        }
         if (_custom(kind)) _appendGroups(kind);
         _db.execute(
           'INSERT OR REPLACE INTO published(kind,total,success_ms) SELECT ?,COUNT(*),? FROM incoming_channels',
@@ -1056,6 +1147,8 @@ final class _SqliteStore implements LocalDatabase {
           'guide_entries',
           'guide_sources',
           'movie_extras',
+          'episodes',
+          'series_cache',
         ]) {
           _db.execute('DELETE FROM $table');
         }

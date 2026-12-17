@@ -92,6 +92,22 @@ final class MemoryDatabase implements LocalDatabase {
         false;
   }
 
+  final _episodes = <(String, String), List<EpisodeRow>>{};
+  @override
+  bool visibleSeries(String id, String title) =>
+      _visible(LibraryPage(LibraryKind.series))
+          .any((row) => row.id == id && row.title == title);
+  @override
+  List<EpisodeRow>? episodes(String id, String title) =>
+      visibleSeries(id, title) ? _episodes[(id, title)] : null;
+  @override
+  void cacheEpisodes(String id, String title, List<EpisodeRow> rows) {
+    if (!visibleSeries(id, title) ||
+        rows.map((row) => row.id).toSet().length != rows.length)
+      throw DatabaseFailure.invalid;
+    _episodes[(id, title)] = List.unmodifiable(rows);
+  }
+
   final _extras = <(String, String), MovieExtras>{};
   @override
   bool visibleMovie(String id, String title) =>
@@ -387,6 +403,8 @@ final class MemoryDatabase implements LocalDatabase {
       publish: (success) {
         _published[kind] = success;
         _rows[kind] = listings.values.toList();
+        if (kind == LibraryKind.series)
+          _episodes.removeWhere((key, _) => listings[key.$1]?.title != key.$2);
         if (kind == LibraryKind.movies)
           _extras.removeWhere((key, _) => listings[key.$1]?.title != key.$2);
         _groups[kind] = groups.values.toList();
@@ -424,6 +442,7 @@ final class MemoryDatabase implements LocalDatabase {
     _times.clear();
     _rows.clear();
     _extras.clear();
+    _episodes.clear();
     _published.clear();
     _groups.clear();
     _order.clear();
@@ -442,6 +461,54 @@ final class MemoryDatabase implements LocalDatabase {
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  test(
+    'episode metadata respects series identity, relock, replacement and reset',
+    () {
+      final db = open();
+      const kind = LibraryKind.series;
+      final group = LibraryKey(kind, 'g');
+      void publish(String title) {
+        db.beginSection(kind)
+          ..stage([
+            GroupRow('g', 'Shows'),
+            ListingRow('1', title, groups: ['g']),
+            ListingRow('2', title),
+          ])
+          ..commit();
+      }
+
+      publish('Same');
+      final row = EpisodeRow(
+        '4',
+        'Episode',
+        season: 0,
+        number: 1,
+        format: 'mkv',
+      );
+      db.cacheEpisodes('1', 'Same', [row]);
+      expect(db.episodes('2', 'Same'), isNull);
+      expect(
+        () => db.cacheEpisodes('1', 'Same', [row, row]),
+        throwsA(DatabaseFailure.invalid),
+      );
+      db.setProtected(group, enabled: true);
+      expect(db.episodes('1', 'Same'), isNull);
+      expect(
+        () => db.cacheEpisodes('1', 'Same', []),
+        throwsA(DatabaseFailure.invalid),
+      );
+      db.unlockGroup(group);
+      expect(db.episodes('1', 'Same')?.single.format, 'mkv');
+      publish('Changed');
+      publish('Same');
+      expect(db.episodes('1', 'Same'), isNull);
+      db.cacheEpisodes('1', 'Same', []);
+      expect(db.episodes('1', 'Same'), isEmpty);
+      db.reset();
+      expect(db.visibleSeries('1', 'Same'), isFalse);
+    },
+  );
+
   test('movie details follow identity, relock, replacement and reset', () {
     final db = open();
     const kind = LibraryKind.movies;

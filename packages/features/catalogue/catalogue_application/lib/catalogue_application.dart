@@ -157,14 +157,14 @@ final class RefreshCatalogue {
   }
 }
 
-final class BrowseMovies {
-  BrowseMovies(this._repository);
-  final MovieRepository _repository;
+final class BrowseTitles {
+  BrowseTitles(this._repository);
+  final TitleRepository _repository;
   bool visible(Listing item) =>
-      item.id.shelf == Shelf.movies && _repository.visible(item);
-  MovieDetails? cached(Listing item) =>
+      item.id.shelf != Shelf.live && _repository.visible(item);
+  TitleDetails? cached(Listing item) =>
       visible(item) ? _repository.cached(item) : null;
-  Future<MovieDetails> refresh(Listing item) => _repository.refresh(item);
+  Future<TitleDetails> refresh(Listing item) => _repository.refresh(item);
   Future<Uint8List?> poster(Listing item) async =>
       visible(item) ? _repository.poster(item) : null;
   void dispose() => _repository.dispose();

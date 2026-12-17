@@ -172,6 +172,9 @@ abstract interface class LocalDatabase {
   void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);
   bool visibleMovie(String id, String title);
+  bool visibleSeries(String id, String title);
+  List<EpisodeRow>? episodes(String id, String title);
+  void cacheEpisodes(String id, String title, List<EpisodeRow> rows);
   MovieExtras? movieExtras(String id, String title);
   void cacheMovie(String id, String title, MovieExtras extras);
   List<GroupRow> groups(LibraryPage page);
@@ -249,6 +252,28 @@ final class MovieExtras {
     }
   }
   final String? summary, duration, year, rating;
+}
+
+/// Sanitised episode metadata. Episode identity never depends on ordinal.
+final class EpisodeRow {
+  final String id, title;
+  EpisodeRow(
+    this.id,
+    this.title, {
+    this.season,
+    this.number,
+    this.format,
+    this.summary,
+  }) {
+    if (!LibraryRow._identifier.hasMatch(id) ||
+        title.trim().isEmpty ||
+        !LibraryRow._safe(title) ||
+        [season, number].whereType<int>().any((n) => n < 0 || n > 999999) ||
+        [format, summary].whereType<String>().any((s) => !LibraryRow._safe(s)))
+      throw DatabaseFailure.invalid;
+  }
+  final int? season, number;
+  final String? format, summary;
 }
 
 final class GroupRow extends LibraryRow {
