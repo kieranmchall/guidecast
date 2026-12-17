@@ -161,3 +161,33 @@ final class PlaybackSession {
     unawaited(_states.close());
   }
 }
+
+final class LivePage {
+  LivePage(this.group, this.offset, List<LiveChoice> rows)
+    : more = rows.length > windowCount,
+      items = List.unmodifiable(rows.take(windowCount));
+  static const windowCount = 12;
+  final LiveChoice? group;
+  final int offset;
+  final bool more;
+  final List<LiveChoice> items;
+  bool get previous => offset > 0;
+}
+
+final class BrowseLive {
+  BrowseLive(this._directory);
+  final LiveDirectory _directory;
+  Stream<void> get changes => _directory.changes;
+  LivePage call({LiveChoice? group, LivePage? current, bool? forward}) {
+    final movement = forward == null
+        ? 0
+        : forward
+        ? LivePage.windowCount
+        : -LivePage.windowCount;
+    final start = (current?.offset ?? 0) + movement;
+    final offset = start < 0 ? 0 : start;
+    final rows = _directory.read(group?.id, offset, LivePage.windowCount + 1);
+    if (rows.isEmpty && offset > 0) return call(group: group);
+    return LivePage(group, offset, rows);
+  }
+}
