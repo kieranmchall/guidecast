@@ -10,6 +10,7 @@ dependencies:
   database_core: any
   vault_core: any
 dev_dependencies:
+  database_testing: any
   test: ^1.32.0
   player_testing: any
   vault_testing: any

@@ -139,6 +139,7 @@ abstract interface class LocalDatabase {
   /// Null means no successful publication yet. Zero means valid empty data.
   int? count(LibraryKind kind);
   DateTime? lastSuccess(LibraryKind kind);
+  bool containsListing(LibraryKey key);
   bool isSaved(LibraryKey key);
   void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);

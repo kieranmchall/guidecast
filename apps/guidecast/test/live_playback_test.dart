@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:database_core/database_core.dart';
+import 'package:database_testing/database_testing.dart';
 import 'package:network_core/network_core.dart';
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_data/playback_data.dart';
@@ -18,9 +20,10 @@ void main() {
   late Uri base;
   late OriginPolicy policy;
   late CredentialVault vault;
+  late MemoryDatabase db;
   late List<String> requests;
   late int? rejection;
-  late bool incompatible;
+  late String? incompatible;
 
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('guidecast-live-');
@@ -52,6 +55,14 @@ void main() {
     addTearDown(() => server.close(force: true));
     base = Uri.http('127.0.0.1:${server.port}', '');
     policy = OriginPolicy(consentedHttp: [base]);
+    db = MemoryDatabase();
+    addTearDown(db.close);
+    db.beginSection(LibraryKind.live)
+      ..stage([
+        for (final id in ['1', '2', '3', '7', '8'])
+          ListingRow(id, 'Channel $id'),
+      ])
+      ..commit();
     vault = FakeVaultStore().open(VaultAccount.generate());
     addTearDown(vault.close);
     await vault.replace(
@@ -59,7 +70,7 @@ void main() {
     );
     requests = [];
     rejection = null;
-    incompatible = false;
+    incompatible = null;
     server.listen((request) async {
       final response = request.response;
       try {
@@ -69,7 +80,7 @@ void main() {
           response.statusCode = code;
         } else if (path.endsWith('.m3u8')) {
           response.write(
-            incompatible ? 'unsupported' : '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/stream.ts\n#EXT-X-ENDLIST\n',
+            incompatible ?? '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/stream.ts\n#EXT-X-ENDLIST\n',
           );
         } else {
           await response.addStream(
@@ -85,7 +96,7 @@ void main() {
 
   PlaybackSession create(PlayerEngine engine) {
     addTearDown(engine.dispose);
-    final session = PlaybackSession(XtreamLive(engine, vault, policy));
+    final session = PlaybackSession(XtreamLive(engine, vault, policy, db));
     addTearDown(session.dispose);
     return session;
   }
@@ -131,13 +142,26 @@ void main() {
     });
   }
   test('incompatible HLS falls back once to direct MPEG-TS', () async {
-    incompatible = true;
+    incompatible = '#EXTM3U\n#EXT-X-TARGETDURATION:invalid\n';
     final session = create(createMpvPlayer(policy, silent: true));
     expect(await start(session, '7'), LiveStatus.playing);
     expect(requests, [
       '/live/test/synthetic/7.m3u8',
       '/live/test/synthetic/7.ts',
     ]);
+  });
+  test('a removed channel cannot reopen after backoff', () async {
+    final engine = ScriptedPlayer();
+    final session = create(engine);
+    expect(await start(session, '1'), LiveStatus.playing);
+    final retry = session.states.firstWhere(
+      (s) => s == LiveStatus.reconnecting,
+    );
+    engine.interrupt(PlayerFailure.transport);
+    await retry;
+    db.beginSection(LibraryKind.live).commit();
+    expect(await session.states.first, LiveStatus.blocked);
+    expect(engine.commands, ['open', 'stop']);
   });
   for (final code in [404, 415]) {
     test('missing HLS endpoint $code permits one TS fallback', () async {

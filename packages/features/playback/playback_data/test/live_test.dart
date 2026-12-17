@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:database_core/database_core.dart';
+import 'package:database_testing/database_testing.dart';
 import 'package:network_core/network_core.dart';
 import 'package:playback_data/playback_data.dart';
 import 'package:playback_domain/playback_domain.dart';
@@ -41,9 +43,18 @@ final class _Delayed extends SessionPlayer {
 
 void main() {
   late CredentialVault vault;
+  late MemoryDatabase db;
   final base = Uri.parse('http://localhost:6789/base');
   final policy = OriginPolicy(consentedHttp: [base]);
   setUp(() async {
+    db = MemoryDatabase();
+    addTearDown(db.close);
+    db.beginSection(LibraryKind.live)
+      ..stage([
+        for (final id in ['1', '2', '3', '7', '8'])
+          ListingRow(id, 'Channel $id'),
+      ])
+      ..commit();
     vault = FakeVaultStore().open(VaultAccount.generate());
     addTearDown(vault.close);
     await vault.replace(
@@ -53,7 +64,7 @@ void main() {
   test('a late first resolution cannot open after switching', () async {
     final player = _Delayed();
     addTearDown(player.dispose);
-    final transport = XtreamLive(player, vault, policy);
+    final transport = XtreamLive(player, vault, policy, db);
     addTearDown(transport.stop);
     final stale = transport.start(LiveChannel('1'), LiveFormat.hls).toList();
     await Future<void>.delayed(Duration.zero);
@@ -81,7 +92,7 @@ void main() {
   test('scripted engine stalls, resumes and reports denial', () async {
     final player = ScriptedPlayer();
     addTearDown(player.dispose);
-    final transport = XtreamLive(player, vault, policy);
+    final transport = XtreamLive(player, vault, policy, db);
     addTearDown(transport.stop);
     final events = StreamIterator(
       transport.start(LiveChannel('1'), LiveFormat.hls).distinct(),
@@ -103,7 +114,7 @@ void main() {
   test('refuses unapproved plaintext before dispatch', () async {
     final player = ScriptedPlayer();
     addTearDown(player.dispose);
-    final transport = XtreamLive(player, vault, OriginPolicy());
+    final transport = XtreamLive(player, vault, OriginPolicy(), db);
     addTearDown(transport.stop);
     expect(
       await transport.start(LiveChannel('1'), LiveFormat.hls).first,

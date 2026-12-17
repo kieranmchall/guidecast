@@ -14,6 +14,12 @@ final class MemoryDatabase implements LocalDatabase {
   }
 
   @override
+  bool containsListing(LibraryKey key) {
+    _check();
+    return _rows[key.kind]?.any((item) => item.id == key.id) ?? false;
+  }
+
+  @override
   bool isSaved(LibraryKey key) {
     _check();
     return _favourites.contains(key);
@@ -198,6 +204,8 @@ void databaseContract(LocalDatabase Function() open) {
     final result = db.listings(
       LibraryPage(live, group: 'news', offset: 1, limit: 1),
     );
+    expect(db.containsListing(LibraryKey(live, 'last')), isTrue);
+    expect(db.containsListing(LibraryKey(LibraryKind.movies, 'last')), isFalse);
     expect(result.single.id, 'last');
     expect(result.single.groups, ['news', 'regional']);
     expect(db.listings(LibraryPage(live, group: 'other')), isEmpty);
