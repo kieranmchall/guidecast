@@ -220,12 +220,17 @@ void main() {
       expect(find.textContaining('Movies · 6 saved'), findsOneWidget);
       await tap('Live TV');
       expect(find.text('Regional'), findsOneWidget);
-      await tap('Regional');
+      expect(focused('Back to Home'), isTrue);
+      await key(LogicalKeyboardKey.arrowDown);
+      if (focused('All visible')) await key(LogicalKeyboardKey.arrowRight);
+      if (focused('Drama')) await key(LogicalKeyboardKey.arrowRight);
+      expect(focused('Regional'), isTrue);
+      await key(choose);
       expect(find.text('Other'), findsNothing);
       expect(find.textContaining('Evening news'), findsOneWidget);
-      for (var step = 0; step < 14 && !focused('Harbour TV'); step++) {
-        await key(LogicalKeyboardKey.tab);
-      }
+      await key(LogicalKeyboardKey.arrowDown);
+      expect(focused('Manage groups'), isTrue);
+      await key(LogicalKeyboardKey.arrowDown);
       expect(focused('Harbour TV'), isTrue);
       expect(player.commands, isEmpty);
       await capture('live_group');
@@ -235,6 +240,7 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(player.commands.last, 'stop');
+      expect(focused('Back to Home'), isTrue);
       expect(find.text('Harbour TV'), findsOneWidget);
       expect(find.text('Other'), findsNothing);
       expect(network.requests, 0);
