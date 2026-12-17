@@ -5,7 +5,7 @@ Only the trusted Guidecast Cloud coordinator runs the private command. A reviewe
 ## Before running
 
 1. Verify the owner, same-repository branch, full commit SHA and clean candidate against current main. Review source, dependency lock, native build hooks, scripts, generated inputs and the harness for safety. Require independent code clearance. Use an isolated, fresh checkout, pinned Flutter and trusted native dependencies. A branch movement invalidates results. Stop any superseded process before proceeding.
-2. Run `bash tool/check.sh` without credentials. Its fixture executable uses a synthetic revision, loopback server, generated media and a disposable home. Never use its output as private evidence. Run `GUIDECAST_TEST_HANDOFF=1 bash tool/check.sh` on a combined candidate containing #101 for additional synthetic HTTP handoff tests, including an initial handoff followed by a direct range.
+2. Run `bash tool/check.sh` without credentials. Its fixture executable uses a synthetic revision, loopback server, generated media and a disposable home. Never use its output as private evidence. Run `GUIDECAST_TEST_HANDOFF=1 bash tool/check.sh` on a combined candidate containing #101 for additional synthetic HTTP handoff tests, including delegated 206 responses without an Accept-Ranges header, a direct range after a delegated open and a denied delegated range.
 3. Verify that the environment permits the production player's public-address-pinned socket for the provider and any delegated media. The command refuses configured proxies before login. A mandatory proxy cannot currently be combined with the player's pinned socket. Do not remove proxy settings, change bypass lists or route around a refusal. Report a routing blocker and keep the PR open.
 4. With all three provider variables absent, run `bash apps/guidecast/integration_test/build_private_playback.sh` from the repository root. The build checks the clean Git state on either side of compilation and embeds the commit. Use only the freshly built bundle from this reviewed tree. Never use a partial or stale build.
 
@@ -20,5 +20,17 @@ Serialise all provider work across jobs. Keep the usual private home and its sha
 ## Evidence
 
 The command imports only the selected section in memory, checks catalogue visibility and group access and uses the application's production session, resolver and libmpv with silent audio. An explicitly configured HTTP provider grants consent for that origin alone. TLS, destination validation, DNS pinning and isolation stay in the player. The check accepts only new native video frames, at least two seconds of advancing playback and a selected audio track. An on-demand case also requires a seek to 90 seconds, another successful range response, fresh video and renewed advancement. A short or fully cached item cannot establish this evidence. Hardware picture, speakers and A/V sync require separate verification.
+
+The 40-second playback deadline covers initial playback, late native seek capability, one seek and playback after the seek. An opening range never counts as the later range. All of these results block review.
+
+| Result | Evidence |
+| --- | --- |
+| `missingHandoff` | The handoff case opened directly. |
+| `seekUnavailable` | Initial playback passed, but seek capability was unavailable when needed. No command was issued. |
+| `seekCommand` | The player rejected the 90-second seek command. |
+| `missingRange` | After the command, no validated range arrived by the deadline, or a handoff case used a direct range. |
+| `postSeekTimeout` | A qualifying range arrived, but playback at or beyond the destination did not meet every requirement by the deadline. |
+
+A player failure such as a refused request retains its specific failure category. Stop the batch at the first failure. Never infer a provider cause from the result.
 
 Retain only the JSON fields `revision`, `case`, `decoded`, `advanced`, `audio`, `cleanup` and `result`. Never retain raw logs, provider data, media or screenshots. Accept only exit 0 with the requested SHA and case, all four boolean fields true and `result` equal to `passed`. Exit 64 indicates refusal or a stale revision, 77 indicates unavailable evidence and 1 indicates failure. Any missing, extra, invalid or stale output blocks the merge. The outcome reviewer must inspect the redacted record and explicitly clear each requested case. Repeat the review and required checks whenever the candidate changes.

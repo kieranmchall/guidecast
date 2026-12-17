@@ -56,7 +56,10 @@ enum Outcome {
   noFrames,
   stalled,
   noAudio,
-  seek,
+  seekUnavailable,
+  seekCommand,
+  missingRange,
+  postSeekTimeout,
   cancelled,
   timeout,
   cleanup,
@@ -91,6 +94,8 @@ final class Observation {
         position - _first! >= const Duration(seconds: 2);
   }
 
+  Outcome get timeout => result == Outcome.passed ? Outcome.timeout : result;
+
   Outcome get result => !frames
       ? Outcome.noFrames
       : !advanced
@@ -98,6 +103,63 @@ final class Observation {
       : !audio
       ? Outcome.noAudio
       : Outcome.passed;
+}
+
+enum _SeekStage { initial, waitingForCapability, sent }
+
+/// A seek is issued once, only after the initial playback has been proved.
+/// Late capability reports share the original playback deadline.
+final class SeekCheck {
+  SeekCheck(this.evidence, {required this.requiresHandoff});
+
+  static const _destination = Duration(seconds: 90);
+  final Observation evidence;
+  final bool requiresHandoff;
+  var _stage = _SeekStage.initial;
+
+  bool _validRange(bool? delegated) =>
+      delegated != null && (!requiresHandoff || delegated);
+
+  Outcome? sample(
+    Duration position,
+    int decoded, {
+    required bool seekable,
+    required bool delegatedOpen,
+    required bool? delegatedRange,
+    required void Function(Duration) seek,
+  }) {
+    if (_stage == _SeekStage.sent) {
+      if (requiresHandoff && delegatedRange == false) {
+        return Outcome.missingRange;
+      }
+      if (!_validRange(delegatedRange) || position < _destination) return null;
+    }
+    evidence.sample(position, decoded);
+    if (evidence.result != Outcome.passed) return null;
+    if (_stage == _SeekStage.sent) return Outcome.passed;
+    if (requiresHandoff && !delegatedOpen) return Outcome.missingHandoff;
+    if (!seekable) {
+      _stage = _SeekStage.waitingForCapability;
+      return null;
+    }
+    evidence.reset(decoded);
+    try {
+      seek(_destination);
+      _stage = _SeekStage.sent;
+    } catch (_) {
+      return Outcome.seekCommand;
+    }
+    return null;
+  }
+
+  Outcome timeout(bool? delegatedRange) => switch (_stage) {
+    _SeekStage.initial => evidence.timeout,
+    _SeekStage.waitingForCapability => Outcome.seekUnavailable,
+    _SeekStage.sent =>
+      _validRange(delegatedRange)
+          ? Outcome.postSeekTimeout
+          : Outcome.missingRange,
+  };
 }
 
 /// Only a reviewed build's generated entry point supplies the revision.
@@ -342,8 +404,9 @@ final class _Check {
     );
     XtreamOnDemandSession? session;
     var playing = false, seekable = false;
-    var seeking = false;
-    const destination = Duration(seconds: 90);
+    final check = target == null
+        ? null
+        : SeekCheck(evidence, requiresHandoff: which.requiresHandoff);
     _subscriptions.add(
       player.events.listen((event) {
         if (event is PlaybackFailed ||
@@ -378,31 +441,19 @@ final class _Check {
           case PositionChanged(:final position):
             if (!allowed(item)) return _complete(Outcome.refused);
             if (!playing) return;
-            if (seeking) {
-              final range = diagnostics.delegatedRange;
-              if (range == null || position < destination) return;
-              if (which.requiresHandoff && !range) {
-                return _complete(Outcome.missingHandoff);
-              }
-            }
-            evidence.sample(position, diagnostics.decodedFrames);
-            if (evidence.result != Outcome.passed) return;
-            if (target == null) {
-              _complete(Outcome.passed);
-            } else if (!seeking) {
-              if (which.requiresHandoff && !diagnostics.delegatedOpen) {
-                return _complete(Outcome.missingHandoff);
-              }
-              if (!seekable) return _complete(Outcome.seek);
-              seeking = true;
-              evidence.reset(diagnostics.decodedFrames);
-              try {
-                session!.seek(destination);
-              } catch (_) {
-                _complete(Outcome.seek);
-              }
+            if (check == null) {
+              evidence.sample(position, diagnostics.decodedFrames);
+              if (evidence.result == Outcome.passed) _complete(Outcome.passed);
             } else {
-              _complete(Outcome.passed);
+              final result = check.sample(
+                position,
+                diagnostics.decodedFrames,
+                seekable: seekable,
+                delegatedOpen: diagnostics.delegatedOpen,
+                delegatedRange: diagnostics.delegatedRange,
+                seek: session!.seek,
+              );
+              if (result != null) _complete(result);
             }
           default:
             break;
@@ -442,14 +493,16 @@ final class _Check {
             .listen((_) {}, onDone: () => _complete(Outcome.failed)),
       );
     }
-    return _done.future.timeout(
-      const Duration(seconds: 40),
-      onTimeout: () => seeking
-          ? Outcome.seek
-          : evidence.result == Outcome.passed
-          ? Outcome.timeout
-          : evidence.result,
-    );
+    // Complete the gate itself on expiry. Late player events must not seek
+    // while the session is being torn down.
+    final deadline = Timer(const Duration(seconds: 40), () {
+      _complete(check?.timeout(diagnostics.delegatedRange) ?? evidence.timeout);
+    });
+    try {
+      return await _done.future;
+    } finally {
+      deadline.cancel();
+    }
   }
 
   Future<void> close() async {

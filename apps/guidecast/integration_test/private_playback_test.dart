@@ -17,7 +17,7 @@ void main() {
   late Map<String, String> env;
   late HttpServer server;
   late String mode;
-  late int auth, hits, streams, ranges;
+  late int auth, hits, streams, ranges, initialRanges;
   late Completer<void> opened;
 
   setUp(() async {
@@ -36,7 +36,7 @@ void main() {
       'XTREAM_PASSWORD': 'example-secret',
     };
     mode = 'normal';
-    auth = hits = streams = ranges = 0;
+    auth = hits = streams = ranges = initialRanges = 0;
     opened = Completer<void>();
     server.listen((request) async {
       hits++;
@@ -76,6 +76,7 @@ void main() {
           if (!opened.isCompleted) opened.complete();
           if (mode == 'hold') return;
           if ((mode == 'delegated' ||
+                  mode == 'denyRange' ||
                   mode == 'directRange' &&
                       request.headers.value('range') == null) &&
               path != '/ticket') {
@@ -119,8 +120,17 @@ void main() {
             final length = await file.length();
             var start = 0;
             if (request.headers.value('range') case final range?) {
-              ranges++;
               start = int.parse(range.substring(6, range.length - 1));
+              if (start == 0) {
+                initialRanges++;
+              } else {
+                ranges++;
+                if (mode == 'denyRange') {
+                  reply.statusCode = 403;
+                  await reply.close();
+                  return;
+                }
+              }
               reply.statusCode = 206;
               reply.headers.set(
                 'content-range',
@@ -128,7 +138,8 @@ void main() {
               );
             }
             reply.contentLength = length - start;
-            reply.headers.set('accept-ranges', 'bytes');
+            // Delegated targets prove range support through the response.
+            if (path != '/ticket') reply.headers.set('accept-ranges', 'bytes');
             await for (final bytes in file.openRead(start)) {
               reply.add(bytes);
               await reply.flush();
@@ -280,6 +291,86 @@ void main() {
     result.sample(const Duration(seconds: 95), 10);
     expect(result.result, Outcome.noFrames);
   });
+  group('seek evidence', () {
+    late Observation evidence;
+    late SeekCheck check;
+    late List<Duration> commands;
+
+    Outcome? sample(
+      int seconds, {
+      bool seekable = true,
+      bool? range,
+      bool reject = false,
+      int? frames,
+    }) => check.sample(
+      Duration(seconds: seconds),
+      frames ?? seconds + 2,
+      seekable: seekable,
+      delegatedOpen: true,
+      delegatedRange: range,
+      seek: (position) {
+        commands.add(position);
+        if (reject) throw StateError('Synthetic command failure');
+      },
+    );
+
+    setUp(() {
+      commands = [];
+      evidence = Observation()..audio = true;
+      check = SeekCheck(evidence, requiresHandoff: true);
+      expect(check.timeout(null), Outcome.noFrames);
+      expect(sample(0), isNull);
+      expect(sample(1), isNull);
+      expect(check.timeout(null), Outcome.stalled);
+      expect(commands, isEmpty);
+    });
+
+    test('unreported capability waits without issuing a command', () {
+      expect(sample(2, seekable: false), isNull);
+      expect(sample(3, seekable: false), isNull);
+      expect(commands, isEmpty);
+      expect(evidence.result, Outcome.passed);
+      expect(check.timeout(null), Outcome.seekUnavailable);
+    });
+
+    test('a rejected seek command has its own fixed result', () {
+      expect(sample(2, reject: true), Outcome.seekCommand);
+      expect(commands, [const Duration(seconds: 90)]);
+      expect(evidence.result, Outcome.noFrames);
+    });
+
+    test('initial ranges and unconfirmed seeks cannot prove a range', () {
+      expect(sample(2, range: true), isNull);
+      for (var i = 90; i <= 93; i++) {
+        expect(sample(i), isNull);
+      }
+      expect(check.timeout(null), Outcome.missingRange);
+      expect(evidence.result, Outcome.noFrames);
+      expect(sample(94, range: false), Outcome.missingRange);
+      expect(check.timeout(false), Outcome.missingRange);
+      expect(commands, [const Duration(seconds: 90)]);
+    });
+
+    test('late capability requires fresh frames, advancement and audio', () {
+      expect(sample(2, seekable: false), isNull);
+      expect(sample(3), isNull);
+      expect(sample(4, range: true), isNull);
+      expect(sample(90, range: true, frames: 5), isNull);
+      expect(evidence.result, Outcome.noFrames);
+      expect(check.timeout(true), Outcome.postSeekTimeout);
+      expect(sample(91, range: true), isNull);
+      expect(sample(92, range: true), isNull);
+      expect(evidence.result, Outcome.stalled);
+      expect(check.timeout(true), Outcome.postSeekTimeout);
+      evidence.audio = false;
+      expect(sample(93, range: true), isNull);
+      expect(evidence.result, Outcome.noAudio);
+      expect(check.timeout(true), Outcome.postSeekTimeout);
+      evidence.audio = true;
+      expect(sample(94, range: true), Outcome.passed);
+      expect(commands, [const Duration(seconds: 90)]);
+    });
+  });
   final cases = <(String, String)>[
     for (final which in ['liveHls', 'liveTs', 'movie', 'episode'])
       (which, 'normal'),
@@ -290,6 +381,7 @@ void main() {
       ('movieHandoff', 'delegated'),
       ('episodeHandoff', 'delegated'),
       ('movieHandoff', 'directRange'),
+      ('movieHandoff', 'denyRange'),
     ],
   ];
   for (final (which, scenario) in cases) {
@@ -325,12 +417,16 @@ void main() {
           'fixture.mkv',
       ], workingDirectory: home.path);
       expect(fixture.exitCode, 0);
-      if (scenario == 'directOnly' || scenario == 'directRange') {
-        await verify(await start(), 1, Outcome.missingHandoff);
-        if (scenario == 'directRange') expect(ranges, greaterThan(0));
-        return;
-      }
-      await verify(await start(), 0, Outcome.passed);
+      final expected = switch (scenario) {
+        'directOnly' => Outcome.missingHandoff,
+        'directRange' => Outcome.missingRange,
+        'denyRange' => Outcome.refused,
+        _ => Outcome.passed,
+      };
+      await verify(await start(), expected == Outcome.passed ? 0 : 1, expected);
+      if (scenario == 'directOnly') return;
+      if (which.endsWith('Handoff')) expect(initialRanges, greaterThan(0));
+      if (scenario == 'denyRange') expect(ranges, 1);
       if (live) {
         expect(streams, which == 'liveHls' ? 2 : 1);
       } else {
