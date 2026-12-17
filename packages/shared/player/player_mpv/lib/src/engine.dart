@@ -17,6 +17,19 @@ part 'transport.dart';
 /// Only fixed categories may leave the transport, never response data.
 enum MediaStage { connection, headers, response, stream }
 
+/// Operation in progress when a request started. An in-flight read can
+/// finish after a seek command without belonging to that seek.
+enum MediaOperation { open, read, reposition, seekRead }
+
+/// Facts about the refused target, never an address or a new permission.
+enum RedirectDetail {
+  providerHostChange,
+  providerPortChange,
+  providerSchemeChange,
+  onwardRedirect,
+  unsafeReference,
+}
+
 /// Fixed reasons only. No origin, credentials, HTTP values or exception text.
 enum MediaRefusal {
   localPolicy,
@@ -48,6 +61,12 @@ final class MpvDiagnostics {
   int get decodedFrames => _frames;
   MediaRefusal? _refusal;
   MediaRefusal? get refusal => _refusal;
+  RedirectDetail? _redirectDetail;
+  RedirectDetail? get redirectDetail => _redirectDetail;
+  MediaOperation? _failureOperation;
+  MediaOperation? get failureOperation => _failureOperation;
+  bool? _delegatedResponse;
+  bool? get delegatedResponse => _delegatedResponse;
   MediaStage? _failureStage;
   MediaStage? get failureStage => _failureStage;
 }
@@ -99,6 +118,9 @@ final class _Engine extends SessionPlayer {
     _diagnostics?._delegatedOpen = false;
     _diagnostics?._delegatedRange = null;
     _diagnostics?._seekAccepted = null;
+    _diagnostics?._redirectDetail = null;
+    _diagnostics?._failureOperation = null;
+    _diagnostics?._delegatedResponse = null;
     _diagnostics?._failureStage = null;
     _diagnostics?._refusal = null;
     if (!_policy.allows(source.uri)) {
@@ -188,12 +210,17 @@ final class _Playback {
       );
       _clock = Timer.periodic(_poll, _tick);
     } catch (error) {
-      _failure(error);
+      _failure(error, MediaOperation.open);
     }
   }
 
-  void _failure(Object error) {
+  void _failure(Object error, MediaOperation operation) {
     if (!tune.active) return;
+    engine._diagnostics?._redirectDetail = input.redirectDetail;
+    engine._diagnostics?._failureOperation = operation;
+    engine._diagnostics?._delegatedResponse = input.stage == MediaStage.response
+        ? input.delegatedResponse
+        : null;
     engine._diagnostics?._failureStage = input.stage;
     if (error is TlsException || error == PlayerFailure.refused) {
       engine._diagnostics?._refusal = error is TlsException
@@ -214,6 +241,7 @@ final class _Playback {
 
   Future<void> _pump() async {
     _pumping = true;
+    var operation = MediaOperation.read;
     try {
       while (tune.active) {
         final requested = _want(handle);
@@ -225,7 +253,11 @@ final class _Playback {
         if (requested != _offset) {
           final diagnostics = engine._diagnostics;
           final seek = diagnostics?._seek;
+          operation = (seek ?? 0) > 0
+              ? MediaOperation.seekRead
+              : MediaOperation.reposition;
           final delegated = await input.reposition(requested);
+          operation = MediaOperation.read;
           if (!tune.active) return;
           if (diagnostics != null &&
               requested > 0 &&
@@ -258,7 +290,7 @@ final class _Playback {
         _consumed += accepted;
       }
     } catch (error) {
-      _failure(error);
+      _failure(error, operation);
     } finally {
       _pumping = false;
     }

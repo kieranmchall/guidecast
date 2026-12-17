@@ -97,6 +97,7 @@ final class _MediaInput {
         ? MediaRefusal.sameOriginPolicy
         : MediaRefusal.crossOrigin;
     if (_unsafeReference(location)) {
+      redirectDetail = RedirectDetail.unsafeReference;
       throw PlayerFailure.refused;
     }
     if (policy.allowsForwarding(source.uri, from)) {
@@ -116,6 +117,19 @@ final class _MediaInput {
       if (!root) throw PlayerFailure.refused;
     }
     if (_delegated(next)) return next;
+    // Diagnose only after rejection. The session stays bound to the original
+    // origin and no lookup or connection is attempted for the refused target.
+    final origin = _mediaOrigin;
+    if (origin != null && next.origin != origin) {
+      final bound = Uri.parse(origin);
+      redirectDetail = delegatedResponse
+          ? RedirectDetail.onwardRedirect
+          : next.host != bound.host
+          ? RedirectDetail.providerHostChange
+          : next.scheme != bound.scheme
+          ? RedirectDetail.providerSchemeChange
+          : RedirectDetail.providerPortChange;
+    }
     throw PlayerFailure.refused;
   }
 
@@ -124,6 +138,8 @@ final class _MediaInput {
   Completer<void>? _refresh;
   late final HttpClient _client;
   bool _closed = false;
+  RedirectDetail? redirectDetail;
+  bool delegatedResponse = false;
   MediaStage stage = MediaStage.connection;
   int length = -1;
   StreamIterator<List<int>>? _iterator;
@@ -145,13 +161,15 @@ final class _MediaInput {
     var uri = start;
     for (var hop = 0; hop <= 5; hop++) {
       if (_closed) throw PlayerFailure.cancelled;
+      redirectDetail = null;
+      stage = MediaStage.connection;
       refusal = MediaRefusal.localPolicy;
       final client = policy.allowsForwarding(source.uri, uri)
           ? _client
           : _delegated(uri)
           ? _mediaClient!
           : throw PlayerFailure.refused;
-      stage = MediaStage.connection;
+      delegatedResponse = identical(client, _mediaClient);
       final request = await client.getUrl(uri).timeout(_timeout);
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');

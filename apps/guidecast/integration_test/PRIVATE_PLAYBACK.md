@@ -56,6 +56,19 @@ An absent, null or non-collection episodes field is malformed. A valid empty lis
 
 Local import failures use `catalogueSetup`, `catalogueStorage`, `catalogueUnexpectedEmpty`, `cataloguePublication` or `catalogueCancelled`. The empty-update guard protects previously saved data and cannot fire on a fresh import. Details have separate `episodeMetadataStorage`, `episodeMetadataUnexpectedEmpty` and `episodeMetadataCancelled` results. Retain only the fixed result, never the affected item, request or response.
 
+### Blocked redirects
+
+A blocked redirect fails the check. Stop immediately, even when audio was selected or cleanup succeeded. Never retry a refusal. The existing `result` field records only fixed categories.
+
+* `blockedRedirect.open.response.provider.invalidRedirect` means the player rejected a malformed redirect while opening the stream.
+* `blockedRedirect.open.response.delegated.crossOrigin.onwardRedirect` means the delegated server returned a blocked cross-origin redirect during open.
+* `blockedRedirect.seekRead.response.provider.crossOrigin.providerHostChange` means the provider returned a different media host on a reposition started after the seek command. A change of scheme on the same host ends in `providerSchemeChange`. A port-only change ends in `providerPortChange`. These observations grant no additional trust.
+* `unsafeReference` identifies forbidden redirect syntax such as a query. This check precedes origin comparison. A generic `crossOrigin` alone cannot identify a host change.
+
+The operation is captured at request start. `open` covers initial loading, `read` covers continued reads, `reposition` covers native repositioning before an explicit seek and `seekRead` covers repositioning started after the command. The last category does not prove the command succeeded. The verifier clears decoded and advancement evidence when it seeks. A selected audio track can remain set across that reset.
+
+The response stage identifies the responding side as `provider` or `delegated`. Fixed refusal reasons are `missingRedirect`, `emptyRedirect`, `invalidRedirect`, `crossOrigin`, `sameOriginPolicy` and `redirectLimit`. A local policy refusal during connection or header processing ends in `connection.localPolicy` or `headers.localPolicy`. Missing or inconsistent diagnostics retain `blockedRedirect`. Never infer a specific stage from an older generic result.
+
 ### Seek checks
 
 The 40-second playback deadline covers initial playback, late native seek capability, one seek and playback after the seek. An opening range never counts as the later range. All of these results block review.

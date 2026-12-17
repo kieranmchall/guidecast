@@ -106,6 +106,55 @@ enum Outcome {
   failed,
 }
 
+/// Only fixed player categories may refine a blocked redirect. Keep the
+/// generic failure if diagnostics are incomplete or inconsistent.
+String redirectResult(
+  MediaOperation? operation,
+  MediaStage? stage,
+  MediaRefusal? reason, {
+  required bool? delegatedResponse,
+  RedirectDetail? detail,
+}) {
+  const blocked = 'blockedRedirect';
+  if (operation == null) return blocked;
+  if (reason == MediaRefusal.localPolicy &&
+      (stage == MediaStage.connection || stage == MediaStage.headers)) {
+    return '$blocked.${operation.name}.${stage!.name}.localPolicy';
+  }
+  if (stage != MediaStage.response || delegatedResponse == null) return blocked;
+  final source = delegatedResponse ? 'delegated' : 'provider';
+  if (detail != null) {
+    final suffix = switch ((reason, delegatedResponse, detail)) {
+      (MediaRefusal.crossOrigin, false, RedirectDetail.providerHostChange) =>
+        'crossOrigin.providerHostChange',
+      (MediaRefusal.crossOrigin, false, RedirectDetail.providerPortChange) =>
+        'crossOrigin.providerPortChange',
+      (MediaRefusal.crossOrigin, false, RedirectDetail.providerSchemeChange) =>
+        'crossOrigin.providerSchemeChange',
+      (MediaRefusal.crossOrigin, true, RedirectDetail.onwardRedirect) =>
+        'crossOrigin.onwardRedirect',
+      (MediaRefusal.crossOrigin, _, RedirectDetail.unsafeReference) =>
+        'crossOrigin.unsafeReference',
+      (MediaRefusal.sameOriginPolicy, _, RedirectDetail.unsafeReference) =>
+        'sameOriginPolicy.unsafeReference',
+      _ => null,
+    };
+    return suffix == null
+        ? blocked
+        : '$blocked.${operation.name}.response.$source.$suffix';
+  }
+  return switch (reason) {
+    MediaRefusal.missingRedirect ||
+    MediaRefusal.emptyRedirect ||
+    MediaRefusal.invalidRedirect ||
+    MediaRefusal.crossOrigin ||
+    MediaRefusal.sameOriginPolicy ||
+    MediaRefusal.redirectLimit =>
+      '$blocked.${operation.name}.response.$source.${reason!.name}',
+    _ => blocked,
+  };
+}
+
 /// Setup, storage and final publication can fail independently of a response.
 Outcome catalogueFailure(
   CatalogueStage? stage,
@@ -340,7 +389,15 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
         'advanced': evidence.advanced,
         'audio': evidence.audio,
         'cleanup': clean,
-        'result': outcome.name,
+        'result': outcome == Outcome.blockedRedirect
+            ? redirectResult(
+                check.diagnostics.failureOperation,
+                check.diagnostics.failureStage,
+                check.diagnostics.refusal,
+                delegatedResponse: check.diagnostics.delegatedResponse,
+                detail: check.diagnostics.redirectDetail,
+              )
+            : outcome.name,
       }),
     );
   }

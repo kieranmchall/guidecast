@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:catalogue_data/catalogue_data.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
+import 'package:player_mpv/player_mpv.dart';
 import 'package:test/test.dart';
 
 import 'private_playback.dart';
@@ -74,6 +75,10 @@ void main() {
       },
     },
   };
+  const changes = {'changeHost', 'changePort', 'changeScheme'};
+  final alternateHost = InternetAddress.fromRawAddress(
+    InternetAddress(simulatedHost).rawAddress..last ^= 1,
+  ).address;
   final requests = <String>[];
   final seriesLookups = <String?>[];
   (String, String)? metadataError;
@@ -220,7 +225,28 @@ void main() {
           streams++;
           if (!opened.isCompleted) opened.complete();
           if (mode == 'hold') return;
-          if ((mode == 'delegated' ||
+          final changed =
+              changes.contains(mode) &&
+              request.headers.value('range') != null &&
+              path != '/ticket';
+          if (changed || mode == 'onward' && path == '/ticket') {
+            // Still a syntactically valid public candidate, but a different
+            // origin. The loopback fixture also forbids dialing another port.
+            reply.statusCode = 302;
+            reply.headers.set(
+              'location',
+              Uri(
+                scheme: mode == 'changeScheme' ? 'https' : 'http',
+                host: mode == 'changeHost' ? alternateHost : simulatedHost,
+                port: mode == 'onward' || mode == 'changePort'
+                    ? 1
+                    : server.port,
+                path: '/fixture-refused',
+              ).toString(),
+            );
+          } else if ((mode == 'delegated' ||
+                  changes.contains(mode) ||
+                  mode == 'onward' ||
                   mode == 'delegatedSecond' ||
                   mode == 'denyRange' ||
                   mode == 'directRange' &&
@@ -236,6 +262,20 @@ void main() {
                 path: '/ticket',
               ).toString(),
             );
+          } else if (mode == 'malformedRedirect' ||
+              mode == 'unsafe' ||
+              mode == 'missingLocation' ||
+              mode == 'emptyLocation' ||
+              mode == 'loop') {
+            reply.statusCode = 302;
+            if (mode != 'missingLocation') {
+              reply.headers.set('location', switch (mode) {
+                'malformedRedirect' => '/fixture-bad%ZZ',
+                'unsafe' => '/fixture-private?hidden',
+                'loop' => '/fixture-again',
+                _ => '',
+              });
+            }
           } else if (mode == 'redirect') {
             reply.statusCode = 302;
             reply.headers.set('location', 'http://127.0.0.1:1/forbidden');
@@ -308,7 +348,12 @@ void main() {
     environment: env,
     includeParentEnvironment: false,
   );
-  Future<void> verify(Process process, int status, Outcome expected) async {
+  Future<void> verify(
+    Process process,
+    int status,
+    Outcome expected, {
+    String? redirect,
+  }) async {
     final raw = process.stdout.transform(utf8.decoder).join();
     final errors = process.stderr.transform(utf8.decoder).join();
     final code = await process.exitCode.timeout(
@@ -324,6 +369,9 @@ void main() {
       'example-user',
       'example-secret',
       'fixture-',
+      simulatedHost,
+      alternateHost,
+      '/ticket',
       '127.0.0.1',
       'player_api',
       'user_info',
@@ -351,12 +399,18 @@ void main() {
     );
     expect(data['revision'], _head);
     expect(data['case'], env['GUIDECAST_PLAYBACK_CASE']);
-    expect(data['result'], expected.name);
+    if (redirect != null) expect(expected, Outcome.blockedRedirect);
+    expect(data['result'], redirect ?? expected.name);
     expect(data['cleanup'], isTrue);
     for (final key in ['decoded', 'advanced', 'audio']) {
       expect(data[key], isA<bool>());
       if (expected == Outcome.passed) expect(data[key], isTrue);
       if (streams == 0) expect(data[key], isFalse);
+    }
+    if (changes.contains(mode)) {
+      expect(data['audio'], isTrue);
+      expect(data['decoded'], isFalse);
+      expect(data['advanced'], isFalse);
     }
     expect(code, status);
   }
@@ -605,11 +659,88 @@ void main() {
       expect(auth, mode == 'becameBusy' ? 2 : 1);
     });
   }
-  for (final scenario in ['redirect', 'limit', 'denied', 'failure']) {
+  test('redirect diagnostics require consistent fixed categories', () {
+    for (final (stage, reason) in [
+      (null, MediaRefusal.invalidRedirect),
+      (MediaStage.response, null),
+      (MediaStage.response, MediaRefusal.tls),
+      (MediaStage.connection, MediaRefusal.crossOrigin),
+      (MediaStage.response, MediaRefusal.backoff),
+      (MediaStage.stream, MediaRefusal.localPolicy),
+    ]) {
+      expect(
+        redirectResult(
+          MediaOperation.open,
+          stage,
+          reason,
+          delegatedResponse: false,
+        ),
+        'blockedRedirect',
+      );
+    }
+    expect(
+      redirectResult(
+        MediaOperation.read,
+        MediaStage.response,
+        MediaRefusal.crossOrigin,
+        delegatedResponse: null,
+      ),
+      'blockedRedirect',
+    );
+    expect(
+      redirectResult(
+        MediaOperation.seekRead,
+        MediaStage.response,
+        MediaRefusal.crossOrigin,
+        delegatedResponse: true,
+        detail: RedirectDetail.providerHostChange,
+      ),
+      'blockedRedirect',
+    );
+    expect(
+      redirectResult(
+        MediaOperation.reposition,
+        MediaStage.response,
+        MediaRefusal.crossOrigin,
+        delegatedResponse: false,
+      ),
+      'blockedRedirect.reposition.response.provider.crossOrigin',
+    );
+    expect(
+      redirectResult(
+        MediaOperation.read,
+        MediaStage.response,
+        MediaRefusal.invalidRedirect,
+        delegatedResponse: true,
+      ),
+      'blockedRedirect.read.response.delegated.invalidRedirect',
+    );
+  });
+  for (final (scenario, category, count) in [
+    ('redirect', 'connection.localPolicy', 1),
+    ('malformedRedirect', 'response.provider.invalidRedirect', 1),
+    ('unsafe', 'response.provider.sameOriginPolicy.unsafeReference', 1),
+    ('missingLocation', 'response.provider.missingRedirect', 1),
+    ('emptyLocation', 'response.provider.emptyRedirect', 1),
+    ('loop', 'response.provider.redirectLimit', 6),
+    ('onward', 'response.delegated.crossOrigin.onwardRedirect', 2),
+  ]) {
+    test('stop at blocked redirect on $scenario', () async {
+      mode = scenario;
+      await verify(
+        await start(),
+        1,
+        Outcome.blockedRedirect,
+        redirect: 'blockedRedirect.open.$category',
+      );
+      expect(auth, 2);
+      expect(streams, count);
+    });
+  }
+  for (final scenario in ['limit', 'denied', 'failure']) {
     test('one attempt on $scenario', () async {
       mode = scenario;
       await verify(await start(), 1, switch (mode) {
-        'redirect' => Outcome.blockedRedirect,
         'limit' => Outcome.backoff,
         'denied' => Outcome.playerAuthentication,
         _ => Outcome.transport,
@@ -758,6 +889,11 @@ void main() {
       ('episodeHandoff', 'delegatedSecond'),
       ('movieHandoff', 'directRange'),
       ('movieHandoff', 'denyRange'),
+      ('movieHandoff', 'changePort'),
+      ('movieHandoff', 'changeScheme'),
+      ('episodeHandoff', 'changeHost'),
+      ('episodeHandoff', 'onward'),
+      ('episodeHandoff', 'malformedRedirect'),
     ],
   ];
   for (final (which, scenario) in cases) {
@@ -800,6 +936,8 @@ void main() {
         'directOnly' => Outcome.missingHandoff,
         'directRange' => Outcome.missingRange,
         'denyRange' => Outcome.refused,
+        _ when changes.contains(scenario) => Outcome.blockedRedirect,
+        'onward' || 'malformedRedirect' => Outcome.blockedRedirect,
         _ => Outcome.passed,
       };
       final status = switch (expected) {
@@ -807,7 +945,31 @@ void main() {
         Outcome.refused => 64,
         _ => 1,
       };
-      await verify(await start(), status, expected);
+      await verify(
+        await start(),
+        status,
+        expected,
+        redirect: switch (scenario) {
+          'changePort' => 'blockedRedirect.seekRead.response.provider.crossOrigin.providerPortChange',
+          'changeHost' => 'blockedRedirect.seekRead.response.provider.crossOrigin.providerHostChange',
+          'changeScheme' => 'blockedRedirect.seekRead.response.provider.crossOrigin.providerSchemeChange',
+          'onward' => 'blockedRedirect.open.response.delegated.crossOrigin.onwardRedirect',
+          'malformedRedirect' =>
+            'blockedRedirect.open.response.provider.invalidRedirect',
+          _ => null,
+        },
+      );
+      if (expected == Outcome.blockedRedirect) {
+        expect(auth, 2);
+        expect(streams, switch (scenario) {
+          _ when changes.contains(scenario) => 3,
+          'onward' => 2,
+          _ => 1,
+        });
+        expect(initialRanges, changes.contains(scenario) ? 1 : 0);
+        expect(ranges, 0);
+        return;
+      }
       if (second) {
         expect(seriesLookups, ['2']);
         expect(requests, seriesActions);
