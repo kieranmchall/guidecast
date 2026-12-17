@@ -163,7 +163,15 @@ void main() {
       ]) {
         final (kind, section, title) = entry;
         await tap(section);
-        await tap('Add to favourites · $title');
+        if (tv) {
+          await key(LogicalKeyboardKey.arrowRight);
+          expect(focused(title), isTrue);
+          await key(LogicalKeyboardKey.arrowRight);
+          await key(choose);
+          expect(find.text('Close'), findsNothing);
+        } else {
+          await tap('Add to favourites · $title');
+        }
         expect(savedIn(kind), isTrue);
         await tap(title);
         await tap('Remove from favourites');

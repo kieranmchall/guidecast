@@ -49,6 +49,92 @@ class _Posters extends _Feed implements GcPosterFeed {
 }
 
 void main() {
+  for (final tv in [false, true]) {
+    testWidgets(
+      'arrows reach each poster star and Select never opens details tv=$tv',
+      (tester) async {
+        final feed = _Posters();
+        final changed = <String>[];
+        final back = FocusNode();
+        final manage = FocusNode();
+        addTearDown(back.dispose);
+        addTearDown(manage.dispose);
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: Scaffold(
+              body: GcGroupsPane(
+                title: 'Movies',
+                selected: null,
+                groups: feed,
+                back: back,
+                select: (_) {},
+                manage: () {},
+                manageFocus: manage,
+                child: GcCollection(
+                  section: GcSymbol.movies,
+                  feed: feed,
+                  favourite: (id, label) => GcFavourite(
+                    title: label,
+                    compact: true,
+                    saved: id == 'i1',
+                    failed: false,
+                    onPressed: () => changed.add(id),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        back.requestFocus();
+        await tester.pumpAndSettle();
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        String? focusedStar() => FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<GcFavourite>()
+            ?.title;
+        bool focusedCard(String title) {
+          final context = FocusManager.instance.primaryFocus?.context;
+          return context != null &&
+              find
+                  .descendant(
+                    of: find.byWidget(context.widget),
+                    matching: find.text(title),
+                  )
+                  .evaluate()
+                  .isNotEmpty;
+        }
+
+        await press(LogicalKeyboardKey.arrowRight);
+        expect(focusedCard('Item 0'), isTrue);
+        await press(LogicalKeyboardKey.arrowRight);
+        expect(focusedStar(), 'Item 0');
+        await press(LogicalKeyboardKey.select);
+        expect(changed, ['i0']);
+        await press(LogicalKeyboardKey.arrowRight);
+        expect(focusedCard('Item 1'), isTrue);
+        await press(LogicalKeyboardKey.arrowRight);
+        expect(focusedStar(), 'Item 1');
+        await press(LogicalKeyboardKey.select);
+        expect(changed, ['i0', 'i1']);
+        await press(LogicalKeyboardKey.arrowLeft);
+        expect(focusedCard('Item 1'), isTrue);
+        await press(LogicalKeyboardKey.arrowLeft);
+        expect(focusedCard('Item 0'), isTrue);
+        expect(feed.activations, 0);
+      },
+    );
+  }
+
   testWidgets(
     'the group editor keeps the ring after replacing a focused action',
     (tester) async {

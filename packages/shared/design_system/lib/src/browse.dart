@@ -421,6 +421,27 @@ class _ChoiceState extends State<_Choice> {
   );
 }
 
+// A star overlays its poster, so directional geometry alone skips the star.
+// Right enters it, then continues to the next card. Left retraces that step.
+KeyEventResult _posterAction(FocusNode pair, KeyEvent event) {
+  if (event is KeyUpEvent) return KeyEventResult.ignored;
+  final key = event.logicalKey;
+  if (key != LogicalKeyboardKey.arrowRight &&
+      key != LogicalKeyboardKey.arrowLeft) {
+    return KeyEventResult.ignored;
+  }
+  final toStar = key == LogicalKeyboardKey.arrowRight;
+  for (final node in pair.traversalDescendants) {
+    final poster =
+        node.context?.findAncestorWidgetOfExactType<_Choice>() != null;
+    if (poster != toStar && !node.hasFocus) {
+      node.requestFocus();
+      return KeyEventResult.handled;
+    }
+  }
+  return KeyEventResult.ignored;
+}
+
 class GcCollection extends StatelessWidget {
   const GcCollection({
     super.key,
@@ -526,6 +547,7 @@ class GcCollection extends StatelessWidget {
                   // active tile's secondary control to keyboard traversal.
                   return Focus(
                     canRequestFocus: false,
+                    onKeyEvent: _posterAction,
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
