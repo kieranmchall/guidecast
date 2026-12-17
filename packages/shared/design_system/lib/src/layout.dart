@@ -62,27 +62,29 @@ class GcPage extends StatelessWidget {
     return Scaffold(
       body: SafeArea(
         minimum: roles.pageInsets,
-        child: LayoutBuilder(
-          builder: (context, constraints) => _PageViewport(
-            extent: constraints.maxHeight,
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Semantics(
-                    header: true,
-                    child: Text(title, style: text.headlineLarge),
-                  ),
-                  if (description case final description?) ...[
-                    SizedBox(height: roles.metadataGap),
-                    Text(
-                      description,
-                      style: text.bodyLarge?.copyWith(color: roles.muted),
+        child: SizedBox.expand(
+          child: LayoutBuilder(
+            builder: (context, constraints) => _PageViewport(
+              extent: constraints.maxHeight,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(title, style: text.headlineLarge),
                     ),
+                    if (description case final description?) ...[
+                      SizedBox(height: roles.metadataGap),
+                      Text(
+                        description,
+                        style: text.bodyLarge?.copyWith(color: roles.muted),
+                      ),
+                    ],
+                    SizedBox(height: roles.sectionGap),
+                    body,
                   ],
-                  SizedBox(height: roles.sectionGap),
-                  body,
-                ],
+                ),
               ),
             ),
           ),
