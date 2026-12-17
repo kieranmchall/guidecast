@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent, Offset;
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -65,12 +66,15 @@ void main() {
           ..stage([
             GroupRow('g', 'Freeview'),
             GroupRow('h', 'Other'),
+            for (var i = 0; i < 35; i++) GroupRow('cat$i', 'Region $i'),
             ListingRow('1', 'Channel One', groups: ['g'], guideId: 'local'),
             ListingRow('2', 'World News', groups: ['g'], guideId: 'world'),
             ListingRow('3', 'Local Radio', groups: ['g']),
             ListingRow('4', 'Sport', groups: ['g'], guideId: 'sport'),
             ListingRow('5', 'Culture', groups: ['g']),
             ListingRow('6', 'Separate', groups: ['h']),
+            for (var i = 0; i < 60; i++)
+              ListingRow('station$i', 'Station $i', groups: ['cat10']),
           ])
           ..commit(success: saved);
         for (final kind in [LibraryKind.movies, LibraryKind.series]) {
@@ -138,8 +142,42 @@ void main() {
         }
 
         await tap('Live TV');
+        Future<void> wheel(String label, double dy) async {
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: tester.getCenter(find.text(label).first),
+              scrollDelta: Offset(0, dy),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        expect(find.text('More groups'), findsNothing);
+        expect(find.text('Next page'), findsNothing);
+        await key(LogicalKeyboardKey.arrowRight);
+        for (var i = 0; i < 13; i++) {
+          await key(LogicalKeyboardKey.arrowDown);
+        }
+        await key(choose);
+        expect(find.text('Station 0'), findsOneWidget);
+        expect(find.text('Station 4'), findsNothing);
+        for (var i = 0; i < 14; i++) {
+          await wheel('No listings', 40);
+        }
+        expect(find.text('Station 14'), findsOneWidget);
+        expect(find.text('Station 0'), findsNothing);
+        expect(find.text('Region 10'), findsOneWidget);
+        expect(selections, isEmpty);
+        await capture('timeline_scroll');
+        for (var i = 0; i < 7; i++) {
+          await wheel('Region ${10 - i}', -40);
+        }
+        expect(find.text('Station 14'), findsOneWidget);
+        expect(find.text('Freeview'), findsOneWidget);
         await tap('Freeview');
-        await tap('Open TV guide');
+        await tap('Coastal journeys');
+        expect(selections, ['1']);
+        selections.clear();
         expect(
           tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode.hasFocus,
           isTrue,
@@ -205,7 +243,10 @@ void main() {
         expect(find.textContaining('Culture · No listings'), findsOneWidget);
         expect(find.text('Separate'), findsNothing);
         await tap('Today / Now');
-        expect(find.textContaining('2026-12-31'), findsOneWidget);
+        expect(
+          find.textContaining('Culture · No listings · 2026-12-31'),
+          findsOneWidget,
+        );
         await tap('Across Europe');
         expect(
           find.textContaining('World News · Across Europe'),
@@ -246,17 +287,23 @@ void main() {
           await tester.binding.handlePopRoute();
           await tester.pumpAndSettle();
         }
-        await tap('World News');
-        expect(selections, ['3', '2', '2']);
-        expect(find.text('Open TV guide'), findsOneWidget);
+        expect(find.text('Explore'), findsOneWidget);
         now = at(305);
-        await tap('Open TV guide');
+        await tap('Live TV');
         final reopened = tester.widget<GcTimeline>(find.byType(GcTimeline));
         expect(reopened.start.isBefore(now), isTrue);
         expect(reopened.end.isAfter(now), isTrue);
         expect(find.textContaining('World News · No listings'), findsOneWidget);
+        await tap('Today / Now');
+        await key(choose);
+        expect(selections, ['3', '2', '2']);
+        await tap('No listings');
+        expect(selections, ['3', '2', '2', '2']);
         now = at(5);
         await tap('Today / Now');
+        final stale = tester
+            .widget<GcTimeline>(find.byType(GcTimeline))
+            .activate;
         await tap('Later');
         await tap('Programme details');
         expect(find.text('Close'), findsOneWidget);
@@ -267,6 +314,7 @@ void main() {
         await capture('timeline_details');
         final keyGroup = LibraryKey(LibraryKind.live, 'g');
         db.setProtected(keyGroup, enabled: true);
+        stale();
         await tester.pumpAndSettle();
         expect(find.text('Freeview'), findsOneWidget);
         expect(find.text('Close'), findsNothing);
@@ -275,7 +323,7 @@ void main() {
         expect(find.textContaining('Channel One'), findsNothing);
         expect(find.textContaining('Midnight stories'), findsNothing);
         expect(find.byType(GcTimeline), findsNothing);
-        expect(selections, ['3', '2', '2']);
+        expect(selections, ['3', '2', '2', '2']);
         await tap('Back to Home');
         expect(find.byType(GcTimeline), findsNothing);
         expect(find.text('Explore'), findsOneWidget);

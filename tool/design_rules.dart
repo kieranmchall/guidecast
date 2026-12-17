@@ -38,6 +38,7 @@ const _testSupport = {
   'Offset',
   'Rect',
   'FakeViewPadding',
+  'PointerScrollEvent',
 };
 const _toolkits = {'flutter', 'material_ui', 'cupertino_ui'};
 final _style = RegExp(
@@ -218,6 +219,7 @@ class DesignRules extends GeneralizingAstVisitor<void> {
                   'flutter/widgets.dart',
                   'flutter/foundation.dart',
                   'flutter/services.dart',
+                  if (test) 'flutter/gestures.dart',
                 }.contains(uri.path) ||
             name == 'flutter_test' && !test)) {
       fail('toolkit', node, raw);

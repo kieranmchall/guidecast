@@ -3,7 +3,6 @@ import 'package:flutter/gestures.dart'
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'controls.dart';
 import 'foundations.dart';
 
 /// A clipped time interval. The original programme times are separate
@@ -166,7 +165,51 @@ class _TimeState extends State<GcTimeline> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: roles.cardGap,
           children: [
-            GcStatus(message: widget.description),
+            LayoutBuilder(
+              builder: (context, box) {
+                final preview = SizedBox(
+                  width: roles.previewWidth,
+                  child: AspectRatio(
+                    aspectRatio: roles.videoRatio,
+                    child: Material(
+                      color: scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.all(roles.corner),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.live_tv,
+                            color: roles.muted,
+                            size: roles.symbolExtent,
+                          ),
+                          Text(
+                            'Preview unavailable',
+                            style: font.labelMedium,
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+                final summary = Text(
+                  widget.description,
+                  style: font.titleMedium,
+                );
+                return box.maxWidth < roles.previewWidth + roles.summaryWidth
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [preview, summary],
+                      )
+                    : Row(
+                        spacing: roles.cardGap,
+                        children: [
+                          preview,
+                          Expanded(child: summary),
+                        ],
+                      );
+              },
+            ),
             Listener(
               onPointerSignal: _scroll,
               child: LayoutBuilder(
@@ -191,7 +234,9 @@ class _TimeState extends State<GcTimeline> {
                               child: Row(
                                 spacing: roles.iconGap,
                                 children: [
-                                  if (!narrow) logo(row),
+                                  if (lane >=
+                                      roles.brandExtent + roles.railExtent)
+                                    logo(row),
                                   Expanded(
                                     child: Text(
                                       row.label,
@@ -250,7 +295,11 @@ class _TimeState extends State<GcTimeline> {
                                           canRequestFocus: false,
                                           onTap: () {
                                             widget.focusNode.requestFocus();
-                                            cell.choose();
+                                            if (cell.selected) {
+                                              widget.activate();
+                                            } else {
+                                              cell.choose();
+                                            }
                                           },
                                           child: Padding(
                                             padding: EdgeInsets.symmetric(
@@ -343,4 +392,16 @@ class _TimeState extends State<GcTimeline> {
       ),
     );
   }
+}
+
+/// A short row of commands that can wrap when type is enlarged.
+class GcGuideActions extends StatelessWidget {
+  const GcGuideActions({super.key, required this.children});
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: Roles.of(context).controlGap,
+    runSpacing: Roles.of(context).controlGap,
+    children: [for (final child in children) IntrinsicWidth(child: child)],
+  );
 }

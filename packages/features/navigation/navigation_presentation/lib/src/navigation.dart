@@ -99,6 +99,29 @@ class _NavigationState extends State<GuidecastNavigation> {
                   exitLabel: 'Exit full screen',
                   onExit: _back,
                 )
+              : state.section == Section.live && widget.live != null
+              ? GcBrowsePage(
+                  destinations: [
+                    for (final section in Section.values)
+                      GcNavigationItem(
+                        label: section == Section.home
+                            ? 'Back to Home'
+                            : section.label,
+                        symbol: section.symbol,
+                        compact: true,
+                        selected: state.section == section,
+                        focusNode: section == Section.home
+                            ? _focus[Anchor.back]
+                            : null,
+                        onPressed: () => _bloc.add(
+                          section == Section.home
+                              ? const NavigationAction(ActionKind.back)
+                              : OpenSection(section),
+                        ),
+                      ),
+                  ],
+                  body: widget.live!(_focus[Anchor.back]!),
+                )
               : GcPage(
                   navigation: GcNavigationBar(
                     brand: 'Guidecast',

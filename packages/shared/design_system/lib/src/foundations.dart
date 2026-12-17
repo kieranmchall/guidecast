@@ -16,6 +16,8 @@ const _artExtent = 108.0;
 const _artOpacity = 0.24;
 const _outline = 2.0;
 const _dialogLimit = 480.0;
+const _groupShare = 0.24;
+const _previewWidth = 184.0;
 const _wideLayout = 800.0;
 const _baseFont = 16.0;
 const _previewShare = 0.8;
@@ -54,6 +56,11 @@ class Roles extends ThemeExtension<Roles> {
     return (available + cardGap) / columns - cardGap;
   }
 
+  double get railExtent => _artExtent;
+  double groupExtent(double available) =>
+      (available * _groupShare).clamp(_artExtent, _tileWidth);
+  double get previewWidth => _previewWidth;
+  double get summaryWidth => _tileWidth;
   int get clockDigits => _compactDivisions;
   String get clockZero => _zero;
   int get timelineLines => _compactDivisions;

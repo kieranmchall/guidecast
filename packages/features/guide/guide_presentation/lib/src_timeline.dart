@@ -141,28 +141,28 @@ final class ScheduleNavigation {
 }
 
 /// The host owns the tune action. Neither the schedule reducer nor a focus
-/// change can dispatch media. The list and timeline share a single group.
+/// change can dispatch media. The host supplies catalogue and refresh status.
 class ScheduleBrowser extends StatefulWidget {
   const ScheduleBrowser({
     super.key,
     required this.window,
     required this.navigation,
-    required this.list,
+    required this.status,
     required this.onTune,
     required this.allowed,
   });
   final WatchGuideWindow window;
   final bool Function(String id) allowed;
   final ScheduleNavigation navigation;
-  final Widget list;
+  final Widget status;
   final void Function(String id, String label) onTune;
   @override
   State<ScheduleBrowser> createState() => _BrowserState();
 }
 
 class _BrowserState extends State<ScheduleBrowser> {
-  final _open = FocusNode(), _grid = FocusNode(), _exit = FocusNode();
-  _ScheduleBloc? _bloc;
+  final _grid = FocusNode();
+  late final _ScheduleBloc _bloc;
   final _today = FocusNode(), _closeDetails = FocusNode();
 
   String? _detailChannel;
@@ -176,37 +176,24 @@ class _BrowserState extends State<ScheduleBrowser> {
       _dismiss();
       return true;
     }
-    if (_bloc == null) return false;
-    if (_grid.hasFocus && _today.context != null) {
-      _today.requestFocus();
-    } else {
-      _close();
-    }
+    if (!_grid.hasFocus || _today.context == null) return false;
+    _today.requestFocus();
     return true;
   }
 
-  void _show() {
+  @override
+  void initState() {
+    super.initState();
     widget.window.returnToNow();
     widget.navigation._back = _back;
-    setState(() => _bloc = _ScheduleBloc(widget.window, _activate));
-    GcFocus.afterLayout(_grid);
-  }
-
-  void _close() {
-    _detailChannel = null;
-    widget.navigation._back = null;
-    _bloc?.close();
-    setState(() => _bloc = null);
-    GcFocus.afterLayout(_open);
+    _bloc = _ScheduleBloc(widget.window, _activate);
   }
 
   @override
   void dispose() {
     widget.navigation._back = null;
-    _bloc?.close();
-    _open.dispose();
+    _bloc.close();
     _grid.dispose();
-    _exit.dispose();
     _today.dispose();
     _closeDetails.dispose();
     super.dispose();
@@ -236,15 +223,11 @@ class _BrowserState extends State<ScheduleBrowser> {
   @override
   Widget build(BuildContext context) {
     final bloc = _bloc;
-    if (bloc == null)
-      return GcSectionsList(
-        children: [
-          widget.list,
-          GcButton(label: 'Open TV guide', focusNode: _open, onPressed: _show),
-        ],
-      );
-    return BlocBuilder<_ScheduleBloc, _GridState>(
+    return BlocConsumer<_ScheduleBloc, _GridState>(
       bloc: bloc,
+      listener: (_, state) {
+        if (_detailChannel != state.view?.channel) _detailChannel = null;
+      },
       builder: (_, state) {
         final view = state.view;
         void move(GuideDirection direction) {
@@ -258,33 +241,23 @@ class _BrowserState extends State<ScheduleBrowser> {
           return const GcStatus(message: 'Updating visible channels…');
         }
         if (current == null) {
-          if (state.failed || view != null) GcFocus.afterLayout(_exit);
-          return GcForm(
+          return GcSectionsList(
             children: [
-              GcStatus(
-                message: state.failed
-                    ? 'Guide unavailable. Return to the channel list.'
-                    : 'No visible channels in this group.',
-              ),
-              GcButton(
-                label: 'Channel list',
-                onPressed: _close,
-                focusNode: _exit,
-              ),
+              if (state.failed)
+                const GcStatus(
+                  message: 'Guide unavailable. Check local storage.',
+                ),
+              widget.status,
             ],
           );
         }
         final data = view!;
-        if (_detailChannel != null)
+        if (_detailChannel == current.id)
           return GcPanel(
             title: 'Programme details',
             child: GcForm(
               children: [
-                GcStatus(
-                  message: current.id == _detailChannel
-                      ? _detail(data)
-                      : 'This programme is no longer available.',
-                ),
+                GcStatus(message: _detail(data)),
                 GcButton(
                   label: 'Close',
                   focusNode: _closeDetails,
@@ -336,9 +309,7 @@ class _BrowserState extends State<ScheduleBrowser> {
                   ),
               ],
             ),
-            GcShelf(
-              title: 'Guide controls · Back to reach Today / Now',
-              fallback: _grid,
+            GcGuideActions(
               children: [
                 GcButton(
                   key: const ValueKey('earlier'),
@@ -359,29 +330,13 @@ class _BrowserState extends State<ScheduleBrowser> {
                   onPressed: () => move(GuideDirection.later),
                 ),
                 GcButton(
-                  key: const ValueKey('up'),
-                  label: 'Previous channel',
-                  kind: GcButtonKind.secondary,
-                  onPressed: previous ? () => move(GuideDirection.up) : null,
-                ),
-                GcButton(
                   key: const ValueKey('activate'),
                   label: data.live ? 'Watch channel' : 'Programme details',
                   onPressed: () => bloc.add(_Activate(watch: data.live)),
                 ),
-                GcButton(
-                  key: const ValueKey('down'),
-                  label: 'Next channel',
-                  kind: GcButtonKind.secondary,
-                  onPressed: next ? () => move(GuideDirection.down) : null,
-                ),
               ],
             ),
-            GcButton(
-              label: 'Channel list',
-              focusNode: _exit,
-              onPressed: _close,
-            ),
+            widget.status,
           ],
         );
       },

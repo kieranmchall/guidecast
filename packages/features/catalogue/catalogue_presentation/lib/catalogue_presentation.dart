@@ -208,15 +208,6 @@ class LibraryProgress extends StatelessWidget {
 }
 
 class CatalogueList extends StatelessWidget {
-  static void showOffline(BuildContext context) {
-    GcConfirmation.ask(
-      context,
-      title: 'Playback unavailable',
-      message: 'Playback requires a connection to your provider. Your saved listings are available offline.',
-      cancel: 'Close',
-    );
-  }
-
   const CatalogueList({
     super.key,
     required this.bloc,
@@ -225,7 +216,7 @@ class CatalogueList extends StatelessWidget {
     this.allowed,
     this.details = const {},
     this.footer,
-    this.onSelect,
+    this.statusOnly = false,
   });
   final CatalogueBloc bloc;
   final Shelf shelf;
@@ -233,7 +224,7 @@ class CatalogueList extends StatelessWidget {
   final bool Function(Listing)? allowed;
   final Map<String, String> details;
   final Widget? footer;
-  final void Function(String id, String label)? onSelect;
+  final bool statusOnly;
 
   @override
   Widget build(
@@ -293,7 +284,7 @@ class CatalogueList extends StatelessWidget {
             )
           else if (page!.items.isEmpty)
             GcStatus(message: 'No visible ${shelf.label} listings.'),
-          if (page != null && page.items.isNotEmpty) ...[
+          if (!statusOnly && page != null && page.items.isNotEmpty) ...[
             GcShelf(
               key: ValueKey(shelf),
               title: page.range,
@@ -314,12 +305,12 @@ class CatalogueList extends StatelessWidget {
                         },
                     onPressed: () {
                       if (!accessible(item)) return;
-                      final select = onSelect;
-                      if (select == null) {
-                        showOffline(context);
-                      } else {
-                        select(item.id.providerId, item.title);
-                      }
+                      GcConfirmation.ask(
+                        context,
+                        title: 'Playback unavailable',
+                        message: 'Playback requires a connection to your provider. Your saved listings are available offline.',
+                        cancel: 'Close',
+                      );
                     },
                   ),
               ],

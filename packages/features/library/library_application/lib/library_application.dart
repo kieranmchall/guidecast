@@ -39,6 +39,16 @@ final class OrganiseGroups {
       _offset = _selectedIndex ~/ _step * _step;
   }
 
+  void slide(bool forward) {
+    if (_managing) return;
+    if (forward) {
+      if (_store.read(_offset + _step, 1, includeHidden: false).isNotEmpty)
+        _offset++;
+    } else if (_offset > 0) {
+      _offset--;
+    }
+  }
+
   void page(bool forward) {
     _editing = null;
     _offset = forward
@@ -83,7 +93,9 @@ final class OrganiseGroups {
     if (selected != null) {
       final index = _store.index(selected, includeHidden: false);
       if (index != null) {
-        if (!_managing && _selectedIndex ~/ _step == _offset ~/ _step)
+        if (!_managing &&
+            index != _selectedIndex &&
+            _selectedIndex ~/ _step == _offset ~/ _step)
           _offset = index ~/ _step * _step;
         _selectedIndex = index;
       } else {

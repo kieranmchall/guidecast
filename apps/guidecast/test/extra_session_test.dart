@@ -81,8 +81,8 @@ void main() {
         }
 
         await tap('Live TV');
-        expect(find.textContaining('Local report'), findsOneWidget);
-        expect(find.textContaining('Second report'), findsOneWidget);
+        expect(find.text('Local report'), findsOneWidget);
+        expect(find.text('Second report'), findsOneWidget);
         await tap('Settings');
         expect(find.byType(GcPasswordField), findsOneWidget);
         expect(find.textContaining('synthetic'), findsNothing);
@@ -112,8 +112,8 @@ void main() {
           expect(find.textContaining('provider matches only'), findsOneWidget);
           expect(db.guideSuccess(GuideSource.extra), isNull);
           await tap('Live TV');
-          expect(find.textContaining('Local report'), findsOneWidget);
-          expect(find.textContaining('Second report'), findsNothing);
+          expect(find.text('Local report'), findsOneWidget);
+          expect(find.text('Second report'), findsNothing);
           await leave();
           await tester.pump();
         }

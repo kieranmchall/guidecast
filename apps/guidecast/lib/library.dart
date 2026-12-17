@@ -316,6 +316,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     Widget groups(Shelf shelf, FocusNode back, Widget child) => LibraryGroups(
       key: ValueKey(shelf),
       groups: _groups[shelf]!,
+      browse: shelf == Shelf.live,
       locked: (id) => protection.policy.access(key(shelf, id)) == Access.locked,
       unlock: (id) => protection.ask(Action.unlock, key(shelf, id)),
       protection: (id) {
@@ -341,7 +342,12 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       if (!available(id)) return;
       final play = widget.onTune;
       if (play == null) {
-        CatalogueList.showOffline(context);
+        GcConfirmation.ask(
+          context,
+          title: 'Playback unavailable',
+          message: 'Playback is not connected to the guide yet. You can still browse saved listings.',
+          cancel: 'Close',
+        );
       } else {
         play(id, label);
       }
@@ -374,15 +380,14 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             window: _window!,
             onTune: tune,
             allowed: available,
-            list: GuideListings(
+            status: GuideListings(
               bloc: _guide!,
-              builder: (details, footer) => CatalogueList(
+              builder: (_, footer) => CatalogueList(
                 bloc: bloc,
                 shelf: Shelf.live,
                 allowed: allowed,
                 back: back,
-                onSelect: tune,
-                details: details,
+                statusOnly: true,
                 footer: footer,
               ),
             ),

@@ -32,6 +32,24 @@ class _Groups implements GroupRepository {
 }
 
 void main() {
+  test('single-row scrolling preserves the selected group and bounds', () {
+    final store = _Groups();
+    final use = OrganiseGroups(store)..select('2');
+    expect(use.read().selected, '2');
+    for (var i = 1; i <= 11; i++) {
+      use.slide(true);
+      expect(use.read().rows.first.id, '$i');
+    }
+    use.slide(true);
+    expect(use.read().rows.last.id, '16');
+    expect(use.read().more, isFalse);
+    for (var i = 0; i < 15; i++) {
+      use.slide(false);
+    }
+    expect(use.read().rows.first.id, '0');
+    expect(use.read().selected, '2');
+  });
+
   test('collapse several pages to the final visible neighbour', () {
     final store = _Groups();
     final use = OrganiseGroups(store)
