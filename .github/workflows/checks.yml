@@ -26,7 +26,44 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang libmpv-dev ffmpeg
       - name: Verify workspace, boundaries, fixtures and widget tests
         run: ./tool/check.sh
-  keychain:
+  mac-plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      suites: ${{ steps.full.outputs.suites || steps.diff.outputs.suites }}
+    steps:
+      - name: Full suites outside owner PRs, including nightly
+        id: full
+        if: >-
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name != github.repository ||
+          github.event.pull_request.user.login != github.repository_owner
+        run: |
+          echo "Full Mac coverage without PR selection"
+          echo "suites=host,player,sqlite,vault" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.full.outcome == 'skipped'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select Mac suites from merge base
+        id: diff
+        if: steps.full.outcome == 'skipped'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -B .github/ci/test_select_mac.py
+          python3 -B .github/ci/select_mac.py
+  mac:
+    needs: mac-plan
+    if: needs.mac-plan.outputs.suites != 'none'
+    outputs:
+      player: ${{ steps.player.outcome }}
+      vault: ${{ steps.vault.outcome }}
+      interruption: ${{ steps.interruption.outcome }}
+      sqlite: ${{ steps.sqlite.outcome }}
+      host: ${{ steps.host.outcome }}
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -45,19 +82,68 @@ jobs:
         run: brew install mpv ffmpeg
       - run: flutter pub get --enforce-lockfile
       - name: Verify native playback, transport policy and layout continuity
+        id: player
+        if: contains(needs.mac-plan.outputs.suites, 'player')
         working-directory: packages/shared/player/player_mpv
         run: flutter test --no-pub --reporter expanded
       - name: Keychain contract, process restart and backup exclusion
+        id: vault
+        if: contains(needs.mac-plan.outputs.suites, 'vault')
         working-directory: packages/shared/vault/vault_platform
         run: dart test --reporter expanded
       - name: Inject denial and interrupted cleanup at the native boundary
+        id: interruption
+        if: contains(needs.mac-plan.outputs.suites, 'vault')
         working-directory: packages/shared/vault/vault_platform
         run: |
           clang -fobjc-arc -framework Foundation -framework Security test/interruption.m -o "$RUNNER_TEMP/interruption"
           "$RUNNER_TEMP/interruption"
       - name: Verify SQLite storage and migrations
+        id: sqlite
+        if: contains(needs.mac-plan.outputs.suites, 'sqlite')
         working-directory: packages/shared/database/database_sqlite
         run: dart test --reporter expanded
       - name: Verify host consumers and signed-in navigation against both bindings
+        id: host
+        if: contains(needs.mac-plan.outputs.suites, 'host')
         working-directory: apps/guidecast
         run: flutter test --no-pub --reporter expanded
+  keychain:
+    needs: [mac-plan, mac]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the selected Mac outcomes
+        env:
+          PLAN: ${{ needs.mac-plan.result }}
+          SUITES: ${{ needs.mac-plan.outputs.suites }}
+          RESULT: ${{ needs.mac.result }}
+          PLAYER: ${{ needs.mac.outputs.player }}
+          VAULT: ${{ needs.mac.outputs.vault }}
+          INTERRUPTION: ${{ needs.mac.outputs.interruption }}
+          SQLITE: ${{ needs.mac.outputs.sqlite }}
+          HOST: ${{ needs.mac.outputs.host }}
+        run: |
+          set -eu
+          test "$PLAN" = success
+          if [[ "$SUITES" == none && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$RESULT" = skipped
+            echo "Linux-only PR. No Mac suites requested or run."
+            exit 0
+          fi
+          test "$RESULT" = success
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            test "$SUITES" = host,player,sqlite,vault
+          fi
+          # Every Mac selection includes the host. Reject invalid plans and
+          # require explicit step success, including both native vault steps.
+          [[ "$SUITES" =~ ^host(,player)?(,sqlite)?(,vault)?$ ]]
+          test "$HOST" = success
+          if [[ "$SUITES" == *player* ]]; then test "$PLAYER" = success; fi
+          if [[ "$SUITES" == *sqlite* ]]; then test "$SQLITE" = success; fi
+          if [[ "$SUITES" == *vault* ]]; then
+            test "$VAULT" = success
+            test "$INTERRUPTION" = success
+          fi
+          echo "Passed Mac suites $SUITES"
