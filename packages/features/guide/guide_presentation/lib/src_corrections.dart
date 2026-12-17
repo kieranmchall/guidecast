@@ -121,7 +121,7 @@ class _CorrectionStateView extends State<_CorrectionEditor> {
             : widget.actions.search(
                 id,
                 query,
-                state.page * MatchPage.size,
+                state.page * MatchPage.resultsPerPage,
                 widget.at,
               );
       } catch (_) {
@@ -172,8 +172,9 @@ class _CorrectionStateView extends State<_CorrectionEditor> {
             if (query != null) ...[
               if (rows.isEmpty)
                 const GcStatus(message: 'No matching stations.'),
-              for (final match in rows.take(MatchPage.size))
+              for (final match in rows.take(MatchPage.resultsPerPage))
                 GcForm(
+                  key: ValueKey(match.station),
                   children: [
                     GcStatus(
                       message: match.programme == null
@@ -198,7 +199,7 @@ class _CorrectionStateView extends State<_CorrectionEditor> {
                         _Search(query, MatchPage.previous(state.page)),
                       ),
                     ),
-                  if (rows.length > MatchPage.size)
+                  if (rows.length > MatchPage.resultsPerPage)
                     GcButton(
                       label: 'More stations',
                       onPressed: () =>

@@ -52,24 +52,28 @@ void main() {
         final saved = DateTime.utc(2026, 12, 17, 12);
         var now = saved;
         final db = MemoryDatabase();
-        db.beginGuide(GuideSource.provider)
-          ..stage([
-            GuideStation('a', 'News East'),
-            GuideStation('b', 'News West'),
-            GuideInterval(
-              'b',
-              saved,
-              saved.add(const Duration(hours: 1)),
-              'Deep window news',
-            ),
-            GuideInterval(
-              'a',
-              saved,
-              saved.add(const Duration(hours: 1)),
-              'Evening news',
-            ),
-          ])
-          ..commit(saved);
+        void publishGuide() {
+          db.beginGuide(GuideSource.provider)
+            ..stage([
+              GuideStation('a', 'News East'),
+              GuideStation('b', 'News West'),
+              GuideInterval(
+                'b',
+                saved,
+                saved.add(const Duration(hours: 1)),
+                'Deep window news',
+              ),
+              GuideInterval(
+                'a',
+                saved,
+                saved.add(const Duration(hours: 1)),
+                'Evening news',
+              ),
+            ])
+            ..commit(saved);
+        }
+
+        publishGuide();
         for (final kind in LibraryKind.values) {
           final tx = db.beginSection(kind);
           tx.stage([
@@ -305,6 +309,29 @@ void main() {
             );
             await tester.pumpAndSettle();
             await capture('correction_search');
+            // Replacing a station under a held pointer must not activate
+            // the new first result when the original pointer is released.
+            final held = await tester.startGesture(
+              tester.getCenter(find.text('Use News East · Provider · a')),
+            );
+            await tester.pump();
+            db.beginGuide(GuideSource.provider)
+              ..stage([
+                GuideStation('b', 'News West'),
+                GuideInterval(
+                  'b',
+                  saved,
+                  saved.add(const Duration(hours: 1)),
+                  'Deep window news',
+                ),
+              ])
+              ..commit(saved);
+            await tester.pumpAndSettle();
+            expect(find.text('Use News East · Provider · a'), findsNothing);
+            expect(find.text('Use News West · Provider · b'), findsOneWidget);
+            await held.up();
+            await tester.pumpAndSettle();
+            expect(db.guideSettings('2')!.manual, isNull);
             await choose('Use News West · Provider · b');
             await tester.enterText(find.byType(GcTextField).at(1), '+60');
             await tester.enterText(find.byType(GcTextField).last, '-15');
@@ -317,6 +344,8 @@ void main() {
             await tester.sendKeyEvent(LogicalKeyboardKey.info);
             await tester.pumpAndSettle();
             await choose('Correct guide');
+            publishGuide();
+            await tester.pumpAndSettle();
             await choose('Reset both sources and this channel');
             await choose('Use automatic match');
             await choose('Done');

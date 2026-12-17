@@ -323,11 +323,4 @@ final class CorrectSchedule {
   }
 }
 
-abstract final class MatchPage {
-  static const size = 5;
-  static const start = 0;
-  static int next(int page) => page + 1;
-  static int previous(int page) => page - 1;
-}
-
 String signedMinutes(int n) => n > 0 ? '+$n' : '$n';

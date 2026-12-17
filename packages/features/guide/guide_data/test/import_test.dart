@@ -134,6 +134,42 @@ void main() {
     expect(guide.read('1', start, end).single.start, start);
   });
 
+  test(
+    'preview picks the latest overlapping programme just like the timeline',
+    () {
+      final guide = setup(const Stream.empty());
+      final at = start.add(const Duration(minutes: 30));
+      db.beginGuide(GuideSource.provider)
+        ..stage([
+          GuideStation('a', 'Local'),
+          GuideInterval('a', start, end, 'Long programme'),
+          GuideInterval(
+            'a',
+            at,
+            at.add(const Duration(minutes: 10)),
+            'Short bulletin',
+          ),
+        ])
+        ..commit(start);
+      final preview = guide
+          .search('1', 'Local', 0, at.toLocal())
+          .single
+          .programme!;
+      final grid = scheduleSlots(at, end, guide.read('1', at, end));
+      expect(preview.title, 'Short bulletin');
+      expect(preview.title, grid.first.show!.title);
+      expect(preview.start, grid.first.show!.start);
+      expect(
+        guide
+            .search('1', 'Local', 0, start.subtract(const Duration(minutes: 5)))
+            .single
+            .programme!
+            .title,
+        'Long programme',
+      );
+    },
+  );
+
   for (final compressed in [false, true]) {
     test(
       'split bytes, exact IDs and repeated autumn hour, gzip=$compressed',

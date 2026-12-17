@@ -88,16 +88,14 @@ final class ProviderGuide implements GuideRepository, CorrectionRepository {
     ScheduleCorrection rule,
     Station key,
     DateTime from,
-    DateTime until, {
-    int limit = 100,
-  }) {
+    DateTime until,
+  ) {
     final delta = rule.adjustment(key.feed);
     final window = GuideWindow(
       _feed(key.feed),
       key.id,
       from.toUtc().subtract(delta),
       until.toUtc().subtract(delta),
-      limit: limit,
     );
     return List.unmodifiable(
       _db
@@ -114,18 +112,22 @@ final class ProviderGuide implements GuideRepository, CorrectionRepository {
     DateTime at,
   ) {
     final rule = settings(live);
+    final from = at.toUtc();
+    final until = from.add(const Duration(days: 1));
+    // Use the same bounded projection as the timeline so overlapping
+    // programmes and gaps have consistent precedence in search results.
+    Programme? preview(Station key) => scheduleSlots(
+      from,
+      until,
+      _list(rule, key, from, until),
+    ).map((slot) => slot.show).whereType<Programme>().firstOrNull;
+
     return [
       for (final match in _db.findStations(query, offset))
         (
           station: _station(match.key),
           name: match.name,
-          programme: _list(
-            rule,
-            _station(match.key),
-            at,
-            at.add(const Duration(days: 1)),
-            limit: 1,
-          ).firstOrNull,
+          programme: preview(_station(match.key)),
         ),
     ];
   }

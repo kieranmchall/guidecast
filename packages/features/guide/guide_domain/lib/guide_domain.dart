@@ -107,6 +107,13 @@ abstract interface class ExtraGuideRepository {
   void cancel();
 }
 
+abstract final class MatchPage {
+  static const resultsPerPage = 5;
+  static const start = 0;
+  static int next(int page) => page + 1;
+  static int previous(int page) => page - 1;
+}
+
 enum ScheduleFeed { provider, extra }
 
 typedef Station = ({ScheduleFeed feed, String id});

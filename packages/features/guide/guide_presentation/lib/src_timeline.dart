@@ -305,6 +305,7 @@ class _BrowserState extends State<ScheduleBrowser> {
                       GcStatus(message: text),
                     if (corrections != null)
                       GcButton(
+                        key: ValueKey(('correct', current.id)),
                         label: 'Correct guide',
                         kind: GcButtonKind.secondary,
                         onPressed: () {
