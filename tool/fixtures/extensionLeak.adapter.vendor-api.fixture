@@ -1,0 +1,3 @@
+import 'package:dio/dio.dart';
+import 'package:network_core/network_core.dart';
+extension Leak on NetworkClient { Dio get underlying => Dio(); }

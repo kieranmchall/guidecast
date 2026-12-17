@@ -46,7 +46,10 @@ bool exposesVendor(LibraryElement library, {required bool adapter}) {
   bool contains(DartType type) {
     // An untyped public getter implicitly returns dynamic, which would let a
     // vendor handle escape even though its declaring type is hidden.
-    if (adapter && type is DynamicType) return true;
+    if (adapter &&
+        (type is DynamicType ||
+            (type is InterfaceType && type.element.isPrivate)))
+      return true;
     if (!seen.add(type)) return false;
     if (isDio(type.element) || isDio(type.alias?.element)) return true;
     if (type is FunctionType) {
@@ -65,16 +68,27 @@ bool exposesVendor(LibraryElement library, {required bool adapter}) {
   bool exposed(Element element) {
     if (element.isPrivate) return false;
     if (isDio(element)) return true;
+    if (element is TypeParameterizedElement &&
+        element.typeParameters.any(
+          (p) => p.bound != null && contains(p.bound!),
+        ))
+      return true;
     if (element is ExecutableElement) return contains(element.type);
     if (element is VariableElement) return contains(element.type);
     if (element is TypeAliasElement) return contains(element.aliasedType);
-    if (element is InterfaceElement) {
-      return element.typeParameters.any(
-            (p) => p.bound != null && contains(p.bound!),
-          ) ||
-          element.allSupertypes.any(contains) ||
-          element.constructors.any(exposed) ||
-          element.fields.any(exposed) ||
+    if (element is ExtensionElement && contains(element.extendedType))
+      return true;
+    if (element is InterfaceElement &&
+        (element.allSupertypes.any(contains) ||
+            element.constructors.any(exposed) ||
+            element.interfaceMembers.values.any(
+              (member) =>
+                  member.library.uri.scheme != 'dart' && exposed(member),
+            ))) {
+      return true;
+    }
+    if (element is InstanceElement) {
+      return element.fields.any(exposed) ||
           element.methods.any(exposed) ||
           element.getters.any(exposed) ||
           element.setters.any(exposed);

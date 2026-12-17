@@ -34,6 +34,7 @@ Future<void> main() async {
         path: switch (parts[1]) {
           'adapter' => '$adapterPath/lib/network_dio.dart',
           'contract' => '$corePath/lib/network_core.dart',
+          'hostlib' => '$hostPath/lib/test/case.dart',
           'host' => '$hostPath/lib/case.dart',
           'library' => '$design/lib/src/case.dart',
           'foundation' => '$design/lib/src/foundations.dart',

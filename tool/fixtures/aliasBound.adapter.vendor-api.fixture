@@ -1,0 +1,1 @@
+import 'package:dio/dio.dart'; typedef Factory<T extends Dio> = T Function();

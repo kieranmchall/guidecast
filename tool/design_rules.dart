@@ -56,9 +56,10 @@ class DesignRules extends GeneralizingAstVisitor<void> {
   final String path;
   late final package = workspace.owner(path);
   late final library = package.path == design;
-  late final test =
-      p.split(path).contains('test') ||
-      p.split(path).contains('integration_test');
+  late final test = {
+    'test',
+    'integration_test',
+  }.contains(p.split(p.relative(path, from: package.path)).first);
   late final foundation = path == '$design/lib/src/foundations.dart';
   late final visual =
       library ||
