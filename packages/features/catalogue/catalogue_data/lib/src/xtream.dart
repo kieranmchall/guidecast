@@ -25,7 +25,31 @@ final class XtreamMapper {
   static final _separator = RegExp(r' +// +');
   static final _address = RegExp(r'^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//');
 
+  static final _escape = RegExp(r'(?:%[0-9a-fA-F]{2})+');
+
   bool _private(String value) {
+    if (_containsCredential(value)) return true;
+    if (!value.contains('%') && !value.contains('+')) return false;
+    // Test both component and form encoding without changing the label.
+    // Decode runs separately so an unrelated literal % cannot mask an echo.
+    for (final candidate in [
+      value,
+      if (value.contains('+')) value.replaceAll('+', ' '),
+    ]) {
+      final decoded = candidate.replaceAllMapped(_escape, (match) {
+        final run = match.group(0)!;
+        try {
+          return Uri.decodeComponent(run);
+        } on FormatException {
+          return run;
+        }
+      });
+      if (decoded != value && _containsCredential(decoded)) return true;
+    }
+    return false;
+  }
+
+  bool _containsCredential(String value) {
     for (final credential in [_login.username, _login.password]) {
       final secret = credential.trim();
       if (secret.isEmpty) continue;

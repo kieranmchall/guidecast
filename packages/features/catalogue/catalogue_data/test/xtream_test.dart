@@ -112,6 +112,36 @@ void main() {
     },
   );
 
+  test('redact encoded login echoes before normalising spaced titles', () {
+    const user = 'test+user';
+    const password = 'synthetic &+é';
+    final mapper = XtreamMapper(
+      Shelf.live,
+      false,
+      ProviderCredentials('https://example.invalid', user, password),
+    );
+    for (final echo in [
+      Uri.encodeQueryComponent(user),
+      Uri.encodeComponent(password),
+      Uri.encodeQueryComponent(password),
+      Uri.encodeQueryComponent(password).toLowerCase(),
+    ]) {
+      final item = mapper.parse(
+        jsonEncode({
+          'stream_id': 7,
+          'name': '100% News // $echo',
+          'plot': 'Summary $echo',
+        }),
+      ) as ListingRow;
+      expect(item.title, 'Listing 7');
+      expect(item.summary, isNull);
+    }
+    expect(
+      mapper.parse('{"stream_id":7,"name":"100% // C++"}').title,
+      '100% / C++',
+    );
+  });
+
   test('never save secret-bearing art or optional metadata', () {
     for (final image in [
       'https://user@images.invalid/a.png',
