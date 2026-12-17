@@ -491,7 +491,22 @@ void main() {
             expect(player.commands, ['open']);
             await tester.binding.handlePopRoute();
             await tester.pumpAndSettle();
+            expect(focused('Documentaries'), isTrue);
+            expect(player.commands, ['open']);
+            expect(find.text('Synthetic picture'), findsOneWidget);
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
             expect(player.commands, ['open', 'stop']);
+            expect(focused('Documentaries'), isTrue);
+            await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+            await tester.pumpAndSettle();
+            expect(
+              tester
+                  .widget<GcTimeline>(find.byType(GcTimeline))
+                  .focusNode
+                  .hasFocus,
+              isTrue,
+            );
             player.commands.clear();
           }
           if (label != 'Live TV') {
