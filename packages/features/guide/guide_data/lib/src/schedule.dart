@@ -18,7 +18,8 @@ final class LocalSchedule implements ScheduleSource {
   final _references = <String, String>{};
   final _loading = <String, NetworkCall>{};
   final _cache = <String, Uint8List?>{};
-  final _pending = <String, Object>{};
+  final _pending = <String, Completer<Uri?>>{};
+  bool _reading = false;
   static const _maxBytes = 256 * 1024;
   @override
   Stream<void> get changes => _db.changes
@@ -51,7 +52,9 @@ final class LocalSchedule implements ScheduleSource {
           .where((id) => current[id] == _references[id])
           .toSet();
       _references.removeWhere((id, _) => !ids.contains(id));
-      _pending.removeWhere((id, _) => !ids.contains(id));
+      for (final id in _pending.keys.toList()) {
+        if (!ids.contains(id)) _discard(id);
+      }
       _cache.removeWhere((id, _) => !ids.contains(id));
       for (final id in _loading.keys.toList()) {
         if (!ids.contains(id)) _loading.remove(id)?.cancel();
@@ -80,6 +83,55 @@ final class LocalSchedule implements ScheduleSource {
     }
   }
 
+  void _discard(String id) {
+    final pending = _pending.remove(id);
+    if (pending != null && !pending.isCompleted) pending.complete(null);
+  }
+
+  Uri? _target(String id, ProviderCredentials login) {
+    final reference = _references[id];
+    if (reference == null || login.containsCredential(reference)) return null;
+    final base = Uri.parse(login.server);
+    final target = base.resolve(reference);
+    if (!_policy.allowsForwarding(base, target) ||
+        login.containsCredential(target.toString()))
+      return null;
+    return target;
+  }
+
+  // Native vault calls are serial. Snapshot only the current window, then
+  // coalesce all movement during a read into the next batch. Never retain
+  // account values or let a new request use a read that predates it.
+  Future<void> _resolveLogos() async {
+    _reading = true;
+    try {
+      while (true) {
+        final waiting = _pending.entries
+            .where((e) => !e.value.isCompleted)
+            .toList();
+        if (waiting.isEmpty) return;
+        ProviderCredentials? login;
+        try {
+          login = await _vault.read(VaultKey.login);
+        } catch (_) {
+          // A missing or inaccessible login leaves the fallback in place.
+        }
+        for (final entry in waiting) {
+          if (_pending[entry.key] != entry.value) continue;
+          Uri? target;
+          try {
+            if (login != null) target = _target(entry.key, login);
+          } catch (_) {
+            // One malformed reference cannot break the rest of the batch.
+          }
+          entry.value.complete(target);
+        }
+      }
+    } finally {
+      _reading = false;
+    }
+  }
+
   @override
   Future<Uint8List?> logo(String id) async {
     bool allowed() => _db.canAccessListing(LibraryKey(LibraryKind.live, id));
@@ -88,21 +140,18 @@ final class LocalSchedule implements ScheduleSource {
     if (reference == null || _cache.containsKey(id)) return _cache[id];
     // Reserve the row before reading the vault. Leaving and re-entering
     // the same window can restore an identical reference in the meantime.
-    final token = _pending[id] = Object();
+    _discard(id);
+    final token = _pending[id] = Completer<Uri?>();
     _loading.remove(id)?.cancel();
     NetworkCall? call;
     Uint8List? image;
     try {
-      final login = await _vault.read(VaultKey.login);
-      if (_pending[id] != token ||
+      if (!_reading) unawaited(_resolveLogos());
+      final target = await token.future;
+      if (target == null ||
+          _pending[id] != token ||
           _references[id] != reference ||
-          !allowed() ||
-          login.containsCredential(reference))
-        return null;
-      final base = Uri.parse(login.server);
-      final target = base.resolve(reference);
-      if (!_policy.allowsForwarding(base, target) ||
-          login.containsCredential(target.toString()))
+          !allowed())
         return null;
       call = _loading[id] = _network.send(NetworkRequest(target));
       final response = await call.response;
@@ -135,7 +184,9 @@ final class LocalSchedule implements ScheduleSource {
 
   @override
   void cancelLogos() {
-    _pending.clear();
+    for (final id in _pending.keys.toList()) {
+      _discard(id);
+    }
     for (final call in _loading.values) {
       call.cancel();
     }

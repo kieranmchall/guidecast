@@ -13,12 +13,11 @@ final class _DelayedVault implements CredentialVault {
   _DelayedVault(this.inner);
   final CredentialVault inner;
   final first = Completer<void>();
-  bool delayed = true;
+  int reads = 0;
 
   @override
   Future<T> read<T extends VaultSecret>(VaultKey<T> key) async {
-    if (delayed) {
-      delayed = false;
+    if (++reads == 1) {
       await first.future;
     }
     return inner.read(key);
@@ -86,20 +85,91 @@ void main() {
     show('x');
     show('g');
     final current = data.logo('1');
-    await started.future;
+    expect(vault.reads, 1);
     vault.first.complete();
+    await started.future;
     await Future<void>.delayed(Duration.zero);
     reply.complete(
       NetworkResponse(200, NetworkHeaders({}), Stream.value([4, 5])),
     );
     expect(await stale, isNull);
     expect(await current, [4, 5]);
+    expect(vault.reads, 2);
     expect(await data.logo('1'), [4, 5]);
     expect(transport.requests, 1);
     db.setProtected(LibraryKey(LibraryKind.live, 'g'), enabled: true);
     expect(await data.logo('1'), isNull);
     expect(transport.requests, 1);
   });
+
+  test(
+    'burst scrolling keeps one vault read and drops obsolete windows',
+    () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      db.beginSection(LibraryKind.live)
+        ..stage([
+          for (var i = 0; i < 100; i++)
+            ListingRow('$i', 'Station $i', artwork: '/logo$i.png'),
+        ])
+        ..commit();
+      final vault = _DelayedVault(
+        FakeVaultStore().open(VaultAccount.generate()),
+      );
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials(
+          'https://example.invalid',
+          'synthetic-login',
+          'synthetic-secret',
+        ),
+      );
+      final requested = <String>[];
+      final policy = OriginPolicy();
+      final client = ScopedNetworkClient(
+        FakeNetworkTransport((request, _) {
+          requested.add(request.uri.path);
+          return NetworkResponse(200, NetworkHeaders({}), Stream.value([1]));
+        }),
+        policy,
+        NetworkLimits(maxRetries: 0),
+      );
+      addTearDown(client.close);
+      final source = LocalSchedule(
+        db,
+        ProviderGuide(db, client, vault),
+        client,
+        vault,
+        policy,
+      );
+      addTearDown(source.cancelLogos);
+      final start = DateTime.utc(2026);
+      final results = <Future<List<int>?>>[];
+      for (var offset = 0; offset < 100; offset += 4) {
+        final rows = source.readWindow(
+          null,
+          offset,
+          4,
+          start,
+          start.add(const Duration(hours: 2)),
+        );
+        for (final row in rows) {
+          results.add(source.logo(row.id));
+        }
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(vault.reads, 1);
+      expect(requested, isEmpty);
+      expect(await Future.wait(results.take(96)), everyElement(isNull));
+      vault.first.complete();
+      expect(await Future.wait(results.skip(96)), everyElement(equals([1])));
+      expect(vault.reads, 2);
+      expect(
+        requested,
+        unorderedEquals([for (var i = 96; i < 100; i++) '/logo$i.png']),
+      );
+    },
+  );
 
   test('only visible group rows, bounded same-origin logos, no tune or credentials', () async {
     final db = MemoryDatabase();
