@@ -283,6 +283,119 @@ void main() {
     },
   );
 
+  test('delegated files reject inconsistent ranges and keep sequential playback without support', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final start = Uri.http('127.0.0.1:${server.port}', '/open');
+    final target = start.replace(
+      host: InternetAddress.fromRawAddress(
+        Uint8List.fromList([93, 184, 216, 34]),
+      ).address,
+      path: '/media',
+    );
+    final file = File('${fixtures.directory.path}/movie.mp4');
+    final size = await file.length();
+    final only = _LoopbackOnly(target.host, server.port);
+    final player = createMpvPlayer(
+      OriginPolicy(consentedHttp: [start]),
+      silent: true,
+    );
+    addTearDown(player.dispose);
+    var mediaRequests = 0;
+    late String mode;
+    server.listen((request) async {
+      final response = request.response;
+      try {
+        if (request.uri.path == '/open') {
+          expect(request.headers.value('range'), isNull);
+          response.statusCode = 302;
+          response.headers.set('location', target.toString());
+        } else {
+          mediaRequests++;
+          expect(request.headers.value('range'), 'bytes=0-');
+          switch (mode) {
+            case 'ignored':
+            case 'unknown':
+            case 'advertised':
+              if (mode != 'unknown') response.contentLength = size;
+              if (mode != 'ignored')
+                response.headers.set('accept-ranges', 'BYTES');
+              await response.addStream(file.openRead());
+            case 'short':
+            case 'overlong':
+            case 'compressed':
+              response.statusCode = 206;
+              response.headers.set('content-range', 'bytes 0-1/2');
+              if (mode == 'compressed')
+                response.headers.set('content-encoding', 'gzip');
+              response.add(
+                List.filled(
+                  mode == 'short'
+                      ? 1
+                      : mode == 'overlong'
+                      ? 3
+                      : 2,
+                  0,
+                ),
+              );
+            default:
+              response.statusCode = 206;
+              response.headers.set('content-range', mode);
+              response.contentLength = 1;
+              response.add([0]);
+          }
+        }
+        await response.close();
+      } on IOException {
+        // Cancellation closes the active response.
+      }
+    });
+
+    await IOOverrides.runWithIOOverrides(() async {
+      Future<int> open() => player.open(
+        MediaKind.onDemand,
+        (_) async => MediaSource(
+          start,
+          StreamFormat.mp4,
+          permitsHandoff: (uri) => uri == target,
+        ),
+      );
+      for (final invalid in [
+        'bytes 1-1/2',
+        'bytes 0-0/2',
+        'bytes 0-0/*',
+        'bytes 0-1/2',
+        'items 0-0/1',
+        'short',
+        'overlong',
+        'compressed',
+      ]) {
+        mode = invalid;
+        mediaRequests = 0;
+        await expectLater(open(), throwsA(PlayerFailure.transport));
+        expect(mediaRequests, 1);
+      }
+      for (final response in ['ignored', 'unknown', 'advertised']) {
+        mode = response;
+        mediaRequests = 0;
+        final tracks = player.events.firstWhere((e) => e is TracksChanged);
+        await open();
+        expect(
+          (await tracks as TracksChanged).capabilities.seek,
+          mode == 'advertised',
+        );
+        if (mode != 'advertised') {
+          expect(
+            () => player.seek(const Duration(seconds: 1)),
+            throwsA(PlayerFailure.unsupported),
+          );
+        }
+        player.stop();
+        expect(mediaRequests, 1);
+      }
+    }, only);
+  });
+
   test('supersede a native stream blocked waiting for bytes', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

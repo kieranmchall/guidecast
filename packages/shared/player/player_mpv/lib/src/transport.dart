@@ -134,6 +134,7 @@ final class _MediaInput {
   bool _closed = false;
   MediaStage stage = MediaStage.connection;
   int length = -1;
+  int? _remaining;
   StreamIterator<List<int>>? _iterator;
 
   void close() {
@@ -144,6 +145,26 @@ final class _MediaInput {
     _client.close(force: true);
     unawaited(_iterator?.cancel().catchError((Object _) {}));
     _iterator = null;
+  }
+
+  // Open-ended reads must cover exactly the requested suffix. A chunked
+  // response can omit Content-Length, but not the complete representation size.
+  int _rangeLength(HttpClientResponse response, int offset) {
+    final range = response.headers
+        .value(HttpHeaders.contentRangeHeader)
+        ?.toLowerCase();
+    final total = range == null
+        ? null
+        : int.tryParse(range.substring(range.lastIndexOf('/') + 1));
+    if (total == null ||
+        total <= offset ||
+        (length > 0 && total != length) ||
+        range != 'bytes $offset-${total - 1}/$total' ||
+        (response.contentLength != -1 &&
+            response.contentLength != total - offset)) {
+      throw PlayerFailure.transport;
+    }
+    return total;
   }
 
   Future<({Uri uri, HttpClientResponse response})> _get(
@@ -174,7 +195,11 @@ final class _MediaInput {
       }
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-      if (offset > 0)
+      // Ask the validated media host for the entire file as a range on
+      // the same GET. This needs no second stream or speculative probe.
+      final ranged =
+          offset > 0 || (_interactiveFile && uri.origin != source.uri.origin);
+      if (ranged)
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
       stage = MediaStage.headers;
       final response = await request.close().timeout(_timeout);
@@ -230,12 +255,24 @@ final class _MediaInput {
       if (status >= 400 && status < 500 && status != 408) {
         _refuse(MediaRefusal.restricted);
       }
-      if (response.statusCode != (offset > 0 ? 206 : 200))
+      if (ranged) {
+        final encoding = response.headers.value(
+          HttpHeaders.contentEncodingHeader,
+        );
+        if (encoding != null && encoding.toLowerCase() != 'identity') {
+          throw PlayerFailure.transport;
+        }
+      }
+      if (ranged && status == HttpStatus.partialContent) {
+        length = _rangeLength(response, offset);
+      } else if (offset != 0 ||
+          status != HttpStatus.ok ||
+          (ranged &&
+              response.headers[HttpHeaders.contentRangeHeader] != null) ||
+          (length > 0 && response.contentLength != length)) {
         throw PlayerFailure.transport;
-      if (offset > 0 &&
-          response.headers.value(HttpHeaders.contentRangeHeader) !=
-              'bytes $offset-${length - 1}/$length')
-        throw PlayerFailure.transport;
+      }
+      _remaining = status == HttpStatus.partialContent ? length - offset : null;
       stage = MediaStage.stream;
       return (uri: uri, response: response);
     }
@@ -250,7 +287,10 @@ final class _MediaInput {
       final reply = await _get(source.uri);
       if ((source.format == StreamFormat.mp4 ||
               source.format == StreamFormat.mkv) &&
-          reply.response.headers.value(HttpHeaders.acceptRangesHeader) ==
+          reply.response.statusCode == HttpStatus.ok &&
+          reply.response.headers
+                  .value(HttpHeaders.acceptRangesHeader)
+                  ?.toLowerCase() ==
               'bytes' &&
           reply.response.contentLength > 0) {
         length = reply.response.contentLength;
@@ -268,7 +308,14 @@ final class _MediaInput {
 
   Future<List<int>?> next() async {
     final it = _iterator!;
-    return await it.moveNext() ? it.current : null;
+    final bytes = await it.moveNext() ? it.current : null;
+    if (_remaining case final remaining?) {
+      if (bytes == null ? remaining != 0 : bytes.length > remaining) {
+        throw PlayerFailure.transport;
+      }
+      _remaining = remaining - (bytes?.length ?? 0);
+    }
+    return bytes;
   }
 
   // Parse the entire bounded media playlist before dispatching any segment.

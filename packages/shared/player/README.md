@@ -15,7 +15,7 @@ The adapter uses libmpv directly in place of the originally proposed media_kit b
 The adapter passes only bytes through a bounded ring buffer. The decoder is restricted to the selected MPEG-TS, MOV or Matroska demuxer. Scripts, automatic file loading, external subtitles, disk cache and terminal logging are disabled. The FFmpeg protocol allowlist excludes files and network access.
 
 - Direct MPEG-TS and unencrypted single-rendition HLS with contiguous MPEG-TS segments are supported. Master playlists, keys, discontinuities, byte ranges, separate renditions, external subtitles and other unrecognised HLS extensions are refused. Embedded tracks remain available.
-- MP4 and MKV support on-demand seek when the server advertises byte ranges and a length. Range requests require the expected response interval. Live seek and other containers remain unsupported here.
+- MP4 and MKV support on-demand seek when libmpv reports seekability and the response establishes byte-range support and a known length. On a validated interactive handoff the initial media GET requests the entire byte range. A matching 206 establishes support even without an Accept-Ranges header. A 200 needs an explicit byte-range advertisement and positive length to enable seek. Nonzero seeks require a matching 206 with the original total. Live seek and other containers remain unsupported here.
 - Hardware decoding is requested with copy-back and reported from the active decoder. The software render context produces RGBA frames for Flutter. This path needs release performance measurements, particularly for high resolutions.
 
 ## Verification

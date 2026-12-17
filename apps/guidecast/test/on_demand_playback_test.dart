@@ -15,6 +15,8 @@ import 'package:vault_testing/vault_testing.dart';
 
 import 'media_fixture.dart';
 
+enum _Route { direct, delegated, ignoredSeek, changedTotal }
+
 void main() {
   late Directory directory;
   setUpAll(() async {
@@ -150,10 +152,20 @@ void main() {
 
   for (final episode in [false, true]) {
     for (final ext in ['mp4', 'mkv']) {
-      for (final delegated in [false, true]) {
+      for (final route in [
+        _Route.direct,
+        _Route.delegated,
+        if (!episode && ext == 'mp4') ...[
+          _Route.ignoredSeek,
+          _Route.changedTotal,
+        ],
+      ]) {
         final kind = episode ? 'series' : 'movie';
+        final delegated = route != _Route.direct;
+        final invalid =
+            route == _Route.ignoredSeek || route == _Route.changedTotal;
         test(
-          '$kind $ext opens and seeks with provider-only consent (delegated $delegated)',
+          '$kind $ext checks seek with provider-only consent (${route.name})',
           () async {
             final server = await HttpServer.bind(
               InternetAddress.loopbackIPv4,
@@ -225,20 +237,40 @@ void main() {
                     expect(request.headers[header] == null, isTrue);
                   }
                 }
-                response.headers.set('accept-ranges', 'bytes');
+                // The delegated host honours ranges but never advertises
+                // them. Only the direct response advertises mixed-case bytes.
+                if (!delegated) response.headers.set('accept-ranges', 'Bytes');
+                final range = request.headers.value('range');
                 var offset = 0;
-                if (request.headers.value('range') case final range?) {
-                  ranges++;
+                if (range != null) {
                   offset = int.parse(range.substring(6, range.length - 1));
                   response.statusCode = 206;
                   response.headers.set(
                     'content-range',
-                    'bytes $offset-${length - 1}/$length',
+                    'Bytes $offset-${length - 1}/$length',
                   );
-                } else {
-                  starts++;
                 }
-                response.contentLength = length - offset;
+                if (offset == 0) {
+                  starts++;
+                } else {
+                  ranges++;
+                  if (invalid) {
+                    if (route == _Route.ignoredSeek) {
+                      response.statusCode = 200;
+                      response.headers.removeAll('content-range');
+                    } else {
+                      response.headers.set(
+                        'content-range',
+                        'bytes $offset-$length/${length + 1}',
+                      );
+                    }
+                    await response.close();
+                    return;
+                  }
+                }
+                // A chunked 206 still declares the total in Content-Range.
+                if (!delegated || episode)
+                  response.contentLength = length - offset;
                 // Keep the end of the file out of the decoder's read-ahead.
                 await response.addStream(
                   file.openRead(offset).asyncMap((part) async {
@@ -287,6 +319,17 @@ void main() {
               expect(first.seek, isTrue);
               final prior = ranges;
               watch.jump(first, true);
+              if (invalid) {
+                OnDemandPhase? failure;
+                while (await pending.moveNext()) {
+                  failure = pending.current.phase;
+                }
+                expect(failure, OnDemandPhase.failed);
+                expect(starts, 1);
+                expect(ranges, 1);
+                expect(opening, 1);
+                return;
+              }
               while (true) {
                 final event = await next();
                 expect(event.phase, OnDemandPhase.playing);
