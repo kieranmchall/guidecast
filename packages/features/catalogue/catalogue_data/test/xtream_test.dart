@@ -186,6 +186,30 @@ void main() {
       return XtreamCatalogue(db, client, vault);
     }
 
+    test(
+      'empty category response cannot wipe a saved provider group',
+      () async {
+        const kind = LibraryKind.live;
+        final before = DateTime.utc(2026);
+        db.beginSection(kind)
+          ..stage([
+            GroupRow('3', 'Old'),
+            ListingRow('1', 'Local', groups: ['3']),
+          ])
+          ..commit(success: before);
+        final repo = setup(
+          () =>
+              Stream.value(utf8.encode('[{"stream_id":2,"name":"Different"}]')),
+        );
+        await expectLater(
+          repo.importSection(Shelf.live).drain<void>(),
+          throwsA(ImportFailure.unexpectedEmpty),
+        );
+        expect(db.groups(LibraryPage(kind)).single.id, '3');
+        expect(db.listings(LibraryPage(kind)).single.id, '1');
+        expect(db.lastSuccess(kind), before);
+      },
+    );
     test('empty arrays publish once with zero rows', () async {
       final repo = setup(() => Stream.value(utf8.encode('[]')));
       expect(await repo.importSection(Shelf.live).toList(), isEmpty);

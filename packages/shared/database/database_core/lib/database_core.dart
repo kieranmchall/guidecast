@@ -138,6 +138,9 @@ abstract interface class LocalDatabase {
 
   /// Null means no successful publication yet. Zero means valid empty data.
   int? count(LibraryKind kind);
+  DateTime? lastSuccess(LibraryKind kind);
+  bool isSaved(LibraryKey key);
+  void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);
   List<GroupRow> groups(LibraryPage page);
   void setFavourite(ChannelId id, {required bool enabled});
@@ -146,6 +149,21 @@ abstract interface class LocalDatabase {
 }
 
 enum LibraryKind { live, movies, series }
+
+/// Independent of the display name, original order or current membership.
+final class LibraryKey {
+  LibraryKey(this.kind, this.id) {
+    if (!LibraryRow._identifier.hasMatch(id)) throw DatabaseFailure.invalid;
+  }
+  final LibraryKind kind;
+  final String id;
+
+  @override
+  int get hashCode => Object.hash(kind, id);
+  @override
+  bool operator ==(Object other) =>
+      other is LibraryKey && other.kind == kind && other.id == id;
+}
 
 final class LibraryPage {
   LibraryPage(this.kind, {this.offset = 0, this.limit = ChannelPage.maximum}) {
@@ -226,7 +244,7 @@ final class ListingRow extends LibraryRow {
 
 abstract interface class SectionLoad {
   Future<void> add(List<LibraryRow> rows);
-  Future<void> finish();
+  Future<void> finish({DateTime? success});
   void rollback();
 }
 
@@ -236,17 +254,18 @@ final class SectionTransaction implements SectionLoad {
   @override
   Future<void> add(List<LibraryRow> rows) async => stage(rows);
   @override
-  Future<void> finish() async => commit();
+  Future<void> finish({DateTime? success}) async => commit(success: success);
 
   SectionTransaction({
     required void Function(List<LibraryRow>) stage,
-    required void Function() publish,
+    required void Function(DateTime?) publish,
     required void Function() discard,
   }) : _stage = stage,
        _publish = publish,
        _discard = discard;
   final void Function(List<LibraryRow>) _stage;
-  final void Function() _publish, _discard;
+  final void Function(DateTime?) _publish;
+  final void Function() _discard;
   bool _finished = false;
 
   void stage(Iterable<LibraryRow> source) {
@@ -262,10 +281,10 @@ final class SectionTransaction implements SectionLoad {
     }
   }
 
-  void commit() {
+  void commit({DateTime? success}) {
     if (_finished) throw DatabaseFailure.finished;
     try {
-      _publish();
+      _publish(success?.toUtc());
       _finished = true;
     } catch (_) {
       rollback();

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:catalogue_domain/catalogue_domain.dart';
 
 typedef ImportProgress = ({
@@ -46,4 +48,106 @@ final class ImportCatalogue {
   }
 
   void cancel() => _repository.cancel();
+}
+
+/// Session-scoped scheduler. One queue owns setup, retries, manual updates and
+/// automatic refreshes. A new request joins the work already covering it.
+final class RefreshCatalogue {
+  RefreshCatalogue(this.library, {DateTime Function() now = DateTime.now})
+    : _now = now;
+  final ImportCatalogue library;
+  final DateTime Function() _now;
+  final _updates = StreamController<ImportProgress>.broadcast();
+  Stream<ImportProgress> get progress => _updates.stream;
+  static const _day = Duration(days: 1);
+  final _pending = <Shelf>{};
+  final _covered = <Shelf>{};
+  final _attempted = <Shelf, DateTime>{};
+  Shelf? _active;
+  Timer? _alarm;
+  bool _closed = false;
+
+  /// Launch and resume always check actual last success. After failure, the
+  /// in-session timer waits a day, without suppressing explicit retries.
+  void request({bool manual = false, Shelf? retry}) {
+    if (_closed) return;
+    for (final shelf in retry == null ? Shelf.values : [retry]) {
+      if (shelf == _active || _pending.contains(shelf)) continue;
+      if (retry == null && _covered.contains(shelf)) continue;
+      if (retry != null || manual || _due(shelf) <= Duration.zero)
+        _pending.add(shelf);
+    }
+    _start();
+  }
+
+  Duration _due(Shelf shelf, {bool scheduled = false}) {
+    DateTime? success;
+    try {
+      success = library.read(shelf).lastSuccess;
+    } on ImportFailure {
+      // A storage failure is reported through the normal section state.
+    }
+    final now = _now().toUtc();
+    final attempt = _attempted[shelf];
+    if (scheduled &&
+        attempt != null &&
+        (success == null || success.isAfter(now) || success.isBefore(attempt)))
+      success = attempt;
+    if (success == null || success.isAfter(now)) return Duration.zero;
+    return success.add(_day).difference(now);
+  }
+
+  void _start() {
+    if (_closed || _active != null) return;
+    _alarm?.cancel();
+    if (_pending.isNotEmpty) {
+      final shelf = _pending.first;
+      _active = shelf;
+      _covered.add(shelf);
+      _pending.remove(shelf);
+      unawaited(_run(shelf));
+      return;
+    }
+    _covered.clear();
+    final delay = Shelf.values
+        .map((s) => _due(s, scheduled: true))
+        .reduce((a, b) => a < b ? a : b);
+    _alarm = Timer(delay, () {
+      if (_closed) return;
+      for (final shelf in Shelf.values) {
+        if (_due(shelf, scheduled: true) <= Duration.zero) _pending.add(shelf);
+      }
+      _start();
+    });
+  }
+
+  Future<void> _run(Shelf shelf) async {
+    ImportProgress? result;
+    try {
+      await for (final progress in library(retry: shelf)) {
+        if (_closed) return;
+        if (progress.complete || progress.failure != null) {
+          result = progress;
+        } else {
+          _updates.add(progress);
+        }
+      }
+    } finally {
+      _attempted[shelf] = _now().toUtc();
+      _active = null;
+      // A listener can immediately retry a reported failure. Release the
+      // writer first so its retry never joins work that has already ended.
+      if (!_closed && result != null) _updates.add(result);
+      _start();
+    }
+  }
+
+  void dispose() {
+    if (_closed) return;
+    _closed = true;
+    _alarm?.cancel();
+    _pending.clear();
+    library.cancel();
+    _updates.close();
+  }
 }

@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart' show FocusNode;
 import 'package:flutter_test/flutter_test.dart';
 
 class _Repository implements CatalogueRepository {
+  final created = DateTime.now().toUtc();
   final events = StreamController<void>.broadcast();
   final gate = Completer<void>();
   final totals = <Shelf, int>{Shelf.live: 13};
@@ -37,6 +38,7 @@ class _Repository implements CatalogueRepository {
           providerId: (i + 1).toString(),
         ), 'Listing ${i + 1}'),
       ).skip(offset).take(limit),
+      lastSuccess: total == null ? null : created,
     );
   }
 
@@ -58,7 +60,8 @@ void main() {
   late FocusNode back;
   Future<void> show(WidgetTester tester, Shelf shelf) async {
     repo = _Repository();
-    bloc = CatalogueBloc(ImportCatalogue(repo))..add(OpenLibrary());
+    bloc = CatalogueBloc(RefreshCatalogue(ImportCatalogue(repo)))
+      ..add(OpenLibrary());
     back = FocusNode();
 
     await tester.pumpWidget(
@@ -86,7 +89,7 @@ void main() {
     'session disposal terminates an active import and its observation',
     () async {
       final source = _Repository();
-      final observer = CatalogueBloc(ImportCatalogue(source))
+      final observer = CatalogueBloc(RefreshCatalogue(ImportCatalogue(source)))
         ..add(OpenLibrary());
       await observer.stream.firstWhere((s) => s[Shelf.series]?.staged == 4);
       await observer.close().timeout(const Duration(seconds: 2));

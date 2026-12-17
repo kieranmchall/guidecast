@@ -98,6 +98,78 @@ void main() {
     },
   );
 
+  test(
+    'v3 upgrades keep dormant preferences and never invent a publication time',
+    () {
+      final original = open();
+      original.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('3', 'Saved')])
+        ..commit();
+      original.close();
+      final legacy = sqlite3.open(path);
+      legacy.execute('ALTER TABLE published DROP COLUMN success_ms');
+      legacy.execute('DROP TABLE favourites');
+      legacy.execute(
+        'CREATE TABLE favourites(id INTEGER PRIMARY KEY CHECK(id>0))',
+      );
+      legacy.execute('INSERT INTO favourites VALUES(3)');
+      legacy.userVersion = 3;
+      legacy.close();
+      final restored = open();
+      expect(restored.lastSuccess(LibraryKind.movies), isNull);
+      expect(
+        restored.listings(LibraryPage(LibraryKind.movies)).single.title,
+        'Saved',
+      );
+      expect(restored.isSaved(LibraryKey(LibraryKind.live, '3')), isTrue);
+      expect(restored.isSaved(LibraryKey(LibraryKind.movies, '3')), isFalse);
+    },
+  );
+
+  test(
+    'late publication fault rolls back rows, order and success time together',
+    () async {
+      const kind = LibraryKind.live;
+      final yesterday = DateTime.utc(2026, 11, 19);
+      final db = open();
+      db.beginSection(kind)
+        ..stage([ListingRow('7', 'News'), ListingRow('6', 'Travel')])
+        ..commit(success: yesterday);
+      final control = sqlite3.open(path);
+      addTearDown(control.close);
+      int rowId() =>
+          control
+                  .select("SELECT rowid FROM channels WHERE id='7'")
+                  .single['rowid']
+              as int;
+      final initial = rowId();
+      control.execute(
+        "CREATE TRIGGER fail BEFORE INSERT ON published BEGIN SELECT RAISE(ABORT,'simulated'); END",
+      );
+      final events = <DatabaseChange>[];
+      final sub = db.changes.listen(events.add);
+      addTearDown(sub.cancel);
+      final today = yesterday.add(const Duration(days: 1));
+      Future<void> publish() async {
+        final tx = db.beginLoad(kind);
+        await tx.add([ListingRow('6', 'Travel'), ListingRow('7', 'Renamed')]);
+        await tx.finish(success: today);
+      }
+
+      await expectLater(publish(), throwsA(DatabaseFailure.storage));
+      expect(db.lastSuccess(kind), yesterday);
+      expect(db.listings(LibraryPage(kind)).first.title, 'News');
+      expect(events, isEmpty);
+      control.execute('DROP TRIGGER fail');
+      await publish();
+      expect(rowId(), initial);
+      expect(db.listings(LibraryPage(kind)).last.title, 'Renamed');
+      expect(db.lastSuccess(kind), today);
+      db.close();
+      expect(open().lastSuccess(kind), today);
+    },
+  );
+
   void prior({required int group}) {
     final fixture = sqlite3.open(path);
     fixture.execute(
@@ -159,11 +231,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 4;
+    final fixture = sqlite3.open(path)..userVersion = 5;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 4);
+    expect(original.userVersion, 5);
     original.close();
   });
 
