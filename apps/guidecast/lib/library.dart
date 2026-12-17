@@ -255,6 +255,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       if (state == AppLifecycleState.hidden ||
           state == AppLifecycleState.paused ||
           state == AppLifecycleState.detached) {
+        _watch?.stop();
         _protection!.dismissInput();
         _protection!.policy.background(_relock);
       }

@@ -36,7 +36,7 @@ final class OriginPolicy {
   /// only for the original provider. HTTP never follows an HTTPS request.
   bool isMediaCandidate(Uri source, Uri target) =>
       allows(source) &&
-      _valid(target) &&
+      allows(target) &&
       target.origin != source.origin &&
       !target.authority.contains('@') &&
       !target.hasQuery &&

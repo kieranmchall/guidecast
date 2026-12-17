@@ -115,7 +115,7 @@ Future<void> showMovie(
               fullScreen: true,
               focusNode: picture,
               onPressed: () {
-                if (!view.visible && !terminal) {
+                if (!view.visible && message == null) {
                   player.add(_Control.reveal);
                   GcFocus.afterLayout(primary);
                 }

@@ -446,6 +446,19 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Pause'), findsNothing);
         expect(player.commands, ['open']);
+        player.stall();
+        await tester.pump();
+        await tester.pump();
+        await tester.sendKeyEvent(choose);
+        await tester.pump();
+        player.setPaused(false);
+        await tester.pumpAndSettle();
+        expect(find.text('Pause'), findsNothing);
+        await tester.sendKeyEvent(choose);
+        await tester.pumpAndSettle();
+        expect(focused('Pause'), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
         await tester.tap(find.byType(GcVideoSlot));
         await tester.pumpAndSettle();
         expect(find.text('Pause'), findsOneWidget);
@@ -454,6 +467,18 @@ void main() {
         await tester.tap(find.text('Retry'));
         await tester.pumpAndSettle();
         expect(player.commands, ['open', 'stop', 'open']);
+        if (tv) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          await tester.pump();
+          expect(player.commands.last, 'stop');
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Playback unavailable.'), findsOneWidget);
+        }
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(focused('Movie 438'), isTrue);

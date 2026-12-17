@@ -146,9 +146,27 @@ void main() {
       final only = _LoopbackOnly(host, fixtures.server.port);
       final target = fixtures.address('/movie.mkv').replace(host: host);
       fixtures.redirects['/handoff'] = target.toString();
-      final player = create();
-      addTearDown(player.dispose);
       final start = fixtures.address('/handoff');
+      expect(fixtures.policy.isMediaCandidate(start, target), isFalse);
+      expect(
+        fixtures.policy.isMediaCandidate(
+          start,
+          target.replace(scheme: 'https'),
+        ),
+        isTrue,
+      );
+      final player = createMpvPlayer(
+        OriginPolicy(
+          consentedHttp: [
+            start,
+            target,
+            target.replace(host: '127.0.0.2'),
+            target.replace(host: '192.168.0.1'),
+          ],
+        ),
+        silent: true,
+      );
+      addTearDown(player.dispose);
       await IOOverrides.runWithIOOverrides(() async {
         await expectLater(
           player.open(

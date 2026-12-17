@@ -3,6 +3,7 @@ final class MovieTarget {
   final String providerId, title;
   final String? format;
   bool get supported =>
+      RegExp(r"^[1-9][0-9]*$").hasMatch(providerId) &&
       const {'mp4', 'mkv'}.contains(format?.trim().toLowerCase());
 }
 

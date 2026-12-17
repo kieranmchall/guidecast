@@ -85,9 +85,7 @@ final class XtreamMovieSession implements MovieSession {
     Future<void> open() async {
       try {
         final ext = item.format?.trim().toLowerCase();
-        if (!permitted() ||
-            !RegExp(r'^[1-9][0-9]*$').hasMatch(item.providerId) ||
-            (ext != 'mp4' && ext != 'mkv'))
+        if (!permitted() || (ext != 'mp4' && ext != 'mkv'))
           throw PlayerFailure.refused;
         await _engine.open(MediaKind.onDemand, (tune) async {
           generation = tune.generation;

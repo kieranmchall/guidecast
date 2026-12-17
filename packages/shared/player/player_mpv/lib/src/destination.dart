@@ -11,8 +11,7 @@ bool publicMediaAddress(InternetAddress address) {
     return a >= 32 &&
         a < 64 &&
         !(a == 32 &&
-            (b == 2 ||
-                (b == 1 && (c < 2 || (c == 13 && bytes[3] == 184))))) &&
+            (b == 2 || (b == 1 && (c < 2 || (c == 13 && bytes[3] == 184))))) &&
         !(a == 63 && (b & 240) == 240);
   }
   return a != 0 &&
