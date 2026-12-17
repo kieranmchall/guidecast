@@ -176,7 +176,15 @@ final class _MediaInput {
         throw PlayerFailure.unsupported;
       bytes.add(chunk);
     }
-    final lines = const LineSplitter().convert(utf8.decode(bytes.takeBytes()));
+    try {
+      return _parsePlaylist(reply.uri, bytes.takeBytes());
+    } on FormatException {
+      throw PlayerFailure.unsupported;
+    }
+  }
+
+  _Page _parsePlaylist(Uri uri, List<int> bytes) {
+    final lines = const LineSplitter().convert(utf8.decode(bytes));
     if (lines.isEmpty || lines.first != '#EXTM3U')
       throw PlayerFailure.unsupported;
     final segments = <Uri>[];
@@ -200,7 +208,7 @@ final class _MediaInput {
       } else if (line.startsWith('#') || !pending || end) {
         throw PlayerFailure.unsupported;
       } else {
-        final segment = reply.uri.resolve(line);
+        final segment = uri.resolve(line);
         if (!policy.allowsForwarding(source.uri, segment))
           throw PlayerFailure.refused;
         segments.add(segment);

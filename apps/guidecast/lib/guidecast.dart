@@ -61,7 +61,9 @@ final class GuidecastSession {
   final CredentialVault vault;
   final LocalDatabase database;
   final PlayerEngine player;
-  late final playback = PlaybackSession(XtreamLive(player, vault, origins));
+  late final playback = PlaybackSession(
+    XtreamLive(player, vault, origins, database),
+  );
 
   void close() {
     playback.dispose();
