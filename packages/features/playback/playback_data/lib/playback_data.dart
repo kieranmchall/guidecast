@@ -143,10 +143,11 @@ final class XtreamOnDemandSession implements OnDemandSession {
         case PositionChanged(position: final current, :final duration):
           final saved = resume;
           if (saved != null) {
-            // Ignore startup samples until the initial seek is confirmed.
+            // A queued pre-seek tick near the beginning may be within the
+            // tolerance but must never move a short checkpoint backwards.
             if (!resumeSent ||
-                current <= Duration.zero ||
-                (current - saved).abs() > _seekTolerance)
+                current < saved ||
+                current - saved > _seekTolerance)
               return;
             resume = null;
             _resumeDeadline?.cancel();

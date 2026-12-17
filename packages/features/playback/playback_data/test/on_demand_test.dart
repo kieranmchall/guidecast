@@ -181,9 +181,9 @@ void main() {
     );
   });
 
-  for (final reject in [false, true]) {
+  for (final (start, reject) in [(5, false), (73, false), (73, true)]) {
     test(
-      'late seek waits for observed position and protects the old checkpoint, reject=$reject',
+      'late seek waits for observed position and protects the old checkpoint at ${start}s, reject=$reject',
       () async {
         final db = MemoryDatabase();
         addTearDown(db.close);
@@ -202,7 +202,7 @@ void main() {
         final driver = _DelayedSeek()..reject = reject;
         addTearDown(driver.dispose);
         final stored = <Duration>[], ended = <bool>[];
-        const saved = Duration(seconds: 73);
+        final saved = Duration(seconds: start);
         final session = XtreamOnDemandSession(
           driver,
           db,
@@ -235,9 +235,9 @@ void main() {
           expect(phases.last, OnDemandPhase.failed);
         } else {
           expect(driver.seeks, [saved]);
-          driver.sample(75);
+          driver.sample(start + 2);
           await Future<void>.delayed(Duration.zero);
-          expect(stored, [const Duration(seconds: 75)]);
+          expect(stored, [Duration(seconds: start + 2)]);
           expect(phases.last, OnDemandPhase.playing);
           driver.stop();
           await Future<void>.delayed(Duration.zero);
