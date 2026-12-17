@@ -131,14 +131,21 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Saved programme'), findsOneWidget);
         expect(find.textContaining('Showing saved listings'), findsOneWidget);
-        await key(LogicalKeyboardKey.arrowRight);
-        expect(find.textContaining('Evening news'), findsOneWidget);
-        await capture('warning');
-        await key(choose);
-        expect(network.requests, 7);
-        await tester.tap(find.text('Saved programme'));
+        expect(find.text('Evening news'), findsOneWidget);
+        Future<void> tap(String label) async {
+          final item = find.text(label);
+          await tester.ensureVisible(item);
+          await tester.pumpAndSettle();
+          await tester.tap(item);
+          await tester.pumpAndSettle();
+        }
+
+        await tester.ensureVisible(find.text('Retry Live TV'));
         await tester.pumpAndSettle();
-        await key(choose);
+        await capture('warning');
+        await tap('Retry Live TV');
+        expect(network.requests, 7);
+        await tap('Today / Now');
         await capture('guide');
         final focus = FocusManager.instance.primaryFocus;
         tester.binding.handleAppLifecycleStateChanged(
@@ -152,14 +159,18 @@ void main() {
         expect(network.requests, 11);
         expect(db.lastSuccess(LibraryKind.live), saved);
         expect(FocusManager.instance.primaryFocus, same(focus));
+        await tap('Today / Now');
         await key(choose);
         expect(
-          find.textContaining('Playback requires a connection'),
+          find.textContaining('Playback is not connected'),
           findsOneWidget,
         );
         await key(choose);
-        await key(LogicalKeyboardKey.arrowDown);
-        await key(choose);
+        expect(
+          tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode.hasFocus,
+          isTrue,
+        );
+        await tap('Refresh guide');
         expect(find.textContaining('Guide unavailable'), findsOneWidget);
         await capture('guide_error');
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));

@@ -38,6 +38,7 @@ const _testSupport = {
   'Offset',
   'Rect',
   'FakeViewPadding',
+  'PointerScrollEvent',
   'Scrollable',
 };
 const _toolkits = {'flutter', 'material_ui', 'cupertino_ui'};
@@ -126,6 +127,7 @@ class DesignRules extends GeneralizingAstVisitor<void> {
             'core',
             'async',
             'collection',
+            'typed_data',
             if (package.name == 'guide_data') ...['convert', 'isolate'],
           }.contains(uri.path) &&
           !(package.name == 'guide_data' &&
@@ -218,6 +220,7 @@ class DesignRules extends GeneralizingAstVisitor<void> {
                   'flutter/widgets.dart',
                   'flutter/foundation.dart',
                   'flutter/services.dart',
+                  if (test) 'flutter/gestures.dart',
                 }.contains(uri.path) ||
             name == 'flutter_test' && !test)) {
       fail('toolkit', node, raw);
@@ -387,6 +390,15 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     if (type is! InterfaceType) return false;
     final element = type.element;
     final uri = element.library.uri;
+    if (path == '$design/lib/src/timeline.dart') {
+      if (uri.toString() == 'dart:core' && element.name == 'DateTime')
+        return true;
+      if (uri.toString() == 'dart:typed_data' && element.name == 'Uint8List')
+        return true;
+      if (uri.toString() == 'package:design_system/src/timeline.dart' &&
+          {'GcTimeCell', 'GcTimeRow'}.contains(element.name))
+        return true;
+    }
     if (uri.toString() == 'package:design_system/src/navigation.dart' &&
         {
           'GcGroupFeed',

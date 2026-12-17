@@ -259,6 +259,7 @@ class CatalogueList extends StatelessWidget {
     this.allowed,
     this.details = const {},
     this.localDetail,
+    this.statusOnly = false,
     this.footer,
   });
   final CatalogueBloc bloc;
@@ -267,6 +268,7 @@ class CatalogueList extends StatelessWidget {
   final bool Function(Listing)? allowed;
   final Map<String, String> details;
   final String? Function(String)? localDetail;
+  final bool statusOnly;
   final Widget? footer;
 
   @override
@@ -324,6 +326,8 @@ class CatalogueList extends StatelessWidget {
             GcStatus(message: 'No visible ${shelf.label} listings.'),
         ],
       );
+      if (statusOnly)
+        return GcSectionsList(children: [header, if (footer != null) footer!]);
       return GcCollection(
         section: shelf.symbol,
         group: bloc.selectedGroup(shelf),

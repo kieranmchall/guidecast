@@ -18,8 +18,10 @@ class _Store implements GuideRepository {
     lastSuccess = clock();
   }
 
+  List<Programme> listings = [];
   @override
-  List<Programme> read(String channel, DateTime from, DateTime until) => [];
+  List<Programme> read(String channel, DateTime from, DateTime until) =>
+      listings;
   @override
   void cancel() {
     cancelled = true;
@@ -27,6 +29,31 @@ class _Store implements GuideRepository {
 }
 
 void main() {
+  test('list and timeline select the same latest overlapping show', () {
+    final now = DateTime.utc(2027);
+    final store = _Store(() => now)
+      ..listings = [
+        Programme(
+          'Sport',
+          now.subtract(const Duration(hours: 1)),
+          now.add(const Duration(hours: 1)),
+        ),
+        Programme(
+          'Highlights',
+          now.subtract(const Duration(minutes: 5)),
+          now.add(const Duration(minutes: 5)),
+        ),
+      ];
+    final job = RefreshGuide(store, now: () => now);
+    addTearDown(job.dispose);
+    final slot = scheduleSlots(
+      now.subtract(const Duration(hours: 1)),
+      now.add(const Duration(hours: 1)),
+      store.listings,
+    ).singleWhere((s) => s.contains(now));
+    expect(slot.show?.title, 'Highlights');
+    expect(job.current(['sport'])['sport'], same(slot.show));
+  });
   test('setup coalesces, active refresh is daily, resume catches up and disposal stops timers', () {
     fakeAsync((async) {
       DateTime clock() => DateTime.utc(2026, 3, 29).add(async.elapsed);
