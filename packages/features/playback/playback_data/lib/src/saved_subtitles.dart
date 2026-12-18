@@ -264,18 +264,21 @@ final class _SavedSubtitles {
         } else if (replay?._archive != null) {
           throw SubtitleSearchProblem.fileMissing;
         }
-        final (_, document) = _attachPrepared(
+        _attachPrepared(
           session._engine,
-          () => pending?.bytes ?? _resolve?.call(digest),
+          () =>
+              pending?.document ??
+              _readSubtitle(
+                () => _resolve?.call(digest),
+                validate,
+                restoring: true,
+              ),
           validate,
           expected: event,
           identify: true,
           expectedDigest: digest,
           verifyBytes: choice.binding != null,
         );
-        if (choice.binding != null && pending != null) {
-          pending = _ReplayFile(pending.grant, pending.account, document.bytes);
-        }
       }
       final request = (
         key: key,

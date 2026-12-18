@@ -45,6 +45,12 @@ expiry. A Settings write retires even identical grants. A second read
 checks the grant after transfer and before attachment. OS710 means the
 grant expired during selection or transfer.
 
+The directory rejects session tokens echoed in result metadata (OS615),
+downloaded captions (OS720) or restored captions (OS834). It checks plain
+cue text before the player receives the file. The current track and saved
+choice stay unchanged. Retry search later for OS615 or choose another file
+for OS720 and OS834.
+
 Where reuse is permitted, a trusted host can explicitly set
 `GuidecastSession(reuseSubtitleDownloads: true)` for its injected service.
 After native selection confirmation and a successful choice save, the
@@ -123,8 +129,8 @@ A confirmed external file or explicit **Subtitles off** applies to one movie
 or individual episode and one strongly identified direct video. A new file
 replaces the old preference. Choosing an embedded track clears it. Starting
 with a default track or automatically turning captions off cannot overwrite
-a saved choice. Replay waits for resume and a known track selection, parses
-the prepared bytes again and checks their exact SHA-256 before attachment.
+a saved choice. Replay waits for resume and a known track selection, then
+checks the validated document’s exact SHA-256 before attachment.
 Missing, invalid or changed bytes leave playback running. Open **Audio and
 subtitles** to search again. OS822 identifies changed bytes, OS823 a missing
 selection confirmation, OS824–OS825 failures restoring Off. OS900–OS907

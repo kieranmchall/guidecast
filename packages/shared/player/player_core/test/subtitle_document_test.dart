@@ -23,6 +23,29 @@ void main() {
     );
     expect(file.toString(), '[private subtitles]');
   });
+  test('the optional check sees only plain caption lines, in order', () {
+    final lines = <String>[];
+    final source = bytes('\ufeff1\r\n$stamp\r\nFirst\r\nSecond\r\n');
+    final document = SubtitleDocument.subRip(source, checkText: lines.add);
+    expect(lines, ['First', 'Second']);
+    expect(document.bytes, source);
+    expect(
+      () => SubtitleDocument.subRip(
+        source,
+        checkText: (_) => throw StateError('blocked'),
+      ),
+      throwsStateError,
+    );
+    expect(
+      () => SubtitleDocument.subRip(
+        bytes('1\n$stamp\n<i>X</i>'),
+        checkText: lines.add,
+      ),
+      throwsA(SubtitleLoadFailure.text),
+    );
+    expect(lines, ['First', 'Second']);
+  });
+
   test('invalid bytes, oversized input and truncated blocks fail closed', () {
     for (final invalid in [-207, 305]) {
       expect(

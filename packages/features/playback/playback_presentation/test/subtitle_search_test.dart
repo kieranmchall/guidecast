@@ -270,6 +270,18 @@ void main() {
             findsOneWidget,
           );
           await capture('-notice');
+          session.savedProblem = SubtitleSearchProblem.restorePrivate;
+          session.tick(1);
+          await tester.pumpAndSettle();
+          expect(
+            find
+                .textContaining(
+                  'Saved subtitles contained private data. Search again. (OS834)',
+                )
+                .hitTestable(),
+            findsOneWidget,
+          );
+          await capture('-private');
           session.savedProblem = SubtitleSearchProblem.fileMissing;
           session.tick(2);
           await tester.pumpAndSettle();
@@ -491,6 +503,10 @@ void main() {
             ),
             (SubtitleSearchProblem.quota, 'Try again later. (OS609)'),
             (
+              SubtitleSearchProblem.searchPrivate,
+              'Search results contained private data. Try again later. (OS615)',
+            ),
+            (
               SubtitleSearchProblem.notConnected,
               'Connect OpenSubtitles in Settings, then search again. (OS613)',
             ),
@@ -547,6 +563,13 @@ void main() {
             directory.replies.last.completeError(error);
             await tester.pumpAndSettle();
             expect(find.textContaining(guidance), findsOneWidget);
+            if (error == SubtitleSearchProblem.searchPrivate) {
+              expect(
+                find.textContaining(guidance).hitTestable(),
+                findsOneWidget,
+              );
+              await capture('-private');
+            }
             if (error == SubtitleSearchProblem.archiveCheckStorage) {
               expect(
                 find.textContaining(guidance).hitTestable(),
@@ -690,6 +713,10 @@ void main() {
               'Invalid download data. Search for another file. (OS717)',
             ),
             (
+              SubtitleSearchProblem.downloadPrivate,
+              'Download contained private data. Search for another file. (OS720)',
+            ),
+            (
               SubtitleSearchProblem.downloadInterrupted,
               'Check your connection and search again. (OS718)',
             ),
@@ -703,6 +730,9 @@ void main() {
             download.completeError(error);
             await tester.pumpAndSettle();
             expect(find.textContaining(guidance).hitTestable(), findsOneWidget);
+            if (error == SubtitleSearchProblem.downloadPrivate) {
+              await capture('-private');
+            }
             expect(
               find.textContaining('synthetic private detail'),
               findsNothing,

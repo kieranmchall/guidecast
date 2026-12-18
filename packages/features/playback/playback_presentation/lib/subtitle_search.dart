@@ -20,6 +20,8 @@ String _searchIssue(SubtitleSearchProblem error) {
     SubtitleSearchProblem.timeout => 'Search timed out. Try again.',
     SubtitleSearchProblem.notConnected =>
       'Connect OpenSubtitles in Settings, then search again.',
+    SubtitleSearchProblem.searchPrivate =>
+      'Search results contained private data. Try again later.',
     SubtitleSearchProblem.sessionChanged =>
       'OpenSubtitles session changed. Check Settings and search again.',
     SubtitleSearchProblem.sessionInaccessible =>
@@ -65,6 +67,8 @@ String _searchIssue(SubtitleSearchProblem error) {
       'Invalid download data. Search for another file.',
     SubtitleSearchProblem.downloadInterrupted =>
       'Download interrupted. Check your connection and search again.',
+    SubtitleSearchProblem.downloadPrivate =>
+      'Download contained private data. Search for another file.',
     SubtitleSearchProblem.downloadUnknown =>
       'Download failed. Search again to try another file.',
     SubtitleSearchProblem.transfer =>
@@ -141,6 +145,8 @@ String _searchIssue(SubtitleSearchProblem error) {
     SubtitleSearchProblem.archiveWrite => 'Selection saved. Could not keep the file. Check storage and search again.',
     SubtitleSearchProblem.lookupRevoked =>
       'Subtitle account changed. Check Settings and search again.',
+    SubtitleSearchProblem.restorePrivate =>
+      'Saved subtitles contained private data. Search again.',
     SubtitleSearchProblem.sourceRetired => 'Saved subtitles disabled. Reopen Guidecast and check OpenSubtitles in Settings.',
     SubtitleSearchProblem.fileRead =>
       'Could not retrieve the selected file. Search again.',

@@ -135,10 +135,15 @@ extension _Archive on SessionSubtitleDirectory {
     current();
     if (bytes == null) throw SubtitleSearchProblem.fileMissing;
     // A second vault handle might have rotated the grant since the first read.
-    if (_stamp(await _read(current)) != grant) {
-      throw SubtitleSearchProblem.sessionChanged;
-    }
+    final saved = await _read(current);
+    if (_stamp(saved) != grant) throw SubtitleSearchProblem.sessionChanged;
     current();
-    return _ReplayFile(grant, epoch, bytes);
+    // A valid binding may predate the checks on service replies.
+    final document = _serviceDocument(
+      bytes,
+      saved,
+      SubtitleSearchProblem.restorePrivate,
+    );
+    return _ReplayFile(grant, epoch, document);
   }
 }

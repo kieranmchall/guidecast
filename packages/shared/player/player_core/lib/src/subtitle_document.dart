@@ -48,7 +48,12 @@ final class SubtitleDocument {
       int.parse(match[i + 2]!) * 1000 +
       int.parse(match[i + 3]!);
 
-  factory SubtitleDocument.subRip(List<int> source) {
+  /// [checkText] may reject a caption line by throwing. It runs synchronously
+  /// on plain cue text only, never on sequence numbers or timestamps.
+  factory SubtitleDocument.subRip(
+    List<int> source, {
+    void Function(String line)? checkText,
+  }) {
     final length = source.length;
     if (length == 0) throw SubtitleLoadFailure.empty;
     if (length > maxBytes) throw SubtitleLoadFailure.size;
@@ -87,6 +92,7 @@ final class SubtitleDocument {
         if (++count > 4 || line.length > 160) throw SubtitleLoadFailure.size;
         if (_unsafe.hasMatch(line)) throw SubtitleLoadFailure.text;
         if (!_visible.hasMatch(line)) throw SubtitleLoadFailure.empty;
+        checkText?.call(line);
       }
       if (count == 0) throw SubtitleLoadFailure.empty;
     }

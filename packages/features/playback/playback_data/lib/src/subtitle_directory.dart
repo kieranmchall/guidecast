@@ -36,10 +36,11 @@ typedef _IssuedSubtitle = ({
 /// A validated download awaiting acknowledgement or available for replay.
 /// Keep only a grant fingerprint and the exact bytes, never the service token.
 final class _ReplayFile {
-  _ReplayFile(this.grant, this.account, this.bytes);
+  _ReplayFile(this.grant, this.account, this.document);
   final _SubtitleGrant grant;
   final int account;
-  final List<int> bytes;
+  final SubtitleDocument document;
+  List<int> get bytes => document.bytes;
 }
 
 /// One directory per signed-in library. Never retain a grant across requests.
@@ -223,7 +224,28 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     return _request(tune, cancelled, (grant, stop) async {
       final List<SubtitleFile> files;
       try {
-        files = await _search(grant, editorial, cancelled: stop);
+        final response = await _search(grant, editorial, cancelled: stop);
+        if (response.length > 100) throw SubtitleSearchProblem.malformed;
+        // Snapshot before checking, including for search-only integrations.
+        // A later adapter mutation must not replace an inspected result.
+        files = List.unmodifiable(response);
+        final echoes = SecretEchoCheck([grant.token]);
+        for (final file in files) {
+          final value = file.metadata;
+          if ([
+            value.title,
+            value.language,
+            value.release,
+            value.alternate,
+            value.episodeTitle,
+            value.feedLabel,
+            value.movieId?.value,
+            value.seriesId?.value,
+            value.episodeId?.value,
+          ].whereType<String>().any(echoes.containsCredential)) {
+            throw SubtitleSearchProblem.searchPrivate;
+          }
+        }
       } catch (error) {
         throw switch (error) {
           SubtitleSearchProblem.empty ||
@@ -231,13 +253,13 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
           SubtitleSearchProblem.quota ||
           SubtitleSearchProblem.offline ||
           SubtitleSearchProblem.malformed ||
+          SubtitleSearchProblem.searchPrivate ||
           SubtitleSearchProblem.timeout => error as SubtitleSearchProblem,
           TimeoutException() => SubtitleSearchProblem.timeout,
           _ => SubtitleSearchProblem.unknown,
         };
       }
       if (_delivery == null) return files;
-      if (files.length > 100) throw SubtitleSearchProblem.malformed;
       final stamp = _stamp(grant);
       // Issue fresh identities even when the adapter reuses its objects.
       // Edits can drop all results without a directory retaining the list.
@@ -287,12 +309,20 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     }
 
     validate();
-    final bytes = await _request(issued.tune, cancelled, (grant, stop) {
+    final document = await _request(issued.tune, cancelled, (
+      grant,
+      stop,
+    ) async {
       // Track selection may have changed during the first secure read.
       validate();
-      return binding.receive(
+      final bytes = await binding.receive(
         () => _delivery!(grant, issued.original, cancelled: stop),
         stop,
+      );
+      return _serviceDocument(
+        bytes,
+        grant,
+        SubtitleSearchProblem.downloadPrivate,
       );
     }, expected: issued.grant);
     return () {
@@ -300,7 +330,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
       validate();
       _revision++;
       binding.attach(
-        () => bytes,
+        () => document,
         download: identical(_session._replay, this) ? issued : null,
       );
     };

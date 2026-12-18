@@ -205,6 +205,26 @@ void main() {
     },
   );
 
+  test('a grant echo in one release rejects the entire search', () async {
+    service.reply = Completer()
+      ..complete([
+        SubtitleFile(metadata),
+        SubtitleFile(
+          SubtitleMetadata(
+            SubtitleMedia.movie,
+            'Orbit',
+            language: 'en',
+            release: 'Cut ${grant.token}',
+          ),
+        ),
+      ]);
+    await expectLater(search(), throwsA(SubtitleSearchProblem.searchPrivate));
+    expect(service.deliveries, isEmpty);
+    expect(player.commands, ['open']);
+    service.reply = null;
+    expect(await search(), hasLength(1));
+  });
+
   test('only safe search failures cross the integration boundary', () async {
     for (final entry in <Object, SubtitleSearchProblem>{
       for (final error in [
@@ -390,6 +410,26 @@ void main() {
       expect(player.commands, ['open']);
       expect(player.seeks, isEmpty);
     }
+
+    test('a grant echo across chunks never reaches the player', () async {
+      final rejected = expectLater(
+        lookup.chooseAsync((await search())!.single),
+        throwsA(SubtitleSearchProblem.downloadPrivate),
+      );
+      await flush();
+      service.chunks
+        ..add('1\n00:00:01,000 --> 00:00:09,000\nFirst\n'.codeUnits)
+        ..add(grant.token.substring(0, 4).codeUnits)
+        ..add('${grant.token.substring(4)}\n'.codeUnits);
+      await service.chunks.close();
+      await rejected;
+      unchanged();
+      final retry = lookup.chooseAsync((await search())!.single);
+      await flush();
+      service.chunks.add(cue);
+      await service.chunks.close();
+      expect(await retry, isTrue);
+    });
 
     test('only the chosen exact file is dispatched, using the saved subtitle grant', () async {
       final files = [SubtitleFile(metadata), SubtitleFile(metadata)];

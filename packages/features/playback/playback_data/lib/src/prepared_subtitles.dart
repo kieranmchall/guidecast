@@ -53,10 +53,13 @@ final class _SubtitleTransfer {
     return bytes;
   }
 
-  void attach(List<int>? Function() read, {_IssuedSubtitle? download}) {
+  void attach(
+    SubtitleDocument Function() prepare, {
+    _IssuedSubtitle? download,
+  }) {
     final (digest, document) = _attachPrepared(
       session._engine,
-      read,
+      prepare,
       validate,
       expected: binding?.event,
       identify: identify,
@@ -68,7 +71,7 @@ final class _SubtitleTransfer {
         // Keep the parser's immutable copy, never an adapter's buffer.
         download: download == null
             ? null
-            : _ReplayFile(download.grant, download.account, document.bytes),
+            : _ReplayFile(download.grant, download.account, document),
       );
     }
   }
@@ -101,21 +104,17 @@ extension PreparedSubtitles on XtreamOnDemandSession {
           () => fetch(file, cancelled: cancelled),
           cancelled,
         );
-        return () => transfer.attach(() => bytes);
+        return () => transfer.attach(() => SubtitleDocument.subRip(bytes));
       };
 
   /// The reader is local and synchronous. Never perform network or
   /// filesystem I/O in this callback.
-  SubtitleReceiver preparedSubtitles(List<int>? Function(SubtitleFile) read) =>
-      (file, {required selection, required generation, required current}) {
-        final transfer = _SubtitleTransfer(
-          this,
-          selection,
-          generation,
-          current,
-        );
-        transfer.attach(() => read(file));
-      };
+  SubtitleReceiver preparedSubtitles(
+    List<int>? Function(SubtitleFile) read,
+  ) => (file, {required selection, required generation, required current}) {
+    final transfer = _SubtitleTransfer(this, selection, generation, current);
+    transfer.attach(() => _readSubtitle(() => read(file), transfer.validate));
+  };
 }
 
 /// Bound the total, copy chunks immediately and detach on cancellation even
@@ -198,9 +197,49 @@ void _requireAttachment(PlayerEngine engine, bool identify) {
   }
 }
 
+SubtitleDocument _serviceDocument(
+  List<int> bytes,
+  OpenSubtitlesSession grant,
+  SubtitleSearchProblem rejection,
+) {
+  final echoes = SecretEchoCheck([grant.token]);
+  return _loadSubtitle(
+    () => SubtitleDocument.subRip(
+      bytes,
+      checkText: (line) {
+        if (echoes.containsCredential(line)) throw rejection;
+      },
+    ),
+  );
+}
+
+SubtitleDocument _readSubtitle(
+  List<int>? Function() read,
+  void Function() validate, {
+  bool restoring = false,
+}) {
+  final List<int>? source;
+  try {
+    source = read();
+  } catch (error) {
+    validate();
+    // Only a saved-file lookup has a session-bound source. Keep all
+    // other callback failures on the fixed read-failure path.
+    if (restoring &&
+        (identical(error, SubtitleSearchProblem.lookupRevoked) ||
+            identical(error, SubtitleSearchProblem.sourceRetired))) {
+      rethrow;
+    }
+    throw SubtitleSearchProblem.fileRead;
+  }
+  validate();
+  if (source == null) throw SubtitleSearchProblem.fileMissing;
+  return SubtitleDocument.subRip(source);
+}
+
 (String?, SubtitleDocument) _attachPrepared(
   PlayerEngine engine,
-  List<int>? Function() read,
+  SubtitleDocument Function() prepare,
   void Function() validate, {
   required TracksChanged? expected,
   required bool identify,
@@ -210,24 +249,8 @@ void _requireAttachment(PlayerEngine engine, bool identify) {
   if (expected == null) throw SubtitleSearchProblem.fileStale;
   validate();
   _requireAttachment(engine, identify);
-  final List<int>? source;
-  try {
-    source = read();
-  } catch (error) {
-    validate();
-    // Only a saved-file lookup has a session-bound source. Keep all
-    // other callback failures on the fixed read-failure path.
-    if (expectedDigest != null &&
-        (identical(error, SubtitleSearchProblem.lookupRevoked) ||
-            identical(error, SubtitleSearchProblem.sourceRetired))) {
-      rethrow;
-    }
-    throw SubtitleSearchProblem.fileRead;
-  }
-  validate();
-  if (source == null) throw SubtitleSearchProblem.fileMissing;
-  try {
-    final document = SubtitleDocument.subRip(source);
+  return _loadSubtitle(() {
+    final document = prepare();
     final digest = identify
         ? (engine as SubtitleIdentity).subtitleFileDigest(document)
         : null;
@@ -240,6 +263,12 @@ void _requireAttachment(PlayerEngine engine, bool identify) {
     }
     (engine as SubtitleAttachment).attachSubtitle(document, expected: expected);
     return (digest, document);
+  });
+}
+
+T _loadSubtitle<T>(T Function() load) {
+  try {
+    return load();
   } on SubtitleSearchProblem {
     rethrow;
   } on SubtitleLoadFailure catch (error) {

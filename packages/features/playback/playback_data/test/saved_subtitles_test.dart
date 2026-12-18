@@ -42,13 +42,14 @@ final class _DelayedGrant implements CredentialVault {
 final class _Archive implements SubtitleArchive {
   final files = <String, List<int>>{};
   int reads = 0;
+  List<int>? legacy;
   bool interrupted = false;
   void Function()? onRead, onWrite, onClear;
 
   @override
   List<int>? read(String slot) {
     reads++;
-    final bytes = files[slot];
+    final bytes = legacy ?? files[slot];
     onRead?.call();
     return bytes;
   }
@@ -719,6 +720,71 @@ void main() {
     });
 
     test(
+      'search without delivery checks the exact metadata it returns',
+      () async {
+        final original = SubtitleFile(query);
+        final results = [original];
+        final searchOnly = SessionSubtitleDirectory(
+          session,
+          () => now,
+          (_, _, {required cancelled}) async => results,
+        );
+        addTearDown(searchOnly.close);
+        Future<List<SubtitleFile>> search() =>
+            searchOnly.search(query, cancelled: Completer<void>().future);
+        final clean = await search();
+        for (final item in [
+          SubtitleMetadata(
+            SubtitleMedia.movie,
+            query.title,
+            language: 'en',
+            release: 'Cut %73ynthetic',
+          ),
+          SubtitleMetadata(
+            SubtitleMedia.movie,
+            query.title,
+            language: 'en',
+            movieId: SubtitleId(SubtitleSource.imdb, grant.token),
+          ),
+          SubtitleMetadata(
+            SubtitleMedia.episode,
+            query.title,
+            language: 'en',
+            episodeTitle: grant.token,
+          ),
+        ]) {
+          results[0] = SubtitleFile(item);
+          await expectLater(
+            search(),
+            throwsA(SubtitleSearchProblem.searchPrivate),
+          );
+        }
+        expect(clean.single, same(original));
+        expect(transfers, 0);
+      },
+    );
+
+    test(
+      'short grants ignore cue numbering, timestamps and parts of words',
+      () async {
+        await vault.replace(OpenSubtitlesSession('1', expiry));
+        payload = bytes('First A1B');
+        await download();
+        expect(inspected, isNotEmpty);
+        inspected.clear();
+        payload = bytes('Second 1');
+        await expectLater(
+          download(),
+          throwsA(SubtitleSearchProblem.downloadPrivate),
+        );
+        payload = bytes('<i>1</i>');
+        await expectLater(download(), throwsA(SubtitleSearchProblem.fileText));
+        expect(inspected, isEmpty);
+        expect(db.subtitleChoices.read(key)?.digest, first);
+      },
+    );
+
+    test(
       'search preserves the cause of an archive permission check failure',
       () async {
         directory.close();
@@ -1004,6 +1070,44 @@ void main() {
           expect(selected(), 'Subtitle 1');
         },
       );
+
+      test(
+        'legacy archive echoes fail even with a valid grant and digest',
+        () async {
+          final link = db.subtitleChoices.read(key)!.binding!;
+          final legacy = bytes('First ${grant.token}');
+          archive.legacy = legacy;
+          final choice = SubtitleChoice.file(
+            sha256.convert(legacy).toString(),
+            binding: link,
+          );
+          expect(db.subtitleChoices.save(key, choice), isTrue);
+          await reopen();
+          expect(
+            info().savedSubtitleProblem,
+            SubtitleSearchProblem.restorePrivate,
+          );
+          expect(selected(), 'Subtitle 1');
+          expect(events.last.phase, OnDemandPhase.playing);
+          expect(transfers, 1);
+        },
+      );
+
+      test('an echoed grant cannot replace the confirmed archive', () async {
+        final saved = archive.files.keys.single;
+        for (final text in [grant.token, '%73ynthetic']) {
+          payload = bytes('Second $text');
+          await expectLater(
+            download(),
+            throwsA(SubtitleSearchProblem.downloadPrivate),
+          );
+        }
+        expect(archive.files.keys.single, saved);
+        expect(archive.files.values.single, bytes('First'));
+        expect(db.subtitleChoices.read(key)?.digest, digest);
+        expect(selected(), 'Subtitle 2');
+        expect(events.last.phase, OnDemandPhase.playing);
+      });
 
       test('damaged bytes fail even when a stale driver reports the expected digest', () async {
         archive.files[archive.files.keys.single] = bytes('Other');
