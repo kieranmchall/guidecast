@@ -60,23 +60,27 @@ class PlaybackOverlay extends StatefulWidget {
     this.information,
     this.selectTrack,
     this.announceEveryTune = true,
+    this.shape = GcPictureShape.automatic,
     this.terminal = false,
     this.submenu,
     this.closeSubmenu,
+    this.returnFocus,
   }) : assert(submenu == null || closeSubmenu != null);
   final GcVideoSurface surface;
   final void Function() exit;
   final List<Widget> Function(FocusNode primary) controls;
   final String? message;
   final PlaybackInformation? information;
-  final bool Function(PlaybackTrack)? selectTrack;
+  final TrackResult Function(PlaybackTrack)? selectTrack;
 
   /// Live switches announce each generation. A film or episode retry stays
   /// in the same full-screen presentation and does not consume an extra Back.
   final bool announceEveryTune;
+  final GcPictureShape shape;
   final bool terminal;
   final Widget? submenu;
   final void Function()? closeSubmenu;
+  final FocusNode? returnFocus;
   @override
   State<PlaybackOverlay> createState() => _OverlayState();
 }
@@ -88,14 +92,47 @@ class _OverlayState extends State<PlaybackOverlay> {
   final _launcher = FocusNode();
   final _choice = FocusNode();
   bool _choosing = false;
-  bool _failed = false;
+  TrackResult _result = TrackResult.accepted;
+
+  String? get _trackMessage {
+    final guidance = switch (_result) {
+      TrackResult.accepted => null,
+      TrackResult.stale => 'Tracks changed. Choose from the current list.',
+      TrackResult.denied =>
+        'Access changed. Return to the library to check access.',
+      TrackResult.inactive =>
+        'Playback is waiting. Choose a track once it resumes.',
+      TrackResult.cancelled =>
+        'Track change cancelled. Check the current selection.',
+      TrackResult.closed => 'Player closed. Return to the library.',
+      TrackResult.unavailable =>
+        'Player not ready. Wait for playback to resume.',
+      TrackResult.unsupported => 'Track unavailable. Choose another track.',
+      TrackResult.refused =>
+        'Track request blocked. Check your server settings.',
+      TrackResult.redirectBlocked =>
+        'Track redirect blocked. Check your server settings.',
+      TrackResult.providerLimit => 'Stream limit reached. Close other streams.',
+      TrackResult.serverRejected =>
+        'Server refused this track. Choose another track.',
+      TrackResult.authentication =>
+        'Login rejected. Check your account settings.',
+      TrackResult.transport =>
+        'Track connection failed. Check your connection.',
+      TrackResult.decode => 'Cannot decode this track. Choose another track.',
+      TrackResult.source => 'Track source unavailable. Choose another track.',
+      TrackResult.unknown =>
+        'Cannot change track. Keep the current selection or choose another.',
+    };
+    return guidance == null ? null : '$guidance (${_result.code})';
+  }
 
   late FocusNode _returnTo;
   void _openTracks(FocusNode opener) {
     _returnTo = opener;
     setState(() {
       _choosing = true;
-      _failed = false;
+      _result = TrackResult.accepted;
     });
     _bloc.menu(true);
     GcFocus.afterLayout(_choice);
@@ -117,7 +154,7 @@ class _OverlayState extends State<PlaybackOverlay> {
         tracks.firstOrNull;
     return GcTransportBar(
       key: ValueKey(tracks),
-      message: _failed ? 'Track unavailable. Choose another track.' : null,
+      message: _trackMessage,
       actions: [
         if (!tracks.any((track) => !track.subtitle))
           const GcStatus(message: 'No embedded audio'),
@@ -132,10 +169,12 @@ class _OverlayState extends State<PlaybackOverlay> {
                   !_choosing ||
                   widget.information?.tracks != tracks)
                 return;
-              if (widget.selectTrack!(track)) {
+              final result = widget.selectTrack!(track);
+              if (result == TrackResult.accepted) {
                 _closeTracks(showPicture: true);
               } else {
-                setState(() => _failed = true);
+                setState(() => _result = result);
+                GcFocus.afterLayout(_choice);
               }
             },
           ),
@@ -179,7 +218,7 @@ class _OverlayState extends State<PlaybackOverlay> {
         _choosing = false;
         _bloc.menu(false);
       } else if (widget.information?.tracks != oldWidget.information?.tracks) {
-        _failed = false;
+        _result = TrackResult.accepted;
         GcFocus.afterLayout(_choice);
       }
     }
@@ -192,7 +231,8 @@ class _OverlayState extends State<PlaybackOverlay> {
     }
     if ((widget.submenu == null) != (oldWidget.submenu == null)) {
       _bloc.menu(widget.submenu != null);
-      if (widget.submenu == null) GcFocus.afterLayout(_primary);
+      if (widget.submenu == null)
+        GcFocus.afterLayout(widget.returnFocus ?? _primary);
     }
     if (widget.message != oldWidget.message) {
       if (widget.message != null) _bloc.add(_OverlayIntent.dismiss);
@@ -247,6 +287,7 @@ class _OverlayState extends State<PlaybackOverlay> {
             information: info == null
                 ? null
                 : (title: info.identity, format: info.format),
+            shape: widget.shape,
             label: 'Show playback controls',
             fullScreen: true,
             focusNode: _picture,
@@ -260,6 +301,7 @@ class _OverlayState extends State<PlaybackOverlay> {
                 (_choosing && tracks != null ? _trackMenu(tracks) : null) ??
                 (visible || widget.message != null
                     ? GcTransportBar(
+                        key: const ValueKey('transport-controls'),
                         message: widget.message,
                         actions: [
                           ...actions,
@@ -288,4 +330,116 @@ class _OverlayState extends State<PlaybackOverlay> {
       );
     },
   );
+}
+
+/// Owned by one selected item. Reuse it across preview, full screen and
+/// reconnect. A newly selected item receives a fresh store.
+final class PlaybackAspect extends Bloc<GcPictureShape, GcPictureShape> {
+  PlaybackAspect() : super(GcPictureShape.automatic) {
+    on<GcPictureShape>(
+      (choice, emit) => emit(choice),
+      transformer: (events, mapper) => events.asyncExpand(mapper),
+    );
+  }
+}
+
+class AspectPlayback extends StatefulWidget {
+  const AspectPlayback({
+    super.key,
+    required this.aspect,
+    required this.surface,
+    required this.controls,
+    required this.exit,
+    this.message,
+    this.information,
+    this.selectTrack,
+    this.announceEveryTune = true,
+    this.terminal = false,
+  });
+  final PlaybackAspect aspect;
+  final GcVideoSurface surface;
+  final List<Widget> Function(FocusNode primary) controls;
+  final void Function() exit;
+  final String? message;
+  final PlaybackInformation? information;
+  final TrackResult Function(PlaybackTrack)? selectTrack;
+  final bool announceEveryTune;
+  final bool terminal;
+  @override
+  State<AspectPlayback> createState() => _AspectState();
+}
+
+class _AspectState extends State<AspectPlayback> {
+  bool _choosing = false;
+  final _launcher = FocusNode(), _chosen = FocusNode();
+
+  @override
+  void dispose() {
+    _launcher.dispose();
+    _chosen.dispose();
+    super.dispose();
+  }
+
+  void _open() {
+    setState(() => _choosing = true);
+    GcFocus.afterLayout(_chosen);
+  }
+
+  void _close() => setState(() => _choosing = false);
+  @override
+  void didUpdateWidget(AspectPlayback oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.message != null || oldWidget.aspect != widget.aspect)
+      _choosing = false;
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocBuilder<PlaybackAspect, GcPictureShape>(
+        bloc: widget.aspect,
+        builder: (_, shape) => PlaybackOverlay(
+          shape: shape,
+          surface: widget.surface,
+          exit: widget.exit,
+          message: widget.message,
+          information: widget.information,
+          selectTrack: widget.selectTrack,
+          announceEveryTune: widget.announceEveryTune,
+          terminal: widget.terminal,
+          returnFocus: _launcher,
+          controls: (primary) {
+            final controls = widget.controls(primary);
+            return [
+              ...controls,
+              if (widget.message == null)
+                GcButton(
+                  label: 'Aspect ratio · ${shape.label}',
+                  kind: GcButtonKind.secondary,
+                  autofocus: controls.isEmpty,
+                  focusNode: _launcher,
+                  onPressed: _open,
+                ),
+            ];
+          },
+          submenu: _choosing
+              ? GcTransportBar(
+                  key: const ValueKey('aspect-options'),
+                  actions: [
+                    for (final option in GcPictureShape.values)
+                      GcButton(
+                        label: option.label,
+                        kind: GcButtonKind.secondary,
+                        focusNode: option == shape ? _chosen : null,
+                        selected: option == shape,
+                        onPressed: () {
+                          widget.aspect.add(option);
+                          _close();
+                        },
+                      ),
+                  ],
+                )
+              : null,
+          closeSubmenu: _close,
+        ),
+      );
 }

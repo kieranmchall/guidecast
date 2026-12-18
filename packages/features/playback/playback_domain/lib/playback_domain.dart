@@ -42,7 +42,17 @@ enum OnDemandPhase {
   buffering,
   failed,
   denied,
-  ended,
+  redirectBlocked,
+  unsupported,
+  rejected,
+  refused,
+  cancelled,
+  ended;
+
+  bool get terminal => switch (this) {
+    loading || playing || paused || buffering => false,
+    _ => true,
+  };
 }
 
 /// One offer from the current tune. Identity is intentional. Two languages
@@ -57,8 +67,33 @@ final class PlaybackTrack {
   final bool subtitle, selected;
 }
 
+/// Selection only submits a command. The next track event confirms the change.
+/// These codes are stable even if the order of player failures changes.
+enum TrackResult {
+  accepted(null),
+  stale('TRACK-101'),
+  denied('TRACK-102'),
+  inactive('TRACK-103'),
+  cancelled('TRACK-104'),
+  closed('TRACK-105'),
+  unavailable('TRACK-106'),
+  unsupported('TRACK-107'),
+  refused('TRACK-108'),
+  redirectBlocked('TRACK-109'),
+  providerLimit('TRACK-110'),
+  serverRejected('TRACK-111'),
+  authentication('TRACK-112'),
+  transport('TRACK-113'),
+  decode('TRACK-114'),
+  source('TRACK-115'),
+  unknown('TRACK-199');
+
+  const TrackResult(this.code);
+  final String? code;
+}
+
 abstract interface class TrackSelection {
-  bool selectTrack(PlaybackTrack choice);
+  TrackResult selectTrack(PlaybackTrack choice);
 }
 
 /// Public playback state. Identity comes from the authorised catalogue row,

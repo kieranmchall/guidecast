@@ -149,13 +149,13 @@ void main() {
     ));
     await Future<void>.delayed(Duration.zero);
     expect(tracks()[1], same(audio));
-    expect(session.selectTrack(audio), isTrue);
+    expect(session.selectTrack(audio), TrackResult.accepted);
     await Future<void>.delayed(Duration.zero);
     expect(tracks()[1].selected, isTrue);
-    expect(session.selectTrack(tracks().last), isTrue);
+    expect(session.selectTrack(tracks().last), TrackResult.accepted);
     await Future<void>.delayed(Duration.zero);
     expect(tracks().last.selected, isTrue);
-    expect(session.selectTrack(tracks()[2]), isTrue);
+    expect(session.selectTrack(tracks()[2]), TrackResult.accepted);
     await Future<void>.delayed(Duration.zero);
     expect(tracks()[2].selected, isTrue);
     expect(tracks()[1].selected, isTrue);
@@ -164,11 +164,11 @@ void main() {
     expect(player.commands, ['open']);
     final stale = tracks().last;
     await open('2');
-    expect(session.selectTrack(stale), isFalse);
+    expect(session.selectTrack(stale), TrackResult.stale);
     expect(tracks().first.selected, isTrue);
     expect(tracks().last.selected, isFalse);
     allowed = false;
-    expect(session.selectTrack(tracks().last), isFalse);
+    expect(session.selectTrack(tracks().last), TrackResult.denied);
     expect(player.commands, ['open', 'stop', 'open']);
   });
 

@@ -12,7 +12,8 @@ import 'package:playback_presentation/playback_presentation.dart';
 
 final class _Feed implements LiveTransport {
   @override
-  bool selectTrack(PlaybackTrack choice) => false;
+  TrackResult selectTrack(PlaybackTrack choice) =>
+      fail('unexpected track selection');
   @override
   PlaybackInformation? get information => null;
   final calls = <String>[];
@@ -32,6 +33,20 @@ final class _Feed implements LiveTransport {
     if (active) current.close();
     active = false;
   }
+}
+
+final class _Picture implements GcVideoComposer {
+  final shapes = <GcPictureShape>[];
+
+  @override
+  void compose(GcPictureShape shape) => shapes.add(shape);
+
+  @override
+  void Function(double?) get positionCaptions => (_) {};
+
+  @override
+  Stream<({Uint8List rgba, int columns, int rows})?> get frames =>
+      const Stream.empty();
 }
 
 Future<ByteData> font(String name) async {
@@ -62,13 +77,16 @@ void main() {
             ? const Size(1280, 720)
             : const Size(1024, 768);
         addTearDown(tester.view.reset);
+        final aspect = PlaybackAspect();
+        addTearDown(aspect.close);
         final selections = <PlaybackTrack>[];
-        var accept = true;
+        var result = TrackResult.accepted;
         Future<void> show(int generation, List<PlaybackTrack> tracks) async {
           await tester.pumpWidget(
             GcApp(
               tv: tv,
-              home: PlaybackOverlay(
+              home: AspectPlayback(
+                aspect: aspect,
                 surface: (_) => const GcStatus(message: 'Picture'),
                 information: PlaybackInformation(
                   generation,
@@ -77,8 +95,8 @@ void main() {
                 ),
                 controls: (_) => [],
                 selectTrack: (choice) {
-                  if (accept) selections.add(choice);
-                  return accept;
+                  if (result == TrackResult.accepted) selections.add(choice);
+                  return result;
                 },
                 exit: () => fail('Playback exited'),
               ),
@@ -124,6 +142,12 @@ void main() {
         await show(1, tracks);
         final picture = tester.element(find.text('Picture'));
         await key(select);
+        expect(focused('Aspect ratio · Auto'), isTrue);
+        await key(select);
+        await key(LogicalKeyboardKey.arrowRight);
+        await key(select);
+        expect(focused('Aspect ratio · 16:9'), isTrue);
+        await key(LogicalKeyboardKey.arrowRight);
         expect(focused('Audio and subtitles'), isTrue);
         await key(select);
         expect(focused(tracks.first.label), isTrue);
@@ -162,13 +186,37 @@ void main() {
               .hasPrimaryFocus,
           isTrue,
         );
+        expect(aspect.state, GcPictureShape.wide);
         await key(select);
+        await key(LogicalKeyboardKey.arrowRight);
         await key(select);
-        accept = false;
-        await tester.tap(find.text('Subtitle 1'));
-        await tester.pumpAndSettle();
-        expect(find.textContaining('Track unavailable'), findsOneWidget);
-        accept = true;
+        for (final (error, message) in [
+          (
+            TrackResult.stale,
+            'Tracks changed. Choose from the current list. (TRACK-101)',
+          ),
+          (
+            TrackResult.denied,
+            'Access changed. Return to the library to check access. (TRACK-102)',
+          ),
+          (
+            TrackResult.unsupported,
+            'Track unavailable. Choose another track. (TRACK-107)',
+          ),
+          (
+            TrackResult.unknown,
+            'Cannot change track. Keep the current selection or choose another. (TRACK-199)',
+          ),
+        ]) {
+          result = error;
+          await tester.tap(find.text('Subtitle 1'));
+          await tester.pumpAndSettle();
+          expect(find.text(message), findsOneWidget);
+          expect(focused(tracks.first.label), isTrue);
+          expect(selections, [tracks[1]]);
+          expect(tester.element(find.text('Picture')), same(picture));
+        }
+        result = TrackResult.accepted;
         await key(LogicalKeyboardKey.escape);
         expect(focused('Audio and subtitles'), isTrue);
         await key(select);
@@ -181,6 +229,7 @@ void main() {
         expect(selections, [tracks[1]]);
         expect(find.text('Subtitle 1'), findsNothing);
         await key(select);
+        await key(LogicalKeyboardKey.arrowRight);
         await key(select);
         expect(find.text('No embedded subtitles'), findsOneWidget);
         await show(2, []);
@@ -227,6 +276,105 @@ void main() {
         expect(find.text('Playback stopped.'), findsNothing);
         expect(find.text('Harbour TV').hitTestable(), findsOneWidget);
         expect(feed.calls, ['41']);
+        expect(feed.active, isFalse);
+      },
+    );
+    testWidgets(
+      '$platform live shape follows one tune through preview and reconnect',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final feed = _Feed();
+        final session = PlaybackSession(feed);
+        addTearDown(session.dispose);
+        final picture = _Picture();
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Live TV',
+              body: LiveBrowser(
+                session: session,
+                surface: (_) => GcVideoPicture(feed: picture),
+                channels: (play, preview) => GcSectionsList(
+                  children: [
+                    for (final id in ['41', '42'])
+                      GcButton(
+                        label: 'Station $id',
+                        onPressed: () => play(id, 'Station $id'),
+                      ),
+                    if (preview != null)
+                      GcVideoSlot(
+                        surface: preview,
+                        label: 'Live preview',
+                        onPressed: () => fail('Unexpected preview activation'),
+                      ),
+                  ],
+                ),
+                openSettings: () => fail('Unexpected account route'),
+              ),
+            ),
+          ),
+        );
+        Future<void> tune(String id) async {
+          await tester.tap(find.text('Station $id'));
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        final choose = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        await tune('41');
+        feed.current.add(LiveEvent.playing);
+        await tester.pumpAndSettle();
+        expect(picture.shapes.last, GcPictureShape.automatic);
+        await tune('41');
+        expect(find.byType(AspectPlayback), findsOneWidget);
+        await press(choose);
+        await press(choose);
+        expect(find.text('Auto'), findsOneWidget);
+        await press(LogicalKeyboardKey.arrowRight);
+        await press(choose);
+        expect(find.text('Aspect ratio · 16:9'), findsOneWidget);
+        expect(picture.shapes.last, GcPictureShape.wide);
+        await press(LogicalKeyboardKey.escape);
+        await press(LogicalKeyboardKey.escape);
+        expect(find.byType(AspectPlayback), findsNothing);
+        expect(find.byType(GcVideoPicture), findsOneWidget);
+        expect(picture.shapes.last, GcPictureShape.wide);
+        expect(feed.calls, ['41']);
+
+        feed.current.add(LiveEvent.interrupted);
+        await tester.pumpAndSettle();
+        expect(find.text('Reconnecting…'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 1));
+        feed.current.add(LiveEvent.playing);
+        await tester.pumpAndSettle();
+        expect(picture.shapes.last, GcPictureShape.wide);
+        await tune('41');
+        await press(choose);
+        expect(find.text('Aspect ratio · 16:9'), findsOneWidget);
+        await press(LogicalKeyboardKey.escape);
+        await press(LogicalKeyboardKey.escape);
+        await tune('42');
+        feed.current.add(LiveEvent.playing);
+        await tester.pumpAndSettle();
+        expect(picture.shapes.last, GcPictureShape.automatic);
+        await tune('42');
+        await press(choose);
+        expect(find.text('Aspect ratio · Auto'), findsOneWidget);
+        expect(feed.calls, ['41', '41', '42']);
+        await press(LogicalKeyboardKey.escape);
+        await press(LogicalKeyboardKey.escape);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
         expect(feed.active, isFalse);
       },
     );

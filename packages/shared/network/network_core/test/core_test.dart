@@ -71,10 +71,10 @@ void main() {
       expect(transport.count, 0);
     },
   );
-  test('interactive live candidate never grants ordinary HTTP access', () {
+  test('interactive media candidate never grants ordinary HTTP access', () {
     final media = Uri.parse('http://cdn.example.org:8888/live/part.ts');
     bool candidate(Uri target) =>
-        policy.isMediaCandidate(http, target, interactiveLive: true);
+        policy.isMediaCandidate(http, target, interactivePlayback: true);
     expect(policy.isMediaCandidate(http, media), isFalse);
     expect(candidate(media), isTrue);
     expect(policy.allows(media), isFalse);
@@ -85,11 +85,11 @@ void main() {
     );
     expect(() => policy.artwork(http, media), throwsA(NetworkFailure.refused));
     expect(
-      OriginPolicy().isMediaCandidate(http, media, interactiveLive: true),
+      OriginPolicy().isMediaCandidate(http, media, interactivePlayback: true),
       isFalse,
     );
     expect(
-      policy.isMediaCandidate(https, media, interactiveLive: true),
+      policy.isMediaCandidate(https, media, interactivePlayback: true),
       isFalse,
     );
     for (final invalid in [

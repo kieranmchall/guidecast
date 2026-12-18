@@ -52,8 +52,10 @@ Start **two independent reviews in parallel** on the same exact head. Neither re
 
 | Reviewer | Required evidence |
 | --- | --- |
-| Outcome | Verify the requested behaviour, including rendered desktop and TV captures, focus and interactions where applicable. Request and inspect the private evidence below for playback changes. |
+| Outcome | Verify the requested behaviour, including rendered desktop and TV captures, focus and interactions where applicable. Check the playback classification below and inspect all applicable evidence. |
 | Code | Inspect implementation, boundaries, regressions, tests, security and relevant integration risks. Review any provider harness and candidate before real inputs are allowed. |
+
+Apply the [diagnostic code contract](ARCHITECTURE.md#diagnostic-codes) to new or changed error paths. The code reviewer verifies tests for stable mappings, propagation, fallback and redaction, plus verifier schema compatibility where applicable. The outcome reviewer confirms distinct causes retain distinct codes and checks the user explanation and available recovery action. Keep normal playback free of diagnostics.
 
 Collect both results, address all findings, recheck changed behaviour and obtain both clearances on the final SHA. Record redacted evidence against that SHA. A changed head needs fresh clearance.
 
@@ -61,17 +63,27 @@ Collect both results, address all findings, recheck changed behaviour and obtain
 - **CI only.** Inspect the complete diff against current `main`, including deletions and both sides of moves. If every change is confined to CI workflows, actions, CI-only scripts or their tests, run focused CI validation only. Skip Linux and macOS app builds and app tests. Validate syntax, event and selection boundaries, guards, caches and relevant runner behaviour. Keep all required statuses and both reviews. Apply normal app checks to mixed, unknown or incomplete diffs.
 - **Application changes.** Keep affected application tests, infrastructure contracts, design checks and selected native checks. Preserve the scoped CI behaviour of #74, #75, #87, #88, #90 and #96, including checksums and trust boundaries.
 
+## Playback verification
+
+Classify the actual diff and acceptance criteria on the final head, including existing drafts. Record the required checks, reasons and results on the PR. Both reviewers must agree on scope. Combine applicable checks for mixed changes. Reassess after integration or a head change.
+
+- **Synthetic Cloud checks are the default and sufficient for ordinary playback PRs.** Use generated media and a local test server through the production player where relevant. Cover the affected formats, switching and cleanup, preview and full screen, seeking and resume, tracks, subtitles, aspect ratio, error handling, slow delivery and interruptions. Simulate redirects, refusals and connection limits without credentials. For picture changes assert that changing frames reach the display surface over time, including transitions. An advancing clock, audio or a decoded frame count alone can miss a frozen picture.
+- **Add private provider verification for provider-specific changes and release candidates.** This includes changes to provider authentication, stream URL construction, request headers, redirect or range handling, provider-facing fallback or session behaviour, and claims about compatibility with a real service. A shared player file, test fixture or diagnostic message alone does not trigger a provider check. Exercise the affected cases below. A release candidate is a specific build the owner explicitly selects for final testing before distribution. Verify live TV, a movie and an episode for that build. Routine merges to `main`, nightly checks and local builds for trying changes do not qualify by themselves.
+- **Add device verification for hardware-dependent changes or claims.** Use the relevant device for GPU presentation, hardware decoding, sustained 4K performance, speaker output, audible sync and platform lifecycle behaviour. Generated feeds on real hardware can establish these properties. Request redacted evidence from an authorised device run tied to the candidate. Keep the Cloud loop off the laptop.
+
+On the first run under these rules, revisit every open PR, including drafts previously held for blanket provider checks. Reuse valid evidence for the unchanged head, lift only superseded requirements and obtain explicit final sign-off. Mark out-of-scope checks as not applicable with a reason. Continue through all eligible merges without waiting for unrelated blocked PRs.
+
 ## Private provider verification
 
 Keep public CI and worker and reviewer environments synthetic, with provider variables unset. Never pass provider credentials to GitHub Actions or forks. Only the coordinator may use the dedicated test account at runtime in trusted, reviewed code in the private Cloud environment. Never use personal credentials or ask for secrets in chat.
 
-Run relevant authorised provider checks automatically when configured. Keep authentication and catalogue checks (#46, zero playback), guide checks (#6) and playback checks (#5, #104) separate. Keep the old restricted probe unchanged. Do not repeat a refused request or treat a metadata result as playback evidence.
+Run only applicable, authorised provider checks when configured. Keep authentication and catalogue checks (#46, zero playback), guide checks (#6) and playback checks (#5, #104) separate. Keep the old restricted probe unchanged. Do not repeat a refused request or treat a metadata result as playback evidence.
 
-1. For every new PR affecting playback, including #101, the outcome reviewer requests a private check against the exact final head. Wait for security and independent code review of both candidate and harness. Start the two reviews concurrently. Final outcome approval waits for evidence.
+1. When the classification requires provider evidence, the outcome reviewer requests a private check against the exact final head. Wait for security and independent code review of both candidate and harness. Start the two reviews concurrently. Final outcome approval waits for evidence.
 2. Acquire one exclusive test lock across jobs and workers. Confirm the account is idle before each stream. Run one stream at a time, stop on busy or refusal and release the stream and lock on every exit, including timeout, cancellation and failure. Never interrupt another session or retry rejected credentials.
-3. Exercise the production playback path for affected live TV, movie or episode cases. Shared player, resolver or transport changes require all three in sequence. Honour approved Cloud routing. Limit HTTP consent to the configured provider origin. Preserve the initial opt-in, automatic narrowly checked interactive handoff, public address validation and pinning, credential isolation, TLS and redirect restrictions. Never preapprove a second server or bypass managed routing.
+3. Exercise the production playback path for affected live TV, movie or episode cases. For provider-facing changes shared across all three, verify all three in sequence. Honour approved Cloud routing. Limit HTTP consent to the configured provider origin. Preserve the initial opt-in, automatic narrowly checked interactive handoff, public address validation and pinning, credential isolation, TLS and redirect restrictions. Never preapprove a second server or bypass managed routing.
 4. Verify decoded video, advancing playback, an active audio track for audiovisual content, the affected behaviour and clean release. Return only the SHA, case, fixed result categories and cleanup outcome. Never record credentials, addresses, raw errors, payloads, titles or real media. No provider screenshots.
-5. Require explicit outcome sign-off on that evidence as well as code clearance and green CI. Missing tooling, credentials, access or a safe route, a busy account, skipped, blocked, refused, failed or stale checks **cannot clear playback review**. Record an unavailable run as not run. Keep the affected PR open and continue synthetic checks and unrelated work. Repeat required checks on a new head.
+5. Require explicit outcome sign-off on that evidence as well as code clearance and green CI. When provider verification is required, missing tooling, credentials, access or a safe route, a busy account, or skipped, blocked, refused, failed or stale checks **cannot clear that requirement**. Record an unavailable run as not run. Keep the affected PR open and continue synthetic checks and unrelated work. Repeat required checks on a new head.
 
 ## Merge and monitor
 

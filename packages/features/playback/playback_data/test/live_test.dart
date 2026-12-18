@@ -121,14 +121,14 @@ void main() {
         'Subtitles off',
         'Subtitle 1',
       ]);
-      expect(transport.selectTrack(original.last), isTrue);
+      expect(transport.selectTrack(original.last), TrackResult.accepted);
       await Future<void>.delayed(Duration.zero);
       expect(transport.information!.tracks!.last.selected, isTrue);
-      expect(transport.selectTrack(original[1]), isFalse);
+      expect(transport.selectTrack(original[1]), TrackResult.stale);
       final stale = transport.information!.tracks![1];
       final current = await open('2');
-      expect(transport.selectTrack(stale), isFalse);
-      expect(transport.selectTrack(current[1]), isTrue);
+      expect(transport.selectTrack(stale), TrackResult.stale);
+      expect(transport.selectTrack(current[1]), TrackResult.accepted);
       await Future<void>.delayed(Duration.zero);
       expect(transport.information!.tracks![1].selected, isTrue);
       expect(player.commands, ['open', 'stop', 'open']);
@@ -136,7 +136,7 @@ void main() {
       db.beginSection(LibraryKind.live)
         ..stage([ListingRow('1', 'Remaining')])
         ..commit();
-      expect(transport.selectTrack(offer), isFalse);
+      expect(transport.selectTrack(offer), TrackResult.denied);
       await Future<void>.delayed(Duration.zero);
       expect(transport.information, isNull);
     },

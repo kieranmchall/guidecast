@@ -71,6 +71,7 @@ Future<void> showOnDemand(
   bool Function() allowed,
 ) async {
   final player = _OnDemandPlayer(watch, item, allowed);
+  final aspect = PlaybackAspect();
   try {
     player.add(_Control.play);
     await GcTheatre.open(
@@ -84,22 +85,26 @@ Future<void> showOnDemand(
             OnDemandPhase.loading => 'Opening $kind…',
             OnDemandPhase.buffering => 'Buffering…',
             OnDemandPhase.failed => 'Couldn’t play this $kind.',
-            OnDemandPhase.denied => 'Playback unavailable.',
+            OnDemandPhase.denied => 'Access to this $kind is restricted.',
+            OnDemandPhase.redirectBlocked =>
+              'Playback blocked by security policy.',
+            OnDemandPhase.rejected => 'Provider login rejected.',
+            OnDemandPhase.refused => 'Server refused playback.',
+            OnDemandPhase.cancelled => 'Playback stopped.',
+            OnDemandPhase.unsupported => 'Unsupported video format.',
             OnDemandPhase.ended =>
               item.episode == null ? 'Movie ended.' : 'Episode ended.',
             _ => null,
           };
-          return PlaybackOverlay(
+          return AspectPlayback(
+            aspect: aspect,
             surface: surface,
             exit: close,
             message: message,
             information: progress.information,
             selectTrack: watch.selectTrack,
             announceEveryTune: false,
-            terminal:
-                phase == OnDemandPhase.failed ||
-                phase == OnDemandPhase.ended ||
-                phase == OnDemandPhase.denied,
+            terminal: phase.terminal,
             controls: (primary) => [
               if (phase == OnDemandPhase.failed || phase == OnDemandPhase.ended)
                 GcButton(
@@ -132,6 +137,7 @@ Future<void> showOnDemand(
   } finally {
     // Stop synchronously and restore the opener independently of Bloc cleanup.
     unawaited(player.close());
+    unawaited(aspect.close());
   }
 }
 
@@ -188,11 +194,13 @@ class LiveBrowser extends StatefulWidget {
 
 class _BrowserState extends State<LiveBrowser> {
   late final _bloc = _LiveBloc(widget.session);
+  PlaybackAspect _aspect = PlaybackAspect();
   bool _presenting = false;
 
   @override
   void dispose() {
     unawaited(_bloc.close());
+    unawaited(_aspect.close());
     super.dispose();
   }
 
@@ -202,6 +210,10 @@ class _BrowserState extends State<LiveBrowser> {
     if (session.channelId == id && session.status != LiveStatus.idle) {
       unawaited(_expand());
     } else {
+      // Reconnect and retry use the existing selection. Only an explicit
+      // new tune replaces its store, isolating queued choices from any prior item.
+      unawaited(_aspect.close());
+      _aspect = PlaybackAspect();
       session.tune(LiveChannel(id, label: label));
     }
   }
@@ -226,7 +238,8 @@ class _BrowserState extends State<LiveBrowser> {
               return const GcStatus(message: 'Playback stopped.');
             }
             final status = state.status;
-            return PlaybackOverlay(
+            return AspectPlayback(
+              aspect: _aspect,
               information: state.information,
               selectTrack: session.selectTrack,
               surface: widget.surface,
@@ -285,7 +298,7 @@ class _BrowserState extends State<LiveBrowser> {
       _presenting
           ? null
           : switch (state.status) {
-              LiveStatus.playing => widget.surface,
+              LiveStatus.playing => _aspect.state.preview(widget.surface),
               LiveStatus.loading => (_) => const GcStatus(
                 message: 'Connecting to channel…',
               ),

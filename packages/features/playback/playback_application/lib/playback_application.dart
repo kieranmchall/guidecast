@@ -27,7 +27,7 @@ final class WatchOnDemand {
     _session.seek(target.isNegative ? Duration.zero : target);
   }
 
-  bool selectTrack(PlaybackTrack choice) => _session.selectTrack(choice);
+  TrackResult selectTrack(PlaybackTrack choice) => _session.selectTrack(choice);
 
   void stop() => _session.stop();
 }
@@ -78,8 +78,9 @@ final class PlaybackSession {
     _start();
   }
 
-  bool selectTrack(PlaybackTrack choice) =>
-      _status == LiveStatus.playing && _transport.selectTrack(choice);
+  TrackResult selectTrack(PlaybackTrack choice) => _status == LiveStatus.playing
+      ? _transport.selectTrack(choice)
+      : TrackResult.inactive;
 
   void retry() {
     if (_status == LiveStatus.failed && _channel != null) tune(_channel!);

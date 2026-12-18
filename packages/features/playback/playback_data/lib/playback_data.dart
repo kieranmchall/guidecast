@@ -8,7 +8,7 @@ import 'package:vault_core/vault_core.dart';
 
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
-  _TrackBinding(this.event, this.allowed) {
+  _TrackBinding(this.event, this.allowed, this.active) {
     final caps = event.capabilities;
     void add(
       List<int> ids,
@@ -40,21 +40,38 @@ final class _TrackBinding {
     }
   }
   final TracksChanged event;
-  final bool Function() allowed;
+  final bool Function() allowed, active;
   final _ids = Map<PlaybackTrack, int?>.identity();
   late final List<PlaybackTrack> choices = List.unmodifiable(_ids.keys);
 
-  bool send(PlayerEngine engine, PlaybackTrack choice) {
-    if (!_ids.containsKey(choice) || !allowed()) return false;
+  TrackResult send(PlayerEngine engine, PlaybackTrack choice) {
+    if (!_ids.containsKey(choice)) return TrackResult.stale;
+    if (!active()) return TrackResult.inactive;
+    if (!allowed()) return TrackResult.denied;
     try {
       engine.select(
         choice.subtitle ? TrackKind.subtitle : TrackKind.audio,
         _ids[choice],
         expected: event,
       );
-      return true;
-    } on PlayerFailure {
-      return false;
+      return TrackResult.accepted;
+    } on PlayerFailure catch (failure) {
+      return switch (failure) {
+        PlayerFailure.cancelled => TrackResult.cancelled,
+        PlayerFailure.closed => TrackResult.closed,
+        PlayerFailure.unavailable => TrackResult.unavailable,
+        PlayerFailure.unsupported => TrackResult.unsupported,
+        PlayerFailure.refused => TrackResult.refused,
+        PlayerFailure.redirectBlocked => TrackResult.redirectBlocked,
+        PlayerFailure.providerLimit => TrackResult.providerLimit,
+        PlayerFailure.serverRejected => TrackResult.serverRejected,
+        PlayerFailure.authentication => TrackResult.authentication,
+        PlayerFailure.transport => TrackResult.transport,
+        PlayerFailure.decode => TrackResult.decode,
+        PlayerFailure.source => TrackResult.source,
+      };
+    } catch (_) {
+      return TrackResult.unknown;
     }
   }
 }
@@ -72,8 +89,8 @@ final class XtreamOnDemandSession implements OnDemandSession {
   StreamController<OnDemandProgress>? _output;
   _TrackBinding? _tracks;
   @override
-  bool selectTrack(PlaybackTrack choice) =>
-      _tracks?.send(_engine, choice) ?? false;
+  TrackResult selectTrack(PlaybackTrack choice) =>
+      _tracks?.send(_engine, choice) ?? TrackResult.stale;
 
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
@@ -116,21 +133,21 @@ final class XtreamOnDemandSession implements OnDemandSession {
         seek: seek,
         information: active ? information : null,
       ));
-      if (phase == OnDemandPhase.ended ||
-          phase == OnDemandPhase.failed ||
-          phase == OnDemandPhase.denied) {
-        _release();
-      }
+      if (phase.terminal) _release();
     }
 
     void failure(Object reason) {
-      report(
-        reason == PlayerFailure.authentication ||
-                reason == PlayerFailure.refused ||
-                reason == PlayerFailure.cancelled
-            ? OnDemandPhase.denied
-            : OnDemandPhase.failed,
-      );
+      if (!permitted()) return report(OnDemandPhase.denied);
+      report(switch (reason) {
+        PlayerFailure.authentication => OnDemandPhase.rejected,
+        PlayerFailure.refused ||
+        PlayerFailure.redirectBlocked => OnDemandPhase.redirectBlocked,
+        PlayerFailure.providerLimit ||
+        PlayerFailure.serverRejected => OnDemandPhase.refused,
+        PlayerFailure.unsupported => OnDemandPhase.unsupported,
+        PlayerFailure.cancelled => OnDemandPhase.cancelled,
+        _ => OnDemandPhase.failed,
+      });
     }
 
     _library = _db.changes.listen((_) {
@@ -147,7 +164,8 @@ final class XtreamOnDemandSession implements OnDemandSession {
             PlaybackPhase.paused => OnDemandPhase.paused,
             PlaybackPhase.buffering => OnDemandPhase.buffering,
             PlaybackPhase.opening => OnDemandPhase.loading,
-            PlaybackPhase.ended || PlaybackPhase.stopped => OnDemandPhase.ended,
+            PlaybackPhase.ended => OnDemandPhase.ended,
+            PlaybackPhase.stopped => OnDemandPhase.cancelled,
           });
         case PositionChanged(position: final current):
           position = current;
@@ -166,10 +184,9 @@ final class XtreamOnDemandSession implements OnDemandSession {
         case TracksChanged(:final capabilities):
           final tracks = _tracks = _TrackBinding(
             event,
+            permitted,
             () =>
-                permitted() &&
-                (phase == OnDemandPhase.playing ||
-                    phase == OnDemandPhase.paused),
+                phase == OnDemandPhase.playing || phase == OnDemandPhase.paused,
           );
           information = information?.withTracks(tracks.choices);
           seek = capabilities.seek;
@@ -179,8 +196,10 @@ final class XtreamOnDemandSession implements OnDemandSession {
     Future<void> open() async {
       try {
         final ext = item.format?.trim().toLowerCase();
-        if (!permitted() || (ext != 'mp4' && ext != 'mkv'))
-          throw PlayerFailure.refused;
+        if (ext != 'mp4' && ext != 'mkv') {
+          return report(OnDemandPhase.unsupported);
+        }
+        if (!permitted()) return report(OnDemandPhase.denied);
         await _engine.open(MediaKind.onDemand, (tune) async {
           generation = tune.generation;
           information = PlaybackInformation(tune.generation, item.identity);
@@ -237,7 +256,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
   @override
   void stop() {
     _output?.add((
-      phase: OnDemandPhase.denied,
+      phase: OnDemandPhase.cancelled,
       position: Duration.zero,
       seek: false,
       information: null,
@@ -278,8 +297,8 @@ final class XtreamLive implements LiveTransport {
   StreamController<LiveEvent>? _events;
   _TrackBinding? _tracks;
   @override
-  bool selectTrack(PlaybackTrack choice) =>
-      _tracks?.send(_engine, choice) ?? false;
+  TrackResult selectTrack(PlaybackTrack choice) =>
+      _tracks?.send(_engine, choice) ?? TrackResult.stale;
 
   @override
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
@@ -315,7 +334,8 @@ final class XtreamLive implements LiveTransport {
         case TracksChanged():
           final tracks = _tracks = _TrackBinding(
             event,
-            () => playing && !events.isClosed && permitted(),
+            permitted,
+            () => playing && !events.isClosed,
           );
           _information = _information?.withTracks(tracks.choices);
           if (playing && _information != null) events.add(LiveEvent.playing);

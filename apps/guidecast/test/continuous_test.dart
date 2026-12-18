@@ -650,7 +650,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Play'), findsNothing);
         expect(find.byType(GcVideoSlot), findsOneWidget);
-        expect(find.text('Playback unavailable.'), findsNothing);
+        expect(find.text('Playback stopped.'), findsNothing);
         expect(player.commands, ['open']);
         final choose = tv
             ? LogicalKeyboardKey.select
@@ -711,7 +711,7 @@ void main() {
             AppLifecycleState.resumed,
           );
           await tester.pumpAndSettle();
-          expect(find.text('Playback unavailable.'), findsOneWidget);
+          expect(find.text('Playback stopped.'), findsOneWidget);
         }
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();

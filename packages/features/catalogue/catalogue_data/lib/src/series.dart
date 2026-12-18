@@ -22,12 +22,82 @@ TitleDetails _seriesDetails(
   ]),
 );
 
+// A failed request can arrive with HTTP 200 and an empty episode collection.
+// Prefer explicit access signals. Never infer denial from message text.
+void _checkSeriesEnvelope(Map<Object?, Object?> source) {
+  bool negative(Object? value) =>
+      value == false ||
+      value == 0 ||
+      value is String &&
+          const {'0', 'false'}.contains(value.trim().toLowerCase());
+  const denied = {
+    'banned',
+    'disabled',
+    'expired',
+    'denied',
+    'unauthorized',
+    'forbidden',
+  };
+  var unavailable = false;
+  void checkCode(Object? raw) {
+    final code = switch (raw) {
+      int n => n,
+      String s when s.trim().length == 3 => int.tryParse(s.trim(), radix: 10),
+      _ => null,
+    };
+    if (code == 401 || code == 403) throw ImportFailure.denied;
+    if (code != null && code >= 400 && code < 600) unavailable = true;
+  }
+
+  void check(Map<Object?, Object?> fields) {
+    final rawStatus = fields['status'];
+    final status = rawStatus is String ? rawStatus.trim().toLowerCase() : null;
+    if (negative(fields['auth']) || denied.contains(status)) {
+      throw ImportFailure.denied;
+    }
+    checkCode(rawStatus);
+    checkCode(fields['code']);
+    checkCode(fields['error_code']);
+    checkCode(fields['error']);
+    if (status == 'error' ||
+        status == 'failed' ||
+        negative(rawStatus) ||
+        negative(fields['success'])) {
+      unavailable = true;
+    }
+  }
+
+  check(source);
+  final account = source['user_info'];
+  if (account is Map) check(account);
+  for (final error in [source['error'], source['errors']]) {
+    for (final entry in error is List ? error : [error]) {
+      if (entry is Map) {
+        check(entry);
+      } else {
+        checkCode(entry);
+      }
+    }
+  }
+
+  bool flagged(Object? value) => switch (value) {
+    null || false || 0 || '0' || '' => false,
+    List<Object?> items => items.isNotEmpty,
+    Map<Object?, Object?> entries => entries.isNotEmpty,
+    _ => true,
+  };
+  if (unavailable || flagged(source['error']) || flagged(source['errors'])) {
+    throw ImportFailure.unreachable;
+  }
+}
+
 List<EpisodeRow> _parseEpisodes(
   Object? source,
   ListingId series,
   ProviderCredentials login,
 ) {
   if (source is! Map) throw ImportFailure.malformed;
+  _checkSeriesEnvelope(source);
   final mapper = XtreamMapper(Shelf.series, false, login);
   final details = source['info'];
   void check(Map<Object?, Object?> object) {
