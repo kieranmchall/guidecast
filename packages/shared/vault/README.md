@@ -2,7 +2,13 @@
 
 The host owns one `CredentialVault` per session. Generate a random `VaultAccount` once and retain its opaque ID in account metadata for relaunch. Pass the same ID to `GuidecastSession` for corrections. The account repository authenticates a replacement with the provider before calling `replace`. Each replacement updates one item atomically. Identity switches require the separate confirmed account reset flow. Close obsolete scopes and discard stale results.
 
-Keep all three secret types inside data operations. Pass only sanitised outcomes to application code, state, observers and diagnostics. A missing login requires sign-in. A missing verifier with active locks, denial, inaccessible storage or malformed data requires recovery. Never grant access based on an unsuccessful read. The protection feature supplies a salted slow verifier, never the PIN. The encoded item limit is 64 KiB.
+Keep all four secret types inside data operations. Pass only sanitised outcomes to application code, state, observers and diagnostics. A missing login requires sign-in. A missing verifier with active locks, denial, inaccessible storage or malformed data requires recovery. Never grant access based on an unsuccessful read. The protection feature supplies a salted slow verifier, never the PIN. The encoded item limit is 64 KiB.
+
+Use `VaultKey.openSubtitles` for a separate OpenSubtitles session. Store only
+the issued token and UTC expiry together. Check `isValidAt` with the injected
+clock before use. An expired session requires a fresh connection. On
+disconnect, await `delete(VaultKey.openSubtitles)` and surface any failure
+before reporting success. Account erase uses `clear()` to remove every slot.
 
 ## Storage and reset
 
@@ -27,8 +33,8 @@ Never enter a generated password, delete a vault or change item permissions.
 
 The macOS Actions job compiles two distinct executables from
 `vault_platform/test/upgrade.m` with Keychain UI disabled. Build A saves and
-reopens three synthetic slots using a disposable login keychain. A read-only
-build B replaces it at the same path. A is then restored to verify all three
+reopens four synthetic slots using a disposable login keychain. A read-only
+build B replaces it at the same path. A is then restored to verify all four
 original values, exercise injected failures and interrupted reset, and clean up.
 The harness locks the private file before explicit unlock on every reopen.
 A also simulates an initially interactive login session to check that the
@@ -37,7 +43,7 @@ success, denial and cleanup. Actual Keychain interaction stays disabled.
 B always observes the native interaction setting directly.
 
 After recovery and cleanup the test reports a single changed-build result.
-`opened private-item` means B read all three slots. `denied` or
+`opened private-item` means B read all four slots. `denied` or
 `interaction-required` identifies the first failed native operation at
 `login-item`, `private-open`, `private-unlock` or `private-item`. A refusal
 can demonstrate correct fail-closed handling. It provides no evidence that a

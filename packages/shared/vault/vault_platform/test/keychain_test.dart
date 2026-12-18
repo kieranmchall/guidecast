@@ -51,6 +51,10 @@ void main() {
         vault.replace(GuideAddress('https://guide.invalid')),
         throwsA(VaultFailure.inaccessible),
       );
+      await expectLater(
+        vault.replace(OpenSubtitlesSession('synthetic', DateTime.utc(2030))),
+        throwsA(VaultFailure.inaccessible),
+      );
       final reset = vault.clear();
       vault.close();
       await expectLater(reset, throwsA(VaultFailure.cleanupRequired));
@@ -106,6 +110,9 @@ void main() {
     await vault.replace(
       GuideAddress('https://guide.invalid/synthetic-relaunch'),
     );
+    await vault.replace(
+      OpenSubtitlesSession('synthetic-subtitles', DateTime.utc(2030)),
+    );
     await expectLater(
       vault.replace(GuideAddress('https://guide.invalid/${'a' * 70000}')),
       throwsA(VaultFailure.invalid),
@@ -127,6 +134,11 @@ void main() {
     expect(
       String.fromCharCodes(await file.readAsBytes())
           .contains('synthetic-relaunch'),
+      isFalse,
+    );
+    expect(
+      String.fromCharCodes(await file.readAsBytes())
+          .contains('synthetic-subtitles'),
       isFalse,
     );
     final child = await Process.run('dart', [

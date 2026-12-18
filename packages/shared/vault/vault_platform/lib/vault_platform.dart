@@ -36,6 +36,10 @@ List<Object> _fields(VaultSecret value) => switch (value) {
     value.password,
     if (value.library case final id?) id.id,
   ],
+  OpenSubtitlesSession() => [
+    value.token,
+    value.expiresAt.microsecondsSinceEpoch,
+  ],
   GuideAddress() => [value.url],
   PinVerifier() => [value.salt, value.digest, value.iterations],
 };
@@ -52,6 +56,10 @@ VaultSecret _decode(String slot, List<int> bytes) {
           password,
           library: VaultAccount.restore(scope),
         ),
+      ('subtitles', [String token, int expiry]) => OpenSubtitlesSession(
+        token,
+        DateTime.fromMicrosecondsSinceEpoch(expiry, isUtc: true),
+      ),
       ('guide', [String address]) => GuideAddress(address),
       ('verifier', [String salt, String digest, int iterations]) => PinVerifier(
         salt,

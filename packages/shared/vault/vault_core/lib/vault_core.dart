@@ -54,6 +54,7 @@ final class VaultKey<T extends VaultSecret> {
   final String name;
 
   static const login = VaultKey<ProviderCredentials>._('login');
+  static const openSubtitles = VaultKey<OpenSubtitlesSession>._('subtitles');
   static const guide = VaultKey<GuideAddress>._('guide');
   static const verifier = VaultKey<PinVerifier>._('verifier');
 }
@@ -102,6 +103,29 @@ final class ProviderCredentials extends VaultSecret {
 
   @override
   VaultKey<ProviderCredentials> get key => VaultKey.login;
+}
+
+/// A separately authenticated subtitle session. Persist no sign-in inputs.
+/// Check validity immediately before use, including after a vault read.
+final class OpenSubtitlesSession extends VaultSecret {
+  OpenSubtitlesSession(this.token, DateTime expiry)
+    : expiresAt = expiry.toUtc() {
+    // Bound even the worst-case JSON encoding well below the vault item limit.
+    if (token.isEmpty ||
+        token.length > 16 * 1024 ||
+        token.codeUnits.any((unit) => unit < 33 || unit > 126) ||
+        expiresAt.microsecondsSinceEpoch <= 0) {
+      throw VaultFailure.invalid;
+    }
+  }
+
+  final String token;
+  final DateTime expiresAt;
+
+  bool isValidAt(DateTime now) => now.isBefore(expiresAt);
+
+  @override
+  VaultKey<OpenSubtitlesSession> get key => VaultKey.openSubtitles;
 }
 
 final class GuideAddress extends VaultSecret {
