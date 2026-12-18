@@ -198,12 +198,21 @@ class _SubtitleFormState extends State<_SubtitleForm>
     final connect = view.mode == _Mode.connect;
     final form = connect || view.mode == _Mode.disconnect;
     final configured = _account.configured;
+    // A corrupt subtitle record can be replaced or deleted after the
+    // normal PIN check. A locked or inaccessible vault grants neither action.
+    final invalid =
+        view.mode == _Mode.status &&
+        view.failure?.step == SubtitleStep.inspect &&
+        view.failure?.cause == SubtitleCause.invalid;
     final canConnect =
-        configured && view.failure == null && (!saved || expired);
+        configured && (invalid || view.failure == null && (!saved || expired));
     return GcForm(
       children: [
         if (view.failure case final issue?)
-          GcStatus(message: _subtitleMessage(issue), kind: GcStatusKind.error),
+          GcStatus(
+            message: _subtitleMessage(issue, configured: configured),
+            kind: GcStatusKind.error,
+          ),
         if (view.pin case final pin?)
           GcStatus(
             message: '${_message(pin)} (${pin.code})',
@@ -269,13 +278,14 @@ class _SubtitleFormState extends State<_SubtitleForm>
             ),
           GcButton(
             label: 'Check status',
-            focusNode: canConnect ? null : first,
+            focusNode: canConnect || invalid ? null : first,
             kind: GcButtonKind.secondary,
             onPressed: _check,
           ),
-          if (saved)
+          if (saved || invalid)
             GcButton(
               label: 'Disconnect',
+              focusNode: invalid && !canConnect ? first : null,
               kind: GcButtonKind.secondary,
               onPressed: () => _edit(_Mode.disconnect),
             ),
@@ -369,7 +379,7 @@ class _SessionFieldsState extends State<_SessionFields> {
   Widget build(BuildContext context) => widget.actions(_first);
 }
 
-String _subtitleMessage(SubtitleFailure issue) {
+String _subtitleMessage(SubtitleFailure issue, {bool configured = false}) {
   final message = switch (issue.cause) {
     SubtitleCause.unavailable =>
       'OpenSubtitles sign-in is unavailable in this build.',
@@ -397,6 +407,10 @@ String _subtitleMessage(SubtitleFailure issue) {
     SubtitleCause.inaccessible ||
     SubtitleCause.storage ||
     SubtitleCause.vaultClosed => 'Unlock secure storage and reopen Guidecast.',
+    SubtitleCause.invalid when issue.step == SubtitleStep.inspect =>
+      configured
+          ? 'Invalid saved sign-in. Connect again or disconnect to remove it.'
+          : 'Invalid saved sign-in. Disconnect to remove it.',
     SubtitleCause.missing || SubtitleCause.cleanup || SubtitleCause.invalid =>
       'Check secure storage and reopen Guidecast for recovery.',
     SubtitleCause.unknown =>

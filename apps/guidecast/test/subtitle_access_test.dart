@@ -279,7 +279,12 @@ void main() {
       'pending Settings mutation retires a search even for an identical grant, remove=$remove',
       () async {
         final ack = Completer<void>();
-        store.afterMutation = () => ack.future;
+        final notificationCount = Completer<int>();
+        store.afterMutation = () {
+          // Observe ordering here, but assert outside the vault error mapper.
+          notificationCount.complete(service.cancellations);
+          return ack.future;
+        };
         final reply = service.reply = Completer<List<SubtitleFile>>();
         final result = expectLater(
           search(),
@@ -288,9 +293,9 @@ void main() {
         await flush();
         expect(service.calls, 1);
         final write = change(remove: remove);
+        final beforeAcknowledgement = await notificationCount.future;
         await result;
-        // The adapter and caller observe separate listeners on the same signal.
-        await flush();
+        expect(beforeAcknowledgement, 1);
         expect(service.cancellations, 1);
         await expectLater(
           search(),
@@ -309,6 +314,7 @@ void main() {
         } else {
           expect(await search(), hasLength(1));
         }
+        expect(service.cancellations, 1);
         expect(player.commands, ['open']);
       },
     );

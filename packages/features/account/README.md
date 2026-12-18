@@ -25,7 +25,11 @@ The account editor exposes a separate **OpenSubtitles account** screen.
 **Check status** reads only the local session expiry. It cannot detect early
 server revocation. **Disconnect** removes the session on this device after
 the existing Guidecast PIN check. It keeps the provider login and guide
-source. Account replacement, sign-out and full reset clear the entire vault.
+source. An invalid subtitle record (OS124 in Settings or OS624 in search)
+can be removed with **Disconnect** or replaced with **Connect OpenSubtitles**
+when available. Both operations use the same PIN check. Denied or inaccessible
+storage does not enable either action. Account replacement, sign-out and full
+reset clear the entire vault.
 
 The shipped host has no OpenSubtitles authenticator. It reports OS301 and
 offers no credential fields. The connection form is exercised with a

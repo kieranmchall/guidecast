@@ -492,7 +492,7 @@ void main() {
             ),
             (
               SubtitleSearchProblem.sessionInvalid,
-              'Reconnect OpenSubtitles in Settings. (OS624)',
+              'Reconnect or disconnect OpenSubtitles in Settings. (OS624)',
             ),
             (
               SubtitleSearchProblem.sessionCleanup,

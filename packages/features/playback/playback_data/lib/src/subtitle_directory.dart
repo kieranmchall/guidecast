@@ -68,7 +68,9 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
       episodeTitle: query.episodeTitle ?? '',
     );
 
-    final stop = Completer<void>();
+    // Notify the adapter before Settings can dispatch a vault mutation.
+    // An already queued service continuation must see the revocation too.
+    final stop = Completer<void>.sync();
     SubtitleSearchProblem? stopped;
     void abort(SubtitleSearchProblem reason) {
       if (stop.isCompleted) return;

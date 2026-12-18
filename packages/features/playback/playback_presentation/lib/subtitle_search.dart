@@ -28,8 +28,7 @@ String _searchIssue(SubtitleSearchProblem error) {
       'Allow secure storage access and search again.',
     SubtitleSearchProblem.sessionStorage =>
       'Cannot read OpenSubtitles sign-in. Check secure storage and try again.',
-    SubtitleSearchProblem.sessionInvalid =>
-      'Invalid saved sign-in. Reconnect OpenSubtitles in Settings.',
+    SubtitleSearchProblem.sessionInvalid => 'Invalid saved sign-in. Reconnect or disconnect OpenSubtitles in Settings.',
     SubtitleSearchProblem.sessionCleanup =>
       'Finish resetting Guidecast before signing in again.',
     SubtitleSearchProblem.sessionClosed =>

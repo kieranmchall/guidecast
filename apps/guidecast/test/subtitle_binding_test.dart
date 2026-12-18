@@ -271,6 +271,19 @@ void main() {
       expect(service.queries, isEmpty);
       await capture('denied', 'Search');
 
+      store.failure = VaultFailure.invalid;
+      await activate();
+      expect(
+        find
+            .textContaining(
+              'Reconnect or disconnect OpenSubtitles in Settings. (OS624)',
+            )
+            .hitTestable(),
+        findsOneWidget,
+      );
+      expect(service.queries, isEmpty);
+      await capture('invalid', 'Search');
+
       store.failure = null;
       await activate();
       final query = service.queries.single;

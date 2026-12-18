@@ -22,6 +22,30 @@ import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
+/// A corrupt record remains unreadable across checks. Only a successful
+/// replacement or deletion of that particular record repairs the slot.
+final class _DamagedSlot implements CredentialVault {
+  _DamagedSlot(this.store, this.corrupt);
+  final CredentialVault store;
+  final OpenSubtitlesSession corrupt;
+
+  @override
+  Future<T> read<T extends VaultSecret>(VaultKey<T> key) async {
+    final result = await store.read(key);
+    if (identical(result, corrupt)) throw VaultFailure.invalid;
+    return result;
+  }
+
+  @override
+  Future<void> replace(VaultSecret candidate) => store.replace(candidate);
+  @override
+  Future<void> delete(VaultKey<VaultSecret> key) => store.delete(key);
+  @override
+  Future<void> clear() => store.clear();
+  @override
+  void close() => store.close();
+}
+
 final class _Fixture implements SubtitleAuthenticator {
   _Fixture(this.now);
   final DateTime Function() now;
@@ -83,6 +107,10 @@ void main() {
           final store = FakeVaultStore();
           final account = VaultAccount.generate();
           final handle = store.open(account);
+          final corrupt = OpenSubtitlesSession(
+            'synthetic-corrupt',
+            DateTime.utc(2031),
+          );
           final db = MemoryDatabase();
           final network = FakeNetworkTransport(
             (_, _) => throw NetworkFailure.offline,
@@ -126,7 +154,7 @@ void main() {
                   account: account,
                   databasePath: 'unused',
                   openDatabase: (_) => db,
-                  openVault: store.open,
+                  openVault: (id) => _DamagedSlot(store.open(id), corrupt),
                   subtitleAuthenticator: configured ? auth : null,
                   createPlayer: (_) => ScriptedPlayer(),
                   connect: (policy) =>
@@ -191,6 +219,7 @@ void main() {
               'subtitle-input',
               'subtitle-viewer',
               'synthetic-grant',
+              'synthetic-corrupt',
             ]) {
               expect(find.textContaining(marker), findsNothing);
               expect(find.bySemanticsLabel(RegExp(marker)), findsNothing);
@@ -378,6 +407,91 @@ void main() {
             );
             redacted();
           }
+          await handle.replace(corrupt);
+          await tap('OpenSubtitles account');
+          final action = configured ? 'Connect OpenSubtitles' : 'Disconnect';
+          void recovery() {
+            expect(
+              find.textContaining('Invalid saved sign-in.').hitTestable(),
+              findsOneWidget,
+            );
+            expect(
+              find.textContaining('(OS124)').hitTestable(),
+              findsOneWidget,
+            );
+            expect(find.text('Disconnect'), findsOneWidget);
+            expect(
+              find.text('Connect OpenSubtitles'),
+              configured ? findsOneWidget : findsNothing,
+            );
+            final button = tester.widget<GcButton>(
+              find.widgetWithText(GcButton, action),
+            );
+            expect(button.focusNode!.hasFocus, isTrue);
+            redacted();
+          }
+
+          recovery();
+          await tap('Check status');
+          recovery();
+          final mode = configured ? 'replace' : 'remove';
+          await capture('corrupt-$mode');
+          for (final (failure, code) in [
+            (VaultFailure.denied, 'OS122'),
+            (VaultFailure.inaccessible, 'OS121'),
+          ]) {
+            store.failure = failure;
+            await tap('Check status');
+            expect(find.textContaining(code), findsOneWidget);
+            expect(find.text('Connect OpenSubtitles'), findsNothing);
+            expect(find.text('Disconnect'), findsNothing);
+          }
+          store.failure = null;
+          await tap('Check status');
+          recovery();
+          await enter();
+          await tap('Cancel');
+          recovery();
+          await enter();
+          final before = auth.calls;
+          auth.pending = null;
+          await handle.replace(
+            PinVerifier(
+              base64Encode(List.filled(16, 1)),
+              base64Encode(List.filled(32, 2)),
+              600000,
+            ),
+          );
+          if (configured) await fill();
+          final confirm = configured ? 'Connect' : 'Remove session';
+          await tap(confirm);
+          expect(find.textContaining('AC201'), findsOneWidget);
+          expect(auth.calls, before);
+          expect(await handle.read(VaultKey.openSubtitles), same(corrupt));
+          redacted();
+          await capture('blocked-$mode');
+          await handle.delete(VaultKey.verifier);
+          if (configured) await fill();
+          await tap(confirm);
+          await tap('Check status');
+          if (configured) {
+            expect(find.text('Session saved on this device.'), findsOneWidget);
+            expect(auth.calls, before + 1);
+            expect(
+              await handle.read(VaultKey.openSubtitles),
+              isNot(same(corrupt)),
+            );
+          } else {
+            expect(find.text('Not connected.'), findsOneWidget);
+            expect(auth.calls, before);
+            await expectLater(
+              handle.read(VaultKey.openSubtitles),
+              throwsA(VaultFailure.missing),
+            );
+          }
+          redacted();
+          await capture('repaired-$mode');
+          await tap('Close');
           expect(await handle.read(VaultKey.login), same(provider));
           expect(network.requests, 0);
           await handle.replace(
