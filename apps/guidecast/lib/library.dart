@@ -1,7 +1,11 @@
+import 'package:account_application/account_application.dart';
+import 'package:account_domain/account_domain.dart';
+import 'package:account_presentation/account_presentation.dart';
 import 'package:catalogue_application/catalogue_application.dart';
 import 'package:catalogue_data/catalogue_data.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:catalogue_presentation/catalogue_presentation.dart';
+import 'package:database_core/database_core.dart' show DatabaseFailure;
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
     show
@@ -35,6 +39,7 @@ import 'package:protection_application/protection_application.dart';
 import 'package:protection_data/protection_data.dart';
 import 'package:protection_domain/protection_domain.dart';
 import 'package:protection_presentation/protection_presentation.dart';
+import 'package:vault_core/vault_core.dart' show VaultFailure;
 
 import 'channel_directory.dart';
 import 'guidecast.dart';
@@ -62,12 +67,64 @@ EpisodeCheckpoint episodeCheckpoint(ViewingSession recorder) {
       : const EpisodeCheckpoint.stale();
 }
 
+final class _AccountPinFailure implements EditError {
+  const _AccountPinFailure(this.failure);
+  final PinFailure failure;
+  @override
+  String get code => failure.code;
+  @override
+  EditIssue get reason => switch (failure.cause) {
+    PinCause.denied => EditIssue.readDenied,
+    PinCause.inaccessible ||
+    PinCause.closed ||
+    PinCause.failed => EditIssue.readFailed,
+    PinCause.missing ||
+    PinCause.invalid ||
+    PinCause.cleanup => EditIssue.pinRecord,
+    PinCause.busy => EditIssue.pinBusy,
+    PinCause.storage ||
+    PinCause.migration ||
+    PinCause.invalidDatabase ||
+    PinCause.closedDatabase ||
+    PinCause.finished => EditIssue.pinStorage,
+    PinCause.unknown => EditIssue.pinUnavailable,
+  };
+}
+
+enum _ResetStep {
+  retire('AC40'),
+  mark('AC41'),
+  drain('AC42'),
+  erase('AC43'),
+  vault('AC44'),
+  finish('AC45');
+
+  const _ResetStep(this.prefix);
+  final String prefix;
+  String code(Object error) {
+    final cause = switch (error) {
+      DatabaseFailure.invalid || VaultFailure.invalid => '1',
+      DatabaseFailure.busy => '2',
+      DatabaseFailure.closed || VaultFailure.closed => '3',
+      DatabaseFailure.finished || VaultFailure.missing => '4',
+      DatabaseFailure.storage || VaultFailure.failed => '5',
+      DatabaseFailure.migration || VaultFailure.cleanupRequired => '6',
+      VaultFailure.denied => '7',
+      VaultFailure.inaccessible => '8',
+      _ => '9',
+    };
+    return '$prefix$cause';
+  }
+}
+
 class SignedInLibrary extends StatefulWidget {
   const SignedInLibrary({
     super.key,
     required this.openSession,
     this.now = DateTime.now,
     this.onReset,
+    this.onReplaced,
+    this.editor,
     this.onTune,
     this.livePreview,
     this.video,
@@ -77,7 +134,8 @@ class SignedInLibrary extends StatefulWidget {
 
   /// Supplied only while an active live session owns the preview.
   final GcVideoSurface? livePreview;
-  final void Function()? onReset;
+  final void Function()? onReset, onReplaced;
+  final EditAccount? editor;
   final void Function(String id, String label)? onTune;
   final GuidecastSession Function() openSession;
   @override
@@ -114,6 +172,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   ProtectionBloc? _protection;
   bool _resetting = false, _failed = false, _lockedOut = false;
   Future<void>? _resetJob;
+  String? _interrupted;
   Future<void>? _draining;
   @override
   void initState() {
@@ -311,16 +370,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   }
 
   Future<void> _erase() async {
-    final session = _session!;
     try {
-      // Invalidate all producers before the first await. Any interrupted
-      // wipe is resumed before publishing a catalogue on the next launch.
-      _shutdown();
-      session.database.markResetPending();
-      await _draining;
-      session.database.reset(keepPending: true);
-      await session.vault.clear();
-      session.database.reset();
+      await _clear();
       if (mounted) widget.onReset?.call();
     } catch (_) {
       if (mounted)
@@ -328,6 +379,86 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           _failed = true;
         });
     }
+  }
+
+  Future<void> _clear() async {
+    final session = _session!;
+    // Stop old producers synchronously. Keep the reset marker until the
+    // private stores are empty, including after a crash or failed wipe.
+    var step = _ResetStep.retire;
+    try {
+      _shutdown();
+      GcArtwork.evictAll();
+      step = _ResetStep.mark;
+      session.database.markResetPending();
+      step = _ResetStep.drain;
+      await _draining;
+      step = _ResetStep.erase;
+      session.database.reset(keepPending: true);
+      step = _ResetStep.vault;
+      await session.vault.clear();
+      step = _ResetStep.finish;
+      session.database.reset();
+    } catch (error) {
+      _interrupted = step.code(error);
+      throw EditIssue.cleanup;
+    }
+  }
+
+  Widget _settings(ProtectionBloc protection) {
+    final locks = ProtectionSettings(
+      bloc: protection,
+      reset: _reset,
+      relock: _relock,
+    );
+    final editor = widget.editor;
+    if (editor == null) return locks;
+    final policy = protection.policy;
+    return GcForm(
+      children: [
+        AccountSettings(
+          editor: editor,
+          guard: () {
+            final active = policy.accountGuard();
+            return () => mounted && !_resetting && !_lockedOut && active();
+          },
+          authorize: (pin) async {
+            try {
+              return switch (await policy.authorizeAccount(pin)) {
+                Decision.accepted => null,
+                Decision.invalid => EditIssue.pinRequired,
+                Decision.incorrect || Decision.mismatch => EditIssue.wrongPin,
+                Decision.throttled => EditIssue.throttled,
+                Decision.cancelled => EditIssue.cancelled,
+                Decision.unavailable => EditIssue.pinUnavailable,
+              };
+            } on PinFailure catch (failure) {
+              return _AccountPinFailure(failure);
+            }
+          },
+          clear: () {
+            setState(() => _resetting = true);
+            return _resetJob = _clear();
+          },
+          complete: (result) {
+            if (!mounted) return;
+            if (result == AccountChange.replaced) {
+              widget.onReplaced?.call();
+            } else {
+              widget.onReset?.call();
+            }
+          },
+          interrupted: (issue) {
+            if (!mounted) return;
+            setState(() {
+              _interrupted ??= issue.code;
+              _failed = true;
+            });
+          },
+        ),
+        locks,
+      ],
+    );
   }
 
   void _shutdown() {
@@ -389,7 +520,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _protection?.policy.pending == null) {
       session?.close();
     } else {
-      pending?.whenComplete(() => session?.close());
+      pending?.then<void>(
+        (_) => session?.close(),
+        onError: (Object _) => session?.close(),
+      );
     }
     super.dispose();
   }
@@ -402,9 +536,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         body: GcForm(
           children: [
             if (_failed) ...[
-              const GcStatus(
+              GcStatus(
                 kind: GcStatusKind.error,
-                message: 'Reset incomplete. Check local and secure storage. Your library is locked.',
+                message: _interrupted == null
+                    ? 'Reset incomplete. Check local and secure storage. Your library is locked.'
+                    : 'Reset interrupted. Check local and secure storage. Retry reset, then sign in again. ($_interrupted)',
               ),
               GcButton(
                 label: 'Retry reset',
@@ -625,11 +761,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       reset: _reset,
       builder: (challenge) => GuidecastNavigation(
         challenge: challenge,
-        protection: ProtectionSettings(
-          bloc: protection,
-          reset: _reset,
-          relock: _relock,
-        ),
+        protection: _settings(protection),
         status: LibraryProgress(bloc: bloc),
         extraGuide: ExtraGuideSettings(bloc: _extra!),
         leaveGuide: () {

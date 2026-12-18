@@ -52,3 +52,45 @@ Attempts failedAttempt(int previous, DateTime now) {
 
 bool allOpen(Iterable<Access> memberships) =>
     !memberships.contains(Access.locked);
+
+/// Private PIN reports contain only an allowlisted operation and cause.
+enum PinStep {
+  inspect('AC21'),
+  attempts('AC22'),
+  verify('AC23'),
+  recordFailure('AC24'),
+  resetAttempts('AC25');
+
+  const PinStep(this.prefix);
+  final String prefix;
+}
+
+enum PinCause implements Exception {
+  denied('01'),
+  inaccessible('02'),
+  missing('03'),
+  invalid('04'),
+  cleanup('05'),
+  closed('06'),
+  failed('07'),
+  invalidDatabase('11'),
+  busy('12'),
+  closedDatabase('13'),
+  finished('14'),
+  storage('15'),
+  migration('16'),
+  unknown('99');
+
+  const PinCause(this.suffix);
+  final String suffix;
+}
+
+final class PinFailure implements Exception {
+  const PinFailure(this.step, this.cause);
+  final PinStep step;
+  final PinCause cause;
+  String get code => '${step.prefix}${cause.suffix}';
+
+  @override
+  String toString() => code;
+}

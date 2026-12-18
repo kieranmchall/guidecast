@@ -220,6 +220,48 @@ class GcStatus extends StatelessWidget {
 
 /// A modal decision with the safe action focused by default. Back, Escape
 /// and outside clicks never grant permission.
+/// Own one consent route. Expiry must not dismiss an unrelated top route
+/// and must also work between pushing the route and its first build.
+final class GcConfirmationScope {
+  DialogRoute<bool>? _active;
+
+  Future<bool> ask(
+    BuildContext context, {
+    required String title,
+    required String message,
+    required String cancel,
+    String? confirm,
+  }) => GcConfirmation._ask(
+    context,
+    title: title,
+    message: message,
+    cancel: cancel,
+    confirm: confirm,
+    scope: this,
+  );
+
+  void dismiss() {
+    final route = _active;
+    _active = null;
+    if (route != null && route.isActive) {
+      route.navigator?.removeRoute(route, false);
+    }
+  }
+
+  Future<bool?> _show(BuildContext context, WidgetBuilder builder) async {
+    if (_active != null) return false;
+    final route = _active = DialogRoute<bool>(
+      context: context,
+      builder: builder,
+    );
+    try {
+      return await Navigator.of(context, rootNavigator: true).push(route);
+    } finally {
+      if (_active == route) _active = null;
+    }
+  }
+}
+
 abstract final class GcConfirmation {
   static Future<bool> ask(
     BuildContext context, {
@@ -227,35 +269,51 @@ abstract final class GcConfirmation {
     required String message,
     required String cancel,
     String? confirm,
-  }) async =>
-      await showDialog<bool>(
-        context: context,
-        builder: (context) => Dialog(
-          constraints: BoxConstraints(maxWidth: Roles.of(context).dialogLimit),
-          child: SingleChildScrollView(
-            child: GcPanel(
-              title: title,
-              child: GcForm(
-                children: [
-                  Text(message, style: Theme.of(context).textTheme.bodyLarge),
-                  GcButton(
-                    label: cancel,
-                    autofocus: true,
-                    onPressed: () => Navigator.of(context).pop(false),
-                  ),
-                  if (confirm != null)
-                    GcButton(
-                      label: confirm,
-                      kind: GcButtonKind.secondary,
-                      onPressed: () => Navigator.of(context).pop(true),
-                    ),
-                ],
+  }) => _ask(
+    context,
+    title: title,
+    message: message,
+    cancel: cancel,
+    confirm: confirm,
+  );
+
+  static Future<bool> _ask(
+    BuildContext context, {
+    required String title,
+    required String message,
+    required String cancel,
+    String? confirm,
+    GcConfirmationScope? scope,
+  }) async {
+    Widget dialog(BuildContext context) => Dialog(
+      constraints: BoxConstraints(maxWidth: Roles.of(context).dialogLimit),
+      child: SingleChildScrollView(
+        child: GcPanel(
+          title: title,
+          child: GcForm(
+            children: [
+              Text(message, style: Theme.of(context).textTheme.bodyLarge),
+              GcButton(
+                label: cancel,
+                autofocus: true,
+                onPressed: () => Navigator.of(context).pop(false),
               ),
-            ),
+              if (confirm != null)
+                GcButton(
+                  label: confirm,
+                  kind: GcButtonKind.secondary,
+                  onPressed: () => Navigator.of(context).pop(true),
+                ),
+            ],
           ),
         ),
-      ) ??
-      false;
+      ),
+    );
+    return await (scope == null
+            ? showDialog<bool>(context: context, builder: dialog)
+            : scope._show(context, dialog)) ??
+        false;
+  }
 }
 
 abstract final class GcDetails {

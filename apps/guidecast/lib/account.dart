@@ -41,6 +41,7 @@ final class AccountHost {
   final CredentialVault _vault;
   final XtreamAccounts _accounts;
   late final signIn = SignIn(_accounts);
+  late final editor = EditAccount(_accounts);
 
   /// Available only after authentication or offline restoration.
   String get libraryId => (_accounts.library ?? account).id;
