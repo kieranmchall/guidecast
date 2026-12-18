@@ -80,6 +80,7 @@ class Roles extends ThemeExtension<Roles> {
   String get clockZero => _zero;
   int get informationLines => _informationLines;
   int get timelineLines => _compactDivisions;
+  int get timelineSingleLine => _minimumColumns;
   int get logoPixels => _logoPixels;
   int timelineTicks(bool narrow) => narrow ? _compactDivisions : _timeDivisions;
   double timelineLabel(double available, bool narrow) =>

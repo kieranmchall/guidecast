@@ -69,6 +69,7 @@ final class LocalSchedule implements ScheduleSource {
       for (final id in _loading.keys.toList()) {
         if (!ids.contains(id)) _loading.remove(id)?.cancel();
       }
+      final videos = _db.channelVideos({for (final row in rows) row.id});
       final channels = <GuideChannel>[];
       for (final row in rows) {
         if (row.artwork case final String reference) {
@@ -84,6 +85,7 @@ final class LocalSchedule implements ScheduleSource {
         channels.add((
           id: row.id,
           label: row.title,
+          quality: _summary(videos[row.id]),
           slots: scheduleSlots(from, until, shows),
         ));
       }
@@ -91,6 +93,18 @@ final class LocalSchedule implements ScheduleSource {
     } on DatabaseFailure {
       throw GuideFailure.storage;
     }
+  }
+
+  static String? _summary(ChannelVideo? video) {
+    if (video == null) return null;
+    final details = [
+      if (video.codec case final codec?) codec.label,
+      if (video.width != null && video.height != null)
+        '${video.width}×${video.height}',
+      if (video.fps case final fps?)
+        '${fps.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '')} fps',
+    ];
+    return details.isEmpty ? null : details.join(' · ');
   }
 
   void _discard(String id) {

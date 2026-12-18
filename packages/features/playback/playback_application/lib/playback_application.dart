@@ -32,6 +32,40 @@ final class WatchOnDemand {
   void stop() => _session.stop();
 }
 
+/// Resolve a current programme (including a gap) after the guide has checked
+/// its time window. Selecting the active channel never starts another stream.
+final class SelectProgramme {
+  const SelectProgramme(this._session, this._allowed);
+  final PlaybackSession _session;
+  final bool Function(String) _allowed;
+
+  static bool expands(PlaybackSession session, String id) =>
+      session.channelId == id && session.status != LiveStatus.idle;
+
+  void activate(String id, String label, void Function(String, String) select) {
+    if (_allowed(id)) select(id, label);
+  }
+
+  /// A preview belongs to the visible tune, regardless of guide focus.
+  /// A delayed tap must never retune or expand a replacement channel.
+  ({Object generation, void Function() open})? preview(
+    void Function(String, String) select,
+  ) {
+    final channel = _session._channel;
+    if (channel == null || _session.status != LiveStatus.playing) return null;
+    final generation = _session._generation;
+    return (
+      generation: generation,
+      open: () {
+        if (_session._generation == generation &&
+            _session.status == LiveStatus.playing) {
+          activate(channel.id, channel.label ?? channel.id, select);
+        }
+      },
+    );
+  }
+}
+
 enum LiveStatus {
   idle,
   loading,
@@ -55,13 +89,19 @@ final class PlaybackSession {
   LiveStatus get status => _status;
   LiveChannel? _channel;
   String? get channelId => _channel?.id;
+  String? get channelLabel => _channel?.label;
   PlaybackInformation? get information =>
       _status == LiveStatus.playing ? _transport.information : null;
+  // Preserve the first incompatible attempt only while trying the fallback.
+  // Neither attempt is shown while the fallback can still succeed.
+  final _issues = <LiveIncompatibility>[];
+  List<LiveIncompatibility> get incompatibilities =>
+      _status == LiveStatus.failed ? List.unmodifiable(_issues) : const [];
   LiveFormat _format = LiveFormat.hls;
   StreamSubscription<LiveEvent>? _events;
   Timer? _timer;
   int _attempt = 0;
-  int _generation = 0;
+  Object _generation = Object();
 
   void _publish(LiveStatus status) {
     _status = status;
@@ -71,6 +111,7 @@ final class PlaybackSession {
   void tune(LiveChannel channel) {
     if (_states.isClosed) return;
     _release();
+    _issues.clear();
     _channel = channel;
     _format = LiveFormat.hls;
     _attempt = 0;
@@ -92,6 +133,7 @@ final class PlaybackSession {
       if (generation != _generation) return;
       switch (event) {
         case LiveEvent.playing:
+          _issues.clear();
           _timer?.cancel();
           _timer = null;
           _publish(LiveStatus.playing);
@@ -101,11 +143,19 @@ final class PlaybackSession {
         case LiveEvent.interrupted:
           _reconnect();
         case LiveEvent.incompatible:
+          _issues.add(
+            _transport.incompatibility ??
+                LiveIncompatibility(
+                  _format,
+                  LiveOperation.open,
+                  LiveCause.unknown,
+                ),
+          );
           if (_format == LiveFormat.hls) {
             _format = LiveFormat.transportStream;
-            _reconnect();
+            _reconnect(incompatible: true);
           } else {
-            _finish(LiveStatus.failed);
+            _finish(LiveStatus.failed, incompatible: true);
           }
         case LiveEvent.rejected:
           _finish(LiveStatus.rejected);
@@ -133,9 +183,10 @@ final class PlaybackSession {
     }
   }
 
-  void _reconnect() {
+  void _reconnect({bool incompatible = false}) {
     _release();
     if (_attempt >= 2) {
+      if (!incompatible) _issues.clear();
       _publish(LiveStatus.failed);
       return;
     }
@@ -147,7 +198,7 @@ final class PlaybackSession {
   }
 
   void _release() {
-    _generation++;
+    _generation = Object();
     _timer?.cancel();
     _timer = null;
     unawaited(_events?.cancel());
@@ -155,7 +206,8 @@ final class PlaybackSession {
     _transport.stop();
   }
 
-  void _finish(LiveStatus status) {
+  void _finish(LiveStatus status, {bool incompatible = false}) {
+    if (!incompatible) _issues.clear();
     _release();
     _publish(status);
   }
@@ -169,6 +221,7 @@ final class PlaybackSession {
   void dispose() {
     if (_states.isClosed) return;
     _release();
+    _issues.clear();
     _channel = null;
     unawaited(_states.close());
   }

@@ -10,6 +10,7 @@ import 'package:network_core/network_core.dart';
 import 'package:player_core/player_core.dart';
 
 import 'destination.dart';
+import 'unsupported.dart';
 
 part 'native.dart';
 part 'transport.dart';
@@ -45,8 +46,11 @@ enum MediaRefusal {
   restricted,
 }
 
-/// Optional per-engine observation for the trusted single-tune smoke check.
+/// Optional per-engine observations.
 final class MpvDiagnostics {
+  /// Synchronous notification for the first fresh picture of each active tune.
+  void Function(int generation)? onFirstFrame;
+
   // Per tune. A redraw, repeat or metadata update is not a decoded picture.
   int _frames = 0, _seek = 0;
   bool _delegatedOpen = false;
@@ -69,6 +73,12 @@ final class MpvDiagnostics {
   bool? get delegatedResponse => _delegatedResponse;
   MediaStage? _failureStage;
   MediaStage? get failureStage => _failureStage;
+
+  UnsupportedMedia? _unsupported;
+
+  /// Fixed operation, stage and cause for an incompatible live stream.
+  /// Null on other failures and after the next tune begins.
+  String? get unsupportedResult => _unsupported?.result;
 }
 
 PlayerEngine createMpvPlayer(
@@ -137,6 +147,13 @@ final class _Engine extends SessionPlayer {
   double? _ratio;
   int _captionPosition = _captionBottom;
   _Playback? _currentPlayback;
+
+  @override
+  Future<int> open(MediaKind kind, ResolveSource resolve) {
+    // A failed resolver can terminate the next tune before load runs.
+    _diagnostics?._unsupported = null;
+    return super.open(kind, resolve);
+  }
 
   @override
   void load(Tune tune, MediaSource source) {
@@ -264,6 +281,9 @@ final class _Playback {
         ? input.delegatedResponse
         : null;
     engine._diagnostics?._failureStage = input.stage;
+    if (error == PlayerFailure.unsupported) {
+      engine._diagnostics?._unsupported = input.unsupported;
+    }
     if (error is TlsException || error == PlayerFailure.refused) {
       engine._diagnostics?._refusal = error is TlsException
           ? MediaRefusal.tls
@@ -278,6 +298,9 @@ final class _Playback {
           : error is TlsException
           ? PlayerFailure.refused
           : PlayerFailure.transport,
+      unsupported: error == PlayerFailure.unsupported
+          ? input.unsupported
+          : null,
     );
   }
 
@@ -366,8 +389,14 @@ final class _Playback {
         if (timer.tick % 10 == 0) _observe();
         _render();
       }
-    } catch (_) {
-      engine.fail(tune, PlayerFailure.decode);
+    } catch (error) {
+      engine.fail(
+        tune,
+        PlayerFailure.decode,
+        unsupported: error == PlayerFailure.unsupported
+            ? input.unsupported
+            : null,
+      );
     }
   }
 
@@ -406,10 +435,21 @@ final class _Playback {
     }
   }
 
+  // Keep the player's existing decode failure and fallback semantics.
+  Never _limit(UnsupportedCause cause) {
+    input.unsupported = UnsupportedMedia(
+      input.source.format,
+      UnsupportedOperation.player,
+      cause,
+    );
+    engine._diagnostics?._unsupported = input.unsupported;
+    throw PlayerFailure.unsupported;
+  }
+
   void _observe() {
     _observeVideo();
     final count = _status(handle, 8);
-    if (count > 256) throw PlayerFailure.unsupported;
+    if (UnsupportedChecks.tracks(count) case final limit?) _limit(limit);
     // Explicit native code order, independent of the public enum order.
     const languages = [
       TrackLanguage.english,
@@ -490,8 +530,9 @@ final class _Playback {
     final sourceW = _status(handle, 6), sourceH = _status(handle, 7);
     if (sourceW <= 0 || sourceH <= 0) return;
     const pixelLimit = 4096 * 2160;
-    if (sourceW > 8192 || sourceH > 8192 || sourceW * sourceH > pixelLimit)
-      throw PlayerFailure.unsupported;
+    if (UnsupportedChecks.frame(sourceW, sourceH) case final limit?) {
+      _limit(limit);
+    }
     // Preserve vertical resolution and subtitle metrics whenever the existing
     // pixel budget permits. Never modify mpv's source dimension properties.
     final ratio = engine._ratio;
@@ -499,7 +540,7 @@ final class _Playback {
         ? sourceH
         : min(sourceH, sqrt(pixelLimit / ratio).floor());
     final w = ratio == null ? sourceW : (h * ratio).round();
-    if (w * h > pixelLimit || w > 8192) throw PlayerFailure.unsupported;
+    if (UnsupportedChecks.frame(w, h) case final limit?) _limit(limit);
     final length = w * h * 4;
     if (length != _pixelBytes) {
       if (_pixels != nullptr) malloc.free(_pixels);
@@ -516,7 +557,8 @@ final class _Playback {
     _resized = false;
     if (result < 0) throw PlayerFailure.decode;
     if (result == 1) {
-      if (!_pictures.present(fresh: _status(handle, 12) == 1)) return;
+      final fresh = _status(handle, 12) == 1;
+      if (!_pictures.present(fresh: fresh)) return;
       engine._diagnostics?._frames = _pictures.decoded;
       engine._latest = (
         rgba: Uint8List.fromList(_pixels.asTypedList(length)),
@@ -526,6 +568,9 @@ final class _Playback {
         rows: h,
       );
       if (engine._frames.hasListener) engine._frames.add(engine._latest);
+      if (fresh && _pictures.decoded == 1 && tune.active) {
+        engine._diagnostics?.onFirstFrame?.call(id);
+      }
     }
   }
 

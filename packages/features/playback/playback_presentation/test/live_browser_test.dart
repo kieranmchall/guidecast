@@ -16,6 +16,8 @@ final class _Feed implements LiveTransport {
       fail('unexpected track selection');
   @override
   PlaybackInformation? get information => null;
+  @override
+  LiveIncompatibility? incompatibility;
   final calls = <String>[];
   late StreamController<LiveEvent> current;
   bool active = false;

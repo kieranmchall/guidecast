@@ -422,6 +422,8 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
                 delegatedResponse: check.diagnostics.delegatedResponse,
                 detail: check.diagnostics.redirectDetail,
               )
+            : outcome == Outcome.unsupported
+            ? check.diagnostics.unsupportedResult ?? outcome.name
             : outcome.name,
       }),
     );
@@ -696,6 +698,8 @@ final class _Check {
               PlayerFailure.providerLimit => Outcome.backoff,
               PlayerFailure.refused => Outcome.refused,
               PlayerFailure.transport => Outcome.transport,
+              PlayerFailure.decode when diagnostics.unsupportedResult != null =>
+                Outcome.unsupported,
               PlayerFailure.unsupported => Outcome.unsupported,
               PlayerFailure.cancelled => Outcome.cancelled,
               _ => Outcome.failed,
