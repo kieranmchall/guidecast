@@ -69,12 +69,24 @@ final class _TrackBinding {
         PlayerFailure.transport => TrackResult.transport,
         PlayerFailure.decode => TrackResult.decode,
         PlayerFailure.source => TrackResult.source,
+        PlayerFailure.videoRegistry => TrackResult.videoRegistry,
+        PlayerFailure.videoContext => TrackResult.videoContext,
+        PlayerFailure.videoTexture => TrackResult.videoTexture,
+        PlayerFailure.videoRenderer => TrackResult.videoRenderer,
+        PlayerFailure.videoSurface => TrackResult.videoSurface,
+        PlayerFailure.videoDraw => TrackResult.videoDraw,
+        PlayerFailure.videoOutput => TrackResult.videoOutput,
       };
     } catch (_) {
       return TrackResult.unknown;
     }
   }
 }
+
+// Live retries use the same channel instance. The player retains only a fresh
+// opaque token and cannot recover the selection, address or credentials.
+final _outputKeys = Expando<Object>();
+Object _outputKey(Object selection) => _outputKeys[selection] ??= Object();
 
 /// One app-scoped session. Subscription lifetime and generation both have to
 /// match before a driver event is allowed to update the viewer.
@@ -174,6 +186,13 @@ final class XtreamOnDemandSession implements OnDemandSession {
         );
       }
       report(switch (reason) {
+        PlayerFailure.videoRegistry => OnDemandPhase.videoRegistry,
+        PlayerFailure.videoContext => OnDemandPhase.videoContext,
+        PlayerFailure.videoTexture => OnDemandPhase.videoTexture,
+        PlayerFailure.videoRenderer => OnDemandPhase.videoRenderer,
+        PlayerFailure.videoSurface => OnDemandPhase.videoSurface,
+        PlayerFailure.videoDraw => OnDemandPhase.videoDraw,
+        PlayerFailure.videoOutput => OnDemandPhase.videoOutput,
         PlayerFailure.authentication => OnDemandPhase.rejected,
         PlayerFailure.refused ||
         PlayerFailure.redirectBlocked => OnDemandPhase.redirectBlocked,
@@ -342,6 +361,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
           return MediaSource(
             uri,
             ext == 'mkv' ? StreamFormat.mkv : StreamFormat.mp4,
+            outputRetryKey: item.selectionToken,
             permitsHandoff: (target) {
               final destination = target.toString().toLowerCase();
               return tune.active &&
@@ -421,7 +441,10 @@ final class XtreamOnDemandSession implements OnDemandSession {
 }
 
 /// Borrows the host's one engine. Never save an address between attempts.
-final class XtreamLive implements LiveTransport {
+final class XtreamLive implements LiveTransport, VideoFailureSource {
+  VideoProblem? _videoProblem;
+  @override
+  VideoProblem? get videoProblem => _videoProblem;
   XtreamLive(
     this._engine,
     this._vault,
@@ -563,6 +586,7 @@ final class XtreamLive implements LiveTransport {
           return MediaSource(
             uri,
             hls ? StreamFormat.hls : StreamFormat.transportStream,
+            outputRetryKey: _outputKey(channel),
             permitsHandoff: !interactive
                 ? null
                 : (target) {
@@ -634,19 +658,33 @@ final class XtreamLive implements LiveTransport {
     return LiveIncompatibility(format, operation, cause);
   }
 
-  LiveEvent _failure(Object error) => switch (error) {
-    PlayerFailure.authentication => LiveEvent.rejected,
-    PlayerFailure.redirectBlocked => LiveEvent.redirectBlocked,
-    PlayerFailure.providerLimit => LiveEvent.providerLimit,
-    PlayerFailure.refused => LiveEvent.blocked,
-    PlayerFailure.unsupported || PlayerFailure.decode => LiveEvent.incompatible,
-    PlayerFailure.transport => LiveEvent.interrupted,
-    _ => LiveEvent.failed,
-  };
+  LiveEvent _failure(Object error) {
+    _videoProblem = switch (error) {
+      PlayerFailure.videoRegistry => VideoProblem.videoRegistry,
+      PlayerFailure.videoContext => VideoProblem.videoContext,
+      PlayerFailure.videoTexture => VideoProblem.videoTexture,
+      PlayerFailure.videoRenderer => VideoProblem.videoRenderer,
+      PlayerFailure.videoSurface => VideoProblem.videoSurface,
+      PlayerFailure.videoDraw => VideoProblem.videoDraw,
+      PlayerFailure.videoOutput => VideoProblem.videoOutput,
+      _ => null,
+    };
+    return switch (error) {
+      PlayerFailure.authentication => LiveEvent.rejected,
+      PlayerFailure.redirectBlocked => LiveEvent.redirectBlocked,
+      PlayerFailure.providerLimit => LiveEvent.providerLimit,
+      PlayerFailure.refused => LiveEvent.blocked,
+      PlayerFailure.unsupported ||
+      PlayerFailure.decode => LiveEvent.incompatible,
+      PlayerFailure.transport => LiveEvent.interrupted,
+      _ => LiveEvent.failed,
+    };
+  }
 
   @override
   void stop() {
     _tracks = null;
+    _videoProblem = null;
     _information = null;
     _incompatibility = null;
     unawaited(_membership?.cancel());

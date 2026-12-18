@@ -15,9 +15,11 @@ import 'package:vault_testing/vault_testing.dart';
 final class _Probe extends SessionPlayer {
   int opens = 0;
   bool matched = false;
+  final keys = <Object?>[];
   @override
   void load(Tune tune, MediaSource source) {
     opens++;
+    keys.add(source.outputRetryKey);
     final path = source.uri.pathSegments;
     matched =
         tune.kind == MediaKind.onDemand &&
@@ -87,6 +89,77 @@ final class _DelayedSeek extends SessionPlayer {
 }
 
 void main() {
+  test(
+    'software retry follows Start over and Replay only for this selection',
+    () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      final film = ListingRow('1', 'Film', format: 'mp4');
+      db.beginSection(LibraryKind.movies)
+        ..stage([film])
+        ..commit();
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+      );
+      final driver = _Probe();
+      addTearDown(driver.dispose);
+      final session = XtreamOnDemandSession(driver, db, vault, OriginPolicy());
+      addTearDown(session.stop);
+      // Separate selections of the same film must have distinct identity.
+      OnDemandTarget select() =>
+          OnDemandTarget(film.id, film.title, format: film.format);
+      final item = select();
+      for (final target in [
+        item.fromStart(),
+        item,
+        item.fromStart(),
+        select(),
+      ]) {
+        await session
+            .play(target, () => true)
+            .firstWhere((event) => event.phase == OnDemandPhase.playing);
+        session.stop();
+      }
+      expect(item.restart, isFalse);
+      expect(driver.keys, hasLength(4));
+      expect(driver.keys.first, isNotNull);
+      expect(driver.keys[1], same(driver.keys.first));
+      expect(driver.keys[2], same(driver.keys.first));
+      expect(driver.keys.last, isNot(same(driver.keys.first)));
+    },
+  );
+
+  test('an output failure cannot report a completed movie', () async {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    db.beginSection(LibraryKind.movies)
+      ..stage([ListingRow('1', 'Film')])
+      ..commit();
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+    );
+    final driver = ScriptedPlayer();
+    addTearDown(driver.dispose);
+    final session = XtreamOnDemandSession(driver, db, vault, OriginPolicy());
+    addTearDown(session.stop);
+    final phases = session.play(
+      const OnDemandTarget('1', 'Film', format: 'mp4'),
+      () => true,
+    );
+    final result = await phases.map((p) {
+      if (p.phase == OnDemandPhase.playing)
+        driver.interrupt(PlayerFailure.videoDraw);
+      return p.phase;
+    }).toList();
+    expect(result.last.videoProblem?.code, 'VIDEO-DRAW');
+    expect(result, isNot(contains(OnDemandPhase.ended)));
+    expect(driver.commands, ['open', 'stop']);
+  });
+
   test(
     'resume failures preserve the checkpoint and release the tune',
     () async {

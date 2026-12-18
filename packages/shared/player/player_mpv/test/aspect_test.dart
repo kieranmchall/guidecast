@@ -345,7 +345,7 @@ void main() {
                     events.whereType<TracksChanged>().last.subtitle == 1 &&
                     events.whereType<PhaseChanged>().last.phase ==
                         PlaybackPhase.playing &&
-                    _hasCaption(frame.rgba))
+                    _hasCaption(frame.rgba!))
                   break;
               }
             }
@@ -473,7 +473,7 @@ void main() {
                     pixels[middle + 1] > 150 &&
                     pixels[middle] < 80 &&
                     _hasCaption(pixels) == (subtitle != null) &&
-                    _hasCaption(last!.rgba) == (subtitle != null);
+                    _hasCaption(last!.rgba!) == (subtitle != null);
               }
             }
             expect(
@@ -563,7 +563,7 @@ void main() {
             events.whereType<PhaseChanged>().last.phase,
             PlaybackPhase.paused,
           );
-          expect(_hasCaption(last!.rgba), isTrue);
+          expect(_hasCaption(last!.rgba!), isTrue);
           expect(opens, 1);
           await tester.runAsync(frames.cancel);
           player.dispose();

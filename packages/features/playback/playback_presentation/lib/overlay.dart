@@ -121,6 +121,13 @@ class _OverlayState extends State<PlaybackOverlay> {
         'Track connection failed. Check your connection.',
       TrackResult.decode => 'Cannot decode this track. Choose another track.',
       TrackResult.source => 'Track source unavailable. Choose another track.',
+      TrackResult.videoRegistry ||
+      TrackResult.videoContext ||
+      TrackResult.videoTexture ||
+      TrackResult.videoRenderer ||
+      TrackResult.videoSurface ||
+      TrackResult.videoDraw ||
+      TrackResult.videoOutput => "Video output failed. Retry playback or exit.",
       TrackResult.unknown =>
         'Cannot change track. Keep the current selection or choose another.',
     };

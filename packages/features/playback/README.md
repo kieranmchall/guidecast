@@ -24,7 +24,7 @@ IDs that also occur in the new stream.
 
 A failed selection keeps the current track and position. The chooser
 shows recovery guidance and a stable code. TRACK-101–TRACK-103 identify a stale
-choice, loss of access or inactive playback. TRACK-104–TRACK-115 distinguish
+choice, loss of access or inactive playback. TRACK-104–TRACK-122 distinguish
 player failures. TRACK-199 covers an unknown command failure. The player
 confirms successful changes through track events.
 

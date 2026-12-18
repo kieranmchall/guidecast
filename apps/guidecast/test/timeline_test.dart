@@ -28,11 +28,12 @@ Future<ByteData> font(String name) async {
 final class _Preview implements GcVideoFeed {
   int subscriptions = 0;
   final stream =
-      StreamController<({Uint8List rgba, int columns, int rows})?>.broadcast(
-        sync: true,
-      );
+      StreamController<
+        ({Uint8List? rgba, int? textureId, int columns, int rows})?
+      >.broadcast(sync: true);
   @override
-  Stream<({Uint8List rgba, int columns, int rows})?> get frames {
+  Stream<({Uint8List? rgba, int? textureId, int columns, int rows})?>
+  get frames {
     subscriptions++;
     return stream.stream;
   }
@@ -48,7 +49,7 @@ final class _Preview implements GcVideoFeed {
         rgba[i + 3] = 255;
       }
     }
-    stream.add((columns: 320, rows: 180, rgba: rgba));
+    stream.add((textureId: null, columns: 320, rows: 180, rgba: rgba));
   }
 }
 

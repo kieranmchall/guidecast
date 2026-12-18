@@ -107,6 +107,8 @@ PlaybackSession owns access checks, retry decisions, current item, generation an
 
 Keep the Flutter surface bridge outside the pure Dart contract. The adapter supplies an unstyled surface factory to the host, which binds it to the design library’s video slot. The design library owns layout and controls. Reuse one engine across preview and full screen. Test stale completions and command ordering with a scripted engine and verify video continuity in each real renderer.
 
+Default to GPU presentation for every resolution and every video surface, including when decoding in software. Keep the same texture across preview and full screen. The platform adapter owns buffers, renderer selection and a bounded software fallback. A presentation failure must never open a second stream. Verify frame consumption by the renderer independently of decode progress, audio and playback time. See [the Mac output checks](packages/shared/player/README.md#mac-video-output).
+
 The native engine fetches media independently of Dio. Verify its policy enforcement on manifests, redirects, segments, subtitles and secondary requests. If a backend cannot enforce required origin, TLS or redaction rules, block that path and document the compatibility gap. A test of the HTTP client alone cannot prove player behaviour.
 
 ### Enforcement and delivery

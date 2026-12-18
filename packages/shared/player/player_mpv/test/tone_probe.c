@@ -83,7 +83,8 @@ int main(void) {
     if (!input) return 2;
     fseek(input, 0, SEEK_END);
     const long length = ftell(input);
-    Player *p = gc_create(1, length, 1);
+    int failure = 0;
+    Player *p = gc_create(1, length, 1, GC_NO_REGISTRY, &failure);
     int result = p ? verify(p, input) : 3;
     if (p) gc_destroy(p);
     fclose(input);

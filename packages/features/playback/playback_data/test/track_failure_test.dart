@@ -91,6 +91,13 @@ void main() {
       PlayerFailure.transport: 'TRACK-113',
       PlayerFailure.decode: 'TRACK-114',
       PlayerFailure.source: 'TRACK-115',
+      PlayerFailure.videoRegistry: 'TRACK-116',
+      PlayerFailure.videoContext: 'TRACK-117',
+      PlayerFailure.videoTexture: 'TRACK-118',
+      PlayerFailure.videoRenderer: 'TRACK-119',
+      PlayerFailure.videoSurface: 'TRACK-120',
+      PlayerFailure.videoDraw: 'TRACK-121',
+      PlayerFailure.videoOutput: 'TRACK-122',
       StateError(marker): 'TRACK-199',
     };
     expect(

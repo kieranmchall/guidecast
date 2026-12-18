@@ -10,6 +10,9 @@ import 'package:playback_domain/playback_domain.dart';
 
 part 'overlay.dart';
 
+String _displayError(VideoProblem problem) =>
+    'Video output failed (${problem.code}). Retry playback or exit.';
+
 enum _Control { play, startOver, toggle, rewind, forward }
 
 const _opening = (
@@ -111,24 +114,27 @@ Future<void> showOnDemand(
           final phase = progress.phase;
           final problem = progress.resumeFailure;
           final kind = item.episode == null ? 'movie' : 'episode';
-          final message = switch (phase) {
-            OnDemandPhase.loading => 'Opening $kind…',
-            OnDemandPhase.buffering => 'Buffering…',
-            OnDemandPhase.failed =>
-              problem == null
-                  ? 'Couldn’t play this $kind.'
-                  : _resumeMessage(problem),
-            OnDemandPhase.denied => 'Access to this $kind is restricted.',
-            OnDemandPhase.redirectBlocked =>
-              'Playback blocked by security policy.',
-            OnDemandPhase.rejected => 'Provider login rejected.',
-            OnDemandPhase.refused => 'Server refused playback.',
-            OnDemandPhase.cancelled => 'Playback stopped.',
-            OnDemandPhase.unsupported => 'Unsupported video format.',
-            OnDemandPhase.ended =>
-              item.episode == null ? 'Movie ended.' : 'Episode ended.',
-            _ => null,
-          };
+          final videoProblem = phase.videoProblem;
+          final message = videoProblem != null
+              ? _displayError(videoProblem)
+              : switch (phase) {
+                  OnDemandPhase.loading => 'Opening $kind…',
+                  OnDemandPhase.buffering => 'Buffering…',
+                  OnDemandPhase.failed =>
+                    problem == null
+                        ? 'Couldn’t play this $kind.'
+                        : _resumeMessage(problem),
+                  OnDemandPhase.denied => 'Access to this $kind is restricted.',
+                  OnDemandPhase.redirectBlocked =>
+                    'Playback blocked by security policy.',
+                  OnDemandPhase.rejected => 'Provider login rejected.',
+                  OnDemandPhase.refused => 'Server refused playback.',
+                  OnDemandPhase.cancelled => 'Playback stopped.',
+                  OnDemandPhase.unsupported => 'Unsupported video format.',
+                  OnDemandPhase.ended =>
+                    item.episode == null ? 'Movie ended.' : 'Episode ended.',
+                  _ => null,
+                };
           return AspectPlayback(
             aspect: aspect,
             surface: surface,
@@ -139,9 +145,12 @@ Future<void> showOnDemand(
             announceEveryTune: false,
             terminal: phase.terminal,
             controls: (primary) => [
-              if (phase == OnDemandPhase.failed || phase == OnDemandPhase.ended)
+              if (phase == OnDemandPhase.failed ||
+                  phase == OnDemandPhase.ended ||
+                  videoProblem != null ||
+                  problem != null)
                 GcButton(
-                  label: phase == OnDemandPhase.failed ? 'Retry' : 'Replay',
+                  label: phase == OnDemandPhase.ended ? 'Replay' : 'Retry',
                   focusNode: primary,
                   onPressed: () => player.add(_Control.play),
                 ),
@@ -386,7 +395,10 @@ class _BrowserState extends State<LiveBrowser> {
                   'The streaming server is limiting requests. Try again later.',
                 LiveStatus.blocked =>
                   'Stream refused. Check your server settings.',
-                LiveStatus.failed => _liveFailure(session.incompatibilities),
+                LiveStatus.failed =>
+                  session.videoProblem != null
+                      ? _displayError(session.videoProblem!)
+                      : _liveFailure(session.incompatibilities),
               },
               terminal: _terminal(status),
               controls: (primary) => [

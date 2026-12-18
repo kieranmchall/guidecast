@@ -52,7 +52,7 @@ Future<void> _card(Directory directory) async {
 }
 
 ({int motion, bool cue}) _sample(Frame frame) {
-  final pixels = frame.rgba;
+  final pixels = frame.rgba!;
   final middle = pixels.length ~/ 2;
   var motion = 0, white = 0;
   for (var i = 0; i < middle; i += 32) {
@@ -78,6 +78,14 @@ void main() {
       final executable = '${fixture.directory.path}/tone-probe';
       final built = await Process.run('clang', [
         if (Platform.isMacOS) ...[
+          'src/presentation.m',
+          '-fobjc-arc',
+          for (final framework in [
+            'AppKit',
+            'CoreVideo',
+            'OpenGL',
+            'IOSurface',
+          ]) ...['-framework', framework],
           '-I/opt/homebrew/include',
           '-I/usr/local/include',
           '-L/opt/homebrew/lib',
