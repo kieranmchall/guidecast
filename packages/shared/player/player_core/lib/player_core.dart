@@ -70,14 +70,24 @@ final class PhaseChanged extends PlayerEvent {
   final PlaybackPhase phase;
 }
 
+/// Only an explicit negative reply establishes that the command was rejected.
+enum SeekFailure { rejected }
+
 final class PlaybackFailed extends PlayerEvent {
-  const PlaybackFailed(super.generation, this.failure, {this.unsupported});
+  const PlaybackFailed(
+    super.generation,
+    this.failure, {
+    this.unsupported,
+    this.seekFailure,
+  });
   final UnsupportedMedia? unsupported;
   final PlayerFailure failure;
+  final SeekFailure? seekFailure;
 }
 
 final class PositionChanged extends PlayerEvent {
-  const PositionChanged(super.generation, this.position);
+  const PositionChanged(super.generation, this.position, {this.duration});
+  final Duration? duration;
   final Duration position;
 }
 
@@ -214,7 +224,12 @@ abstract base class SessionPlayer implements PlayerEngine {
     _events.add(event);
   }
 
-  void fail(Tune tune, PlayerFailure failure, {UnsupportedMedia? unsupported}) {
+  void fail(
+    Tune tune,
+    PlayerFailure failure, {
+    UnsupportedMedia? unsupported,
+    SeekFailure? seekFailure,
+  }) {
     if (!identical(tune, _current)) return;
     if (tune.kind == MediaKind.live &&
         (failure == PlayerFailure.unsupported ||
@@ -222,7 +237,12 @@ abstract base class SessionPlayer implements PlayerEngine {
       tune._unsupported = unsupported;
     }
     _finish(
-      PlaybackFailed(tune.generation, failure, unsupported: tune.unsupported),
+      PlaybackFailed(
+        tune.generation,
+        failure,
+        unsupported: tune.unsupported,
+        seekFailure: seekFailure,
+      ),
       failure,
     );
   }

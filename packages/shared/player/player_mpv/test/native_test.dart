@@ -143,6 +143,36 @@ void main() {
     expect(next.video.fps, closeTo(30000 / 1001, 0.001));
     expect(fixtures.requests.where((p) => p == '/classic.mp4'), hasLength(1));
   });
+  for (final format in [StreamFormat.mp4, StreamFormat.mkv]) {
+    test(
+      'on-demand ${format.name} reports media duration and seeks near a saved checkpoint',
+      () async {
+        final player = create();
+        addTearDown(player.dispose);
+        final samples = player.events
+            .where((event) => event is PositionChanged)
+            .cast<PositionChanged>();
+        final first = samples.firstWhere((event) => event.duration != null);
+        final generation = await player.open(
+          MediaKind.onDemand,
+          fixtures.source('/movie.${format.name}', format),
+        );
+        final opened = await first.timeout(const Duration(seconds: 5));
+        expect(opened.duration!.inMilliseconds, closeTo(12000, 500));
+        const resume = Duration(seconds: 8);
+        final sought = samples.firstWhere(
+          (event) => event.position >= resume - const Duration(seconds: 1),
+        );
+        player.seek(resume);
+        final observed = await sought.timeout(const Duration(seconds: 5));
+        expect(observed.generation, generation);
+        expect(
+          (observed.position - resume).abs(),
+          lessThan(const Duration(seconds: 1)),
+        );
+      },
+    );
+  }
   group('libmpv MP4', () => playerContract(create, movie, live));
   group(
     'libmpv MKV',
