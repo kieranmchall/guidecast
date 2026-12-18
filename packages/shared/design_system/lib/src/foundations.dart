@@ -34,6 +34,8 @@ const _logoPixels = 64;
 const _labelFraction = 0.29;
 const _zero = '0';
 const _videoRatio = 16 / 9;
+const _classicRatio = 4 / 3;
+const _cinemaRatio = 2.39;
 
 final scheme = ColorScheme.fromSeed(
   seedColor: Colors.teal,
@@ -78,6 +80,7 @@ class Roles extends ThemeExtension<Roles> {
   String get clockZero => _zero;
   int get informationLines => _informationLines;
   int get timelineLines => _compactDivisions;
+  int get timelineSingleLine => _minimumColumns;
   int get logoPixels => _logoPixels;
   int timelineTicks(bool narrow) => narrow ? _compactDivisions : _timeDivisions;
   double timelineLabel(double available, bool narrow) =>
@@ -97,6 +100,9 @@ class Roles extends ThemeExtension<Roles> {
   double get ringInset => _unit;
   double previewLimit(double viewport) => viewport * _previewShare;
   double get videoRatio => _videoRatio;
+  static const wideRatio = _videoRatio;
+  static const classicRatio = _classicRatio;
+  static const cinemaRatio = _cinemaRatio;
   Radius get corner => const Radius.circular(_medium);
   Color get focus => scheme.primary;
   Color get selected => scheme.secondaryContainer;

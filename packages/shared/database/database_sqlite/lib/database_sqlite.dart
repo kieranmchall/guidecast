@@ -133,10 +133,22 @@ void _validateLegacyRows(Database db) {
   }
 }
 
+const _upsertProgress = '''
+  INSERT INTO watch_progress(kind,listing,episode,position_us,updated_us)
+  VALUES(?,?,?,?,?) ON CONFLICT(kind,listing,episode) DO UPDATE SET
+  position_us=excluded.position_us, updated_us=excluded.updated_us''';
+const _upsertChannelVideo = '''
+  INSERT INTO channel_video(id,codec,width,height,fps) VALUES(?,?,?,?,?)
+  ON CONFLICT(id) DO UPDATE SET codec=excluded.codec,width=excluded.width,
+  height=excluded.height,fps=excluded.fps
+  WHERE (codec,width,height,fps) IS NOT
+    (excluded.codec,excluded.width,excluded.height,excluded.fps)
+''';
+
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 11 || version < 0) throw DatabaseFailure.migration;
+    if (version > 12 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -243,6 +255,25 @@ void _migrate(Database db) {
       );
       db.userVersion = 11;
     }
+    // Channel observations can already have set v12 without this table.
+    // Like favourites, progress outlives a temporary catalogue omission.
+    // A movie uses the empty episode sentinel, never a valid episode ID.
+    db.execute('''CREATE TABLE IF NOT EXISTS watch_progress(
+      kind TEXT NOT NULL, listing TEXT NOT NULL, episode TEXT NOT NULL,
+      position_us INTEGER CHECK (position_us > 0), updated_us INTEGER NOT NULL,
+      CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
+      PRIMARY KEY(kind,listing,episode))''');
+    // Preparing the actual write validates both the columns and the unique
+    // conflict target before the upgrade commits, without touching user data.
+    db.prepare(_upsertProgress).close();
+    // The parallel watch-progress migration may already have advanced
+    // user_version. Never drop or recreate that branch's tables.
+    db.execute('''CREATE TABLE IF NOT EXISTS channel_video(
+      id TEXT PRIMARY KEY NOT NULL, codec TEXT, width INTEGER,
+      height INTEGER, fps REAL)''');
+    // Validate the unique conflict target and columns without writing a row.
+    db.prepare(_upsertChannelVideo).close();
+    if (version < 12) db.userVersion = 12;
     db.select(
       'SELECT g.kind,g.id,s.failures,s.retry_us,s.reset_pending FROM protected_groups g,pin_state s LIMIT 0',
     );
@@ -269,6 +300,75 @@ final class _SqliteStore implements LocalDatabase {
   final Database _db;
   final _events = StreamController<DatabaseChange>.broadcast();
   SectionLoad? _pending;
+
+  static const _progressListing =
+      '''
+    SELECT 1 FROM channels c WHERE c.kind=?1 AND c.id=?2 AND $_playable
+    AND (?3='' OR EXISTS (SELECT 1 FROM episodes e WHERE e.series=c.id AND e.id=?3))
+  ''';
+
+  List<String> _progressIds(ProgressKey key) => [
+    key.listing.kind.name,
+    key.listing.id,
+    key.episodeId ?? '',
+  ];
+
+  bool _progressAllowed(ProgressKey key) {
+    _check();
+    return _storage(
+      () => _db.select(_progressListing, _progressIds(key)).isNotEmpty,
+    );
+  }
+
+  @override
+  late final progress = ProgressStore(
+    allowed: _progressAllowed,
+    read: (key) {
+      _check();
+      return _storage(() {
+        final row = _db.select(
+          '''SELECT position_us,updated_us FROM watch_progress
+          WHERE kind=?1 AND listing=?2 AND episode=?3 AND EXISTS ($_progressListing)''',
+          _progressIds(key),
+        ).firstOrNull;
+        if (row == null) return null;
+        final updated = _instant(row['updated_us']);
+        final offset = row['position_us'] as int?;
+        return offset == null
+            ? WatchProgress.watched(updated)
+            : WatchProgress.resume(Duration(microseconds: offset), updated);
+      });
+    },
+    persist: (key, value) {
+      _check();
+      var accepted = false, changed = false;
+      // A background publication cannot relock or remove this item between
+      // the permission check and the checkpoint.
+      _storage(
+        () => _atomic(_db, () {
+          if (!_progressAllowed(key)) return;
+          accepted = true;
+          final ids = _progressIds(key);
+          if (value == null) {
+            _db.execute(
+              'DELETE FROM watch_progress WHERE kind=? AND listing=? AND episode=?',
+              ids,
+            );
+          } else {
+            _db.execute(_upsertProgress, [
+              ...ids,
+              value.position?.inMicroseconds,
+              value.updated.microsecondsSinceEpoch,
+            ]);
+          }
+          changed = _db.updatedRows != 0;
+        }),
+      );
+      if (changed) _events.add(DatabaseChange.progress);
+      return accepted;
+    },
+  );
+
   BatchLoad<GuideEntry>? _guide;
   @override
   BatchLoad<GuideEntry> beginGuideLoad(GuideSource source) {
@@ -307,6 +407,7 @@ final class _SqliteStore implements LocalDatabase {
         'INSERT INTO pin_state(singleton,reset_pending) VALUES(1,1) ON CONFLICT(singleton) DO UPDATE SET reset_pending=1',
       ),
     );
+    progress.invalidate();
   }
 
   @override
@@ -365,6 +466,7 @@ final class _SqliteStore implements LocalDatabase {
     final args = [key.kind.name, key.id];
     _storage(
       () => _atomic(_db, () {
+        if (!enabled) progress.recheckAccess();
         _db.execute('DELETE FROM session_unlocks WHERE kind=? AND id=?', args);
         _db.execute(
           enabled
@@ -374,6 +476,7 @@ final class _SqliteStore implements LocalDatabase {
         );
       }),
     );
+    progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
 
@@ -382,10 +485,15 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     if (groupAccess(key) == GroupAccess.normal) throw DatabaseFailure.invalid;
     _storage(
-      () => _db.execute('INSERT OR IGNORE INTO session_unlocks VALUES(?,?)', [
-        key.kind.name,
-        key.id,
-      ]),
+      () => _atomic(_db, () {
+        // A background publication can commit before its acknowledgement
+        // reaches this handle. Check the old grant state under the same lock.
+        progress.recheckAccess();
+        _db.execute('INSERT OR IGNORE INTO session_unlocks VALUES(?,?)', [
+          key.kind.name,
+          key.id,
+        ]);
+      }),
     );
     _events.add(DatabaseChange.groups);
   }
@@ -403,6 +511,7 @@ final class _SqliteStore implements LocalDatabase {
         ]);
       }
     });
+    progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
 
@@ -501,6 +610,7 @@ final class _SqliteStore implements LocalDatabase {
         }
       }),
     );
+    progress.recheckAccess();
   }
 
   @override
@@ -875,7 +985,7 @@ final class _SqliteStore implements LocalDatabase {
     if (_pending != null) throw DatabaseFailure.busy;
     return _pending = _BackgroundLoad<LibraryRow>(_path, kind, (published) {
       _pending = null;
-      if (published && !_events.isClosed) _events.add(DatabaseChange.catalogue);
+      if (published && !_events.isClosed) _cataloguePublished();
     });
   }
 
@@ -996,6 +1106,11 @@ final class _SqliteStore implements LocalDatabase {
       }),
     );
     _pending = null;
+    _cataloguePublished();
+  }
+
+  void _cataloguePublished() {
+    progress.recheckAccess();
     _events.add(DatabaseChange.catalogue);
   }
 
@@ -1115,6 +1230,7 @@ final class _SqliteStore implements LocalDatabase {
         }
       }),
     );
+    if (change == GroupChange.hide) progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
 
@@ -1247,6 +1363,47 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
+  Map<String, ChannelVideo> channelVideos(Set<String> ids) {
+    _check();
+    if (ids.isEmpty) return const {};
+    if (ids.length > ChannelPage.maximum) throw DatabaseFailure.invalid;
+    return _storage(() {
+      final parameters = List.filled(ids.length, '?').join(',');
+      final rows = _db.select('''
+        SELECT v.* FROM channel_video v JOIN channels c ON c.id=v.id
+        WHERE c.kind='live' AND v.id IN ($parameters) AND $_playable
+      ''', ids.toList());
+      return {
+        for (final row in rows)
+          row['id'] as String: (
+            codec: row['codec'] == null
+                ? null
+                : ChannelCodec.values.byName(row['codec'] as String),
+            width: row['width'] as int?,
+            height: row['height'] as int?,
+            fps: row['fps'] as double?,
+          ),
+      };
+    });
+  }
+
+  @override
+  void observeChannel(String id, ChannelVideo video) {
+    validateChannelVideo(video);
+    if (!containsListing(LibraryKey(LibraryKind.live, id))) return;
+    _storage(() {
+      _db.execute(_upsertChannelVideo, [
+        id,
+        video.codec?.name,
+        video.width,
+        video.height,
+        video.fps,
+      ]);
+      if (_db.updatedRows != 0) _events.add(DatabaseChange.guide);
+    });
+  }
+
+  @override
   bool isSaved(LibraryKey key) {
     _check();
     return _storage(
@@ -1270,7 +1427,10 @@ final class _SqliteStore implements LocalDatabase {
             : 'DELETE FROM favourites WHERE kind = ? AND id = ?',
         [key.kind.name, key.id],
       );
-      if (_db.updatedRows != 0) _events.add(DatabaseChange.favourites);
+      if (_db.updatedRows != 0) {
+        if (!enabled) progress.recheckAccess();
+        _events.add(DatabaseChange.favourites);
+      }
     });
   }
 
@@ -1297,9 +1457,11 @@ final class _SqliteStore implements LocalDatabase {
           'movie_extras',
           'episodes',
           'series_cache',
+          'watch_progress',
         ]) {
           _db.execute('DELETE FROM $table');
         }
+        _db.execute('DELETE FROM channel_video');
         _db.execute('DELETE FROM favourites');
         if (keepPending)
           _db.execute(
@@ -1307,6 +1469,7 @@ final class _SqliteStore implements LocalDatabase {
           );
       }),
     );
+    progress.invalidate();
     _events.add(DatabaseChange.reset);
   }
 
@@ -1317,6 +1480,7 @@ final class _SqliteStore implements LocalDatabase {
       _guide?.rollback();
       _pending?.rollback();
     } finally {
+      progress.invalidate();
       _events.close();
       _storage(_db.close);
     }

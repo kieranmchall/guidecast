@@ -1,5 +1,7 @@
 import 'dart:async';
 
+part 'src/unsupported.dart';
+
 enum MediaKind { live, onDemand }
 
 enum StreamFormat { transportStream, hls, mp4, mkv }
@@ -43,6 +45,10 @@ final class Tune {
   final _done = Completer<void>();
   Future<void> get cancelled => _done.future;
   bool get active => !_done.isCompleted;
+
+  // The opening future may fail before its corresponding event is delivered.
+  UnsupportedMedia? _unsupported;
+  UnsupportedMedia? get unsupported => _unsupported;
 }
 
 typedef ResolveSource = Future<MediaSource> Function(Tune tune);
@@ -64,13 +70,24 @@ final class PhaseChanged extends PlayerEvent {
   final PlaybackPhase phase;
 }
 
+/// Only an explicit negative reply establishes that the command was rejected.
+enum SeekFailure { rejected }
+
 final class PlaybackFailed extends PlayerEvent {
-  const PlaybackFailed(super.generation, this.failure);
+  const PlaybackFailed(
+    super.generation,
+    this.failure, {
+    this.unsupported,
+    this.seekFailure,
+  });
+  final UnsupportedMedia? unsupported;
   final PlayerFailure failure;
+  final SeekFailure? seekFailure;
 }
 
 final class PositionChanged extends PlayerEvent {
-  const PositionChanged(super.generation, this.position);
+  const PositionChanged(super.generation, this.position, {this.duration});
+  final Duration? duration;
   final Duration position;
 }
 
@@ -179,9 +196,27 @@ abstract base class SessionPlayer implements PlayerEngine {
     _events.add(event);
   }
 
-  void fail(Tune tune, PlayerFailure failure) {
-    if (identical(tune, _current))
-      _finish(PlaybackFailed(tune.generation, failure), failure);
+  void fail(
+    Tune tune,
+    PlayerFailure failure, {
+    UnsupportedMedia? unsupported,
+    SeekFailure? seekFailure,
+  }) {
+    if (!identical(tune, _current)) return;
+    if (tune.kind == MediaKind.live &&
+        (failure == PlayerFailure.unsupported ||
+            failure == PlayerFailure.decode)) {
+      tune._unsupported = unsupported;
+    }
+    _finish(
+      PlaybackFailed(
+        tune.generation,
+        failure,
+        unsupported: tune.unsupported,
+        seekFailure: seekFailure,
+      ),
+      failure,
+    );
   }
 
   void ended(Tune tune) {

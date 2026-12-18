@@ -104,6 +104,8 @@ final class _ObservedLive implements LiveTransport {
   @override
   PlaybackInformation? get information => live.information;
   @override
+  LiveIncompatibility? get incompatibility => live.incompatibility;
+  @override
   void stop() => live.stop();
 
   @override

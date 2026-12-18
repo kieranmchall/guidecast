@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:network_core/network_core.dart';
@@ -18,7 +20,8 @@ final class GuidecastSession {
     required String databasePath,
     LocalDatabase Function(String) openDatabase = openLocalDatabase,
     CredentialVault Function(VaultAccount) openVault = createCredentialVault,
-    PlayerEngine Function(OriginPolicy) createPlayer = createMpvPlayer,
+    PlayerEngine Function(OriginPolicy)? createPlayer,
+    MpvDiagnostics? diagnostics,
     NetworkClient Function(OriginPolicy) connect = createNetworkClient,
   }) {
     final database = openDatabase(databasePath);
@@ -27,13 +30,19 @@ final class GuidecastSession {
       try {
         final network = connect(origins);
         try {
-          return GuidecastSession._(
+          final video = diagnostics ?? MpvDiagnostics();
+          final session = GuidecastSession._(
             origins,
             network,
             vault,
             database,
-            createPlayer(origins),
+            createPlayer?.call(origins) ??
+                createMpvPlayer(origins, diagnostics: video),
           );
+          if (createPlayer == null || diagnostics != null) {
+            session._observations = _LiveObservations(session, video);
+          }
+          return session;
         } catch (_) {
           network.close();
           rethrow;
@@ -65,11 +74,78 @@ final class GuidecastSession {
     XtreamLive(player, vault, origins, database, interactive: true),
   );
 
+  _LiveObservations? _observations;
   void close() {
+    _observations?.close();
     playback.dispose();
     player.dispose();
     vault.close();
     network.close();
     database.close();
+  }
+}
+
+/// Only the active live transport associates a channel with a player generation.
+/// The adapter clears its fresh-picture counter on each load. The playing
+/// notification itself (and a redraw or clock tick) never proves video.
+final class _LiveObservations {
+  _LiveObservations(this.session, this.diagnostics) {
+    diagnostics.onFirstFrame = (generation) {
+      if (generation != _generation) return;
+      _confirmed = true;
+      _record();
+    };
+    _player = session.player.events.listen((event) {
+      if (event case PhaseChanged(phase: PlaybackPhase.opening)) {
+        _generation = event.generation;
+        _saved = null;
+        _confirmed = false;
+      } else if (event.generation == _generation) {
+        if (event is PlaybackFailed ||
+            event is PhaseChanged &&
+                (event.phase == PlaybackPhase.stopped ||
+                    event.phase == PlaybackPhase.ended)) {
+          _generation = null;
+        }
+      }
+    });
+    _live = session.playback.states.listen((state) {
+      if (state == LiveStatus.playing) _record();
+    });
+  }
+  final GuidecastSession session;
+  final MpvDiagnostics diagnostics;
+  bool _confirmed = false;
+  late final StreamSubscription<PlayerEvent> _player;
+  late final StreamSubscription<LiveStatus> _live;
+  int? _generation;
+  ChannelVideo? _saved;
+
+  void _record() {
+    if (!_confirmed || _generation == null) return;
+    final live = session.playback;
+    final id = live.channelId;
+    final video = live.information;
+    if (id == null || video == null || video.generation != _generation) return;
+    final format = watchedVideo(
+      codec: video.codec,
+      width: video.width,
+      height: video.height,
+      fps: video.fps,
+    );
+    if (format == _saved) return;
+    _saved = format;
+    try {
+      session.database.observeChannel(id, format);
+    } on DatabaseFailure {
+      // This optional observation must never interrupt or restart playback.
+    }
+  }
+
+  void close() {
+    diagnostics.onFirstFrame = null;
+    _generation = null;
+    unawaited(_player.cancel());
+    unawaited(_live.cancel());
   }
 }

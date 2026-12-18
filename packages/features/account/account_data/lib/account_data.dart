@@ -224,7 +224,16 @@ final class XtreamAccounts implements AccountRepository {
         }
       }
       if (!info.containsKey('active_cons')) return (false, false);
-      final count = num.tryParse(info['active_cons'].toString());
+      // Never let a malformed string (including an exponent that rounds
+      // down to zero) provide evidence of an idle account.
+      final value = info['active_cons'];
+      if (value is String && !RegExp(r'^[0-9]+(?:\.0+)?$').hasMatch(value)) {
+        return (null, true);
+      }
+      // JSON decoding loses the original spelling of a floating-point
+      // zero. It may have been a nonzero count below double precision.
+      if (value is double && value == 0) return (null, true);
+      final count = num.tryParse(value.toString());
       if (count == null || !count.isFinite || count < 0 || count % 1 != 0) {
         return (null, true);
       }

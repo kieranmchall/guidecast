@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,7 +145,9 @@ API Player *gc_create(int format, int64_t length, int silent) {
         {"ordered-chapters", "no"}, {"access-references", "no"},
         {"demuxer", "lavf"}, {"demuxer-lavf-format", formats[format]},
         {"demuxer-lavf-o", "protocol_whitelist=guidecast"},
-        {"vo", "libmpv"}, {"hwdec", "auto-copy"},
+        // The drawing target already has the selected display aspect. Fit
+        // the complete picture first, then compose subtitles at square pixels.
+        {"vo", "libmpv"}, {"hwdec", "auto-copy"}, {"keepaspect", "no"},
         {"keep-open", "no"}, {"idle", "yes"}
     };
     for (size_t i = 0; i < sizeof(options)/sizeof(options[0]); i++)
@@ -246,6 +249,13 @@ API int64_t gc_status(Player *p, int key) {
     case 10: return number(p, "height");
     case 11: return video_codec(p);
     case 12: return p->fresh_frame;
+    case 13: {
+        double duration;
+        if (mpv_get_property(p->mpv, "duration", MPV_FORMAT_DOUBLE, &duration) < 0 ||
+            !isfinite(duration) || duration <= 0 || duration >= (double)INT64_MAX / 1000.0)
+            return -1;
+        return (int64_t)(duration * 1000);
+    }
     default: return -1;
     }
 }
@@ -271,12 +281,15 @@ API int gc_command(Player *p, int op, int64_t value) {
         return mpv_command_async(p->mpv, SEEK_REPLY, cmd);
     }
     snprintf(arg, sizeof(arg), "%lld", (long long)value);
+    if (op == 4) return mpv_set_property_string(p->mpv, "sub-pos", arg);
     return mpv_set_property_string(p->mpv, op == 2 ? "aid" : "sid", value ? arg : "no");
 }
 
-API int gc_draw(Player *p, int w, int h, uint8_t *pixels) {
-    if (!atomic_exchange(&p->redraw, 0)) return 0;
-    if (!(mpv_render_context_update(p->render) & MPV_RENDER_UPDATE_FRAME)) return 0;
+API int gc_draw(Player *p, int w, int h, uint8_t *pixels, int resized) {
+    // A paused frame has no next update. Redraw it at the new aspect.
+    int pending = atomic_exchange(&p->redraw, 0);
+    if (!pending && !resized) return 0;
+    if (!(mpv_render_context_update(p->render) & MPV_RENDER_UPDATE_FRAME) && !resized) return 0;
     mpv_render_frame_info frame = {0};
     mpv_render_param info = {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &frame};
     p->fresh_frame = mpv_render_context_get_info(p->render, info) >= 0 &&

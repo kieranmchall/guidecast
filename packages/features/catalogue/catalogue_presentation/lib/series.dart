@@ -57,13 +57,24 @@ class _SeriesView extends StatefulWidget {
     required this.favourite,
     required this.supports,
     required this.play,
+    required this.viewingActions,
+    required this.allowed,
     required this.info,
     required this.refresh,
   });
   final Listing item;
   final Widget? favourite;
   final bool Function(Episode) supports;
-  final Future<void> Function(Episode) play;
+  final Future<void> Function(Episode, bool) play;
+  final Widget Function(
+    Listing,
+    Episode?,
+    FocusNode?,
+    bool Function(),
+    void Function(bool),
+  )?
+  viewingActions;
+  final bool Function() allowed;
   final _Info info;
   final void Function() refresh;
   @override
@@ -75,11 +86,11 @@ class _SeriesViewState extends State<_SeriesView> {
   final _return = FocusNode();
   final _play = FocusNode();
   bool _playing = false;
-  Future<void> _open(Episode episode) async {
+  Future<void> _open(Episode episode, [bool restart = false]) async {
     if (_playing || _bloc.state.episode != episode) return;
     _playing = true;
     try {
-      await widget.play(episode);
+      await widget.play(episode, restart);
       if (mounted && _bloc.state.episode == episode) _back();
     } finally {
       _playing = false;
@@ -179,11 +190,18 @@ class _SeriesViewState extends State<_SeriesView> {
                   GcStatus(message: _episodeLabel(episode)),
                   GcStatus(message: episode.summary ?? 'No summary available.'),
                   if (widget.supports(episode))
-                    GcButton(
-                      label: 'Play episode',
-                      focusNode: _play,
-                      onPressed: () => _open(episode),
-                    ),
+                    widget.viewingActions?.call(
+                          widget.item,
+                          episode,
+                          _play,
+                          widget.allowed,
+                          (restart) => _open(episode, restart),
+                        ) ??
+                        GcButton(
+                          label: 'Play episode',
+                          focusNode: _play,
+                          onPressed: () => _open(episode),
+                        ),
                 ],
                 GcButton(
                   label: episode == null
