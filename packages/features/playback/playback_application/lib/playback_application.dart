@@ -30,6 +30,40 @@ final class WatchOnDemand {
   void stop() => _session.stop();
 }
 
+/// Resolve a current programme (including a gap) after the guide has checked
+/// its time window. Selecting the active channel never starts another stream.
+final class SelectProgramme {
+  const SelectProgramme(this._session, this._allowed);
+  final PlaybackSession _session;
+  final bool Function(String) _allowed;
+
+  static bool expands(PlaybackSession session, String id) =>
+      session.channelId == id && session.status != LiveStatus.idle;
+
+  void activate(String id, String label, void Function(String, String) select) {
+    if (_allowed(id)) select(id, label);
+  }
+
+  /// A preview belongs to the visible tune, regardless of guide focus.
+  /// A delayed tap must never retune or expand a replacement channel.
+  ({Object generation, void Function() open})? preview(
+    void Function(String, String) select,
+  ) {
+    final channel = _session._channel;
+    if (channel == null || _session.status != LiveStatus.playing) return null;
+    final generation = _session._generation;
+    return (
+      generation: generation,
+      open: () {
+        if (_session._generation == generation &&
+            _session.status == LiveStatus.playing) {
+          activate(channel.id, channel.label ?? channel.id, select);
+        }
+      },
+    );
+  }
+}
+
 enum LiveStatus {
   idle,
   loading,
@@ -60,7 +94,7 @@ final class PlaybackSession {
   StreamSubscription<LiveEvent>? _events;
   Timer? _timer;
   int _attempt = 0;
-  int _generation = 0;
+  Object _generation = Object();
 
   void _publish(LiveStatus status) {
     _status = status;
@@ -142,7 +176,7 @@ final class PlaybackSession {
   }
 
   void _release() {
-    _generation++;
+    _generation = Object();
     _timer?.cancel();
     _timer = null;
     unawaited(_events?.cancel());

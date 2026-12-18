@@ -220,7 +220,7 @@ class _BrowserState extends State<LiveBrowser> {
     if (_presenting || !mounted) return;
     _dismissedPending = false;
     final session = widget.session;
-    if (session.channelId == id && session.status != LiveStatus.idle) {
+    if (SelectProgramme.expands(session, id)) {
       unawaited(_expand());
     } else {
       // Reconnect and retry use the existing selection. Only an explicit
