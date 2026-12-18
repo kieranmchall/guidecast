@@ -55,11 +55,7 @@ List<Object> _fields(VaultSecret value) => switch (value) {
   PinVerifier() => [value.salt, value.digest, value.iterations],
 };
 
-VaultSecret _decode(
-  String slot,
-  List<int> bytes, {
-  VaultFailure malformed = VaultFailure.failed,
-}) {
+VaultSecret _decode(String slot, List<int> bytes) {
   try {
     return switch ((slot, jsonDecode(utf8.decode(bytes)))) {
       ('login', [String server, String user, String password]) =>
@@ -80,7 +76,7 @@ VaultSecret _decode(
       _ => throw VaultFailure.failed,
     };
   } catch (_) {
-    throw malformed;
+    throw VaultFailure.failed;
   }
 }
 
@@ -106,7 +102,14 @@ Future<VaultSecret?> _android(
     response = await transport(action.name, id, slot, record);
     if (action == _Action.read) {
       if (response.length > _capacity) throw VaultFailure.invalid;
-      return _decode(slot, response, malformed: VaultFailure.invalid);
+      // Only a successful read with a malformed payload is invalid.
+      // Preserve failures from the transport and the native Apple adapter.
+      try {
+        return _decode(slot, response);
+      } on VaultFailure catch (failure) {
+        if (failure != VaultFailure.failed) rethrow;
+        throw VaultFailure.invalid;
+      }
     }
     if (response.isNotEmpty) throw VaultFailure.failed;
     return null;

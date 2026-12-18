@@ -70,11 +70,22 @@ public final class VaultStoreTest {
         Path root = Path.of(args[0]);
         Path login = root.resolve(FIRST).resolve("login");
         Path guide = login.resolveSibling("guide");
+        Path subtitles = login.resolveSibling("subtitles");
+        Path staged = login.resolveSibling("subtitles.stage");
         TestKeys keys = new TestKeys();
         VaultStore store = new VaultStore(root, keys);
         fails("invalid", () -> store.perform("read", "../", "login", null));
         fails("invalid", () -> store.perform("read", FIRST, "../outside", null));
+        fails("invalid", () -> store.perform("replace", FIRST, "unknown", record()));
+        fails("invalid", () -> store.perform("read", FIRST, "subtitles.stage", null));
         fails("missing", () -> store.perform("read", FIRST, "login", null));
+
+        // A subtitle session alone must also prevent replacing a lost key.
+        store.perform("replace", FIRST, "subtitles", record());
+        TestKeys absent = new TestKeys();
+        VaultStore orphan = new VaultStore(root, absent);
+        fails("invalid", () -> orphan.perform("replace", FIRST, "login", record()));
+        require(absent.aliases.isEmpty());
         byte[] input = record();
         store.perform("replace", FIRST, "login", input);
         require(Arrays.equals(input, new byte[input.length]));
@@ -88,6 +99,22 @@ public final class VaultStoreTest {
         require(keys.aliases.size() == 2);
         VaultStore reopened = new VaultStore(root, keys);
         require(Arrays.equals(record(), reopened.perform("read", FIRST, "login", null)));
+        // Authenticate the slot separately. Disconnecting this session must
+        // leave the login and other account usable, even after reopening.
+        require(Arrays.equals(record(), reopened.perform("read", FIRST, "subtitles", null)));
+        require(!new String(Files.readAllBytes(subtitles), StandardCharsets.ISO_8859_1).contains(MARKER));
+        store.perform("replace", OTHER, "subtitles", record());
+        Files.write(subtitles, next);
+        fails("invalid", () -> reopened.perform("read", FIRST, "subtitles", null));
+        Files.copy(subtitles, staged);
+        reopened.perform("delete", FIRST, "subtitles", null);
+        require(!Files.exists(subtitles) && !Files.exists(staged));
+        fails("missing", () -> store.perform("read", FIRST, "subtitles", null));
+        require(Arrays.equals(record(), store.perform("read", FIRST, "login", null)));
+        require(Arrays.equals(record(), store.perform("read", OTHER, "subtitles", null)));
+        store.perform("replace", FIRST, "subtitles", record());
+        Files.copy(subtitles, staged);
+
         fails("invalid", () -> store.perform("replace", FIRST, "login", new byte[65537]));
         Files.createDirectory(login.resolveSibling("login.stage"));
         fails("failed", () -> store.perform("replace", FIRST, "login", new byte[1]));
@@ -127,11 +154,14 @@ public final class VaultStoreTest {
         keys.denied = false;
         VaultStore afterInterruption = new VaultStore(root, keys);
         fails("cleanupRequired", () -> afterInterruption.perform("read", FIRST, "login", null));
+        fails("cleanupRequired", () -> afterInterruption.perform("read", FIRST, "subtitles", null));
         fails("cleanupRequired", () -> afterInterruption.perform("replace", FIRST, "guide", record()));
         afterInterruption.perform("clear", FIRST, "", null);
         afterInterruption.perform("clear", FIRST, "", null);
         require(keys.aliases.size() == 1);
         require(!Files.exists(login));
+        require(!Files.exists(subtitles) && !Files.exists(staged));
+        require(Arrays.equals(record(), reopened.perform("read", OTHER, "subtitles", null)));
         fails("missing", () -> afterInterruption.perform("read", FIRST, "login", null));
         require(Arrays.equals(record(), reopened.perform("read", OTHER, "guide", null)));
         System.out.println("Encrypted store and recovery checks passed with disposable JVM keys.");

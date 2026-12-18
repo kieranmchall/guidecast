@@ -37,7 +37,7 @@ final class VaultStore {
     private static final int IV_BYTES = 12;
     private static final int TAG_BYTES = 16;
     private static final int OVERHEAD = 1 + IV_BYTES + TAG_BYTES;
-    private static final String[] SLOTS = {"login", "guide", "verifier"};
+    private static final String[] SLOTS = {"login", "guide", "verifier", "subtitles"};
 
     private final Path root;
     private final Keys keys;
