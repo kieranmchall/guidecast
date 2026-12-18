@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+part 'src/home.dart';
 part 'src/load.dart';
 
 /// The host supplies one file in application-private storage.
@@ -57,9 +58,9 @@ const _columns = '''
 
 const _schemas = {
   'channels': (
-    columns: 'id TEXT NOT NULL, title TEXT NOT NULL, artwork TEXT, summary TEXT, rating TEXT, year TEXT, added TEXT, format TEXT, guide_id TEXT, numeric_id INTEGER',
+    columns: 'id TEXT NOT NULL, title TEXT NOT NULL, artwork TEXT, summary TEXT, rating TEXT, year TEXT, added TEXT, format TEXT, guide_id TEXT, numeric_id INTEGER, added_ms INTEGER',
     key: 'id',
-    placeholders: '?,?,?,?,?,?,?,?,?,?',
+    placeholders: '?,?,?,?,?,?,?,?,?,?,?',
   ),
   'provider_groups': (
     columns: 'id TEXT NOT NULL, title TEXT NOT NULL',
@@ -148,7 +149,7 @@ const _upsertChannelVideo = '''
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 12 || version < 0) throw DatabaseFailure.migration;
+    if (version > 13 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -273,7 +274,9 @@ void _migrate(Database db) {
       height INTEGER, fps REAL)''');
     // Validate the unique conflict target and columns without writing a row.
     db.prepare(_upsertChannelVideo).close();
-    if (version < 12) db.userVersion = 12;
+    if (version < 13) _migrateDates(db);
+    db.select('SELECT kind,id,first_ms FROM import_dates LIMIT 0');
+    db.select('SELECT added_ms FROM channels LIMIT 0');
     db.select(
       'SELECT g.kind,g.id,s.failures,s.retry_us,s.reset_pending FROM protected_groups g,pin_state s LIMIT 0',
     );
@@ -296,6 +299,18 @@ T _storage<T>(T Function() operation) {
 
 final class _SqliteStore implements LocalDatabase {
   _SqliteStore(this._db, this._path);
+  @override
+  List<UnfinishedRow> unfinishedTitles(int limit) {
+    _check();
+    return _storage(() => _unfinished(_db, limit));
+  }
+
+  @override
+  List<ListingRow> recentTitles(LibraryKind kind, int limit) {
+    _check();
+    return _storage(() => _recent(_db, kind, limit));
+  }
+
   final String _path;
   final Database _db;
   final _events = StreamController<DatabaseChange>.broadcast();
@@ -408,6 +423,7 @@ final class _SqliteStore implements LocalDatabase {
       ),
     );
     progress.invalidate();
+    _events.add(DatabaseChange.reset);
   }
 
   @override
@@ -611,6 +627,7 @@ final class _SqliteStore implements LocalDatabase {
       }),
     );
     progress.recheckAccess();
+    _events.add(DatabaseChange.progress);
   }
 
   @override
@@ -1035,6 +1052,7 @@ final class _SqliteStore implements LocalDatabase {
                 row.format,
                 row.guideId,
                 row.numericId,
+                additionMillis(row.added),
               ]);
               for (final group in row.groups) {
                 insert['memberships']!.execute([row.id, group]);
@@ -1057,6 +1075,18 @@ final class _SqliteStore implements LocalDatabase {
   void _publish(LibraryKind kind, DateTime? success) {
     _storage(
       () => _atomic(_db, () {
+        if (kind != LibraryKind.live) {
+          _db.execute(_rememberPublication, [
+            kind.name,
+            success?.millisecondsSinceEpoch ?? 0,
+          ]);
+          _db.execute(
+            '''UPDATE incoming_channels SET added_ms=(
+            SELECT first_ms FROM import_dates WHERE kind=? AND id=incoming_channels.id
+          ) WHERE added_ms IS NULL''',
+            [kind.name],
+          );
+        }
         // Temporarily move positions out of the incoming range so swaps
         // never collide. Upserts retain the identities of returning rows.
         for (final entry in _schemas.entries) {
@@ -1067,7 +1097,7 @@ final class _SqliteStore implements LocalDatabase {
               .map((column) => 'src.$column=$table.$column')
               .join(' AND ');
           final update = switch (table) {
-            'channels' => ', title=excluded.title,artwork=excluded.artwork,summary=excluded.summary,rating=excluded.rating,year=excluded.year,added=excluded.added,format=excluded.format,guide_id=excluded.guide_id,numeric_id=excluded.numeric_id',
+            'channels' => ', title=excluded.title,artwork=excluded.artwork,summary=excluded.summary,rating=excluded.rating,year=excluded.year,added=excluded.added,format=excluded.format,guide_id=excluded.guide_id,numeric_id=excluded.numeric_id,added_ms=excluded.added_ms',
             'provider_groups' => ', title=excluded.title',
             _ => '',
           };
@@ -1458,6 +1488,7 @@ final class _SqliteStore implements LocalDatabase {
           'episodes',
           'series_cache',
           'watch_progress',
+          'import_dates',
         ]) {
           _db.execute('DELETE FROM $table');
         }

@@ -3,8 +3,17 @@ import 'dart:async';
 import 'package:database_core/database_core.dart';
 import 'package:test/test.dart';
 
+part 'home.dart';
+
 final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
+  final _firstSeen = <LibraryKey, int>{};
+  @override
+  List<ListingRow> recentTitles(LibraryKind kind, int limit) =>
+      _recent(this, kind, limit);
+  @override
+  List<UnfinishedRow> unfinishedTitles(int limit) => _unfinished(this, limit);
+
   final _progress = <ProgressKey, WatchProgress>{};
   bool _progressAllowed(ProgressKey key) {
     if (!containsListing(key.listing)) return false;
@@ -46,6 +55,7 @@ final class MemoryDatabase implements LocalDatabase {
   void markResetPending() {
     _check();
     _resetPending = true;
+    _events.add(DatabaseChange.reset);
     progress.invalidate();
   }
 
@@ -149,6 +159,7 @@ final class MemoryDatabase implements LocalDatabase {
       extras: extras,
     );
     progress.recheckAccess();
+    _events.add(DatabaseChange.progress);
   }
 
   final _extras = <(String, String), TitleExtras>{};
@@ -544,6 +555,12 @@ final class MemoryDatabase implements LocalDatabase {
       },
       publish: (success) {
         _published[kind] = success;
+        if (kind != LibraryKind.live) {
+          for (final id in listings.keys) {
+            _firstSeen[LibraryKey(kind, id)] ??=
+                success?.millisecondsSinceEpoch ?? 0;
+          }
+        }
         _rows[kind] = listings.values.toList();
         if (kind == LibraryKind.series)
           _episodes.removeWhere((key, _) => listings[key.$1]?.title != key.$2);
@@ -590,6 +607,7 @@ final class MemoryDatabase implements LocalDatabase {
     _extras.clear();
     _episodes.clear();
     _published.clear();
+    _firstSeen.clear();
     _groups.clear();
     _order.clear();
     _hidden.clear();
@@ -611,6 +629,7 @@ final class MemoryDatabase implements LocalDatabase {
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  _homeContract(open);
   group('on-demand progress', () {
     final movie = ProgressKey.movie('1');
     final episode = ProgressKey.episode('1', '1');
