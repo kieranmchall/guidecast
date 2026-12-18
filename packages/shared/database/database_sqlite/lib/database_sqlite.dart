@@ -4,6 +4,8 @@ import 'dart:isolate';
 import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+part 'channel_switching.dart';
+
 part 'src/load.dart';
 
 /// The host supplies one file in application-private storage.
@@ -1289,6 +1291,10 @@ final class _SqliteStore implements LocalDatabase {
           as int;
     });
   }
+
+  @override
+  ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group}) =>
+      _liveChannel(this, id, lookup, group);
 
   @override
   List<ListingRow> listings(LibraryPage page) {

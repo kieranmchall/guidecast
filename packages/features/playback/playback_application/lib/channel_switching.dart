@@ -2,10 +2,10 @@ part of 'playback_application.dart';
 
 /// Local projections only. The host supplies the active group's visible
 /// ordering, including favourites, without moving the guide focus or time.
-/// Indexes exclude restricted rows. Return null at either boundary.
+/// Skip restricted rows and return null at either boundary.
 abstract interface class ChannelDirectory {
-  int? indexOf(String id);
-  LiveChannel? at(int index);
+  LiveChannel? adjacent(String id, {required bool forward});
+  LiveChannel? inGroup(String id);
 
   /// Recheck current membership and access. History may span groups.
   LiveChannel? accessible(String id);
@@ -66,23 +66,12 @@ final class ChannelSwitching {
     return row?.id == id ? row : null;
   }
 
-  LiveChannel? _inGroup(String id) {
-    final index = _directory.indexOf(id);
-    if (index == null || _directory.at(index)?.id != id) return null;
-    return _resolve(id);
-  }
-
   LiveChannel? _neighbour(bool forward) {
     if (!_enabled) return null;
     final anchor = _selection == _session._selection ? _requested : null;
     final id = anchor ?? _session.channelId!;
-    final index = _directory.indexOf(id);
-    // The viewer may have changed groups while the preview kept playing.
-    if (index == null && !forward) return null;
-    final next = (index ?? -1) + (forward ? 1 : -1);
-    if (next < 0) return null;
-    final row = _directory.at(next);
-    return row == null || row.id == id ? null : _resolve(row.id);
+    final row = _directory.adjacent(id, forward: forward);
+    return row == null || row.id == id ? null : row;
   }
 
   bool canStep({required bool forward}) => _neighbour(forward) != null;
@@ -99,13 +88,17 @@ final class ChannelSwitching {
       final current = _selection == _session._selection;
       cancel();
       if (!current || !_enabled || id == null) return;
-      final channel = _inGroup(id);
-      if (channel != null) _switch(channel);
+      final channel = _directory.inGroup(id);
+      if (channel != null && channel.id == id) _switch(channel);
     });
   }
 
   LiveChannel? get _previous {
-    final id = _session._previous;
+    // Failed C after A, B returns to A. When that return itself fails,
+    // B is still the latest successful tune and remains a safe way back.
+    final id = _session._previous == _session.channelId
+        ? _session._latest
+        : _session._previous;
     if (!_enabled || id == null || id == _session.channelId) return null;
     return _resolve(id);
   }

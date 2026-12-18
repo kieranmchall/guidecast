@@ -43,10 +43,20 @@ final class _Directory implements ChannelDirectory {
   final ids = ['41', '42', '43'];
   final start = DateTime.utc(2026);
   @override
-  int? indexOf(String id) => ids.contains(id) ? ids.indexOf(id) : null;
+  LiveChannel? adjacent(String id, {required bool forward}) {
+    final rows = ids;
+    final index = rows.indexOf(id);
+    final next = forward
+        ? index + 1
+        : index < 0
+        ? rows.length - 1
+        : index - 1;
+    return next < 0 || next >= rows.length ? null : accessible(rows[next]);
+  }
+
   @override
-  LiveChannel? at(int index) =>
-      index >= ids.length ? null : accessible(ids[index]);
+  LiveChannel? inGroup(String id) => ids.contains(id) ? accessible(id) : null;
+
   @override
   LiveChannel? accessible(String id) =>
       ids.contains(id) ? LiveChannel(id, label: 'Station $id') : null;

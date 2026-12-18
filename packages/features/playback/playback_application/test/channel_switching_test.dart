@@ -14,11 +14,20 @@ final class _Directory implements ChannelDirectory {
       order.where((id) => !restricted.contains(id)).toList();
 
   @override
-  int? indexOf(String id) => visible.contains(id) ? visible.indexOf(id) : null;
+  LiveChannel? adjacent(String id, {required bool forward}) {
+    final rows = visible;
+    final index = rows.indexOf(id);
+    final next = forward
+        ? index + 1
+        : index < 0
+        ? rows.length - 1
+        : index - 1;
+    return next < 0 || next >= rows.length ? null : accessible(rows[next]);
+  }
 
   @override
-  LiveChannel? at(int index) =>
-      index < visible.length ? accessible(visible[index]) : null;
+  LiveChannel? inGroup(String id) =>
+      visible.contains(id) ? accessible(id) : null;
 
   @override
   LiveChannel? accessible(String id) =>
@@ -37,6 +46,8 @@ final class _Directory implements ChannelDirectory {
 }
 
 final class _Feed implements LiveTransport {
+  @override
+  TrackResult selectTrack(PlaybackTrack choice) => fail('Unexpected selection');
   @override
   PlaybackInformation? get information => null;
   @override
@@ -139,6 +150,18 @@ void main() {
       });
     },
   );
+
+  test('failed Previous leaves the latest confirmed channel available', () {
+    play('A');
+    play('B');
+    controls.previous();
+    feed.send(LiveEvent.failed);
+    expect(controls.canReturn, isTrue);
+    controls.previous();
+    picture();
+    controls.previous();
+    expect(feed.channels, ['A', 'B', 'A', 'B', 'A']);
+  });
 
   test('out-of-order pictures, failures and reconnect timers cannot win a superseding selection', () {
     fakeAsync((time) {
