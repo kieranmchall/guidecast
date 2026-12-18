@@ -68,6 +68,43 @@ void main() {
       ProviderCredentials(base.toString(), 'user+', 'secret? &#'),
     );
   });
+  test('retain the first local denial during source resolution', () async {
+    final player = ScriptedPlayer();
+    addTearDown(player.dispose);
+    final transport = XtreamLive(player, vault, policy, db);
+    addTearDown(transport.stop);
+    for (final (cause, code) in [
+      (DatabaseFailure.invalid, 'L102'),
+      (DatabaseFailure.busy, 'L103'),
+      (DatabaseFailure.closed, 'L104'),
+      (DatabaseFailure.finished, 'L105'),
+      (DatabaseFailure.storage, 'L106'),
+      (DatabaseFailure.migration, 'L107'),
+      (StateError('private-fixture'), 'L100'),
+    ]) {
+      var denyOnce = false;
+      final channel = LiveChannel.fromSearch(
+        '1',
+        label: 'Channel 1',
+        current: () {
+          if (!denyOnce) return true;
+          denyOnce = false;
+          throw cause;
+        },
+      );
+      final events = transport.start(channel, LiveFormat.hls).toList();
+      // The initial read passed. A post-vault failure need not reproduce.
+      denyOnce = true;
+      expect(await events, [LiveEvent.blocked]);
+      expect(transport.restriction(channel), isNull);
+      expect(transport.accessFailure?.code, code);
+      expect(transport.information, isNull);
+      transport.stop();
+      expect(transport.accessFailure, isNull);
+    }
+    expect(player.commands, isEmpty);
+  });
+
   test('a locked shared station cannot start engine resolution', () async {
     const live = LibraryKind.live;
     db.beginSection(live)

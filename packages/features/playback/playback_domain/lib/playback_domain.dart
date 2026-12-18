@@ -255,7 +255,13 @@ abstract interface class PlaybackAccess {
 
 enum LiveAccessFailure {
   unavailable('L101'),
-  unreadable('L100');
+  invalid('L102'),
+  busy('L103'),
+  closed('L104'),
+  finished('L105'),
+  storage('L106'),
+  migration('L107'),
+  unknown('L100');
 
   const LiveAccessFailure(this.code);
   final String code;
@@ -263,6 +269,9 @@ enum LiveAccessFailure {
 
 abstract interface class LiveAccess implements PlaybackAccess {
   LiveAccessFailure? restriction(LiveChannel channel);
+
+  /// First local denial for this attempt, retained until the owner stops it.
+  LiveAccessFailure? get accessFailure;
 }
 
 abstract interface class OnDemandSession implements TrackSelection {

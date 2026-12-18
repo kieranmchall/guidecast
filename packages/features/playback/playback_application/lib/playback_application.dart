@@ -130,14 +130,19 @@ final class PlaybackSession {
     final channel = _channel;
     if (channel == null) return false;
     if (_transport case LiveAccess access) {
-      if (access.restriction(channel) case final failure?) {
-        _restriction = failure;
-        _forgetChannels();
-        _finish(LiveStatus.blocked);
+      if (access.accessFailure ?? access.restriction(channel)
+          case final failure?) {
+        _deny(failure);
         return false;
       }
     }
     return true;
+  }
+
+  void _deny(LiveAccessFailure failure) {
+    _restriction = failure;
+    _forgetChannels();
+    _finish(LiveStatus.blocked);
   }
 
   void _changed(LiveAccess access) {
@@ -146,11 +151,11 @@ final class PlaybackSession {
     _selection = Object();
     bool restricted(String? id) =>
         id != null && access.restriction(LiveChannel(id)) != null;
-    final previous = restricted(_previous);
-    final latest = restricted(_latest);
-    if (previous) _previous = null;
-    if (latest) _latest = null;
-    if (previous || latest) _states.add(_status);
+    if (restricted(_previous)) _previous = null;
+    if (restricted(_latest)) _latest = null;
+    // Another channel may share this station's programmes. Refresh the
+    // visible banner even if the active tune and history are still allowed.
+    _states.add(_status);
   }
 
   /// Capture before attaching the image callback. A playing clock alone
@@ -249,7 +254,11 @@ final class PlaybackSession {
         case LiveEvent.providerLimit:
           _finish(LiveStatus.providerLimit);
         case LiveEvent.blocked:
-          if (_checkAccess()) _finish(LiveStatus.blocked);
+          if (_transport case LiveAccess(accessFailure: final failure?)) {
+            _deny(failure);
+          } else {
+            _finish(LiveStatus.blocked);
+          }
         case LiveEvent.failed:
           if (_transport case VideoFailureSource(:final videoProblem)) {
             _videoProblem = videoProblem;

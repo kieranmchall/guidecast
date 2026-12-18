@@ -37,6 +37,8 @@ final class _Restricted extends _Transport implements LiveAccess {
   Stream<void> get accessChanges => changes.stream;
   LiveAccessFailure? failure;
   @override
+  LiveAccessFailure? get accessFailure => null;
+  @override
   LiveAccessFailure? restriction(LiveChannel channel) => failure;
 }
 
@@ -84,7 +86,7 @@ void main() {
       live.tune(channel);
       source.attempts.single.add(LiveEvent.failed);
       time.flushMicrotasks();
-      source.failure = LiveAccessFailure.unreadable;
+      source.failure = LiveAccessFailure.unknown;
       live.retry();
       expect(live.restriction?.code, 'L100');
       expect(live.status, LiveStatus.blocked);

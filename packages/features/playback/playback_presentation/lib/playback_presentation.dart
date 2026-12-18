@@ -31,10 +31,10 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
     on<OnDemandProgress>((progress, emit) {
       // A host stop can precede the database notification, or the relock
       // write may fail. Never paint a late frame from that session.
-      if (!currentSession && !_revoked) {
-        _validate();
+      if (!currentSession &&
+          !_revoked &&
+          progress.phase != OnDemandPhase.cancelled)
         return;
-      }
       if (!_revoked || progress.phase == OnDemandPhase.denied) emit(progress);
     });
     on<_Control>((event, emit) {
@@ -151,6 +151,20 @@ String _resumeMessage(ResumeFailure failure) {
   return '$explanation (${failure.code})';
 }
 
+Widget _stopped(void Function() close, String title, {String? message}) =>
+    GcBack(
+      onBack: close,
+      child: GcPage(
+        title: title,
+        body: GcForm(
+          children: [
+            if (message != null) GcStatus(message: message),
+            GcButton(label: 'Exit playback', autofocus: true, onPressed: close),
+          ],
+        ),
+      ),
+    );
+
 Future<void> showOnDemand(
   BuildContext context,
   WatchOnDemand watch,
@@ -173,6 +187,8 @@ Future<void> showOnDemand(
             scheduleMicrotask(close);
             return const GcStatus(message: 'Playback stopped.');
           }
+          if (!player.currentSession)
+            return _stopped(close, 'Playback stopped.');
           final phase = progress.phase;
           if (phase == OnDemandPhase.ended &&
               player.item.episode != null &&
@@ -496,27 +512,18 @@ class _BrowserState extends State<LiveBrowser> {
             if (session.restriction case final reason?) {
               final message = switch (reason) {
                 LiveAccessFailure.unavailable => 'Channel no longer available.',
-                LiveAccessFailure.unreadable =>
-                  'Couldn’t check channel access.',
+                LiveAccessFailure.invalid => 'Invalid channel record.',
+                LiveAccessFailure.busy => 'Library busy. Try again later.',
+                LiveAccessFailure.closed => 'Library closed. Reopen the app.',
+                LiveAccessFailure.finished => 'Channel check expired.',
+                LiveAccessFailure.storage => 'Couldn’t read library storage.',
+                LiveAccessFailure.migration => 'Library update failed.',
+                LiveAccessFailure.unknown => 'Couldn’t check channel access.',
               };
-              return GcBack(
-                onBack: close,
-                child: GcPage(
-                  title: 'Stream refused',
-                  body: GcForm(
-                    children: [
-                      GcStatus(
-                        message:
-                            '$message (${reason.code}) Return to the library.',
-                      ),
-                      GcButton(
-                        label: 'Exit playback',
-                        autofocus: true,
-                        onPressed: close,
-                      ),
-                    ],
-                  ),
-                ),
+              return _stopped(
+                close,
+                'Stream refused',
+                message: '$message (${reason.code}) Return to the library.',
               );
             }
             final status = state.status;

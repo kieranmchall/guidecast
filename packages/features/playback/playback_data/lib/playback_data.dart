@@ -505,10 +505,23 @@ final class XtreamLive
           ? _database.containsListing(key)
           : current() && _database.search.listing(key)?.title == channel.label;
       return allowed ? null : LiveAccessFailure.unavailable;
+    } on DatabaseFailure catch (error) {
+      return switch (error) {
+        DatabaseFailure.invalid => LiveAccessFailure.invalid,
+        DatabaseFailure.busy => LiveAccessFailure.busy,
+        DatabaseFailure.closed => LiveAccessFailure.closed,
+        DatabaseFailure.finished => LiveAccessFailure.finished,
+        DatabaseFailure.storage => LiveAccessFailure.storage,
+        DatabaseFailure.migration => LiveAccessFailure.migration,
+      };
     } catch (_) {
-      return LiveAccessFailure.unreadable;
+      return LiveAccessFailure.unknown;
     }
   }
+
+  LiveAccessFailure? _accessFailure;
+  @override
+  LiveAccessFailure? get accessFailure => _accessFailure;
 
   @override
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
@@ -526,18 +539,26 @@ final class XtreamLive
       events.add(event);
     }
 
-    bool permitted() => restriction(channel) == null;
+    bool permitted() {
+      if (events.isClosed) return false;
+      final failure = restriction(channel);
+      if (failure == null) return true;
+      // Do not rely on a later re-read to reproduce a transient failure.
+      // Release immediately but retain the cause until the owner receives it.
+      _accessFailure = failure;
+      events.add(LiveEvent.blocked);
+      _release();
+      return false;
+    }
 
     // A refresh may move a playing channel into a protected group. Invalidate
     // the engine even while source resolution is waiting for secure storage.
     _membership = _database.changes.listen((change) {
       if (events.isClosed ||
           change == DatabaseChange.progress ||
-          (change == DatabaseChange.guide && channel.searchCurrent == null) ||
-          permitted())
+          (change == DatabaseChange.guide && channel.searchCurrent == null))
         return;
-      events.add(LiveEvent.blocked);
-      stop();
+      permitted();
     });
     _subscription = _engine.events.listen((event) {
       if (events.isClosed || event.generation != generation) return;
@@ -581,7 +602,7 @@ final class XtreamLive
     });
     Future<void> open() async {
       try {
-        if (!permitted()) throw PlayerFailure.refused;
+        if (!permitted()) return;
         generation = await _engine.open(MediaKind.live, (tune) async {
           opening = tune;
           final credentials = await _vault.read(VaultKey.login);
@@ -589,9 +610,7 @@ final class XtreamLive
           if (!tune.active || events.isClosed) throw PlayerFailure.cancelled;
           // A refresh can remove the channel while the vault or retry timer
           // is pending. Check the current library on every resolution.
-          if (!permitted()) {
-            throw PlayerFailure.refused;
-          }
+          if (!permitted()) throw PlayerFailure.cancelled;
           final base = Uri.parse(credentials.server);
           if (!_policy.allows(base) ||
               base.hasQuery ||
@@ -715,6 +734,11 @@ final class XtreamLive
 
   @override
   void stop() {
+    _accessFailure = null;
+    _release();
+  }
+
+  void _release() {
     _tracks = null;
     _videoProblem = null;
     _information = null;

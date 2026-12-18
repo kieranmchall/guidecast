@@ -11,6 +11,9 @@ import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_data/playback_data.dart';
+import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
@@ -37,6 +40,73 @@ void main() {
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets('$platform transient access failures stay redacted', (
+      tester,
+    ) async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      db.beginSection(LibraryKind.live)
+        ..stage([ListingRow('1', 'Station')])
+        ..commit();
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials('https://provider.invalid', 'synthetic', 'fixture'),
+      );
+      final player = ScriptedPlayer();
+      addTearDown(player.dispose);
+      final session = PlaybackSession(
+        XtreamLive(player, vault, OriginPolicy(), db),
+      );
+      addTearDown(session.dispose);
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: LiveBrowser(
+            session: session,
+            surface: (_) => const GcStatus(message: 'Synthetic picture'),
+            channels: (_, _) => const GcStatus(message: 'Ready'),
+            openSettings: () => fail('Unexpected settings'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final (error, guidance) in [
+        (DatabaseFailure.busy, 'Library busy. Try again later. (L103)'),
+        (
+          StateError('private-fixture'),
+          'Couldn’t check channel access. (L100)',
+        ),
+      ]) {
+        var denyOnce = false;
+        session.tune(
+          LiveChannel.fromSearch(
+            '1',
+            label: 'Station',
+            current: () {
+              if (!denyOnce) return true;
+              denyOnce = false;
+              throw error;
+            },
+          ),
+        );
+        denyOnce = true;
+        await tester.pumpAndSettle();
+        expect(find.textContaining(guidance), findsOneWidget);
+        expect(find.textContaining('private-fixture'), findsNothing);
+        expect(
+          find.bySemanticsLabel(RegExp('private-fixture|Station')),
+          findsNothing,
+        );
+        expect(find.text('Synthetic picture'), findsNothing);
+        expect(session.channelId, isNull);
+        expect(player.commands, isEmpty);
+        await tester.tap(find.text('Exit playback'));
+        await tester.pumpAndSettle();
+        expect(find.text('Ready'), findsOneWidget);
+      }
+    });
+
     testWidgets('$platform guide keeps one tune through preview and controls', (
       tester,
     ) async {
@@ -73,7 +143,8 @@ void main() {
           GroupRow('p', 'Private'),
           ListingRow('1', 'City TV', groups: ['g', 'p'], guideId: 'City'),
           ListingRow('2', 'Lake TV', groups: ['g'], guideId: 'Lake'),
-          ListingRow('3', 'Valley TV', groups: ['g']),
+          GroupRow('mapped', 'Regional'),
+          ListingRow('3', 'Valley TV', groups: ['g', 'mapped']),
         ])
         ..commit(success: now);
       final shared = LibraryKey(LibraryKind.live, 'p');
@@ -189,6 +260,29 @@ void main() {
       expect(find.text('Exit playback'), findsOneWidget);
       expect(find.text('Synthetic picture'), findsOneWidget);
       await capture('controls');
+      // Valley has never been tuned. Its manual mapping can hide Lake's
+      // programme even though Lake and its history still permit playback.
+      final mapped = LibraryKey(LibraryKind.live, 'mapped');
+      db.saveGuideSettings(
+        '3',
+        const GuideSettings(manual: (source: GuideSource.provider, id: 'Lake')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Now · Lake news'), findsOneWidget);
+      db.setProtected(mapped, enabled: true);
+      await tester.pumpAndSettle();
+      final titles = RegExp('Lake news|Lake later');
+      expect(find.textContaining(titles), findsNothing);
+      expect(find.bySemanticsLabel(titles), findsNothing);
+      expect(find.textContaining('Now · No listing'), findsOneWidget);
+      expect(find.text('Synthetic picture'), findsOneWidget);
+      expect(session.playback.channelId, '2');
+      expect(player.commands, switched);
+      await capture('mapping-relocked');
+      db.setProtected(mapped, enabled: false);
+      db.saveGuideSettings('3', const GuideSettings());
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Now · Lake news'), findsOneWidget);
       final controls = tester.widget<PlaybackOverlay>(full).switching!;
       expect(controls.canReturn, isTrue);
       expect(controls.canStep(forward: false), isTrue);
