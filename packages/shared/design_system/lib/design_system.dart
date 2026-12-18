@@ -32,6 +32,7 @@ export 'src/navigation.dart'
         GcSymbol,
         GcScreenCheck,
         GcSectionsList;
+export 'src/release_probe.dart' show GcReleaseProbe;
 export 'src/timeline.dart'
     show GcGuideActions, GcTimeline, GcTimeRow, GcTimeCell, GcGuideViewport;
 export 'src/video.dart'
@@ -45,4 +46,3 @@ export 'src/video.dart'
         GcVideoPicture,
         GcVideoComposer,
         GcVideoFeed;
-export 'src/release_probe.dart' show GcReleaseProbe;
