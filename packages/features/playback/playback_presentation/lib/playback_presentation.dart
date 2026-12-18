@@ -220,7 +220,11 @@ Future<void> showOnDemand(
   }
 }
 
-typedef _LiveState = ({LiveStatus status, PlaybackInformation? information});
+typedef _LiveState = ({
+  Object generation,
+  LiveStatus status,
+  PlaybackInformation? information,
+});
 
 String _liveFailure(List<LiveIncompatibility> issues) {
   if (issues.isEmpty)
@@ -272,11 +276,17 @@ bool _terminal(LiveStatus status) => switch (status) {
 };
 
 final class _LiveBloc extends Cubit<_LiveState> {
-  _LiveBloc(this.session) : super((status: session.status, information: null)) {
+  _LiveBloc(this.session)
+    : super((
+        generation: session.generation,
+        status: session.status,
+        information: null,
+      )) {
     _states = session.states.listen((status) {
       if (status == session.status && !isClosed) {
-        if (status != LiveStatus.playing) hasPicture = false;
+        if (status != LiveStatus.playing) _pictureGeneration = null;
         emit((
+          generation: session.generation,
           status: status,
           information: hasPicture ? session.information : null,
         ));
@@ -286,14 +296,19 @@ final class _LiveBloc extends Cubit<_LiveState> {
 
   final PlaybackSession session;
   late final StreamSubscription<LiveStatus> _states;
-  bool hasPicture = false;
+  Object? _pictureGeneration;
+  bool get hasPicture => _pictureGeneration == session.generation;
 
   // Starting the audio clock does not mean a picture has arrived. Do not
   // announce information (which consumes Back) before that first picture.
-  void firstPicture() {
-    if (isClosed || hasPicture || session.status != LiveStatus.playing) return;
-    hasPicture = true;
-    emit((status: session.status, information: session.information));
+  void firstPicture(Object generation) {
+    if (isClosed || hasPicture || !session.confirmPicture(generation)) return;
+    _pictureGeneration = generation;
+    emit((
+      generation: generation,
+      status: session.status,
+      information: session.information,
+    ));
   }
 
   @override
@@ -312,8 +327,12 @@ class LiveBrowser extends StatefulWidget {
     required this.surface,
     required this.channels,
     required this.openSettings,
+    this.directory,
+    this.now = DateTime.now,
   });
   final PlaybackSession session;
+  final ChannelDirectory? directory;
+  final DateTime Function() now;
   final GcVideoSurface surface;
   final Widget Function(void Function(String, String), GcVideoSurface?)
   channels;
@@ -326,11 +345,13 @@ class LiveBrowser extends StatefulWidget {
 class _BrowserState extends State<LiveBrowser> {
   late final _bloc = _LiveBloc(widget.session);
   PlaybackAspect _aspect = PlaybackAspect();
+  ChannelSwitching? _switching;
   bool _presenting = false;
   bool _dismissedPending = false;
 
   @override
   void dispose() {
+    _switching?.dispose();
     unawaited(_bloc.close());
     unawaited(_aspect.close());
     super.dispose();
@@ -361,14 +382,14 @@ class _BrowserState extends State<LiveBrowser> {
     final surface = widget.surface(context);
     if (session.status != LiveStatus.playing || _bloc.hasPicture)
       return surface;
-    final id = session.channelId;
+    final generation = session.generation;
     void ready() {
       if (!mounted ||
-          session.channelId != id ||
+          session.generation != generation ||
           session.status != LiveStatus.playing)
         return;
       _dismissedPending = false;
-      _bloc.firstPicture();
+      _bloc.firstPicture(generation);
     }
 
     if (surface is GcVideoPicture) {
@@ -391,6 +412,18 @@ class _BrowserState extends State<LiveBrowser> {
     setState(() => _presenting = true);
     var settings = false;
     final session = widget.session;
+    final directory = widget.directory;
+    final switching = _switching = directory == null
+        ? null
+        : ChannelSwitching(
+            session,
+            directory,
+            now: widget.now,
+            onSwitch: () {
+              unawaited(_aspect.close());
+              _aspect = PlaybackAspect();
+            },
+          );
     try {
       await GcTheatre.open(
         context,
@@ -405,12 +438,19 @@ class _BrowserState extends State<LiveBrowser> {
               return const GcStatus(message: 'Playback stopped.');
             }
             final status = state.status;
+            final generation = session.generation;
+            // A pointer held across a tune must never activate the action
+            // that replaced it, including a retry or a different channel.
+            ValueKey<Object> action(String name) =>
+                ValueKey((name, generation));
             return AspectPlayback(
               aspect: _aspect,
               information: state.information,
+              switching: switching,
               selectTrack: session.selectTrack,
               surface: _picture,
               exit: () {
+                switching?.dispose();
                 _dismissedPending =
                     !_bloc.hasPicture && !_terminal(session.status);
                 close();
@@ -436,12 +476,37 @@ class _BrowserState extends State<LiveBrowser> {
               controls: (primary) => [
                 if (status == LiveStatus.failed)
                   GcButton(
+                    key: action('retry'),
                     label: 'Retry',
                     focusNode: primary,
-                    onPressed: session.retry,
+                    onPressed: () {
+                      switching?.cancel();
+                      session.retry();
+                    },
                   ),
+                if (switching != null &&
+                    (!_terminal(status) || status == LiveStatus.failed)) ...[
+                  GcButton(
+                    key: action('up'),
+                    label: 'Channel up',
+                    focusNode: status == LiveStatus.failed ? null : primary,
+                    onPressed: () => switching.step(forward: false),
+                  ),
+                  GcButton(
+                    key: action('down'),
+                    label: 'Channel down',
+                    onPressed: () => switching.step(forward: true),
+                  ),
+                  if (switching.canReturn)
+                    GcButton(
+                      key: action('previous'),
+                      label: 'Previous channel',
+                      onPressed: switching.previous,
+                    ),
+                ],
                 if (status == LiveStatus.rejected)
                   GcButton(
+                    key: action('account'),
                     label: 'Account settings',
                     focusNode: primary,
                     onPressed: () {
@@ -455,6 +520,8 @@ class _BrowserState extends State<LiveBrowser> {
         ),
       );
     } finally {
+      switching?.dispose();
+      _switching = null;
       if (!_dismissedPending && _terminal(session.status)) session.stop();
       if (mounted) setState(() => _presenting = false);
     }

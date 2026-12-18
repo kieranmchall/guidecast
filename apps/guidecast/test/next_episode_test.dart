@@ -10,10 +10,10 @@ import 'package:flutter/widgets.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
-import 'package:network_core/network_core.dart';
-import 'package:network_testing/network_testing.dart';
 import 'package:library_application/library_application.dart';
 import 'package:library_data/library_data.dart';
+import 'package:network_core/network_core.dart';
+import 'package:network_testing/network_testing.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';

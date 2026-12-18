@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:database_core/database_core.dart';
 import 'package:test/test.dart';
 
+part 'channel_switching.dart';
+
 final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
   final _progress = <ProgressKey, WatchProgress>{};
@@ -473,6 +475,10 @@ final class MemoryDatabase implements LocalDatabase {
       : _visible(LibraryPage(kind, group: group)).length;
 
   @override
+  ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group}) =>
+      _liveChannel(this, id, lookup, group);
+
+  @override
   List<ListingRow> listings(LibraryPage page) =>
       List.unmodifiable(_visible(page).skip(page.offset).take(page.limit));
 
@@ -611,6 +617,7 @@ final class MemoryDatabase implements LocalDatabase {
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  _channelSwitchingContract(open);
   group('on-demand progress', () {
     final movie = ProgressKey.movie('1');
     final episode = ProgressKey.episode('1', '1');
