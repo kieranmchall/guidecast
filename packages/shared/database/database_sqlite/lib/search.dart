@@ -166,19 +166,13 @@ List<LibraryMatch> _titles(
     throw DatabaseFailure.invalid;
   return _storage(() {
     final term = query.toLowerCase();
-    // Choose by title, never by query. A Unicode letter can fold to ASCII.
-    // Avoid crossing into Dart for plain ASCII rows of the UTF-8 catalogue.
-    String fold(String column) =>
-        'CASE WHEN length(CAST($column AS BLOB))=length($column) THEN lower($column) ELSE fold_title($column) END';
     if (!programmes) {
-      final rows = db.select(
-        '''
-          SELECT c.id,c.title FROM channels c
-          WHERE c.kind=? AND instr(${fold('c.title')},?)>0 AND ${_SqliteStore._allowed}
-          ORDER BY c.position LIMIT ? OFFSET ?
-        ''',
-        [page.kind.name, term, page.limit, page.offset],
-      );
+      final rows = db.select(titleSearchSql, [
+        page.kind.name,
+        term,
+        page.limit,
+        page.offset,
+      ]);
       return List<LibraryMatch>.unmodifiable(
         rows.map(
           (row) => (
@@ -191,37 +185,7 @@ List<LibraryMatch> _titles(
         ),
       );
     }
-    // Resolve the same unique station as the guide. A vanished manual
-    // station cannot fall back to automatic mapping. Never mix two feeds.
-    final rows = db.select(
-      '''
-        WITH stations AS (
-          SELECT s.source,s.channel FROM guide_stations s
-          WHERE s.occurrences=1 AND ${_SqliteStore._visibleStation}
-        )
-        SELECT c.id,c.title AS channel,p.title,p.start,p.stop,p.source,p.channel AS station,
-          COALESCE(m.minutes,0)+COALESCE(o.minutes,0) AS correction
-        FROM channels c
-        LEFT JOIN guide_mapping m ON m.live=c.id
-        JOIN stations a ON a.channel=COALESCE(m.station,c.guide_id)
-        JOIN guide_entries p ON p.channel=a.channel AND p.source=a.source
-        LEFT JOIN guide_offsets o ON o.source=a.source
-        WHERE c.kind='live' AND ${_SqliteStore._allowed} AND instr(${fold('p.title')},?)>0
-        AND (a.source=m.source OR (
-          m.source IS NULL AND NOT EXISTS (
-            SELECT 1 FROM channels x WHERE x.kind='live' AND x.guide_id=c.guide_id AND x.id<>c.id
-          ) AND (a.source='provider' OR NOT EXISTS (
-            SELECT 1 FROM stations b WHERE b.source='provider' AND b.channel=a.channel
-          ))
-        ))
-        AND NOT EXISTS (
-          SELECT 1 FROM guide_entries d WHERE d.source=p.source AND d.channel=p.channel
-            AND d.start=p.start AND d.rowid<p.rowid
-        )
-        ORDER BY c.position,p.start,p.rowid LIMIT ? OFFSET ?
-      ''',
-      [term, page.limit, page.offset],
-    );
+    final rows = db.select(programmeSearchSql, [term, page.limit, page.offset]);
     return List<LibraryMatch>.unmodifiable(
       rows.map(
         (row) => (
@@ -240,4 +204,39 @@ List<LibraryMatch> _titles(
       ),
     );
   });
+}
+
+/// Keep a bounded substring filter per station in the same transaction as
+/// the schedule. A station can span any number of blocks. A match only
+/// admits candidates, including possible matches across a separator.
+/// The original title, access and slot predicates still decide every hit.
+void _indexProgrammes(Database db, String source) {
+  db.execute('DELETE FROM guide_search WHERE source=?', [source]);
+  final rows = db.prepare('''
+    SELECT channel,title FROM guide_entries WHERE source=?
+    ORDER BY channel,start,stop
+  ''');
+  final insert = db.prepare('INSERT INTO guide_search VALUES(?,?,?,?)');
+  try {
+    final titles = <String>[];
+    String? channel;
+    var block = 0;
+    void flush() {
+      if (titles.isEmpty) return;
+      insert.execute([source, channel, block++, titles.join('\n')]);
+      titles.clear();
+    }
+
+    final cursor = rows.selectCursor([source]);
+    while (cursor.moveNext()) {
+      final row = cursor.current;
+      if (channel != row['channel'] || titles.length == 128) flush();
+      channel = row['channel'] as String;
+      titles.add((row['title'] as String).toLowerCase());
+    }
+    flush();
+  } finally {
+    rows.close();
+    insert.close();
+  }
 }

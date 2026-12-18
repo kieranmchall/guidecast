@@ -1,0 +1,85 @@
+import 'package:database_core/database_core.dart';
+
+final scaleNow = DateTime.utc(2027, 1, 10, 12, 15);
+const scaleCounts = {
+  LibraryKind.live: 20000,
+  LibraryKind.movies: 100000,
+  LibraryKind.series: 20000,
+};
+const scaleSlots = 50;
+final _start = DateTime.utc(2027, 1, 10);
+
+String _number(int id) => id.toString().padLeft(6, '0');
+
+/// Use the production staging API and bounded batches on a disposable file.
+/// IDs stay stable on refresh. The changed suffix distinguishes publications.
+Future<void> populateScale(LocalDatabase db, {bool refresh = false}) async {
+  final suffix = refresh ? ' new' : '';
+  final time = refresh
+      ? scaleNow
+      : scaleNow.subtract(const Duration(minutes: 1));
+  const groups = 100;
+  for (final entry in scaleCounts.entries) {
+    final kind = entry.key;
+    final name = switch (kind) {
+      LibraryKind.live => 'Channel',
+      LibraryKind.movies => 'Movie',
+      LibraryKind.series => 'Series',
+    };
+    final load = db.beginLoad(kind);
+    try {
+      await load.add([
+        for (var i = 1; i <= groups; i++) GroupRow('g$i', 'Group $i'),
+      ]);
+      for (var i = 1; i <= entry.value; i += ChannelBatch.maximum) {
+        await load.add([
+          for (
+            var id = i;
+            id <= entry.value && id < i + ChannelBatch.maximum;
+            id++
+          )
+            ListingRow(
+              '$id',
+              '$name ${_number(id)}$suffix',
+              groups: ['g${(id - 1) % groups + 1}'],
+              guideId: kind == LibraryKind.live ? 's$id' : null,
+              format: kind == LibraryKind.movies ? 'mp4' : null,
+            ),
+        ]);
+      }
+      await load.finish(success: time);
+    } catch (_) {
+      load.rollback();
+      rethrow;
+    }
+  }
+  final load = db.beginGuideLoad(GuideSource.provider);
+  final batch = <GuideEntry>[];
+  try {
+    for (var id = 1; id <= scaleCounts[LibraryKind.live]!; id++) {
+      if (batch.length + scaleSlots + 1 > GuideLoad.maximum) {
+        await load.add(batch);
+        batch.clear();
+      }
+      final station = 's$id';
+      batch.add(GuideStation(station));
+      for (var slot = 0; slot < scaleSlots; slot++) {
+        final from = _start.add(Duration(minutes: slot * 30));
+        final number = (id - 1) * scaleSlots + slot + 1;
+        batch.add(
+          GuideInterval(
+            station,
+            from,
+            from.add(const Duration(minutes: 30)),
+            'Programme ${_number(number)}$suffix',
+          ),
+        );
+      }
+    }
+    if (batch.isNotEmpty) await load.add(batch);
+    await load.finish(success: time);
+  } catch (_) {
+    load.rollback();
+    rethrow;
+  }
+}
