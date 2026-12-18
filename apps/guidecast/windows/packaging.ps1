@@ -38,7 +38,7 @@ function Expand-GuidecastMedia([string]$MediaArchive, [string]$MediaSha256, [str
 function Invoke-GuidecastExports(
     [string]$Bindings, [string]$Bridge, [string]$Definition, [string[]]$Table
 ) {
-    $tool = "$AppRoot/windows/bridge_exports.dart"
+    $tool = "$RepoRoot/tool/windows_bridge_exports.dart"
     if ($PSBoundParameters.ContainsKey('Table')) {
         $Table | dart $tool $Bindings $Bridge $Definition --verify 2>$null
         if ($LASTEXITCODE -ne 0) { throw 'Windows media bridge exports do not match.' }
