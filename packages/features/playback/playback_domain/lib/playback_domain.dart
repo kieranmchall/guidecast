@@ -12,10 +12,30 @@ final class OnDemandTarget {
     this.title, {
     required this.format,
     this.episode,
+    this.restart = false,
   });
   final String providerId, title;
   final String? format;
   final EpisodeSelection? episode;
+  final bool restart;
+  // Restart changes the history command, not the selected playback. Keep
+  // the opaque selection token for a subsequent Retry without replaying
+  // the request to clear progress.
+  static final _selections = Expando<Object>();
+  Object get selectionToken => _selections[this] ??= Object();
+
+  OnDemandTarget fromStart() {
+    final copy = OnDemandTarget(
+      providerId,
+      title,
+      format: format,
+      episode: episode,
+      restart: true,
+    );
+    _selections[copy] = selectionToken;
+    return copy;
+  }
+
   String get identity {
     final row = episode;
     if (row == null) return title;
@@ -35,6 +55,20 @@ final class OnDemandTarget {
       const {'mp4', 'mkv'}.contains(format?.trim().toLowerCase());
 }
 
+/// Terminal display errors are separate from input format and transport.
+enum VideoProblem {
+  videoRegistry('VIDEO-REGISTRY'),
+  videoContext('VIDEO-CONTEXT'),
+  videoTexture('VIDEO-TEXTURE'),
+  videoRenderer('VIDEO-RENDERER'),
+  videoSurface('VIDEO-SURFACE'),
+  videoDraw('VIDEO-DRAW'),
+  videoOutput('VIDEO-OUTPUT');
+
+  const VideoProblem(this.code);
+  final String code;
+}
+
 enum OnDemandPhase {
   loading,
   playing,
@@ -47,12 +81,70 @@ enum OnDemandPhase {
   rejected,
   refused,
   cancelled,
+  videoRegistry(VideoProblem.videoRegistry),
+  videoContext(VideoProblem.videoContext),
+  videoTexture(VideoProblem.videoTexture),
+  videoRenderer(VideoProblem.videoRenderer),
+  videoSurface(VideoProblem.videoSurface),
+  videoDraw(VideoProblem.videoDraw),
+  videoOutput(VideoProblem.videoOutput),
   ended;
+
+  const OnDemandPhase([this.videoProblem]);
+  final VideoProblem? videoProblem;
 
   bool get terminal => switch (this) {
     loading || playing || paused || buffering => false,
     _ => true,
   };
+}
+
+/// One offer from the current tune. Identity is intentional. Two languages
+/// in different episodes may have the same numeric stream ID.
+final class PlaybackTrack {
+  const PlaybackTrack(
+    this.label, {
+    required this.subtitle,
+    required this.selected,
+  });
+  final String label;
+  final bool subtitle, selected;
+}
+
+/// Selection only submits a command. The next track event confirms the change.
+/// These codes are stable even if the order of player failures changes.
+enum TrackResult {
+  accepted(null),
+  stale('TRACK-101'),
+  denied('TRACK-102'),
+  inactive('TRACK-103'),
+  cancelled('TRACK-104'),
+  closed('TRACK-105'),
+  unavailable('TRACK-106'),
+  unsupported('TRACK-107'),
+  refused('TRACK-108'),
+  redirectBlocked('TRACK-109'),
+  providerLimit('TRACK-110'),
+  serverRejected('TRACK-111'),
+  authentication('TRACK-112'),
+  transport('TRACK-113'),
+  decode('TRACK-114'),
+  source('TRACK-115'),
+  videoRegistry('TRACK-116'),
+  videoContext('TRACK-117'),
+  videoTexture('TRACK-118'),
+  videoRenderer('TRACK-119'),
+  videoSurface('TRACK-120'),
+  videoDraw('TRACK-121'),
+  videoOutput('TRACK-122'),
+  unknown('TRACK-199');
+
+  const TrackResult(this.code);
+  final String? code;
+}
+
+abstract interface class TrackSelection {
+  TrackResult selectTrack(PlaybackTrack choice);
 }
 
 /// Public playback state. Identity comes from the authorised catalogue row,
@@ -62,6 +154,7 @@ final class PlaybackInformation {
   const PlaybackInformation(
     this.generation,
     this.identity, {
+    this.tracks,
     this.codec,
     this.width,
     this.height,
@@ -69,6 +162,17 @@ final class PlaybackInformation {
   });
   final int generation;
   final String identity;
+  final List<PlaybackTrack>? tracks;
+  PlaybackInformation withTracks(List<PlaybackTrack> choices) =>
+      PlaybackInformation(
+        generation,
+        identity,
+        tracks: choices,
+        codec: codec,
+        width: width,
+        height: height,
+        fps: fps,
+      );
   final String? codec;
   final int? width, height;
   final double? fps;
@@ -85,14 +189,64 @@ final class PlaybackInformation {
   }
 }
 
+/// The host translates local history errors without forwarding exception text.
+enum ProgressCause {
+  invalid('01'),
+  busy('02'),
+  closed('03'),
+  finished('04'),
+  storage('05'),
+  migration('06'),
+  inaccessible('07'),
+  unknown('00');
+
+  const ProgressCause(this.suffix);
+  final String suffix;
+}
+
+enum ResumeStep {
+  read('W1'),
+  open('W4'),
+  restart('W5'),
+  unavailable('R101'),
+  timeout('R102'),
+  rejected('R103'),
+  ended('R104'),
+  interrupted('R105'),
+  unknown('R100');
+
+  const ResumeStep(this.code);
+  final String code;
+}
+
+final class ResumeFailure implements Exception {
+  const ResumeFailure(this.step, [this.cause]);
+  final ResumeStep step;
+  final ProgressCause? cause;
+  String get code => switch (step) {
+    ResumeStep.read || ResumeStep.open || ResumeStep.restart =>
+      '${step.code}${(cause ?? ProgressCause.unknown).suffix}',
+    _ => step.code,
+  };
+}
+
 typedef OnDemandProgress = ({
+  ResumeFailure? resumeFailure,
   PlaybackInformation? information,
   OnDemandPhase phase,
   Duration position,
   bool seek,
 });
 
-abstract interface class OnDemandSession {
+/// Bound by the host to a single authorised movie or episode.
+typedef PlaybackHistory = ({
+  Duration? resume,
+  void Function(Duration position, Duration? duration) observe,
+  void Function() flush,
+  void Function(bool ended) finish,
+});
+
+abstract interface class OnDemandSession implements TrackSelection {
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed);
   void pause(bool value);
   void seek(Duration position);
@@ -176,8 +330,13 @@ enum LiveEvent {
   failed,
 }
 
+/// A failed tune may provide a fixed terminal output cause before release.
+abstract interface class VideoFailureSource {
+  VideoProblem? get videoProblem;
+}
+
 /// One attempt at a time. Stop invalidates pending resolution synchronously.
-abstract interface class LiveTransport {
+abstract interface class LiveTransport implements TrackSelection {
   PlaybackInformation? get information;
   LiveIncompatibility? get incompatibility;
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format);

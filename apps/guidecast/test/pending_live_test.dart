@@ -21,12 +21,12 @@ import 'package:vault_testing/vault_testing.dart';
 final class _Player extends SessionPlayer implements GcVideoFeed {
   final commands = <String>[];
   final pictures =
-      StreamController<({Uint8List rgba, int columns, int rows})?>.broadcast(
-        sync: true,
-      );
+      StreamController<
+        ({Uint8List? rgba, int? textureId, int columns, int rows})?
+      >.broadcast(sync: true);
   @override
-  Stream<({Uint8List rgba, int columns, int rows})?> get frames =>
-      pictures.stream;
+  Stream<({Uint8List? rgba, int? textureId, int columns, int rows})?>
+  get frames => pictures.stream;
   int? active;
 
   @override
@@ -257,7 +257,12 @@ void main() {
           pixels[i + 2] = 180;
           pixels[i + 3] = 255;
         }
-        player.pictures.add((rgba: pixels, columns: 320, rows: 180));
+        player.pictures.add((
+          textureId: null,
+          rgba: pixels,
+          columns: 320,
+          rows: 180,
+        ));
         await Future<void>.delayed(const Duration(milliseconds: 100));
       });
       await tester.pumpAndSettle();

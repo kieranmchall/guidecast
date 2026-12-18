@@ -1,7 +1,15 @@
 part of 'engine.dart';
 
-@Native<Pointer<Void> Function(Int, Int64, Int)>(symbol: 'gc_create')
-external Pointer<Void> _create(int format, int length, int silent);
+@Native<Pointer<Void> Function(Int, Int64, Int, Int, Pointer<Int>)>(
+  symbol: 'gc_create',
+)
+external Pointer<Void> _create(
+  int format,
+  int length,
+  int silent,
+  int priorFailure,
+  Pointer<Int> failure,
+);
 @Native<Void Function(Pointer<Void>)>(symbol: 'gc_destroy')
 external void _destroy(Pointer<Void> handle);
 @Native<Int64 Function(Pointer<Void>)>(symbol: 'gc_want')
@@ -21,6 +29,8 @@ external int _event(Pointer<Void> handle);
 external int _status(Pointer<Void> handle, int key);
 @Native<Int Function(Pointer<Void>, Int)>(symbol: 'gc_track')
 external int _track(Pointer<Void> handle, int index);
+@Native<Int Function(Pointer<Void>, Int)>(symbol: 'gc_language')
+external int _language(Pointer<Void> handle, int index);
 @Native<Int Function(Pointer<Void>, Int, Int64)>(symbol: 'gc_command')
 external int _command(Pointer<Void> handle, int op, int value);
 @Native<Int Function(Pointer<Void>, Int, Int, Pointer<Uint8>, Int)>(

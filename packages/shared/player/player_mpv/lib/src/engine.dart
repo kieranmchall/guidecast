@@ -13,6 +13,7 @@ import 'destination.dart';
 import 'unsupported.dart';
 
 part 'native.dart';
+part 'output_recovery.dart';
 part 'transport.dart';
 
 /// Only fixed categories may leave the transport, never response data.
@@ -46,8 +47,32 @@ enum MediaRefusal {
   restricted,
 }
 
-/// Optional per-engine observations.
+/// Independent of the decoder. Fixed, non-sensitive fallback diagnostics.
+enum VideoOutput {
+  gpu(1, null),
+  software(0, null),
+  noRegistry(-1, 'VIDEO-REGISTRY'),
+  noGraphicsContext(-2, 'VIDEO-CONTEXT'),
+  registrationFailed(-3, 'VIDEO-TEXTURE'),
+  rendererUnavailable(-4, 'VIDEO-RENDERER'),
+  surfaceUnavailable(-5, 'VIDEO-SURFACE'),
+  renderFailed(-6, 'VIDEO-DRAW'),
+  unknown(-7, 'VIDEO-OUTPUT');
+
+  const VideoOutput(this.nativeValue, this.code);
+  final int nativeValue;
+  final String? code;
+}
+
+/// Optional per-engine observation for the trusted single-tune smoke check.
 final class MpvDiagnostics {
+  VideoOutput? _output;
+  VideoOutput? get output => _output;
+  int _textureFrames = 0;
+
+  /// Unique images acquired by the Flutter raster thread.
+  int get textureFrames => _textureFrames;
+
   /// Synchronous notification for the first fresh picture of each active tune.
   void Function(int generation)? onFirstFrame;
 
@@ -89,14 +114,15 @@ PlayerEngine createMpvPlayer(
 }) => _Engine(policy, silent, diagnostics, useEnvironmentProxy);
 
 typedef Frame = ({
-  Uint8List rgba,
+  Uint8List? rgba,
+  int? textureId,
   int columns,
   int rows,
   int sourceColumns,
   int sourceRows,
 });
 
-/// Change only the software render target. Keep the same decoder and its
+/// Change only the render target. Keep the same decoder and its
 /// unmodified display size (including the source pixel aspect).
 void composeFor(PlayerEngine player, double? ratio) {
   final engine = player as _Engine;
@@ -128,7 +154,9 @@ Stream<Frame?> framesFor(PlayerEngine player) {
   });
 }
 
+const _softwareRasterLimit = (columns: 1920, rows: 1080);
 const _chunk = 65536;
+const _switchedToSoftware = 2;
 const _poll = Duration(milliseconds: 8);
 
 final class _Engine extends SessionPlayer {
@@ -144,6 +172,9 @@ final class _Engine extends SessionPlayer {
   final bool _silent;
   final _frames = StreamController<Frame?>.broadcast();
   Frame? _latest;
+  // A renderer lost mid-stream may disable the last active track. Only the
+  // next explicit open uses this fallback, and it never initiates a request.
+  final _retry = OutputRetry();
   double? _ratio;
   int _captionPosition = _captionBottom;
   _Playback? _currentPlayback;
@@ -157,6 +188,8 @@ final class _Engine extends SessionPlayer {
 
   @override
   void load(Tune tune, MediaSource source) {
+    _diagnostics?._output = null;
+    _diagnostics?._textureFrames = 0;
     _diagnostics?._frames = 0;
     _diagnostics?._seek = 0;
     _diagnostics?._delegatedOpen = false;
@@ -230,6 +263,23 @@ final class FrameSequence {
   }
 }
 
+/// The native bridge distinguishes a rejected command from a decoder error.
+/// Keep the existing broad failure and verifier result for older consumers.
+bool handleSeekReply(
+  int event,
+  SessionPlayer player,
+  Tune tune,
+  MpvDiagnostics? diagnostics,
+) {
+  if (event != 4 && event != -2) return false;
+  if (!tune.active) return true;
+  diagnostics?._seekAccepted = event == 4;
+  if (event == -2) {
+    player.fail(tune, PlayerFailure.decode, seekFailure: SeekFailure.rejected);
+  }
+  return true;
+}
+
 final class _Playback {
   _Playback(this.engine, this.tune, this.input);
   final _Engine engine;
@@ -238,6 +288,23 @@ final class _Playback {
   Pointer<Void> handle = nullptr;
   Pointer<Uint8> _buffer = nullptr, _pixels = nullptr;
   int _pixelBytes = 0;
+  int? _texture;
+  late VideoOutput _output;
+  late final _recovery = OutputRecovery(_outputFailed);
+  bool _retried = false;
+  void _outputFailed() {
+    if (!tune.active) return;
+    if (!_retried && _recovery.waiting) {
+      engine._retry.arm(input.source.outputRetryKey, _output);
+    }
+    engine.fail(tune, _output.failure);
+  }
+
+  void _decodeFailed() {
+    if (_recovery.waiting) return _outputFailed();
+    engine.fail(tune, PlayerFailure.decode);
+  }
+
   final _pictures = FrameSequence();
   bool _resized = false;
   int _captionPosition = _captionBottom;
@@ -247,26 +314,55 @@ final class _Playback {
   List<int> _pending = const [];
   int get id => tune.generation;
 
+  void _readOutput() {
+    final value = _status(handle, 20);
+    _texture = value == VideoOutput.gpu.nativeValue ? _selected(21) : null;
+    _output = VideoOutput.values.firstWhere(
+      (v) => v.nativeValue == value,
+      orElse: () => VideoOutput.unknown,
+    );
+    engine._diagnostics?._output = _output;
+  }
+
   Future<void> start() async {
     try {
+      final prior = engine._retry.take(input.source.outputRetryKey);
+      _retried = prior < 0;
       await input.start().timeout(_timeout);
       if (!tune.active) return;
       engine._diagnostics?._delegatedOpen = input.delegatedOpen;
       _buffer = malloc<Uint8>(_chunk);
-      handle = _create(
-        switch (input.source.format) {
-          StreamFormat.transportStream || StreamFormat.hls => 0,
-          StreamFormat.mp4 => 1,
-          StreamFormat.mkv => 2,
-        },
-        tune.kind == MediaKind.live ? -1 : input.length,
-        engine._silent ? 1 : 0,
-      );
-      if (handle == nullptr) throw PlayerFailure.unavailable;
-      _deadline = Timer(
-        _timeout,
-        () => engine.fail(tune, PlayerFailure.decode),
-      );
+      final failure = calloc<Int>();
+      late final int reason;
+      try {
+        handle = _create(
+          switch (input.source.format) {
+            StreamFormat.transportStream || StreamFormat.hls => 0,
+            StreamFormat.mp4 => 1,
+            StreamFormat.mkv => 2,
+          },
+          tune.kind == MediaKind.live ? -1 : input.length,
+          engine._silent ? 1 : 0,
+          prior,
+          failure,
+        );
+        reason = failure.value;
+      } finally {
+        calloc.free(failure);
+      }
+      if (handle == nullptr) {
+        if (reason < 0 || _retried) {
+          _output = VideoOutput.values.firstWhere(
+            (v) => v.nativeValue == (reason < 0 ? reason : prior),
+          );
+          engine._diagnostics?._output = _output;
+          return _outputFailed();
+        }
+        throw PlayerFailure.unavailable;
+      }
+      _readOutput();
+      if (_retried) _recovery.begin(paused: true);
+      _deadline = Timer(_timeout, _decodeFailed);
       _clock = Timer.periodic(_poll, _tick);
     } catch (error) {
       _failure(error, MediaOperation.open);
@@ -377,10 +473,10 @@ final class _Playback {
             _observe();
           }
         } else if (event == 3) {
+          if (_recovery.waiting) return _outputFailed();
           return engine.ended(tune);
-        } else if (event == 4 || event == -2) {
-          engine._diagnostics?._seekAccepted = event == 4;
-          if (event == -2) throw PlayerFailure.decode;
+        } else if (handleSeekReply(event, engine, tune, engine._diagnostics)) {
+          if (!tune.active) return;
         } else {
           throw PlayerFailure.decode;
         }
@@ -390,6 +486,7 @@ final class _Playback {
         _render();
       }
     } catch (error) {
+      if (_recovery.waiting) return _outputFailed();
       engine.fail(
         tune,
         PlayerFailure.decode,
@@ -450,9 +547,38 @@ final class _Playback {
     _observeVideo();
     final count = _status(handle, 8);
     if (UnsupportedChecks.tracks(count) case final limit?) _limit(limit);
+    // Explicit native code order, independent of the public enum order.
+    const languages = [
+      TrackLanguage.english,
+      TrackLanguage.french,
+      TrackLanguage.spanish,
+      TrackLanguage.german,
+      TrackLanguage.italian,
+      TrackLanguage.portuguese,
+      TrackLanguage.japanese,
+      TrackLanguage.korean,
+      TrackLanguage.chinese,
+      TrackLanguage.hindi,
+      TrackLanguage.arabic,
+      TrackLanguage.dutch,
+      TrackLanguage.polish,
+      TrackLanguage.russian,
+      TrackLanguage.welsh,
+      TrackLanguage.irish,
+      TrackLanguage.scottishGaelic,
+      TrackLanguage.turkish,
+    ];
+    final audioLanguages = <int, TrackLanguage>{},
+        subtitleLanguages = <int, TrackLanguage>{};
     final audio = <int>[], subtitles = <int>[];
     for (var i = 0; i < count; i++) {
       final track = _track(handle, i);
+      if (track == 0) continue;
+      final code = _language(handle, i);
+      if (code > 0 && code <= languages.length) {
+        final labels = track > 0 ? audioLanguages : subtitleLanguages;
+        labels[track.abs()] = languages[code - 1];
+      }
       if (track > 0) audio.add(track);
       if (track < 0) subtitles.add(-track);
     }
@@ -466,10 +592,19 @@ final class _Playback {
       subtitles: List.unmodifiable(subtitles),
     );
     final aid = _selected(2), sid = _selected(3);
-    final fingerprint = '$caps/$aid/$sid';
+    final fingerprint = '$caps/$aid/$sid/$audioLanguages/$subtitleLanguages';
     if (fingerprint != _lastTracks) {
       _lastTracks = fingerprint;
-      engine.publish(TracksChanged(id, caps, aid, sid));
+      engine.publish(
+        TracksChanged(
+          id,
+          caps,
+          aid,
+          sid,
+          audioLanguages: Map.unmodifiable(audioLanguages),
+          subtitleLanguages: Map.unmodifiable(subtitleLanguages),
+        ),
+      );
     }
     final phase = switch (_status(handle, 1)) {
       1 => PlaybackPhase.paused,
@@ -477,6 +612,7 @@ final class _Playback {
       _ => PlaybackPhase.playing,
     };
     if (phase == PlaybackPhase.playing) _deadline?.cancel();
+    _recovery.pause(phase == PlaybackPhase.paused);
     if (_phase != phase) {
       _phase = phase;
       engine.publish(PhaseChanged(id, phase));
@@ -484,7 +620,14 @@ final class _Playback {
     final position = _status(handle, 0);
     if (position >= 0 && position != _lastPosition) {
       _lastPosition = position;
-      engine.publish(PositionChanged(id, Duration(milliseconds: position)));
+      final total = tune.kind == MediaKind.onDemand ? _status(handle, 13) : -1;
+      engine.publish(
+        PositionChanged(
+          id,
+          Duration(milliseconds: position),
+          duration: total > 0 ? Duration(milliseconds: total) : null,
+        ),
+      );
     }
   }
 
@@ -498,11 +641,63 @@ final class _Playback {
     // Preserve vertical resolution and subtitle metrics whenever the existing
     // pixel budget permits. Never modify mpv's source dimension properties.
     final ratio = engine._ratio;
-    final h = ratio == null
+    var h = ratio == null
         ? sourceH
         : min(sourceH, sqrt(pixelLimit / ratio).floor());
-    final w = ratio == null ? sourceW : (h * ratio).round();
+    var w = ratio == null ? sourceW : (h * ratio).round();
     if (UnsupportedChecks.frame(w, h) case final limit?) _limit(limit);
+    if (_captionPosition != engine._captionPosition) {
+      _captionPosition = engine._captionPosition;
+      // Subtitle placement must never interrupt the active playback session.
+      if (_command(handle, 4, _captionPosition) >= 0) _resized = true;
+    }
+    final texture = _texture;
+    if (texture != null) {
+      final result = _draw(handle, w, h, nullptr, _resized ? 1 : 0);
+      _resized = false;
+      final diagnostics = engine._diagnostics;
+      if (result == _switchedToSoftware || result < 0) {
+        _readOutput();
+        _recovery.begin(paused: _phase == PlaybackPhase.paused);
+        engine._latest = null;
+        engine._frames.add(null);
+        if (result < 0 || _phase == PlaybackPhase.buffering)
+          return _outputFailed();
+        return;
+      }
+      if (diagnostics != null) diagnostics._textureFrames = _status(handle, 22);
+      if (result == 0) return;
+      final fresh = _status(handle, 12) == 1;
+      if (!_recovery.present(fresh: fresh)) return;
+      if (!_pictures.present(fresh: fresh)) return;
+      diagnostics?._frames = _pictures.decoded;
+      final frame = (
+        textureId: texture,
+        rgba: null,
+        sourceColumns: sourceW,
+        sourceRows: sourceH,
+        columns: w,
+        rows: h,
+      );
+      if (engine._latest != frame) {
+        engine._latest = frame;
+        engine._frames.add(frame);
+      }
+      if (fresh && _pictures.decoded == 1 && tune.active)
+        diagnostics?.onFirstFrame?.call(id);
+      return;
+    }
+    // Bound CPU work only when a Mac cannot use the GPU. Keep original
+    // stream metadata in _observeVideo, including the actual resolution.
+    if (Platform.isMacOS &&
+        (w > _softwareRasterLimit.columns || h > _softwareRasterLimit.rows)) {
+      final scale = min(
+        _softwareRasterLimit.columns / w,
+        _softwareRasterLimit.rows / h,
+      );
+      w = max(1, (w * scale).round());
+      h = max(1, (h * scale).round());
+    }
     final length = w * h * 4;
     if (length != _pixelBytes) {
       if (_pixels != nullptr) malloc.free(_pixels);
@@ -510,19 +705,16 @@ final class _Playback {
       _pixels = malloc<Uint8>(length);
       _pixelBytes = length;
     }
-    if (_captionPosition != engine._captionPosition) {
-      _captionPosition = engine._captionPosition;
-      // Subtitle placement must never interrupt the active playback session.
-      if (_command(handle, 4, _captionPosition) >= 0) _resized = true;
-    }
     final result = _draw(handle, w, h, _pixels, _resized ? 1 : 0);
     _resized = false;
-    if (result < 0) throw PlayerFailure.decode;
+    if (result < 0) return _outputFailed();
     if (result == 1) {
       final fresh = _status(handle, 12) == 1;
+      if (!_recovery.present(fresh: fresh)) return;
       if (!_pictures.present(fresh: fresh)) return;
       engine._diagnostics?._frames = _pictures.decoded;
       engine._latest = (
+        textureId: null,
         rgba: Uint8List.fromList(_pixels.asTypedList(length)),
         sourceColumns: sourceW,
         sourceRows: sourceH,
@@ -537,6 +729,7 @@ final class _Playback {
   }
 
   void close() {
+    _recovery.cancel();
     _clock?.cancel();
     _deadline?.cancel();
     input.close();

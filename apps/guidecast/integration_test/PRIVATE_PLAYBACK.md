@@ -25,6 +25,8 @@ Serialise all provider work across jobs. Keep the usual private home and its sha
 
 The command imports only the selected section in memory, checks catalogue visibility and group access and uses the application's production session, resolver and libmpv with silent audio. An explicitly configured HTTP provider grants consent for that origin alone. TLS, destination validation, DNS pinning and isolation stay in the player. The check accepts only new native video frames, at least two seconds of advancing playback and a selected audio track. An on-demand case also requires a seek to 90 seconds, another successful range response, fresh video and renewed advancement. A short or fully cached item cannot establish this evidence. Hardware picture, speakers and A/V sync require separate verification.
 
+Terminal video output failures use the existing `result` field. The fixed categories are `videoRegistry`, `videoContext`, `videoTexture`, `videoRenderer`, `videoSurface`, `videoDraw` and `videoOutput` for an unknown cause. No renderer text is recorded. The headless software check cannot verify Flutter texture presentation.
+
 ### Authentication and account activity
 
 The fixed `result` identifies where verification stopped. A failed sign-in ends the run immediately. The second idle check occurs only after successful initial authentication and catalogue selection. Never retry a rejection to diagnose it.

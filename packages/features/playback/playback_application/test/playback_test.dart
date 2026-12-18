@@ -5,7 +5,12 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:test/test.dart';
 
-class _Transport implements LiveTransport {
+class _Transport implements LiveTransport, VideoFailureSource {
+  @override
+  VideoProblem? videoProblem;
+  @override
+  TrackResult selectTrack(PlaybackTrack choice) =>
+      fail('unexpected track selection');
   @override
   PlaybackInformation? get information => null;
   @override
@@ -99,6 +104,34 @@ void main() {
         expect(transport.calls, hasLength(4));
         session.stop();
         expect(transport.active, isFalse);
+      });
+    },
+  );
+
+  test(
+    'lost output stops retries and manual recovery keeps the current format',
+    () {
+      fakeAsync((time) {
+        session.tune(channel);
+        transport.attempts.single.add(LiveEvent.incompatible);
+        time.elapse(const Duration(seconds: 1));
+        transport.videoProblem = VideoProblem.videoContext;
+        transport.attempts.last
+          ..add(LiveEvent.playing)
+          ..add(LiveEvent.buffering)
+          ..add(LiveEvent.failed);
+        time.elapse(const Duration(minutes: 1));
+        expect(session.status, LiveStatus.failed);
+        expect(session.videoProblem?.code, 'VIDEO-CONTEXT');
+        expect(transport.active, isFalse);
+        expect(transport.calls, [LiveFormat.hls, LiveFormat.transportStream]);
+        session.retry();
+        expect(transport.calls, [
+          LiveFormat.hls,
+          LiveFormat.transportStream,
+          LiveFormat.transportStream,
+        ]);
+        expect(session.videoProblem, isNull);
       });
     },
   );

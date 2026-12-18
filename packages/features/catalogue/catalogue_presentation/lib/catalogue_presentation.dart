@@ -324,6 +324,7 @@ class CatalogueList extends StatelessWidget {
     this.details = const {},
     this.localDetail,
     this.playMovie,
+    this.viewingActions,
     this.canPlayEpisode,
     this.playEpisode,
     this.canPlay,
@@ -336,11 +337,30 @@ class CatalogueList extends StatelessWidget {
   final FocusNode back;
   final bool Function(Listing)? allowed;
   final Map<String, String> details;
-  final Future<void> Function(BuildContext, Listing, bool Function())?
+  final Widget Function(
+    Listing,
+    Episode?,
+    FocusNode?,
+    bool Function(),
+    void Function(bool),
+  )?
+  viewingActions;
+  final Future<void> Function(
+    BuildContext,
+    Listing,
+    bool Function(),
+    bool restart,
+  )?
   playMovie;
   final bool Function(Listing)? canPlay;
   final bool Function(Listing, Episode)? canPlayEpisode;
-  final Future<void> Function(BuildContext, Listing, Episode, bool Function())?
+  final Future<void> Function(
+    BuildContext,
+    Listing,
+    Episode,
+    bool Function(),
+    bool restart,
+  )?
   playEpisode;
   final String? Function(String)? localDetail;
   final Widget Function(
@@ -422,7 +442,7 @@ class CatalogueList extends StatelessWidget {
               !titles.visible(item))
             return;
           if (bloc._openDetails != null) return;
-          var requested = false;
+          var requested = false, restart = false;
           var removed = false;
           final save = favourite?.call(
             item.id.providerId,
@@ -450,6 +470,18 @@ class CatalogueList extends StatelessWidget {
                             ? 'This series is no longer available.'
                             : 'This movie is no longer available.',
                       );
+                    bool allowed() =>
+                        !info.revoked &&
+                        !bloc.isClosed &&
+                        accessible(item) &&
+                        titles.visible(item);
+                    void request(bool fromStart) {
+                      if (requested || !allowed()) return;
+                      requested = true;
+                      restart = fromStart;
+                      GcTheatre.dismissDetails(dialog);
+                    }
+
                     if (shelf == Shelf.series) {
                       return _SeriesView(
                         key: ValueKey(state.details?.seasons),
@@ -457,18 +489,16 @@ class CatalogueList extends StatelessWidget {
                         favourite: save,
                         supports: (episode) =>
                             canPlayEpisode?.call(item, episode) == true,
-                        play: (episode) async {
-                          bool allowed() =>
-                              !info.revoked &&
-                              !bloc.isClosed &&
-                              accessible(item) &&
-                              titles.visible(item);
+                        viewingActions: viewingActions,
+                        allowed: allowed,
+                        play: (episode, fromStart) async {
                           if (allowed() && episode.id.series == item.id) {
                             await playEpisode?.call(
                               dialog,
                               item,
                               episode,
                               allowed,
+                              fromStart,
                             );
                           }
                         },
@@ -498,19 +528,18 @@ class CatalogueList extends StatelessWidget {
                           ),
                           if (save != null) save,
                           if (playable)
-                            GcButton(
-                              label: 'Play',
-                              autofocus: true,
-                              onPressed: () {
-                                if (requested ||
-                                    info.revoked ||
-                                    !accessible(item) ||
-                                    !titles.visible(item))
-                                  return;
-                                requested = true;
-                                GcTheatre.dismissDetails(dialog);
-                              },
-                            ),
+                            viewingActions?.call(
+                                  item,
+                                  null,
+                                  null,
+                                  allowed,
+                                  request,
+                                ) ??
+                                GcButton(
+                                  label: 'Play',
+                                  autofocus: true,
+                                  onPressed: () => request(false),
+                                ),
                           if (state.busy)
                             const GcStatus(
                               message: 'Loading movie details…',
@@ -550,6 +579,7 @@ class CatalogueList extends StatelessWidget {
               context,
               item,
               () => !bloc.isClosed && accessible(item) && titles.visible(item),
+              restart,
             );
           }
         }

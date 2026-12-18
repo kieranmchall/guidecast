@@ -20,6 +20,13 @@ enum PlayerFailure {
   authentication,
   transport,
   decode,
+  videoRegistry,
+  videoContext,
+  videoTexture,
+  videoRenderer,
+  videoSurface,
+  videoDraw,
+  videoOutput,
   source,
 }
 
@@ -27,11 +34,20 @@ enum PlaybackPhase { opening, playing, buffering, paused, ended, stopped }
 
 /// Short-lived data-layer input. Never place it in an event or UI state.
 final class MediaSource {
-  MediaSource(this.uri, this.format, {this.permitsHandoff});
+  MediaSource(
+    this.uri,
+    this.format, {
+    this.permitsHandoff,
+    this.outputRetryKey,
+  });
 
   /// Interactive sources only. A caller must reject any echoed login data.
   /// This predicate cannot override the transport's destination checks.
   final bool Function(Uri target)? permitsHandoff;
+
+  /// Opaque identity shared only by manual retries of the same selection.
+  /// Never pass a media address, title, provider ID or account here.
+  final Object? outputRetryKey;
   final Uri uri;
   final StreamFormat format;
   @override
@@ -70,14 +86,24 @@ final class PhaseChanged extends PlayerEvent {
   final PlaybackPhase phase;
 }
 
+/// Only an explicit negative reply establishes that the command was rejected.
+enum SeekFailure { rejected }
+
 final class PlaybackFailed extends PlayerEvent {
-  const PlaybackFailed(super.generation, this.failure, {this.unsupported});
+  const PlaybackFailed(
+    super.generation,
+    this.failure, {
+    this.unsupported,
+    this.seekFailure,
+  });
   final UnsupportedMedia? unsupported;
   final PlayerFailure failure;
+  final SeekFailure? seekFailure;
 }
 
 final class PositionChanged extends PlayerEvent {
-  const PositionChanged(super.generation, this.position);
+  const PositionChanged(super.generation, this.position, {this.duration});
+  final Duration? duration;
   final Duration position;
 }
 
@@ -112,13 +138,41 @@ final class VideoChanged extends PlayerEvent {
   final SourceVideo video;
 }
 
+/// A fixed vocabulary keeps media titles and arbitrary tags out of events.
+enum TrackLanguage {
+  english('English'),
+  french('French'),
+  spanish('Spanish'),
+  german('German'),
+  italian('Italian'),
+  portuguese('Portuguese'),
+  japanese('Japanese'),
+  korean('Korean'),
+  chinese('Chinese'),
+  hindi('Hindi'),
+  arabic('Arabic'),
+  dutch('Dutch'),
+  polish('Polish'),
+  russian('Russian'),
+  welsh('Welsh'),
+  irish('Irish'),
+  scottishGaelic('Scottish Gaelic'),
+  turkish('Turkish');
+
+  const TrackLanguage(this.label);
+  final String label;
+}
+
 final class TracksChanged extends PlayerEvent {
   const TracksChanged(
     super.generation,
     this.capabilities,
     this.audio,
-    this.subtitle,
-  );
+    this.subtitle, {
+    this.audioLanguages = const {},
+    this.subtitleLanguages = const {},
+  });
+  final Map<int, TrackLanguage> audioLanguages, subtitleLanguages;
   final PlayerCapabilities capabilities;
   final int? audio;
   final int? subtitle;
@@ -131,7 +185,7 @@ abstract interface class PlayerEngine {
   Future<int> open(MediaKind kind, ResolveSource resolve);
   void pause(bool paused);
   void seek(Duration position);
-  void select(TrackKind kind, int? id);
+  void select(TrackKind kind, int? id, {TracksChanged? expected});
   void stop();
   void dispose();
 }
@@ -144,7 +198,7 @@ abstract base class SessionPlayer implements PlayerEngine {
   Tune? _current;
   Completer<int>? _opening;
   int _generation = 0;
-  PlayerCapabilities? _capabilities;
+  TracksChanged? _tracks;
 
   @override
   Stream<PlayerEvent> get events => _events.stream;
@@ -178,7 +232,7 @@ abstract base class SessionPlayer implements PlayerEngine {
 
   void publish(PlayerEvent event) {
     if (event.generation != _current?.generation) return;
-    if (event is TracksChanged) _capabilities = event.capabilities;
+    if (event is TracksChanged) _tracks = event;
     if (event is PhaseChanged && event.phase == PlaybackPhase.playing) {
       _opening?.complete(event.generation);
       _opening = null;
@@ -186,7 +240,12 @@ abstract base class SessionPlayer implements PlayerEngine {
     _events.add(event);
   }
 
-  void fail(Tune tune, PlayerFailure failure, {UnsupportedMedia? unsupported}) {
+  void fail(
+    Tune tune,
+    PlayerFailure failure, {
+    UnsupportedMedia? unsupported,
+    SeekFailure? seekFailure,
+  }) {
     if (!identical(tune, _current)) return;
     if (tune.kind == MediaKind.live &&
         (failure == PlayerFailure.unsupported ||
@@ -194,7 +253,12 @@ abstract base class SessionPlayer implements PlayerEngine {
       tune._unsupported = unsupported;
     }
     _finish(
-      PlaybackFailed(tune.generation, failure, unsupported: tune.unsupported),
+      PlaybackFailed(
+        tune.generation,
+        failure,
+        unsupported: tune.unsupported,
+        seekFailure: seekFailure,
+      ),
       failure,
     );
   }
@@ -211,7 +275,7 @@ abstract base class SessionPlayer implements PlayerEngine {
   void _finish(PlayerEvent event, PlayerFailure reason) {
     _current!._done.complete();
     _current = null;
-    _capabilities = null;
+    _tracks = null;
     _opening?.completeError(reason);
     _opening = null;
     release();
@@ -220,9 +284,8 @@ abstract base class SessionPlayer implements PlayerEngine {
 
   PlayerCapabilities get _ready {
     if (_events.isClosed) throw PlayerFailure.closed;
-    if (_opening != null || _capabilities == null)
-      throw PlayerFailure.unavailable;
-    return _capabilities!;
+    if (_opening != null || _tracks == null) throw PlayerFailure.unavailable;
+    return _tracks!.capabilities;
   }
 
   @override
@@ -238,7 +301,10 @@ abstract base class SessionPlayer implements PlayerEngine {
   }
 
   @override
-  void select(TrackKind kind, int? id) {
+  void select(TrackKind kind, int? id, {TracksChanged? expected}) {
+    // Reject even a recycled numeric ID after a new tune or track list.
+    if (expected != null && !identical(expected, _tracks))
+      throw PlayerFailure.cancelled;
     final tracks = _ready;
     final valid = kind == TrackKind.audio
         ? tracks.audio.contains(id)
