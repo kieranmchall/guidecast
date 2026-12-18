@@ -96,7 +96,7 @@ final class GuidecastSession {
   final SubtitleDeliveryAdapter? subtitleDelivery;
   PreparedSubtitleSource? _preparedSubtitles;
   bool _changingSubtitles = false;
-  int _subtitleRevision = 0;
+  Object _subtitleRevision = Object();
 
   List<int>? Function(String digest)? get resolveSubtitle =>
       _preparedSubtitles == null ? null : _resolveSubtitle;
@@ -110,14 +110,16 @@ final class GuidecastSession {
     }
     final revision = _subtitleRevision;
     final bytes = source.resolve(digest);
-    if (revision != _subtitleRevision) throw SubtitleSearchProblem.fileRead;
+    if (!identical(revision, _subtitleRevision)) {
+      throw SubtitleSearchProblem.fileRead;
+    }
     return bytes;
   }
 
   void subtitleAccountChanging(bool changing) {
     _changingSubtitles = changing;
     if (!changing) return;
-    _subtitleRevision++;
+    _subtitleRevision = Object();
     try {
       _preparedSubtitles?.invalidate();
     } catch (_) {
