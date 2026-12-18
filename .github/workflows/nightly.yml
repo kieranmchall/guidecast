@@ -1,0 +1,148 @@
+name: Guidecast macOS nightly
+on:
+  workflow_run:
+    workflows: ["Guidecast checks"]
+    branches: [main]
+    types: [completed]
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - packaging/macos/**
+permissions:
+  contents: read
+
+jobs:
+  publication-tests:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          if ! /usr/bin/python3 -c 'import yaml'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+          /usr/bin/python3 -B packaging/macos/test_nightly.py -v
+
+  package:
+    # workflow_run can also fire for PR checks. Never use PR code in that event.
+    if: >-
+      github.repository == 'kieranmchall/guidecast' &&
+      (github.event_name == 'pull_request' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.path == '.github/workflows/checks.yml' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      BUILD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+        with:
+          version: 3.50.3
+          sha256: '2a6c9fef5472d4edf8ca56ac32ba9b09220146c10e07ca219cd4b7d65cb981ae'
+      - run: brew install mpv
+      - run: packaging/macos/build.sh
+      - id: image
+        run: |
+          digest=$(shasum -a 256 dist/Guidecast-Nightly-arm64.dmg | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'workflow_run'
+        with:
+          name: mac-nightly-${{ github.run_id }}
+          path: dist/Guidecast-Nightly-arm64.dmg
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
+          compression-level: 0
+
+  publish:
+    needs: package
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'schedule' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: write
+    concurrency:
+      group: guidecast-nightly-publication
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-nightly-${{ github.run_id }}
+      # No checkout or execution of packaged code in this job.
+      - name: Publish verified image to the rolling prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REVISION: ${{ github.event.workflow_run.head_sha }}
+          DIGEST: ${{ needs.package.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          file="Guidecast-Nightly-arm64-${REVISION:0:12}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.dmg"
+          mv Guidecast-Nightly-arm64.dmg "$file"
+          echo "$DIGEST  $file" | sha256sum --check -
+          title="Guidecast Nightly for Apple silicon · $(date -u +%F)"
+          cat >notes.md <<EOF
+          Test build from [${REVISION:0:12}](https://github.com/$GH_REPO/commit/$REVISION) after the scheduled checks passed.
+
+          Requires macOS 15+ on Apple silicon and Homebrew mpv (run \`brew install mpv\`).
+          Ad hoc signed without Apple notarisation. macOS may warn when opening the download.
+          Read the [installation guide](https://github.com/$GH_REPO/blob/$REVISION/packaging/macos/INSTALL.md) first.
+
+          Download **$file** and verify SHA-256 \`$DIGEST\`.
+          EOF
+
+          # Never replace a stable release or roll a newer nightly back on a rerun.
+          api="repos/$GH_REPO"
+          old=$(gh api "$api/git/matching-refs/tags/nightly" --jq '.[] | select(.ref=="refs/tags/nightly") | .object.sha')
+          if [[ -z "$old" ]]; then
+            gh release create nightly "$file" --target "$REVISION" --title "$title" \
+              --notes-file notes.md --prerelease --latest=false
+          else
+            gh api "$api/releases/tags/nightly" >previous.json
+            jq -e '.prerelease and (.draft | not) and (.name | startswith("Guidecast Nightly for Apple silicon"))' previous.json
+            if [[ "$old" != "$REVISION" ]]; then
+              status=$(gh api "$api/compare/$old...$REVISION" --jq .status)
+              if [[ "$status" != ahead ]]; then
+                echo "::error::NIGHTLY_HISTORY — refusing to replace a newer or unrelated build"
+                exit 1
+              fi
+            fi
+            gh release upload nightly "$file"
+          fi
+
+          # Keep the last working download until the replacement is publicly retrievable.
+          gh release download nightly --pattern "$file" --dir verified
+          cmp "$file" "verified/$file"
+          if [[ -n "$old" ]]; then
+            if [[ "$old" != "$REVISION" ]]; then
+              gh api --method PATCH "$api/git/refs/tags/nightly" -f sha="$REVISION"
+            fi
+            gh release edit nightly --title "$title" --notes-file notes.md --prerelease --latest=false
+            jq -r '.assets[].name' previous.json >old-assets
+            while read -r asset; do
+              if [[ "$asset" =~ ^Guidecast-Nightly-arm64-[0-9a-f]{12}-[0-9]+-[0-9]+\.dmg$ ]]; then
+                gh release delete-asset nightly "$asset" --yes
+              fi
+            done <old-assets
+          fi
