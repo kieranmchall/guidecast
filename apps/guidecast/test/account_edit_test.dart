@@ -375,9 +375,17 @@ void main() {
       await tap('Verify and save');
       expect(find.textContaining('AC101'), findsOneWidget);
       await fill('person');
+      // A synchronous vault denial may arrive before the saving page
+      // paints. The old text controllers must still be retired.
+      handle.pending = Completer<void>()..complete();
+      await tap('Verify and save');
+      handle.pending = null;
+      expect(find.textContaining('AC303'), findsOneWidget);
+      expect(find.text('person').evaluate().isEmpty, isTrue);
+      await fill('person');
       await tap('Verify and save');
       expect(find.textContaining('Login updated.'), findsOneWidget);
-      expect(logins, [true, false, false, false, false]);
+      expect(logins, [true, false, false, false, false, false]);
       expect(accounts.library!.id == first.id, isTrue);
       expect((await handle.read(VaultKey.login)).password == 'updated', isTrue);
       expect(await handle.read(VaultKey.guide), same(guide));
@@ -461,7 +469,7 @@ void main() {
       }
       expect(find.text('Sign in to Guidecast'), findsOneWidget);
       expect(await accounts.restore(), isFalse);
-      expect(logins, hasLength(6));
+      expect(logins, hasLength(7));
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
     });
   }

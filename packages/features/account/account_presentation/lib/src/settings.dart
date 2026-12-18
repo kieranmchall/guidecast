@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart'
         FocusNode,
         State,
         StatefulWidget,
+        UniqueKey,
         StatelessWidget,
         Widget;
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -95,6 +96,7 @@ class _AccountFormState extends State<_AccountForm>
   final _submit = FocusNode();
   final _first = FocusNode();
   final _dialogs = GcConfirmationScope();
+  UniqueKey _formKey = UniqueKey();
   bool _hidden = false;
 
   @override
@@ -176,8 +178,9 @@ class _AccountFormState extends State<_AccountForm>
         ),
         confirm: _confirm,
         committing: () {
-          // The saving page unmounts every field. A later write failure
-          // must never resubmit a hidden draft from the previous form.
+          // A write can fail before the saving page paints. Retire the
+          // field controllers together with their backing draft.
+          _formKey = UniqueKey();
           _server = _username = _password = _pin = '';
           _bloc.show(_Phase.saving);
         },
@@ -256,6 +259,7 @@ class _AccountFormState extends State<_AccountForm>
             primary: GcPanel(
               title: 'Provider login',
               child: GcForm(
+                key: _formKey,
                 children: [
                   if (state.phase == _Phase.saved) ...[
                     const GcStatus(
