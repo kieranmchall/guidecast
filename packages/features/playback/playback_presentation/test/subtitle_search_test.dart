@@ -124,6 +124,7 @@ void main() {
     final mode = tv ? 'tv' : 'desktop';
     for (final scenario in [
       'choose',
+      'language',
       'download',
       'download-back',
       'download-relock',
@@ -167,10 +168,13 @@ void main() {
           format: 'mp4',
           episode: tv ? (id: '5', title: 'Arc A7', season: 0, number: 2) : null,
         );
+        var deviceLanguage = 'de';
+        final local = scenario == 'language' || scenario == 'unavailable';
         final watch = WatchOnDemand(
           session,
           subtitles: scenario == 'unavailable' ? null : directory,
-          preferredLanguage: 'fr',
+          preferredLanguage: local ? null : 'fr',
+          deviceLanguage: () => deviceLanguage,
           subtitleMetadata: (_) => SubtitleMetadata(
             media,
             'Luma 7Q',
@@ -375,7 +379,7 @@ void main() {
         }
         await press(activate);
         expect(find.text('Luma 7Q'), findsOneWidget);
-        expect(find.text('fr'), findsOneWidget);
+        expect(find.text(local ? 'de' : 'fr'), findsOneWidget);
         if (tv) {
           expect(find.text('0'), findsOneWidget);
           expect(find.text('2'), findsOneWidget);
@@ -407,6 +411,47 @@ void main() {
           await back();
           await back();
           await closed;
+          return;
+        }
+        if (scenario == 'language') {
+          await capture('-prefill');
+          if (tv) {
+            await press(LogicalKeyboardKey.arrowDown);
+            await press(LogicalKeyboardKey.arrowDown);
+            expect(tester.testTextInput.editingState?['text'], 'de');
+            tester.testTextInput.enterText('it');
+            await press(LogicalKeyboardKey.arrowUp);
+            await press(LogicalKeyboardKey.arrowUp);
+          } else {
+            await tester.enterText(find.byType(GcTextField).at(1), 'it');
+          }
+          deviceLanguage = 'nl';
+          session.tick(3);
+          await tester.pumpAndSettle();
+          expect(find.text('it'), findsOneWidget);
+          expect(directory.queries, isEmpty);
+          if (tv) {
+            await press(activate);
+          } else {
+            await tester.tap(find.text('Search'));
+            await tester.pumpAndSettle();
+          }
+          expect(directory.queries.single.language, 'it');
+          directory.replies.single.complete([]);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('(OS607)'), findsOneWidget);
+          await back();
+          expect(find.text('No embedded subtitles'), findsOneWidget);
+          await press(activate);
+          expect(find.text('nl'), findsOneWidget);
+          expect(directory.queries, hasLength(1));
+          await capture('-reopened');
+          await back();
+          await back();
+          await back();
+          await back();
+          await closed;
+          expect(session.starts, 1);
           return;
         }
         await press(activate);

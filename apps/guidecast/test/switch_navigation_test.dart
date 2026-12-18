@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
-import 'package:flutter/services.dart' show FontLoader;
+import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
@@ -85,12 +85,14 @@ void main() {
         );
         final player = ScriptedPlayer();
         late GuidecastSession session;
+        var language = 'es';
         await tester.pumpWidget(
           GcApp(
             tv: tv,
             home: SignedInLibrary(
               video: (_) => const GcStatus(message: 'Synthetic picture'),
               now: () => now,
+              deviceLanguage: () => language,
               openSession: () => session = GuidecastSession(
                 OriginPolicy(),
                 account: account,
@@ -136,6 +138,32 @@ void main() {
         expect(session.playback.status, LiveStatus.idle);
         expect(player.commands, ['open', 'stop', 'open']);
         expect(find.text('Synthetic picture'), findsOneWidget);
+
+        // A stale preview must not own the new movie or episode's search.
+        // Even with the service unavailable the host prefills the current
+        // device language when opening the form, not at session startup.
+        language = 'it';
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
+        await tester.pumpAndSettle();
+        await tap(find.text('Audio and subtitles'));
+        await tap(find.text('Search OpenSubtitles'));
+        expect(find.textContaining('(OS601)').hitTestable(), findsOneWidget);
+        final fields = {
+          for (final field in tester.widgetList<GcTextField>(
+            find.byType(GcTextField),
+          ))
+            field.label: field.initialValue,
+        };
+        expect(fields['Language code'], 'it');
+        expect(fields[episode ? 'Series title' : 'Movie title'], 'Item');
+        if (episode) {
+          expect(fields['Season'], '1');
+          expect(fields['Episode'], '1');
+          expect(fields['Episode title'], 'Part');
+        }
+        expect(player.commands, ['open', 'stop', 'open']);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
         await tester.pumpAndSettle();
         expect(player.commands, ['open', 'stop', 'open', 'stop']);

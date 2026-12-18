@@ -15,13 +15,38 @@ final class WatchOnDemand {
     this.receiveSubtitle,
     this.downloadSubtitle,
     this.subtitleMetadata,
-    this.preferredLanguage = 'en',
-  });
+    String? preferredLanguage,
+    String? Function()? deviceLanguage,
+  }) : _preferredLanguage = preferredLanguage,
+       _deviceLanguage = deviceLanguage;
   final SubtitleDirectory? subtitles;
   final SubtitleReceiver? receiveSubtitle;
   final SubtitleDownloader? downloadSubtitle;
   final SubtitleMetadata? Function(OnDemandTarget)? subtitleMetadata;
-  final String preferredLanguage;
+  final String? _preferredLanguage;
+  final String? Function()? _deviceLanguage;
+
+  static String? _usableLanguage(String? value) {
+    if (value == null || !subtitleLanguage(value)) return null;
+    final code = value.toLowerCase();
+    // Undetermined, multiple, no linguistic content or uncoded language.
+    if (const {'und', 'mul', 'zxx', 'mis'}.contains(code.split('-').first))
+      return null;
+    return code;
+  }
+
+  /// Read at form creation only. A change must never replace a viewer's edit.
+  String get preferredLanguage {
+    final selected = _usableLanguage(_preferredLanguage);
+    if (selected != null) return selected;
+    try {
+      return _usableLanguage(_deviceLanguage?.call()) ?? 'en';
+    } catch (_) {
+      // A device hint is optional. Never expose platform errors in the form.
+      return 'en';
+    }
+  }
+
   _SubtitlePlayback? _playback;
   SubtitleLookup? openSubtitleSearch(PlaybackInformation info) =>
       _playback?.open(info);

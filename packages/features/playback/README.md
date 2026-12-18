@@ -24,8 +24,11 @@ restores the control. Numeric track IDs are valid only for the current tune.
 Movies and episodes also offer **Search OpenSubtitles** when no tracks
 are present. The shipping build reports OS601 because it has no search
 adapter. Offline tests inject a local directory and synthetic files into
-`WatchOnDemand`. A host can supply a preferred language (default
-`en`) and editorial metadata. Edits retire previous results. Search
+`WatchOnDemand`. When opening a search the host uses the primary system
+language, without script or region, falling back to `en` if unavailable.
+An explicit subtitle language supplied to `WatchOnDemand` takes priority.
+The draft keeps edits until the viewer closes it. Reopening uses the
+current language. Edits retire previous results. Search
 requires an explicit action, and only **Choose file** hands off an exact
 result.
 

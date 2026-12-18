@@ -6,6 +6,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets(
+    'device language follows the preferred locale without territory',
+    (tester) async {
+      final platform = tester.binding.platformDispatcher;
+      addTearDown(platform.clearLocalesTestValue);
+      platform.localesTestValue = const [Locale('pt', 'BR'), Locale('es')];
+      expect(GcApp.deviceLanguage(), 'pt');
+      platform.localesTestValue = const [
+        Locale.fromSubtags(
+          languageCode: 'zh',
+          scriptCode: 'Hant',
+          countryCode: 'TW',
+        ),
+      ];
+      expect(GcApp.deviceLanguage(), 'zh');
+      platform.localesTestValue = const [];
+      expect(GcApp.deviceLanguage(), isNull);
+    },
+  );
+
   testWidgets('prefill belongs to the draft and preserves typed corrections', (
     tester,
   ) async {

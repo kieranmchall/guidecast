@@ -179,6 +179,77 @@ void main() {
     lookup = watch.openSubtitleSearch(info)!;
   });
 
+  test(
+    'prefer a configured subtitle language without consulting the device',
+    () async {
+      watch = WatchOnDemand(
+        player,
+        preferredLanguage: 'pt-br',
+        deviceLanguage: () => fail('Unexpected locale read'),
+      );
+      info = await start(movie);
+      expect(watch.openSubtitleSearch(info)!.initial.language, 'pt-br');
+    },
+  );
+
+  test(
+    'read the device once per new search and ignore unusable languages',
+    () async {
+      String? code = 'DE';
+      var reads = 0;
+      watch = WatchOnDemand(
+        player,
+        deviceLanguage: () {
+          reads++;
+          return code;
+        },
+      );
+      info = await start(movie);
+      expect(reads, 0);
+      final first = watch.openSubtitleSearch(info)!;
+      expect(first.initial.language, 'de');
+      expect(reads, 1);
+      code = 'ja';
+      expect(first.initial.language, 'de');
+      expect(watch.openSubtitleSearch(info)!.initial.language, 'ja');
+      expect(reads, 2);
+      for (final value in <String?>[
+        null,
+        '',
+        'und',
+        'mul',
+        'zxx',
+        'a/b',
+        '12',
+        'fr_CA',
+      ]) {
+        code = value;
+        expect(watch.openSubtitleSearch(info)!.initial.language, 'en');
+      }
+    },
+  );
+
+  test(
+    'ignore unhelpful settings and keep platform failures private',
+    () async {
+      for (final preference in ['und-CA', 'ZXX', 'mul', 'mis', 'bad/path']) {
+        watch = WatchOnDemand(
+          player,
+          preferredLanguage: preference,
+          deviceLanguage: () => 'nl',
+        );
+        info = await start(movie);
+        expect(watch.openSubtitleSearch(info)!.initial.language, 'nl');
+      }
+      watch = WatchOnDemand(
+        player,
+        deviceLanguage: () => throw StateError('synthetic private error'),
+      );
+      info = await start(movie);
+      expect(watch.openSubtitleSearch(info)!.initial.language, 'en');
+    },
+  );
+
   Future<List<SubtitleOffer>> results() async {
     final future = submit(lookup);
     directory.reply.complete([SubtitleFile(directory.sent)]);

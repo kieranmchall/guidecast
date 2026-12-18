@@ -124,6 +124,7 @@ class SignedInLibrary extends StatefulWidget {
     super.key,
     required this.openSession,
     this.now = DateTime.now,
+    this.deviceLanguage = GcApp.deviceLanguage,
     this.onReset,
     this.onReplaced,
     this.editor,
@@ -132,6 +133,7 @@ class SignedInLibrary extends StatefulWidget {
     this.video,
   });
   final DateTime Function() now;
+  final String? Function() deviceLanguage;
   final GcVideoSurface? video;
 
   /// Supplied only while an active live session owns the preview.
@@ -239,6 +241,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             );
           },
         ),
+        deviceLanguage: widget.deviceLanguage,
       );
       _video = widget.video ?? GuidecastVideo(session).surface;
       _protection = ProtectionBloc(

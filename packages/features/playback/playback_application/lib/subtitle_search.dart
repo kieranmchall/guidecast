@@ -94,9 +94,7 @@ final class _SubtitlePlayback {
     final initial = SubtitleMetadata(
       media,
       title,
-      language: subtitleLanguage(watch.preferredLanguage)
-          ? watch.preferredLanguage
-          : 'en',
+      language: watch.preferredLanguage,
       year: row == null ? hints?.year : null,
       episodeTitle: row == null
           ? null
