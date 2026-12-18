@@ -165,7 +165,7 @@ Future<void> _search() async {
   }
 }
 
-Future<void> _live(
+Future<bool> _live(
   GuidecastSession session,
   PlayerEngine player,
   _Source source,
@@ -229,10 +229,10 @@ Future<void> _live(
     'opens=${source.opens} segments=${source.segments} generations=${evidence.generations} '
     'phase_changes=${evidence.phaseChanges} audio=${evidence.audio}',
   );
-  if (source.opens != 1 || source.unexpected != 0 || !evidence.ok)
-    _fail('continuous playback');
+  final continuous = source.opens == 1 && source.unexpected == 0 && evidence.ok;
   session.playback.stop();
   await source.server.close(force: true);
+  return continuous;
 }
 
 Future<void> main() async {
@@ -293,20 +293,29 @@ Future<void> main() async {
   final homeFrame = _app.homeFrame!;
   stdout.writeln('ready_us=${_app.rasters[homeFrame]! - start}');
   await Future<void>.delayed(const Duration(milliseconds: 350));
+  var continuous = true;
   if (live) {
-    await _live(session, player, source, count, search);
+    continuous = await _live(session, player, source, count, search);
   } else {
     await _home(count);
     if (search) await _search();
   }
   await Future<void>.delayed(const Duration(milliseconds: 1300));
+  // Preserve the numeric evidence even on a failed continuity check.
+  var missingRaster = false;
   for (final point in _samples) {
     final raster = _app.rasters[point.frame];
-    if (raster == null || raster < point.input) _fail('missing raster');
+    if (raster == null || raster < point.input) {
+      missingRaster = true;
+      continue;
+    }
     stdout.writeln('${point.label}_us=${raster - point.input}');
   }
+  stdout.writeln('peak_rss_bytes=${ProcessInfo.maxRss}');
+  await stdout.flush();
+  if (!continuous) _fail('continuous playback');
+  if (missingRaster) _fail('missing raster');
   if (network.requests != 0 || fake.commands.isNotEmpty)
     _fail('unexpected transport');
-  stdout.writeln('peak_rss_bytes=${ProcessInfo.maxRss}');
   exit(0);
 }
