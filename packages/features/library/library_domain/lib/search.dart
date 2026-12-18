@@ -25,20 +25,29 @@ enum SearchFailure implements Exception {
 }
 
 final class SearchQuery {
-  SearchQuery(String text, {this.offset = 0})
-    : text = text.trim().toLowerCase();
+  SearchQuery(
+    String text, {
+    this.offset = 0,
+    Map<SearchKind, int>? offsets,
+    this.size = limit,
+  }) : text = text.trim().toLowerCase(),
+       offsets = offsets == null ? null : Map.unmodifiable(offsets);
   static const limit = 6;
   final String text;
-  final int offset;
+  final int offset, size;
+  final Map<SearchKind, int>? offsets;
 }
 
 final class SearchPage {
   SearchPage(
     this.visible, {
     Iterable<SearchHit> hits = const [],
-    this.more = false,
-  }) : hits = List.unmodifiable(hits);
-  final bool visible, more;
+    Iterable<SearchKind> continued = const [],
+  }) : hits = List.unmodifiable(hits),
+       continued = Set.unmodifiable(continued);
+  final bool visible;
+  final Set<SearchKind> continued;
+  bool get more => continued.isNotEmpty;
   final List<SearchHit> hits;
 }
 

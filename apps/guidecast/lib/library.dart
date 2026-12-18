@@ -834,6 +834,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         ),
         search: (field, back) => LibrarySearch(
           source: _search,
+          loadPoster: loadPoster,
           field: field,
           back: back,
           open: (context, hit) => openLocal(context, hit, field),

@@ -1,0 +1,127 @@
+part of 'navigation.dart';
+
+/// The range callback uses absolute indices. A missing child is waiting
+/// for a bounded read, never a recycled card from a different result.
+abstract interface class GcResultFeed {
+  int get count;
+  Widget? Function(int index) get card;
+  void Function(int first, int last) get reveal;
+}
+
+/// One per result type and search edit. Keep only position across a
+/// catalogue refresh, never a widget, listing, query or image.
+final class GcResultMemory {
+  double _offset = browse.first.toDouble();
+}
+
+class GcResultRow extends StatefulWidget {
+  const GcResultRow({
+    super.key,
+    required this.title,
+    required this.feed,
+    required this.memory,
+    this.posters = false,
+    this.programmes = false,
+  });
+
+  final String title;
+  final GcResultFeed feed;
+  final GcResultMemory memory;
+  final bool posters, programmes;
+
+  @override
+  State<GcResultRow> createState() => _ResultRowState();
+}
+
+class _ResultRowState extends State<GcResultRow> {
+  late final _scroll = ScrollController(
+    initialScrollOffset: widget.memory._offset,
+    keepScrollOffset: false,
+  )..addListener(_schedule);
+  bool _scheduled = false;
+  late double _step;
+
+  void _schedule() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!mounted || !_scroll.hasClients || widget.feed.count <= browse.first)
+        return;
+      final position = _scroll.position;
+      final end = widget.feed.count - browse.step;
+      widget.memory._offset = position.pixels.clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      final first = (widget.memory._offset / _step).floor().clamp(
+        browse.first,
+        end,
+      );
+      final last =
+          ((widget.memory._offset + position.viewportDimension) / _step)
+              .floor()
+              .clamp(first, end);
+      widget.feed.reveal(first, last);
+    });
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final roles = Roles.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: roles.panelInset,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(
+            widget.title,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+        ),
+        LayoutBuilder(
+          builder: (context, box) {
+            final width = widget.posters
+                ? browse.posterWidth
+                : roles.shelfWidth(context, box.maxWidth);
+            final height = widget.posters
+                ? GcPosterCard.height(context)
+                : roles.resultHeight(context, programmes: widget.programmes);
+            _step = width + roles.cardGap;
+            _schedule();
+            return SizedBox(
+              height: height,
+              child: ListView.builder(
+                primary: false,
+                controller: _scroll,
+                scrollDirection: Axis.horizontal,
+                itemCount: widget.feed.count,
+                itemExtent: _step,
+                itemBuilder: (_, index) {
+                  final card = widget.feed.card(index);
+                  if (card == null) return const SizedBox.shrink();
+                  return Padding(
+                    padding: EdgeInsetsDirectional.only(end: roles.cardGap),
+                    child: widget.posters
+                        ? card
+                        : Align(
+                            alignment: AlignmentDirectional.topStart,
+                            child: card,
+                          ),
+                  );
+                },
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}

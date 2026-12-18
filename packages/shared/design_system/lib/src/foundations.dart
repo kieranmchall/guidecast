@@ -17,6 +17,7 @@ const _jumbo = 64.0;
 const _minimumColumns = 1;
 const _maximumColumns = 3;
 const _tileWidth = 232.0;
+const _programmeGaps = 3;
 const _artExtent = 108.0;
 const _transportOpacity = 0.76;
 const _artOpacity = 0.24;
@@ -50,6 +51,30 @@ class Roles extends ThemeExtension<Roles> {
   final bool tv;
   final double panelInset;
   double get artExtent => _artExtent;
+  double resultHeight(BuildContext context, {required bool programmes}) {
+    final text = Theme.of(context).textTheme;
+    double lines(TextStyle? style) {
+      final painter = TextPainter(
+        text: TextSpan(text: 'A', style: style),
+        textScaler: MediaQuery.textScalerOf(context),
+        textDirection: Directionality.of(context),
+      );
+      final height = painter.preferredLineHeight.ceilToDouble();
+      painter.dispose();
+      return height * browse.labelLines;
+    }
+
+    return panelInset +
+        panelInset +
+        (programmes
+            ? brandExtent +
+                  sectionGap +
+                  metadataGap * _programmeGaps +
+                  lines(text.headlineSmall) +
+                  lines(text.bodyLarge)
+            : lines(text.titleMedium));
+  }
+
   double get brandExtent => _section;
   double get symbolExtent => _large;
   double get artOpacity => _artOpacity;

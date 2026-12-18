@@ -410,6 +410,8 @@ class DesignRules extends GeneralizingAstVisitor<void> {
           'GcListingFeed',
           'GcPosterLoader',
           'GcBrowseMemory',
+          'GcResultFeed',
+          'GcResultMemory',
         }.contains(element.name))
       return true;
     if (uri.toString() == 'dart:core') {

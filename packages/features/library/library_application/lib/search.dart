@@ -4,35 +4,60 @@ import 'package:library_domain/search.dart';
 
 enum SearchPhase { loading, prompt, empty, noMatches, results, unavailable }
 
+/// A bounded, contiguous part of a single horizontal row. Keep an absolute
+/// high-water mark when moving left, without retaining off-screen records.
+final class SearchWindow {
+  SearchWindow(this.offset, List<SearchHit> matches, this.more, int known)
+    : hits = List.unmodifiable(matches),
+      count = more && known > offset + matches.length
+          ? known
+          : offset + matches.length;
+
+  final int offset, count;
+  final bool more;
+  final List<SearchHit> hits;
+
+  SearchHit? at(int index) {
+    final relative = index - offset;
+    return relative < 0 ? null : hits.elementAtOrNull(relative);
+  }
+}
+
 final class SearchView {
-  SearchView(this.query, {this.page, this.failure});
+  SearchView(
+    this.query, {
+    this.visible,
+    this.failure,
+    Map<SearchKind, SearchWindow> rows = const {},
+  }) : rows = Map.unmodifiable(rows);
   final SearchQuery query;
-  final SearchPage? page;
+  final Map<SearchKind, SearchWindow> rows;
+  final bool? visible;
   final SearchFailure? failure;
 
   SearchPhase get phase {
     if (failure != null) return SearchPhase.unavailable;
-    final data = page;
-    if (data == null) return SearchPhase.loading;
-    if (!data.visible) return SearchPhase.empty;
+    if (visible == null) return SearchPhase.loading;
+    if (visible == false) return SearchPhase.empty;
     if (query.text.isEmpty) return SearchPhase.prompt;
-    return data.hits.isEmpty ? SearchPhase.noMatches : SearchPhase.results;
+    return rows.isEmpty ? SearchPhase.noMatches : SearchPhase.results;
   }
-
-  bool get previous => query.offset > 0;
 }
 
-/// Each edit and catalogue or access change invalidates the previous window
-/// before awaiting any asynchronous cancellation or replacement query.
+/// A new query or library generation retires all pending reads. Scrolling
+/// only replaces one row, so it cannot cancel or rewind an adjacent row.
 final class SearchLibrary {
   SearchLibrary(this._source);
   final SearchSource _source;
   StreamSubscription<void>? _changes;
-  StreamSubscription<SearchPage>? _work;
+  final _work = <SearchKind?, StreamSubscription<SearchPage>>{};
   SearchQuery _query = SearchQuery('');
-  Object? _generation;
   SearchView? _current;
   void Function(SearchView)? _publish;
+
+  // Enough room on either side to traverse page boundaries during a read.
+  static const _window = SearchQuery.limit * 8;
+  static const _readLimit = _window * 4;
 
   void start(void Function(SearchView) publish) {
     _publish = publish;
@@ -40,84 +65,171 @@ final class SearchLibrary {
     refresh();
   }
 
-  void edit(String text) => _load(SearchQuery(text));
-  void refresh() => _load(_query);
+  void edit(String text) =>
+      _load(SearchQuery(text, size: SearchQuery.limit * 2));
 
-  // A repeated input from the old window cannot page a replacement query,
-  // including while a refreshed catalogue is still being read.
-  void next(SearchView view) {
-    if (!current(view) || view.page?.more != true) return;
-    _load(SearchQuery(_query.text, offset: _query.offset + SearchQuery.limit));
+  void refresh() {
+    final rows = _current?.rows;
+    if (rows == null || rows.isEmpty) {
+      _load(
+        SearchQuery(_query.text, offsets: _query.offsets, size: _query.size),
+      );
+      return;
+    }
+    _load(
+      SearchQuery(
+        _query.text,
+        size: rows.values.any((row) => row.count > SearchQuery.limit)
+            ? _window
+            : SearchQuery.limit,
+        offsets: {
+          for (final kind in SearchKind.values) kind: rows[kind]?.offset ?? 0,
+        },
+      ),
+    );
   }
 
-  void previous(SearchView view) {
-    if (!current(view) || view.page == null || !view.previous) return;
-    _load(SearchQuery(_query.text, offset: _query.offset - SearchQuery.limit));
+  /// The UI reports the visible interval in absolute result indices.
+  /// Re-read a bounded neighbourhood even after a large backward fling.
+  void reveal(SearchView view, SearchKind kind, int first, int last) {
+    final row = view.rows[kind];
+    if (row == null ||
+        !identical(_current?.rows[kind], row) ||
+        _work.containsKey(kind) ||
+        first < 0 ||
+        last < first)
+      return;
+    final nearStart = row.offset > 0 && first < row.offset + SearchQuery.limit;
+    final nearEnd =
+        row.more && last >= row.offset + row.hits.length - SearchQuery.limit;
+    if (!nearStart && !nearEnd) return;
+    final visible = last - first + 1;
+    final requested = (visible + SearchQuery.limit * 2).clamp(
+      _window,
+      _readLimit,
+    );
+    final before = (requested - visible) ~/ 2;
+    final offset = first > before ? first - before : 0;
+    if (offset == row.offset && requested == row.hits.length) return;
+    _read(
+      SearchQuery(_query.text, offsets: {kind: offset}, size: requested),
+      only: kind,
+    );
   }
 
   bool current(SearchView view) => identical(_current, view);
+
   bool select(SearchView view, SearchHit hit) {
-    if (!current(view) || view.page?.hits.contains(hit) != true) return false;
+    if (!identical(_query, view.query) ||
+        _current?.rows[hit.kind]?.hits.contains(hit) != true)
+      return false;
     try {
       if (_source.allows(hit)) return true;
-      _load(_query, retry: false);
+      _load(SearchQuery(_query.text), retry: false);
     } catch (error) {
       failed(view, error);
     }
     return false;
   }
 
-  /// Failure is terminal for this read. An older route or stream cannot
-  /// overwrite a newer query, access generation or library.
   void failed(SearchView view, Object error) {
-    if (current(view)) _fail(error);
+    if (identical(_query, view.query) && _current?.phase == SearchPhase.results)
+      _fail(error);
+  }
+
+  void _cancel() {
+    for (final request in _work.values) {
+      unawaited(request.cancel());
+    }
+    _work.clear();
+  }
+
+  void _send(SearchView view) {
+    _current = view;
+    _publish?.call(view);
   }
 
   void _fail(Object error) {
-    _generation = null;
-    unawaited(_work?.cancel());
-    final failure = SearchView(
-      _query,
-      failure: error is SearchFailure ? error : SearchFailure.unknown,
+    _cancel();
+    _send(
+      SearchView(
+        _query,
+        failure: error is SearchFailure ? error : SearchFailure.unknown,
+      ),
     );
-    _current = failure;
-    _publish?.call(failure);
   }
 
   void _load(SearchQuery query, {bool retry = true}) {
     if (_publish == null) return;
-    final generation = _generation = Object();
+    _cancel();
     _query = query;
-    unawaited(_work?.cancel());
-    void send(SearchView view) {
-      if (generation != _generation) return;
-      _current = view;
-      _publish?.call(view);
-    }
+    _send(SearchView(query));
+    _read(query, retry: retry);
+  }
 
+  void _read(SearchQuery request, {SearchKind? only, bool retry = true}) {
+    final generation = _query;
+    bool active() =>
+        identical(_query, generation) &&
+        _publish != null &&
+        _current?.failure == null;
     void fail(Object error) {
-      if (generation == _generation) _fail(error);
+      if (active()) _fail(error);
     }
 
-    send(SearchView(query));
     try {
-      _work = _source
-          .read(query)
+      _work[only] = _source
+          .read(request)
           .listen(
             (page) {
-              if (generation != _generation) return;
+              if (!active()) return;
+              unawaited(_work.remove(only)?.cancel());
               try {
                 if (page.hits.any((hit) => !_source.allows(hit))) {
-                  // A relock can race a completed read. Retry once without
-                  // publishing the stale page, then wait for explicit recovery.
+                  // Never expose a relocked hit, even when the read won the race.
                   if (retry) {
-                    _load(query, retry: false);
+                    _load(SearchQuery(_query.text), retry: false);
                   } else {
                     fail(SearchFailure.stale);
                   }
                   return;
                 }
-                send(SearchView(query, page: page));
+                final rows = <SearchKind, SearchWindow>{
+                  if (only != null) ..._current!.rows,
+                };
+                for (final kind in request.offsets?.keys ?? SearchKind.values) {
+                  final matches = page.hits
+                      .where((hit) => hit.kind == kind)
+                      .toList();
+                  final offset = request.offsets?[kind] ?? 0;
+                  if (matches.isEmpty) {
+                    if (offset > 0) {
+                      // A replacement catalogue may be much smaller. Re-read
+                      // vanished windows at the start, retaining the other cursors.
+                      _load(
+                        SearchQuery(
+                          _query.text,
+                          size: request.size,
+                          offsets: {
+                            for (final k in SearchKind.values)
+                              k: k == kind ? 0 : _query.offsets?[k] ?? 0,
+                          },
+                        ),
+                        retry: retry,
+                      );
+                      return;
+                    }
+                    rows.remove(kind);
+                  } else {
+                    rows[kind] = SearchWindow(
+                      offset,
+                      matches,
+                      page.continued.contains(kind),
+                      rows[kind]?.count ?? 0,
+                    );
+                  }
+                }
+                _send(SearchView(_query, visible: page.visible, rows: rows));
               } catch (error) {
                 fail(error);
               }
@@ -131,10 +243,9 @@ final class SearchLibrary {
   }
 
   Future<void> close() async {
-    _generation = null;
     _current = null;
     _publish = null;
+    _cancel();
     await _changes?.cancel();
-    await _work?.cancel();
   }
 }
