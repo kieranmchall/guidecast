@@ -49,11 +49,11 @@
 
 @interface GCPresenter : NSObject {
 @public
-    dispatch_queue_t queue;
-    dispatch_source_t redraw;
-    // The render queue alone touches the GL context, framebuffer and pool
-    // after setup. The player thread publishes the output size and polls
-    // coalesced results. Raster callbacks only access GCTexture.
+    // Bind the context once on one thread for its entire lifetime, including
+    // setup failures and destruction. A GCD queue may switch threads.
+    dispatch_semaphore_t ready, wake, done;
+    atomic_bool requested;
+    int setup;
     atomic_uint_fast64_t size;
     atomic_int completion;
     atomic_bool stopped;
@@ -91,13 +91,8 @@ static void platform(dispatch_block_t block) {
 
 @implementation GCPresenter
 - (void)dealloc {
-    if (gl) {
-        CGLContextObj old = CGLGetCurrentContext();
-        CGLSetCurrentContext(gl);
-        if (render) mpv_render_context_free(render);
-        CGLSetCurrentContext(old);
-        CGLReleaseContext(gl);
-    }
+    // The worker has already detached libmpv while GL was current.
+    if (gl) CGLReleaseContext(gl);
     if (pool) CVPixelBufferPoolRelease(pool);
 }
 @end
@@ -144,7 +139,7 @@ static int target(GCPresenter *p, int w, int h, BOOL probe) {
         return mpv_render_context_render(p->render, drop) < 0 ? GC_RENDER_FAILED : 0;
     }
     if (status != kCVReturnSuccess) return GC_NO_TARGET;
-    GLuint fbo, tex;
+    GLuint fbo = 0, tex = 0;
     glGenFramebuffers(1, &fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glGenTextures(1, &tex);
@@ -166,7 +161,22 @@ static int target(GCPresenter *p, int w, int h, BOOL probe) {
         result = probe || mpv_render_context_render(p->render, params) >= 0
             ? GC_GPU : GC_RENDER_FAILED;
         // The IOSurface crosses APIs. Complete writes before Metal samples it.
-        glFinish();
+        // A wedged GPU must not keep Stop waiting in glFinish. Poll a
+        // bounded fence and never publish an unfinished surface.
+        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        BOOL complete = NO;
+        if (fence) {
+            for (int i = 0; i < 50 && !atomic_load(&p->stopped); ++i) {
+                GLenum wait = glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 5000000);
+                if (wait == GL_ALREADY_SIGNALED || wait == GL_CONDITION_SATISFIED) {
+                    complete = YES;
+                    break;
+                }
+                if (wait == GL_WAIT_FAILED) break;
+            }
+            glDeleteSync(fence);
+        }
+        if (!complete) result = GC_RENDER_FAILED;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &fbo);
@@ -174,8 +184,8 @@ static int target(GCPresenter *p, int w, int h, BOOL probe) {
     if (!probe && result == GC_GPU) {
         [p->texture publish:pixel];
         if (!atomic_exchange(&p->notification, true)) {
-            // Never wait for the platform thread. It can be draining this
-            // queue during stop. The texture always retains the latest frame.
+            // Never wait for the platform thread. It can be waiting for
+            // this renderer during stop. The texture always retains the latest frame.
             __weak GCPresenter *weak = p;
             dispatch_async(dispatch_get_main_queue(), ^{
                 GCPresenter *active = weak;
@@ -190,7 +200,8 @@ static int target(GCPresenter *p, int w, int h, BOOL probe) {
 }
 
 static void request_frame(void *cookie) {
-    dispatch_source_merge_data((__bridge dispatch_source_t)cookie, 1);
+    GCPresenter *p = (__bridge GCPresenter *)cookie;
+    if (!atomic_exchange(&p->requested, true)) dispatch_semaphore_signal(p->wake);
 }
 
 enum { DRAWN = 1, FRESH = 2 };
@@ -199,11 +210,6 @@ static void render_next(GCPresenter *p) {
     @autoreleasepool {
         uint64_t size = atomic_load(&p->size);
         if (!size || atomic_load(&p->stopped) || atomic_load(&p->completion) < 0) return;
-        CGLContextObj old = CGLGetCurrentContext();
-        if (CGLSetCurrentContext(p->gl)) {
-            atomic_store(&p->completion, GC_NO_GL);
-            return;
-        }
         if (mpv_render_context_update(p->render) & MPV_RENDER_UPDATE_FRAME) {
             mpv_render_frame_info frame = {0};
             mpv_render_param info = {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &frame};
@@ -214,8 +220,51 @@ static void render_next(GCPresenter *p) {
             if (result < 0) atomic_store(&p->completion, result);
             else if (result) atomic_fetch_or(&p->completion, fresh ? (DRAWN | FRESH) : DRAWN);
         }
-        CGLSetCurrentContext(old);
     }
+}
+
+static void run_renderer(GCPresenter *p, mpv_handle *mpv) {
+    @autoreleasepool {
+        int status = GC_NO_GL;
+        if (CGLSetCurrentContext(p->gl) == kCGLNoError) {
+            status = target(p, 16, 16, YES);
+            if (status == GC_GPU) {
+                mpv_opengl_init_params init = {.get_proc_address = resolve};
+                mpv_render_param params[] = {
+                    {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_OPENGL},
+                    {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &init}, {0}
+                };
+                if (mpv_render_context_create(&p->render, mpv, params) < 0) {
+                    status = GC_NO_RENDERER;
+                } else {
+                    mpv_render_context_set_update_callback(p->render, request_frame,
+                                                           (__bridge void *)p);
+                }
+            }
+        }
+        p->setup = status;
+        dispatch_semaphore_signal(p->ready);
+        if (status == GC_GPU) {
+            while (!atomic_load(&p->stopped)) {
+                dispatch_semaphore_wait(p->wake, DISPATCH_TIME_FOREVER);
+                atomic_store(&p->requested, false);
+                render_next(p);
+            }
+            mpv_render_context_set_update_callback(p->render, NULL, NULL);
+            mpv_render_context_free(p->render);
+            p->render = NULL;
+        }
+        CGLSetCurrentContext(NULL);
+        dispatch_semaphore_signal(p->done);
+    }
+}
+
+static void stop_renderer(GCPresenter *p) {
+    atomic_store(&p->stopped, true);
+    dispatch_semaphore_signal(p->wake);
+    // The renderer never calls the platform thread synchronously. The core
+    // and callback cookie must remain alive until the renderer is detached.
+    dispatch_semaphore_wait(p->done, DISPATCH_TIME_FOREVER);
 }
 
 int gc_gpu_open(mpv_handle *mpv, void **state) {
@@ -235,35 +284,21 @@ int gc_gpu_open(mpv_handle *mpv, void **state) {
         CGLError err = CGLCreateContext(format, NULL, &p->gl);
         CGLReleasePixelFormat(format);
         if (err || !p->gl) return GC_NO_GL;
-        CGLContextObj old = CGLGetCurrentContext();
-        if (CGLSetCurrentContext(p->gl)) return GC_NO_GL;
-        int status = target(p, 16, 16, YES);
-        if (status == GC_GPU) {
-            mpv_opengl_init_params init = {.get_proc_address = resolve};
-            mpv_render_param params[] = {
-                {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_OPENGL},
-                {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &init}, {0}
-            };
-            if (mpv_render_context_create(&p->render, mpv, params) < 0)
-                status = GC_NO_RENDERER;
-        }
-        CGLSetCurrentContext(old);
-        if (status != GC_GPU) return status;
         p->texture = [GCTexture new];
+        p->ready = dispatch_semaphore_create(0);
+        p->wake = dispatch_semaphore_create(0);
+        p->done = dispatch_semaphore_create(0);
+        [NSThread detachNewThreadWithBlock:^{ run_renderer(p, mpv); }];
+        dispatch_semaphore_wait(p->ready, DISPATCH_TIME_FOREVER);
+        if (p->setup != GC_GPU) {
+            stop_renderer(p);
+            return p->setup;
+        }
         platform(^{ p->name = [p->registry registerTexture:p->texture]; });
-        if (!p->name) return GC_NO_TEXTURE;
-        p->queue = dispatch_queue_create("guidecast.video", DISPATCH_QUEUE_SERIAL);
-        p->redraw = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_ADD, 0, 0, p->queue);
-        __weak GCPresenter *weak = p;
-        dispatch_source_set_event_handler(p->redraw, ^{
-            GCPresenter *current = weak;
-            if (current) render_next(current);
-        });
-        dispatch_resume(p->redraw);
-        CGLSetCurrentContext(p->gl);
-        mpv_render_context_set_update_callback(p->render, request_frame,
-                                               (__bridge void *)p->redraw);
-        CGLSetCurrentContext(old);
+        if (!p->name) {
+            stop_renderer(p);
+            return GC_NO_TEXTURE;
+        }
         *state = (__bridge_retained void *)p;
         return GC_GPU;
     }
@@ -272,16 +307,7 @@ int gc_gpu_open(mpv_handle *mpv, void **state) {
 void gc_gpu_close(void *state) {
     @autoreleasepool {
         GCPresenter *p = CFBridgingRelease(state);
-        atomic_store(&p->stopped, true);
-        dispatch_source_cancel(p->redraw);
-        dispatch_sync(p->queue, ^{
-            CGLContextObj old = CGLGetCurrentContext();
-            CGLSetCurrentContext(p->gl);
-            mpv_render_context_set_update_callback(p->render, NULL, NULL);
-            mpv_render_context_free(p->render);
-            p->render = NULL;
-            CGLSetCurrentContext(old);
-        });
+        stop_renderer(p);
         platform(^{ [p->registry unregisterTexture:p->name]; });
         p->name = 0;
     }
@@ -299,8 +325,11 @@ int64_t gc_gpu_consumed(void *state) {
 int gc_gpu_draw(void *state, int width, int height, int *fresh) {
     GCPresenter *p = (__bridge GCPresenter *)state;
     uint64_t size = ((uint64_t)width << 32) | (uint32_t)height;
-    if (atomic_exchange(&p->size, size) != size) dispatch_source_merge_data(p->redraw, 1);
-    int result = atomic_exchange(&p->completion, 0);
+    if (atomic_exchange(&p->size, size) != size) request_frame(state);
+    // Errors stay latched until teardown. Never start another GPU draw
+    // while the owner is replacing the renderer with software.
+    int result = atomic_load(&p->completion);
+    while (result >= 0 && !atomic_compare_exchange_weak(&p->completion, &result, 0)) {}
     if (result < 0) return result;
     *fresh = (result & FRESH) != 0;
     return result & DRAWN;

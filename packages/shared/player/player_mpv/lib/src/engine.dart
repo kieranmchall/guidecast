@@ -12,6 +12,7 @@ import 'package:player_core/player_core.dart';
 import 'destination.dart';
 
 part 'native.dart';
+part 'output_recovery.dart';
 part 'transport.dart';
 
 /// Only fixed categories may leave the transport, never response data.
@@ -54,7 +55,8 @@ enum VideoOutput {
   registrationFailed(-3, 'VIDEO-TEXTURE'),
   rendererUnavailable(-4, 'VIDEO-RENDERER'),
   surfaceUnavailable(-5, 'VIDEO-SURFACE'),
-  renderFailed(-6, 'VIDEO-DRAW');
+  renderFailed(-6, 'VIDEO-DRAW'),
+  unknown(-7, 'VIDEO-OUTPUT');
 
   const VideoOutput(this.nativeValue, this.code);
   final int nativeValue;
@@ -135,7 +137,7 @@ final class _Engine extends SessionPlayer {
   Frame? _latest;
   // A renderer lost mid-stream may disable the last active track. Only the
   // next explicit open uses this fallback, and it never initiates a request.
-  int _unrecoveredOutput = 0;
+  final _retry = OutputRetry();
   _Playback? _currentPlayback;
 
   @override
@@ -212,6 +214,22 @@ final class _Playback {
   Pointer<Uint8> _buffer = nullptr, _pixels = nullptr;
   int _pixelBytes = 0;
   int? _texture;
+  late VideoOutput _output;
+  late final _recovery = OutputRecovery(_outputFailed);
+  bool _retried = false;
+  void _outputFailed() {
+    if (!tune.active) return;
+    if (!_retried && _recovery.waiting) {
+      engine._retry.arm(input.source.outputRetryKey, _output);
+    }
+    engine.fail(tune, _output.failure);
+  }
+
+  void _decodeFailed() {
+    if (_recovery.waiting) return _outputFailed();
+    engine.fail(tune, PlayerFailure.decode);
+  }
+
   Timer? _clock, _deadline;
   bool _pumping = false, _started = false, _ready = false;
   int _offset = 0, _consumed = 0;
@@ -219,36 +237,54 @@ final class _Playback {
   int get id => tune.generation;
 
   void _readOutput() {
-    final value = _status(handle, 13);
-    _texture = value == VideoOutput.gpu.nativeValue ? _selected(14) : null;
-    engine._diagnostics?._output = VideoOutput.values.singleWhere(
+    final value = _status(handle, 20);
+    _texture = value == VideoOutput.gpu.nativeValue ? _selected(21) : null;
+    _output = VideoOutput.values.firstWhere(
       (v) => v.nativeValue == value,
+      orElse: () => VideoOutput.unknown,
     );
+    engine._diagnostics?._output = _output;
   }
 
   Future<void> start() async {
     try {
+      final prior = engine._retry.take(input.source.outputRetryKey);
+      _retried = prior < 0;
       await input.start().timeout(_timeout);
       if (!tune.active) return;
       engine._diagnostics?._delegatedOpen = input.delegatedOpen;
       _buffer = malloc<Uint8>(_chunk);
-      handle = _create(
-        switch (input.source.format) {
-          StreamFormat.transportStream || StreamFormat.hls => 0,
-          StreamFormat.mp4 => 1,
-          StreamFormat.mkv => 2,
-        },
-        tune.kind == MediaKind.live ? -1 : input.length,
-        engine._silent ? 1 : 0,
-        engine._unrecoveredOutput,
-      );
-      engine._unrecoveredOutput = 0;
-      if (handle == nullptr) throw PlayerFailure.unavailable;
+      final failure = calloc<Int>();
+      late final int reason;
+      try {
+        handle = _create(
+          switch (input.source.format) {
+            StreamFormat.transportStream || StreamFormat.hls => 0,
+            StreamFormat.mp4 => 1,
+            StreamFormat.mkv => 2,
+          },
+          tune.kind == MediaKind.live ? -1 : input.length,
+          engine._silent ? 1 : 0,
+          prior,
+          failure,
+        );
+        reason = failure.value;
+      } finally {
+        calloc.free(failure);
+      }
+      if (handle == nullptr) {
+        if (reason < 0 || _retried) {
+          _output = VideoOutput.values.firstWhere(
+            (v) => v.nativeValue == (reason < 0 ? reason : prior),
+          );
+          engine._diagnostics?._output = _output;
+          return _outputFailed();
+        }
+        throw PlayerFailure.unavailable;
+      }
       _readOutput();
-      _deadline = Timer(
-        _timeout,
-        () => engine.fail(tune, PlayerFailure.decode),
-      );
+      if (_retried) _recovery.begin(paused: true);
+      _deadline = Timer(_timeout, _decodeFailed);
       _clock = Timer.periodic(_poll, _tick);
     } catch (error) {
       _failure(error, MediaOperation.open);
@@ -353,6 +389,7 @@ final class _Playback {
             _observe();
           }
         } else if (event == 3) {
+          if (_recovery.waiting) return _outputFailed();
           return engine.ended(tune);
         } else if (event == 4 || event == -2) {
           engine._diagnostics?._seekAccepted = event == 4;
@@ -366,7 +403,7 @@ final class _Playback {
         _render();
       }
     } catch (_) {
-      engine.fail(tune, PlayerFailure.decode);
+      _decodeFailed();
     }
   }
 
@@ -436,6 +473,7 @@ final class _Playback {
       _ => PlaybackPhase.playing,
     };
     if (phase == PlaybackPhase.playing) _deadline?.cancel();
+    _recovery.pause(phase == PlaybackPhase.paused);
     if (_phase != phase) {
       _phase = phase;
       engine.publish(PhaseChanged(id, phase));
@@ -458,16 +496,18 @@ final class _Playback {
       final diagnostics = engine._diagnostics;
       if (result == _switchedToSoftware || result < 0) {
         _readOutput();
-        engine._unrecoveredOutput = _status(handle, 13);
+        _recovery.begin(paused: _phase == PlaybackPhase.paused);
         engine._latest = null;
         engine._frames.add(null);
-        if (result < 0) throw PlayerFailure.decode;
+        if (result < 0 || _phase == PlaybackPhase.buffering)
+          return _outputFailed();
         return;
       }
-      if (diagnostics != null) diagnostics._textureFrames = _status(handle, 15);
+      if (diagnostics != null) diagnostics._textureFrames = _status(handle, 22);
       if (result == 0) return;
-      if (diagnostics != null && _status(handle, 12) == 1)
-        diagnostics._frames++;
+      final fresh = _status(handle, 12) == 1;
+      if (!_recovery.present(fresh: fresh)) return;
+      if (fresh && diagnostics != null) diagnostics._frames++;
       final frame = (textureId: texture, rgba: null, columns: w, rows: h);
       if (engine._latest != frame) {
         engine._latest = frame;
@@ -494,10 +534,11 @@ final class _Playback {
       _pixelBytes = length;
     }
     final result = _draw(handle, w, h, _pixels);
-    if (result < 0) throw PlayerFailure.decode;
+    if (result < 0) return _outputFailed();
     if (result == 1) {
-      engine._unrecoveredOutput = 0;
-      if (engine._diagnostics != null && _status(handle, 12) == 1) {
+      final fresh = _status(handle, 12) == 1;
+      if (!_recovery.present(fresh: fresh)) return;
+      if (engine._diagnostics != null && fresh) {
         engine._diagnostics!._frames++;
       }
       engine._latest = (
@@ -511,6 +552,7 @@ final class _Playback {
   }
 
   void close() {
+    _recovery.cancel();
     _clock?.cancel();
     _deadline?.cancel();
     input.close();

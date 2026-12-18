@@ -137,7 +137,8 @@ static int software_output(Player *p) {
     return 1;
 }
 
-API Player *gc_create(int format, int64_t length, int silent, int prior_failure) {
+API Player *gc_create(int format, int64_t length, int silent, int prior_failure, int *failure) {
+    *failure = 0;
     static const char *const formats[] = {"mpegts", "mov", "matroska"};
     if (format < 0 || format > 2) return NULL;
     Player *p = calloc(1, sizeof(Player));
@@ -172,7 +173,10 @@ API Player *gc_create(int format, int64_t length, int silent, int prior_failure)
     // software presentation could start. Allow a single user-initiated retry.
     p->presentation = prior_failure < 0 ? prior_failure : gc_gpu_open(m, &p->gpu);
 #endif
-    if (!p->gpu && !software_output(p)) goto error;
+    if (!p->gpu && !software_output(p)) {
+        *failure = p->presentation < 0 ? p->presentation : GC_NO_RENDERER;
+        goto error;
+    }
     const char *command[] = {"loadfile", "guidecast://input", NULL};
     if (mpv_command_async(m, 0, command) < 0) goto error;
     return p;
@@ -262,10 +266,10 @@ API int64_t gc_status(Player *p, int key) {
     case 10: return number(p, "height");
     case 11: return video_codec(p);
     case 12: return p->fresh_frame;
-    case 13: return p->presentation;
+    case 20: return p->presentation;
 #ifdef __APPLE__
-    case 14: return p->gpu ? gc_gpu_texture(p->gpu) : 0;
-    case 15: return p->gpu ? gc_gpu_consumed(p->gpu) : 0;
+    case 21: return p->gpu ? gc_gpu_texture(p->gpu) : 0;
+    case 22: return p->gpu ? gc_gpu_consumed(p->gpu) : 0;
 #endif
     default: return -1;
     }

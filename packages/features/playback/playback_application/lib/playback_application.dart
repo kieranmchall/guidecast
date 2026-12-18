@@ -52,6 +52,9 @@ final class PlaybackSession {
   LiveStatus _status = LiveStatus.idle;
   LiveStatus get status => _status;
   LiveChannel? _channel;
+  VideoProblem? _videoProblem;
+  VideoProblem? get videoProblem =>
+      _status == LiveStatus.failed ? _videoProblem : null;
   String? get channelId => _channel?.id;
   PlaybackInformation? get information =>
       _status == LiveStatus.playing ? _transport.information : null;
@@ -69,6 +72,7 @@ final class PlaybackSession {
   void tune(LiveChannel channel) {
     if (_states.isClosed) return;
     _release();
+    _videoProblem = null;
     _channel = channel;
     _format = LiveFormat.hls;
     _attempt = 0;
@@ -77,7 +81,12 @@ final class PlaybackSession {
   }
 
   void retry() {
-    if (_status == LiveStatus.failed && _channel != null) tune(_channel!);
+    if (_status != LiveStatus.failed || _channel == null) return;
+    if (_videoProblem == null) return tune(_channel!);
+    // A display failure must not switch back to an already rejected format.
+    _videoProblem = null;
+    _publish(LiveStatus.loading);
+    _start();
   }
 
   void _start() {
@@ -110,6 +119,9 @@ final class PlaybackSession {
         case LiveEvent.blocked:
           _finish(LiveStatus.blocked);
         case LiveEvent.failed:
+          if (_transport case VideoFailureSource(:final videoProblem)) {
+            _videoProblem = videoProblem;
+          }
           _finish(LiveStatus.failed);
       }
     }

@@ -10,7 +10,9 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
-final class _Feed implements LiveTransport {
+final class _Feed implements LiveTransport, VideoFailureSource {
+  @override
+  VideoProblem? videoProblem;
   @override
   PlaybackInformation? get information => null;
   final calls = <String>[];
@@ -53,6 +55,48 @@ void main() {
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform display failure offers a manual retry and clears on recovery',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final feed = _Feed();
+        final session = PlaybackSession(feed);
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: LiveBrowser(
+              session: session,
+              surface: (_) => const GcStatus(message: 'Test signal'),
+              channels: (play, preview) => GcButton(
+                label: 'Channel',
+                onPressed: () => play('41', 'Channel'),
+              ),
+              openSettings: () => fail('Unexpected account route'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Channel'));
+        feed.videoProblem = VideoProblem.videoDraw;
+        feed.current.add(LiveEvent.failed);
+        await tester.pumpAndSettle();
+        expect(feed.calls, ['41']);
+        expect(find.textContaining('VIDEO-DRAW'), findsOneWidget);
+        expect(find.text('Retry'), findsOneWidget);
+        expect(find.text('Exit playback'), findsOneWidget);
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
+        await tester.pumpAndSettle();
+        expect(feed.calls, ['41', '41']);
+        expect(find.textContaining('VIDEO-DRAW'), findsNothing);
+      },
+    );
     testWidgets(
       '$platform stop before the first full-screen frame restores the guide',
       (tester) async {

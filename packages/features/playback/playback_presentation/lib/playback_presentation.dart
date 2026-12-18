@@ -10,6 +10,9 @@ import 'package:playback_domain/playback_domain.dart';
 
 part 'overlay.dart';
 
+String _displayError(VideoProblem problem) =>
+    'Video output failed (${problem.code}). Retry playback or exit.';
+
 enum _Control { play, toggle, rewind, forward }
 
 const _opening = (
@@ -80,21 +83,24 @@ Future<void> showOnDemand(
         builder: (_, progress) {
           final phase = progress.phase;
           final kind = item.episode == null ? 'movie' : 'episode';
-          final message = switch (phase) {
-            OnDemandPhase.loading => 'Opening $kind…',
-            OnDemandPhase.buffering => 'Buffering…',
-            OnDemandPhase.failed => 'Couldn’t play this $kind.',
-            OnDemandPhase.denied => 'Access to this $kind is restricted.',
-            OnDemandPhase.redirectBlocked =>
-              'Playback blocked by security policy.',
-            OnDemandPhase.rejected => 'Provider login rejected.',
-            OnDemandPhase.refused => 'Server refused playback.',
-            OnDemandPhase.cancelled => 'Playback stopped.',
-            OnDemandPhase.unsupported => 'Unsupported video format.',
-            OnDemandPhase.ended =>
-              item.episode == null ? 'Movie ended.' : 'Episode ended.',
-            _ => null,
-          };
+          final problem = phase.videoProblem;
+          final message = problem != null
+              ? _displayError(problem)
+              : switch (phase) {
+                  OnDemandPhase.loading => 'Opening $kind…',
+                  OnDemandPhase.buffering => 'Buffering…',
+                  OnDemandPhase.failed => 'Couldn’t play this $kind.',
+                  OnDemandPhase.denied => 'Access to this $kind is restricted.',
+                  OnDemandPhase.redirectBlocked =>
+                    'Playback blocked by security policy.',
+                  OnDemandPhase.rejected => 'Provider login rejected.',
+                  OnDemandPhase.refused => 'Server refused playback.',
+                  OnDemandPhase.cancelled => 'Playback stopped.',
+                  OnDemandPhase.unsupported => 'Unsupported video format.',
+                  OnDemandPhase.ended =>
+                    item.episode == null ? 'Movie ended.' : 'Episode ended.',
+                  _ => null,
+                };
           return PlaybackOverlay(
             surface: surface,
             exit: close,
@@ -103,9 +109,11 @@ Future<void> showOnDemand(
             announceEveryTune: false,
             terminal: phase.terminal,
             controls: (primary) => [
-              if (phase == OnDemandPhase.failed || phase == OnDemandPhase.ended)
+              if (phase == OnDemandPhase.failed ||
+                  phase == OnDemandPhase.ended ||
+                  problem != null)
                 GcButton(
-                  label: phase == OnDemandPhase.failed ? 'Retry' : 'Replay',
+                  label: phase == OnDemandPhase.ended ? 'Replay' : 'Retry',
                   focusNode: primary,
                   onPressed: () => player.add(_Control.play),
                 ),
@@ -232,20 +240,21 @@ class _BrowserState extends State<LiveBrowser> {
               information: state.information,
               surface: widget.surface,
               exit: close,
-              message: switch (status) {
-                LiveStatus.loading => 'Connecting to channel…',
-                LiveStatus.playing || LiveStatus.idle => null,
-                LiveStatus.reconnecting => 'Reconnecting…',
-                LiveStatus.rejected =>
-                  'Login rejected. Check your provider account.',
-                LiveStatus.redirectBlocked =>
-                  'Guidecast blocked a stream redirect for your safety.',
-                LiveStatus.providerLimit =>
-                  'The streaming server is limiting requests. Try again later.',
-                LiveStatus.blocked =>
-                  'Stream refused. Check your server settings.',
-                LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
-              },
+              message: session.videoProblem != null
+                  ? _displayError(session.videoProblem!)
+                  : switch (status) {
+                      LiveStatus.loading => 'Connecting to channel…',
+                      LiveStatus.playing || LiveStatus.idle => null,
+                      LiveStatus.reconnecting => 'Reconnecting…',
+                      LiveStatus.rejected =>
+                        'Login rejected. Check your provider account.',
+                      LiveStatus.redirectBlocked =>
+                        'Guidecast blocked a stream redirect for your safety.',
+                      LiveStatus.providerLimit => 'The streaming server is limiting requests. Try again later.',
+                      LiveStatus.blocked =>
+                        'Stream refused. Check your server settings.',
+                      LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
+                    },
               terminal: _terminal(status),
               controls: (primary) => [
                 if (status == LiveStatus.failed)

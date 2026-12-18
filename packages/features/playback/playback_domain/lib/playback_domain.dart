@@ -35,6 +35,20 @@ final class OnDemandTarget {
       const {'mp4', 'mkv'}.contains(format?.trim().toLowerCase());
 }
 
+/// Terminal display errors are separate from input format and transport.
+enum VideoProblem {
+  videoRegistry('VIDEO-REGISTRY'),
+  videoContext('VIDEO-CONTEXT'),
+  videoTexture('VIDEO-TEXTURE'),
+  videoRenderer('VIDEO-RENDERER'),
+  videoSurface('VIDEO-SURFACE'),
+  videoDraw('VIDEO-DRAW'),
+  videoOutput('VIDEO-OUTPUT');
+
+  const VideoProblem(this.code);
+  final String code;
+}
+
 enum OnDemandPhase {
   loading,
   playing,
@@ -47,7 +61,17 @@ enum OnDemandPhase {
   rejected,
   refused,
   cancelled,
+  videoRegistry(VideoProblem.videoRegistry),
+  videoContext(VideoProblem.videoContext),
+  videoTexture(VideoProblem.videoTexture),
+  videoRenderer(VideoProblem.videoRenderer),
+  videoSurface(VideoProblem.videoSurface),
+  videoDraw(VideoProblem.videoDraw),
+  videoOutput(VideoProblem.videoOutput),
   ended;
+
+  const OnDemandPhase([this.videoProblem]);
+  final VideoProblem? videoProblem;
 
   bool get terminal => switch (this) {
     loading || playing || paused || buffering => false,
@@ -122,6 +146,11 @@ enum LiveEvent {
   redirectBlocked,
   providerLimit,
   failed,
+}
+
+/// A failed tune may provide a fixed terminal output cause before release.
+abstract interface class VideoFailureSource {
+  VideoProblem? get videoProblem;
 }
 
 /// One attempt at a time. Stop invalidates pending resolution synchronously.

@@ -68,6 +68,13 @@ enum Outcome {
   preTuneLoginDifferentAccount,
   preTuneLoginCancelled,
   playerAuthentication,
+  videoRegistry,
+  videoContext,
+  videoTexture,
+  videoRenderer,
+  videoSurface,
+  videoDraw,
+  videoOutput,
   catalogueSetup,
   catalogueStorage,
   catalogueUnexpectedEmpty,
@@ -647,20 +654,7 @@ final class _Check {
         if (_done.isCompleted) return;
         switch (event) {
           case PlaybackFailed(:final failure):
-            _complete(switch (failure) {
-              PlayerFailure.decode when diagnostics.seekAccepted == false =>
-                Outcome.seekCommand,
-              PlayerFailure.authentication => Outcome.playerAuthentication,
-              // #101 adds a distinct refusal that is absent on standalone main.
-              _ when failure.name == 'serverRejected' => Outcome.refused,
-              PlayerFailure.redirectBlocked => Outcome.blockedRedirect,
-              PlayerFailure.providerLimit => Outcome.backoff,
-              PlayerFailure.refused => Outcome.refused,
-              PlayerFailure.transport => Outcome.transport,
-              PlayerFailure.unsupported => Outcome.unsupported,
-              PlayerFailure.cancelled => Outcome.cancelled,
-              _ => Outcome.failed,
-            });
+            _complete(playbackFailure(failure, diagnostics.seekAccepted));
           case PhaseChanged(:final phase):
             playing = phase == PlaybackPhase.playing;
             if (phase == PlaybackPhase.stopped ||
@@ -772,3 +766,25 @@ final class _Check {
     if (!clean) throw Outcome.cleanup;
   }
 }
+
+Outcome playbackFailure(PlayerFailure failure, bool? seekAccepted) =>
+    switch (failure) {
+      PlayerFailure.decode when seekAccepted == false => Outcome.seekCommand,
+      PlayerFailure.videoRegistry => Outcome.videoRegistry,
+      PlayerFailure.videoContext => Outcome.videoContext,
+      PlayerFailure.videoTexture => Outcome.videoTexture,
+      PlayerFailure.videoRenderer => Outcome.videoRenderer,
+      PlayerFailure.videoSurface => Outcome.videoSurface,
+      PlayerFailure.videoDraw => Outcome.videoDraw,
+      PlayerFailure.videoOutput => Outcome.videoOutput,
+      PlayerFailure.authentication => Outcome.playerAuthentication,
+      // #101 adds a distinct refusal that is absent on standalone main.
+      _ when failure.name == 'serverRejected' => Outcome.refused,
+      PlayerFailure.redirectBlocked => Outcome.blockedRedirect,
+      PlayerFailure.providerLimit => Outcome.backoff,
+      PlayerFailure.refused => Outcome.refused,
+      PlayerFailure.transport => Outcome.transport,
+      PlayerFailure.unsupported => Outcome.unsupported,
+      PlayerFailure.cancelled => Outcome.cancelled,
+      _ => Outcome.failed,
+    };

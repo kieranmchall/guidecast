@@ -45,6 +45,35 @@ final class _Probe extends SessionPlayer {
 }
 
 void main() {
+  test('an output failure cannot report a completed movie', () async {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    db.beginSection(LibraryKind.movies)
+      ..stage([ListingRow('1', 'Film')])
+      ..commit();
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+    );
+    final driver = ScriptedPlayer();
+    addTearDown(driver.dispose);
+    final session = XtreamOnDemandSession(driver, db, vault, OriginPolicy());
+    addTearDown(session.stop);
+    final phases = session.play(
+      const OnDemandTarget('1', 'Film', format: 'mp4'),
+      () => true,
+    );
+    final result = await phases.map((p) {
+      if (p.phase == OnDemandPhase.playing)
+        driver.interrupt(PlayerFailure.videoDraw);
+      return p.phase;
+    }).toList();
+    expect(result.last.videoProblem?.code, 'VIDEO-DRAW');
+    expect(result, isNot(contains(OnDemandPhase.ended)));
+    expect(driver.commands, ['open', 'stop']);
+  });
+
   test('episode identity survives duplicate titles and missing numbers, and fails closed on replacement', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);

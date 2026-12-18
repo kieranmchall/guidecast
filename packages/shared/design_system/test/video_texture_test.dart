@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:design_system/design_system.dart';
-import 'package:flutter/widgets.dart' show SizedBox, Texture, RawImage;
+import 'package:flutter/widgets.dart'
+    show Size, Rect, SizedBox, Texture, RawImage;
 import 'package:flutter_test/flutter_test.dart';
 
 typedef _Frame = ({int columns, int rows, Uint8List? rgba, int? textureId});
@@ -14,6 +15,36 @@ class _Feed implements GcVideoFeed {
 }
 
 void main() {
+  testWidgets(
+    'resizing and returning preserves one centred texture without another frame',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final feed = _Feed();
+      addTearDown(feed.controller.close);
+      await tester.pumpWidget(GcApp(home: GcVideoPicture(feed: feed)));
+      feed.controller.add((
+        textureId: 23,
+        columns: 3840,
+        rows: 2160,
+        rgba: null,
+      ));
+      for (final wide in [false, true, false]) {
+        tester.view.physicalSize = wide
+            ? const Size(1280, 720)
+            : const Size(800, 600);
+        await tester.pumpAndSettle();
+        final texture = find.byType(Texture);
+        expect(tester.widget<Texture>(texture).textureId, 23);
+        expect(
+          tester.getRect(texture),
+          wide
+              ? const Rect.fromLTWH(0, 0, 1280, 720)
+              : const Rect.fromLTWH(0, 75, 800, 450),
+        );
+      }
+    },
+  );
   testWidgets(
     'texture keeps its source aspect, replaces pending pixels and clears on stop',
     (tester) async {

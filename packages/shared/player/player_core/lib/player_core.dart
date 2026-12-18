@@ -18,6 +18,13 @@ enum PlayerFailure {
   authentication,
   transport,
   decode,
+  videoRegistry,
+  videoContext,
+  videoTexture,
+  videoRenderer,
+  videoSurface,
+  videoDraw,
+  videoOutput,
   source,
 }
 
@@ -25,11 +32,20 @@ enum PlaybackPhase { opening, playing, buffering, paused, ended, stopped }
 
 /// Short-lived data-layer input. Never place it in an event or UI state.
 final class MediaSource {
-  MediaSource(this.uri, this.format, {this.permitsHandoff});
+  MediaSource(
+    this.uri,
+    this.format, {
+    this.permitsHandoff,
+    this.outputRetryKey,
+  });
 
   /// Interactive sources only. A caller must reject any echoed login data.
   /// This predicate cannot override the transport's destination checks.
   final bool Function(Uri target)? permitsHandoff;
+
+  /// Opaque identity shared only by manual retries of the same selection.
+  /// Never pass a media address, title, provider ID or account here.
+  final Object? outputRetryKey;
   final Uri uri;
   final StreamFormat format;
   @override

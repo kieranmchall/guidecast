@@ -1,11 +1,14 @@
 part of 'engine.dart';
 
-@Native<Pointer<Void> Function(Int, Int64, Int, Int)>(symbol: 'gc_create')
+@Native<Pointer<Void> Function(Int, Int64, Int, Int, Pointer<Int>)>(
+  symbol: 'gc_create',
+)
 external Pointer<Void> _create(
   int format,
   int length,
   int silent,
   int priorFailure,
+  Pointer<Int> failure,
 );
 @Native<Void Function(Pointer<Void>)>(symbol: 'gc_destroy')
 external void _destroy(Pointer<Void> handle);

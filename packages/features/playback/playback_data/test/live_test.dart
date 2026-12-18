@@ -62,6 +62,29 @@ void main() {
     );
   });
   test(
+    'renderer errors terminate live playback without requesting another format',
+    () async {
+      final player = ScriptedPlayer();
+      addTearDown(player.dispose);
+      final transport = XtreamLive(player, vault, policy, db);
+      addTearDown(transport.stop);
+      final stream = StreamIterator(
+        transport.start(LiveChannel('1'), LiveFormat.hls).distinct(),
+      );
+      addTearDown(stream.cancel);
+      expect(await stream.moveNext(), isTrue);
+      expect(stream.current, LiveEvent.playing);
+      player.interrupt(PlayerFailure.videoSurface);
+      expect(await stream.moveNext(), isTrue);
+      expect(stream.current, LiveEvent.failed);
+      expect(transport.videoProblem?.code, 'VIDEO-SURFACE');
+      expect(player.commands, ['open', 'stop']);
+      transport.stop();
+      expect(transport.videoProblem, isNull);
+    },
+  );
+
+  test(
     'refresh into a restricted group stops playback and blocks every new tune',
     () async {
       final player = ScriptedPlayer();
