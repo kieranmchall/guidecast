@@ -47,6 +47,23 @@ final class _Service implements SubtitleAuthenticator {
   int calls = 0, cancellations = 0;
   Object? failure;
   Completer<List<SubtitleFile>>? reply;
+  final deliveries = <SubtitleFile>[];
+  late StreamController<List<int>> chunks;
+  int aborted = 0;
+
+  Stream<List<int>> deliver(
+    OpenSubtitlesSession session,
+    SubtitleFile file, {
+    required Future<void> cancelled,
+  }) {
+    if (session.token != grant.token || session.expiresAt != grant.expiresAt) {
+      throw StateError('unexpected subtitle session');
+    }
+    cancelled.then((_) => aborted++);
+    deliveries.add(file);
+    chunks = StreamController<List<int>>();
+    return chunks.stream;
+  }
 
   @override
   Future<OpenSubtitlesSession> authenticate(SubtitleLogin login) async => grant;
@@ -120,6 +137,7 @@ void main() {
       session,
       () => now,
       service.search,
+      delivery: service.deliver,
     );
     addTearDown(directory.close);
     settings = ManageSubtitleAccount(
@@ -128,7 +146,11 @@ void main() {
       onCommit: directory.accountChanging,
     );
     addTearDown(settings.close);
-    watch = WatchOnDemand(session, subtitles: directory);
+    watch = WatchOnDemand(
+      session,
+      subtitles: directory,
+      downloadSubtitle: directory.downloadSubtitle,
+    );
     addTearDown(watch.stop);
     events = [];
     final sub = watch.start(movie, () => allowed).listen(events.add);
@@ -354,5 +376,179 @@ void main() {
       );
       expect(player.commands, ['open']);
     }
+  });
+
+  group('delivery', () {
+    final cue = '1\n00:00:01,000 --> 00:00:09,000\nSynthetic\n'.codeUnits;
+    void unchanged() {
+      expect(
+        events.last.information!.tracks!
+            .singleWhere((track) => track.subtitle && track.selected)
+            .label,
+        'Subtitles off',
+      );
+      expect(player.commands, ['open']);
+      expect(player.seeks, isEmpty);
+    }
+
+    test('only the chosen exact file is dispatched, using the saved subtitle grant', () async {
+      final files = [SubtitleFile(metadata), SubtitleFile(metadata)];
+      service.reply = Completer()..complete(files);
+      final offers = (await search())!;
+      expect(service.deliveries, isEmpty);
+      await vault.replace(OpenSubtitlesSession(grant.token, expiry));
+      final selected = lookup.chooseAsync(offers.last);
+      await flush();
+      expect(service.deliveries.single, same(files.last));
+      unchanged();
+      service.chunks.add(cue);
+      await service.chunks.close();
+      expect(await selected, isTrue);
+      await flush();
+      expect(events.last.information!.tracks!.last.selected, isTrue);
+      expect(vault.reads, List.filled(4, VaultKey.openSubtitles));
+      expect(player.commands, ['open']);
+      await expectLater(
+        lookup.chooseAsync(offers.first),
+        throwsA(SubtitleSearchProblem.stale),
+      );
+    });
+
+    for (final stage in ['offered', 'streaming']) {
+      for (final action in [
+        'token',
+        'expiry',
+        'lifetime',
+        'delete',
+        'denied',
+        'same',
+        'disconnect',
+      ]) {
+        test('$action while $stage prevents attachment', () async {
+          final offer = (await search())!.single;
+          final expected = switch (action) {
+            'expiry' => SubtitleSearchProblem.downloadExpired,
+            'delete' => SubtitleSearchProblem.notConnected,
+            'denied' => SubtitleSearchProblem.sessionDenied,
+            _ => SubtitleSearchProblem.sessionChanged,
+          };
+          Future<void> choose() =>
+              expectLater(lookup.chooseAsync(offer), throwsA(expected));
+          final pending = stage == 'streaming' ? choose() : null;
+          await flush();
+          switch (action) {
+            case 'token':
+              await vault.replace(OpenSubtitlesSession('replacement', expiry));
+            case 'expiry':
+              now = expiry;
+            case 'lifetime':
+              await vault.replace(
+                OpenSubtitlesSession(grant.token, DateTime.utc(2032)),
+              );
+            case 'delete':
+              await vault.delete(VaultKey.openSubtitles);
+            case 'denied':
+              vault.failure = VaultFailure.denied;
+            case 'same':
+            case 'disconnect':
+              await change(remove: action == 'disconnect');
+              if (pending != null) expect(service.aborted, 1);
+          }
+          if (pending != null) {
+            service.chunks.add(cue);
+            await service.chunks.close();
+            await pending;
+          } else {
+            await choose();
+            expect(service.deliveries, isEmpty);
+          }
+          await flush();
+          unchanged();
+        });
+      }
+    }
+
+    for (final stage in ['dispatch', 'attach']) {
+      for (final action in [
+        'edit',
+        'stop',
+        'relock',
+        'replace',
+        'expiry',
+        'tracks',
+      ]) {
+        test(
+          '$action during secure read before $stage revokes delivery',
+          () async {
+            final offer = (await search())!.single;
+            final gate = Completer<void>();
+            if (stage == 'dispatch') vault.gate = gate;
+            final result = expectLater(
+              lookup.chooseAsync(offer),
+              switch (action) {
+                'replace' => throwsA(SubtitleSearchProblem.sessionChanged),
+                'expiry' => throwsA(SubtitleSearchProblem.downloadExpired),
+                'relock' => throwsA(SubtitleSearchProblem.selectionDenied),
+                'tracks' => throwsA(SubtitleSearchProblem.fileStale),
+                _ => completion(isFalse),
+              },
+            );
+            await flush();
+            if (stage == 'attach') {
+              vault.gate = gate;
+              service.chunks.add(cue);
+              await service.chunks.close();
+              await flush();
+            }
+            expect(vault.reads, hasLength(stage == 'dispatch' ? 3 : 4));
+            switch (action) {
+              case 'edit':
+                lookup.cancel();
+              case 'stop':
+                watch.stop();
+              case 'relock':
+                allowed = false;
+              case 'replace':
+                await change();
+              case 'expiry':
+                now = expiry;
+              case 'tracks':
+                player.tracks();
+                await flush();
+            }
+            gate.complete();
+            await result;
+            await flush();
+            expect(service.deliveries, hasLength(stage == 'dispatch' ? 0 : 1));
+            if (action == 'stop' || action == 'relock') {
+              expect(player.commands, ['open', 'stop']);
+            } else {
+              unchanged();
+            }
+          },
+        );
+      }
+    }
+
+    test(
+      'unexpected adapter error is redacted and a fresh choice succeeds',
+      () async {
+        final failure = expectLater(
+          lookup.chooseAsync((await search())!.single),
+          throwsA(SubtitleSearchProblem.downloadUnknown),
+        );
+        await flush();
+        service.chunks.addError(StateError('synthetic-grant'));
+        await service.chunks.close();
+        await failure;
+        unchanged();
+        final retry = lookup.chooseAsync((await search())!.single);
+        await flush();
+        service.chunks.add(cue);
+        await service.chunks.close();
+        expect(await retry, isTrue);
+        expect(player.commands, ['open']);
+      },
+    );
   });
 }

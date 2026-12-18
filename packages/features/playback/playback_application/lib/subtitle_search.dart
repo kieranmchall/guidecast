@@ -297,7 +297,8 @@ final class SubtitleLookup {
       return true;
     }
     final file = _claim(offer);
-    final request = _request = Completer<void>();
+    // Revoke a pending grant read before its queued continuation can dispatch.
+    final request = _request = Completer<void>.sync();
     var revoked = false;
     bool current() {
       if (request != _request || revoked) return false;

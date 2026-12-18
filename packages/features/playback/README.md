@@ -32,8 +32,17 @@ write begins. Expiry, editing and leaving playback also retire the request.
 
 OS608 means the grant expired, OS613 means no grant is saved and OS614
 means the session changed. OS621–OS626 and OS629 distinguish secure storage
-failures. Search alone cannot attach a file. The signed-in host has no
-download source or local resolver.
+failures. Search alone cannot attach a file. Without delivery a choice
+reports OS702.
+
+A trusted test host can also supply `GuidecastSession.subtitleDelivery`.
+Only an explicit choice passes it the exact original search result and a
+freshly read OpenSubtitles grant. To compare grants across vault reads
+without keeping the token between requests, playback data uses the existing
+`crypto` package for a private in-memory SHA-256 fingerprint, plus the
+expiry. A Settings write retires even identical grants. A second read
+checks the grant after transfer and before attachment. OS710 means the
+grant expired during selection or transfer. The host does not cache files.
 
 When opening a search the host uses the primary system
 language, without script or region, falling back to `en` if unavailable.

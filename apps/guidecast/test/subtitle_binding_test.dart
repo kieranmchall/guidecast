@@ -17,6 +17,7 @@ import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:playback_data/playback_data.dart';
 import 'package:playback_domain/subtitle_matching.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
@@ -27,7 +28,25 @@ final class _Service implements SubtitleAuthenticator {
   final OpenSubtitlesSession grant;
   final queries = <SubtitleMetadata>[];
   Completer<List<SubtitleFile>>? pending;
-  int cancellations = 0;
+
+  int cancellations = 0, aborted = 0;
+  late SubtitleFile match;
+  final chosen = <SubtitleFile>[];
+  late StreamController<List<int>> chunks;
+
+  Stream<List<int>> deliver(
+    OpenSubtitlesSession session,
+    SubtitleFile file, {
+    required Future<void> cancelled,
+  }) {
+    if (session.token != grant.token || session.expiresAt != grant.expiresAt) {
+      throw StateError('wrong grant');
+    }
+    chosen.add(file);
+    cancelled.then((_) => aborted++);
+    chunks = StreamController<List<int>>();
+    return chunks.stream;
+  }
 
   @override
   Future<OpenSubtitlesSession> authenticate(SubtitleLogin login) async {
@@ -53,7 +72,7 @@ final class _Service implements SubtitleAuthenticator {
       return reply.future;
     }
     return [
-      SubtitleFile(
+      match = SubtitleFile(
         SubtitleMetadata(
           query.media,
           query.title,
@@ -165,6 +184,7 @@ void main() {
               openVault: store.open,
               subtitleAuthenticator: service,
               subtitleSearch: service.search,
+              subtitleDelivery: service.deliver,
               createPlayer: (_) => player,
               connect: (policy) => ScopedNetworkClient(
                 network,
@@ -299,6 +319,54 @@ void main() {
       expect(find.textContaining('Festival cut').hitTestable(), findsOneWidget);
       await capture('match', 'Choose file 1');
 
+      expect(service.chosen, isEmpty);
+      if (tv) {
+        await activate();
+      } else {
+        await tap('Choose file 1');
+      }
+      expect(service.chosen.single, same(service.match));
+      expect(find.text('Downloading subtitles…').hitTestable(), findsOneWidget);
+      await capture('download', 'Cancel download');
+      final first = service.chunks;
+      await activate();
+      expect(service.aborted, 1);
+      first.addError(StateError('synthetic-grant'));
+      unawaited(first.close());
+
+      await activate();
+      await activate();
+      service.chunks.addError(SubtitleFetchFailure.quota);
+      unawaited(service.chunks.close());
+      await tester.pumpAndSettle();
+      expect(
+        find
+            .textContaining('Download limit reached. Try again later. (OS711)')
+            .hitTestable(),
+        findsOneWidget,
+      );
+      await capture('quota', 'Search');
+      await activate();
+      await activate();
+      expect(service.chosen, hasLength(3));
+      expect(service.chosen.last, same(service.match));
+      player.advance(const Duration(seconds: 4));
+      service.chunks.add(
+        '1\n00:00:01,000 --> 00:00:09,000\nFestival\n'.codeUnits,
+      );
+      unawaited(service.chunks.close());
+      await tester.pumpAndSettle();
+      expect(find.text('Cancel download'), findsNothing);
+      expect(player.commands, ['open']);
+      expect(player.seeks, isEmpty);
+      await activate();
+      await tap('Audio and subtitles');
+      final selection = find.widgetWithText(GcButton, 'Subtitle 2');
+      expect(tester.widget<GcButton>(selection).selected, isTrue);
+      await capture('attached', 'Audio 1');
+      await tap('Search OpenSubtitles');
+      expect(service.queries, hasLength(3));
+
       Future<Completer<List<SubtitleFile>>> begin() async {
         final reply = service.pending = Completer<List<SubtitleFile>>();
         await tester.tap(find.widgetWithText(GcButton, 'Search'));
@@ -326,7 +394,7 @@ void main() {
       expect(find.text('Choose file 1'), findsNothing);
       await capture('expired', 'Search');
       await activate();
-      expect(service.queries, hasLength(2));
+      expect(service.queries, hasLength(4));
 
       Future<void> renew() => handle.replace(
         OpenSubtitlesSession(
@@ -364,12 +432,12 @@ void main() {
             .hitTestable(),
         findsOneWidget,
       );
-      expect(service.queries, hasLength(3));
+      expect(service.queries, hasLength(5));
       await capture('missing', 'Search');
 
       await renew();
       final late = await begin();
-      expect(service.queries, hasLength(4));
+      expect(service.queries, hasLength(6));
       expect(player.commands, ['open']);
       expect(await handle.read(VaultKey.login), same(provider));
       expect(network.requests, 0);

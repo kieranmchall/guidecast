@@ -40,6 +40,7 @@ const _playbackDependencies = {
     'flutter',
   },
   'playback_data': {
+    'crypto',
     'database_core',
     'playback_domain',
     'network_core',

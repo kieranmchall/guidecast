@@ -4,6 +4,7 @@ resolution: workspace
 environment:
   sdk: ^3.14.0
 dependencies:
+  crypto: ^3.0.8
   playback_domain: any
   network_core: any
   player_core: any

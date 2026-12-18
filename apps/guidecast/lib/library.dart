@@ -235,7 +235,12 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       );
       final search = session.subtitleSearch;
       if (search != null && session.subtitleAuthenticator != null) {
-        _directory = SessionSubtitleDirectory(onDemand, widget.now, search);
+        _directory = SessionSubtitleDirectory(
+          onDemand,
+          widget.now,
+          search,
+          delivery: session.subtitleDelivery,
+        );
       }
       _subtitles = ManageSubtitleAccount(
         StoredSubtitleAccount(
@@ -249,6 +254,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       _watch = WatchOnDemand(
         onDemand,
         subtitles: _directory,
+        downloadSubtitle: _directory?.downloadSubtitle,
         deviceLanguage: widget.deviceLanguage,
       );
       _video = widget.video ?? GuidecastVideo(session).surface;
