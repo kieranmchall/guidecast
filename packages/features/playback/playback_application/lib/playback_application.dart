@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:playback_domain/playback_domain.dart';
 
+part 'channel_switching.dart';
+
 /// Detail retrieval is independent of playback eligibility.
 final class WatchOnDemand {
   WatchOnDemand(this._session);
@@ -100,6 +102,28 @@ final class PlaybackSession {
   Timer? _timer;
   int _attempt = 0;
   Object _generation = Object();
+  Object _selection = Object();
+  String? _latest, _previous;
+
+  /// Capture before attaching the image callback. A playing clock alone
+  /// cannot establish that the requested channel ever displayed a picture.
+  Object get generation => _generation;
+  bool confirmPicture(Object generation) {
+    if (generation != _generation || _status != LiveStatus.playing)
+      return false;
+    final id = _channel!.id;
+    if (id != _latest) {
+      _previous = _latest;
+      _latest = id;
+    }
+    return true;
+  }
+
+  void _forgetChannels() {
+    _selection = Object();
+    _previous = _latest = null;
+    _channel = null;
+  }
 
   void _publish(LiveStatus status) {
     _status = status;
@@ -110,6 +134,7 @@ final class PlaybackSession {
     if (_states.isClosed) return;
     _release();
     _issues.clear();
+    _selection = Object();
     _channel = channel;
     _format = LiveFormat.hls;
     _attempt = 0;
@@ -208,7 +233,7 @@ final class PlaybackSession {
 
   void stop() {
     if (_states.isClosed) return;
-    _channel = null;
+    _forgetChannels();
     _finish(LiveStatus.idle);
   }
 
@@ -216,7 +241,7 @@ final class PlaybackSession {
     if (_states.isClosed) return;
     _release();
     _issues.clear();
-    _channel = null;
+    _forgetChannels();
     unawaited(_states.close());
   }
 }
