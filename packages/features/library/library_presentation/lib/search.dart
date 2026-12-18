@@ -181,26 +181,33 @@ class _SearchState extends State<LibrarySearch> {
           if (identical(current.query, query)) _bloc.add(_Select(current, hit));
         }
 
-        final card = posters
-            ? GcPosterCard(
-                key: key,
-                artworkKey: key,
-                focusNode: focus,
-                label: hit.title,
-                poster: widget.loadPoster(hit),
-                onPressed: open,
-              )
-            : GcTile(
-                inRow: true,
-                key: key,
-                focusNode: focus,
-                label: hit.title,
-                detail: hit.start == null
-                    ? null
-                    : '${hit.channel} · ${hit.start!.toLocal().toString().split('.').first}',
-                symbol: GcSymbol.live,
-                onPressed: open,
-              );
+        final card = switch (kind) {
+          SearchKind.channel => GcChannelCard(
+            key: key,
+            focusNode: focus,
+            label: hit.title,
+            onPressed: open,
+          ),
+          SearchKind.movie || SearchKind.series => GcPosterCard(
+            key: key,
+            artworkKey: key,
+            focusNode: focus,
+            label: hit.title,
+            poster: widget.loadPoster(hit),
+            onPressed: open,
+          ),
+          SearchKind.programme => GcTile(
+            inRow: true,
+            key: key,
+            focusNode: focus,
+            label: hit.title,
+            detail: hit.start == null
+                ? null
+                : '${hit.channel} · ${hit.start!.toLocal().toString().split('.').first}',
+            symbol: GcSymbol.live,
+            onPressed: open,
+          ),
+        };
         _cards[hit] = (card: card, focus: focus);
         return card;
       }, (first, last) => _bloc.search.reveal(view, kind, first, last)),
