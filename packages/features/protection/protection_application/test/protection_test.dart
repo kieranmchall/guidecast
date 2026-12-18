@@ -51,7 +51,56 @@ class Store implements ProtectionStore {
   }
 }
 
+class _BrokenStore extends Store {
+  _BrokenStore(this.stage, this.error);
+  final PinStep stage;
+  final Object error;
+  @override
+  Future<bool> configured() async {
+    if (stage == PinStep.inspect) throw error;
+    return true;
+  }
+
+  @override
+  Attempts get attempts {
+    if (stage == PinStep.attempts) throw error;
+    return super.attempts;
+  }
+
+  @override
+  Future<bool> matches(String pin) async {
+    if (stage == PinStep.verify) throw error;
+    return stage == PinStep.resetAttempts;
+  }
+
+  @override
+  void record(Attempts value) => throw error;
+}
+
 void main() {
+  test('account PIN errors retain only stage and typed cause', () async {
+    for (final (step, error, code) in <(PinStep, Object, String)>[
+      (PinStep.inspect, PinCause.denied, 'AC2101'),
+      (PinStep.inspect, PinCause.missing, 'AC2103'),
+      (PinStep.attempts, PinCause.busy, 'AC2212'),
+      (PinStep.verify, PinCause.invalid, 'AC2304'),
+      (PinStep.verify, StateError('sensitive synthetic marker'), 'AC2399'),
+      (PinStep.recordFailure, PinCause.storage, 'AC2415'),
+      (PinStep.resetAttempts, PinCause.closedDatabase, 'AC2513'),
+    ]) {
+      final policy = ManageProtection(_BrokenStore(step, error), stop: () {});
+      await expectLater(
+        policy.authorizeAccount('1234'),
+        throwsA(
+          isA<PinFailure>()
+              .having((f) => f.step, 'step', step)
+              .having((f) => f.toString(), 'redacted diagnostic', code),
+        ),
+      );
+      expect(policy.pending, isNull);
+      policy.close();
+    }
+  });
   const a = (family: Family.movies, id: 'a'),
       b = (family: Family.movies, id: 'b');
   const setup = (action: Action.setPin, group: null),
@@ -67,6 +116,44 @@ void main() {
     policy = session();
   });
   tearDown(() => policy.close());
+  test(
+    'account authorization shares throttling and never unlocks a group',
+    () async {
+      expect(await policy.authorizeAccount(''), Decision.accepted);
+      store.synthetic = '1234';
+      store.protected.add(a);
+      expect(await policy.authorizeAccount(''), Decision.invalid);
+      expect(await policy.authorizeAccount('1234'), Decision.accepted);
+      expect(store.grants, isEmpty);
+      for (var i = 0; i < 2; i++) {
+        expect(await policy.authorizeAccount('1111'), Decision.incorrect);
+      }
+      expect(await policy.submit(open, current: '1111'), Decision.throttled);
+      expect(await policy.authorizeAccount('1234'), Decision.throttled);
+      expect(store.grants, isEmpty);
+    },
+  );
+
+  test(
+    'pending PIN and verified edit expire on background or relock',
+    () async {
+      store.synthetic = '1234';
+      final guard = policy.accountGuard();
+      final verification = store.delayed = Completer<bool>();
+      final attempt = policy.authorizeAccount('1234');
+      await Future<void>.delayed(Duration.zero);
+      expect(await policy.submit(open, current: '1234'), Decision.cancelled);
+      policy.background(policy.relock);
+      verification.complete(true);
+      expect(await attempt, Decision.cancelled);
+      policy.resume();
+      expect(guard(), isFalse);
+      final second = policy.accountGuard();
+      policy.relock();
+      expect(second(), isFalse);
+    },
+  );
+
   test('backgrounding while deriving a replacement preserves the existing verifier', () async {
     store.synthetic = '1234';
     final ready = store.ready = Completer<void>();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:design_system/design_system.dart';
@@ -310,6 +311,16 @@ void main() {
       await mouse.removePointer();
       expect(feed.loads, 1);
       expect(feed.activations, 0);
+      final cache = tester.binding.imageCache;
+      expect(cache.currentSize, greaterThan(0));
+      expect(cache.liveImageCount, greaterThan(0));
+      final held = OneFrameImageStreamCompleter(Completer<ImageInfo>().future);
+      cache.putIfAbsent(Object(), () => held);
+      expect(cache.pendingImageCount, greaterThan(0));
+      GcArtwork.evictAll();
+      expect(cache.currentSize, 0);
+      expect(cache.pendingImageCount, 0);
+      expect(cache.liveImageCount, 0);
     },
   );
 
