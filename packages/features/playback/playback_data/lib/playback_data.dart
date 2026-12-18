@@ -88,9 +88,16 @@ final class _TrackBinding {
 final _outputKeys = Expando<Object>();
 Object _outputKey(Object selection) => _outputKeys[selection] ??= Object();
 
+Stream<void> _accessChanges(LocalDatabase db) => db.changes
+    .where(
+      (event) =>
+          event != DatabaseChange.progress && event != DatabaseChange.guide,
+    )
+    .map<void>((_) {});
+
 /// One app-scoped session. Subscription lifetime and generation both have to
 /// match before a driver event is allowed to update the viewer.
-final class XtreamOnDemandSession implements OnDemandSession {
+final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
   XtreamOnDemandSession(
     this._engine,
     this._db,
@@ -111,6 +118,9 @@ final class XtreamOnDemandSession implements OnDemandSession {
   final LocalDatabase _db;
   final CredentialVault _vault;
   final OriginPolicy _policy;
+  @override
+  Stream<void> get accessChanges => _accessChanges(_db);
+  bool Function()? _canControl;
   StreamSubscription<DatabaseChange>? _library;
   StreamSubscription<PlayerEvent>? _events;
   StreamController<OnDemandProgress>? _output;
@@ -208,6 +218,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
       final target = resume;
       if (!playing || target == null || resumeSent || _tune?.active != true)
         return;
+      if (!permitted()) return report(OnDemandPhase.denied);
       _resumeDeadline ??= Timer(
         _resumeTimeout,
         () => resumeFailed(
@@ -235,9 +246,13 @@ final class XtreamOnDemandSession implements OnDemandSession {
       }
     }
 
+    _canControl = () {
+      if (permitted()) return true;
+      report(OnDemandPhase.denied);
+      return false;
+    };
     _library = _db.changes.listen((change) {
-      if (change == DatabaseChange.progress) return;
-      if (!permitted()) report(OnDemandPhase.denied);
+      if (change != DatabaseChange.progress) _canControl?.call();
     });
     _events = _engine.events.listen((event) {
       if (out.isClosed || event.generation != generation) return;
@@ -384,13 +399,15 @@ final class XtreamOnDemandSession implements OnDemandSession {
 
   @override
   void pause(bool value) {
-    if (_tune?.active == true) _engine.pause(value);
+    if (_tune?.active == true && _canControl?.call() == true)
+      _engine.pause(value);
   }
 
   @override
   void seek(Duration position) {
     final tune = _tune;
     if (tune == null || !tune.active || _resumeDeadline != null) return;
+    if (_canControl?.call() != true) return;
     _engine.seek(position);
     final history = _history;
     if (history == null) return;
@@ -430,6 +447,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
     _tracks = null;
     _output?.close();
     _output = null;
+    _canControl = null;
     _library?.cancel();
     _events?.cancel();
     // A queued stop can arrive after a different session has already taken
@@ -441,7 +459,8 @@ final class XtreamOnDemandSession implements OnDemandSession {
 }
 
 /// Borrows the host's one engine. Never save an address between attempts.
-final class XtreamLive implements LiveTransport, VideoFailureSource {
+final class XtreamLive
+    implements LiveTransport, VideoFailureSource, LiveAccess {
   VideoProblem? _videoProblem;
   @override
   VideoProblem? get videoProblem => _videoProblem;
@@ -473,6 +492,25 @@ final class XtreamLive implements LiveTransport, VideoFailureSource {
       _tracks?.send(_engine, choice) ?? TrackResult.stale;
 
   @override
+  Stream<void> get accessChanges => _accessChanges(_database);
+
+  @override
+  LiveAccessFailure? restriction(LiveChannel channel) {
+    try {
+      final key = LibraryKey(LibraryKind.live, channel.id);
+      final current = channel.searchCurrent;
+      // Hidden groups are searchable. A route cannot override a lock or
+      // substitute a renamed channel, even on a delayed retry.
+      final allowed = current == null
+          ? _database.containsListing(key)
+          : current() && _database.search.listing(key)?.title == channel.label;
+      return allowed ? null : LiveAccessFailure.unavailable;
+    } catch (_) {
+      return LiveAccessFailure.unreadable;
+    }
+  }
+
+  @override
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
     stop();
     final events = _events = StreamController<LiveEvent>();
@@ -488,25 +526,13 @@ final class XtreamLive implements LiveTransport, VideoFailureSource {
       events.add(event);
     }
 
-    final key = LibraryKey(LibraryKind.live, channel.id);
-    bool permitted() {
-      try {
-        final current = channel.searchCurrent;
-        if (current == null) return _database.containsListing(key);
-        // Hidden groups are searchable. A route cannot override a lock or
-        // substitute a renamed channel, even on a delayed retry.
-        return current() &&
-            _database.search.listing(key)?.title == channel.label;
-      } catch (_) {
-        return false;
-      }
-    }
+    bool permitted() => restriction(channel) == null;
 
     // A refresh may move a playing channel into a protected group. Invalidate
     // the engine even while source resolution is waiting for secure storage.
     _membership = _database.changes.listen((change) {
       if (events.isClosed ||
-          change == DatabaseChange.favourites ||
+          change == DatabaseChange.progress ||
           (change == DatabaseChange.guide && channel.searchCurrent == null) ||
           permitted())
         return;
@@ -555,8 +581,7 @@ final class XtreamLive implements LiveTransport, VideoFailureSource {
     });
     Future<void> open() async {
       try {
-        if (channel.searchCurrent != null && !permitted())
-          throw PlayerFailure.refused;
+        if (!permitted()) throw PlayerFailure.refused;
         generation = await _engine.open(MediaKind.live, (tune) async {
           opening = tune;
           final credentials = await _vault.read(VaultKey.login);

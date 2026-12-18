@@ -5,7 +5,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show FocusManager, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -70,11 +70,15 @@ void main() {
       db.beginSection(LibraryKind.live)
         ..stage([
           GroupRow('g', 'Local'),
-          ListingRow('1', 'City TV', groups: ['g'], guideId: 'City'),
+          GroupRow('p', 'Private'),
+          ListingRow('1', 'City TV', groups: ['g', 'p'], guideId: 'City'),
           ListingRow('2', 'Lake TV', groups: ['g'], guideId: 'Lake'),
           ListingRow('3', 'Valley TV', groups: ['g']),
         ])
         ..commit(success: now);
+      final shared = LibraryKey(LibraryKind.live, 'p');
+      db.setProtected(shared, enabled: true);
+      db.unlockGroup(shared);
       for (final kind in [LibraryKind.movies, LibraryKind.series]) {
         db.beginSection(kind).commit(success: now);
       }
@@ -185,6 +189,24 @@ void main() {
       expect(find.text('Exit playback'), findsOneWidget);
       expect(find.text('Synthetic picture'), findsOneWidget);
       await capture('controls');
+      final controls = tester.widget<PlaybackOverlay>(full).switching!;
+      expect(controls.canReturn, isTrue);
+      expect(controls.canStep(forward: false), isTrue);
+      if (tv) controls.step(forward: false);
+      db.relockGroups();
+      if (!tv) controls.previous();
+      // The step timer must be retired even if the lock opens before
+      // its debounce period expires.
+      await tester.pump();
+      await tester.pump();
+      expect(controls.canReturn, isFalse);
+      expect(find.text('Previous channel'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('City TV|City news')), findsNothing);
+      db.unlockGroup(shared);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 200));
+      controls.previous();
+      expect(player.commands, switched);
       await back();
       expect(full, findsOneWidget);
       expect(find.text('Exit playback'), findsNothing);
@@ -216,6 +238,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('Stream refused'), findsOneWidget);
       expect(find.textContaining('Valley TV'), findsNothing);
+      expect(session.playback.channelLabel, isNull);
+      expect(session.playback.information, isNull);
+      expect(find.text('Synthetic picture', skipOffstage: false), findsNothing);
+      expect(
+        find.bySemanticsLabel(RegExp('City TV|Lake TV|Valley TV')),
+        findsNothing,
+      );
+      expect(
+        find.textContaining('(L101) Return to the library.'),
+        findsOneWidget,
+      );
+      final focus = FocusManager.instance.primaryFocus!.context!;
+      expect(
+        find.descendant(
+          of: find.byWidget(focus.widget),
+          matching: find.text('Exit playback'),
+        ),
+        findsOneWidget,
+      );
+      await capture('preview-relocked');
       expect(player.commands, [...switched, 'stop', 'open', 'stop']);
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
     });

@@ -68,6 +68,29 @@ void main() {
       ProviderCredentials(base.toString(), 'user+', 'secret? &#'),
     );
   });
+  test('a locked shared station cannot start engine resolution', () async {
+    const live = LibraryKind.live;
+    db.beginSection(live)
+      ..stage([
+        GroupRow('a', 'First'),
+        GroupRow('b', 'Second'),
+        ListingRow('1', 'Station', groups: ['a', 'b']),
+      ])
+      ..commit();
+    db.setProtected(LibraryKey(live, 'a'), enabled: true);
+    final player = _Delayed();
+    addTearDown(player.dispose);
+    final transport = XtreamLive(player, vault, policy, db);
+    addTearDown(transport.stop);
+    for (final format in LiveFormat.values) {
+      expect(
+        await transport.start(LiveChannel('1'), format).first,
+        LiveEvent.blocked,
+      );
+    }
+    expect(player.resolutions, isEmpty);
+  });
+
   test('only a current search result may play a hidden channel and any locked membership revokes it', () async {
     const live = LibraryKind.live;
     final a = LibraryKey(live, 'a'), b = LibraryKey(live, 'b');

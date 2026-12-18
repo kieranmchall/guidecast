@@ -309,6 +309,7 @@ final class _TitleBloc extends Bloc<_TitleAction, _Info?> {
   // Invalidate immediately even when the database cannot publish a relock.
   bool revoked = false;
   void revoke() {
+    if (revoked) return;
     revoked = true;
     if (!isClosed) add(_TitleAction.revoke);
   }
@@ -585,12 +586,23 @@ class CatalogueList extends StatelessWidget {
                   info.revoked ||
                   bloc.isClosed ||
                   (!savedOnly && !titles.visible(item)) ||
-                  !accessible(item))
-                return GcStatus(
-                  message: shelf == Shelf.series
-                      ? 'This series is no longer available.'
-                      : 'This movie is no longer available.',
+                  !accessible(item)) {
+                info.revoke();
+                return GcForm(
+                  children: [
+                    GcStatus(
+                      message: shelf == Shelf.series
+                          ? 'This series is no longer available.'
+                          : 'This movie is no longer available.',
+                    ),
+                    GcButton(
+                      label: 'Back',
+                      autofocus: true,
+                      onPressed: () => GcTheatre.dismissDetails(dialog),
+                    ),
+                  ],
                 );
+              }
               bool allowed() =>
                   !info.revoked &&
                   !bloc.isClosed &&

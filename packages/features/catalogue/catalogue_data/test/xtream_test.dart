@@ -143,8 +143,14 @@ void main() {
     db.beginSection(kind)
       ..stage([
         GroupRow('g', 'Group'),
+        GroupRow('public', 'Public'),
         for (var i = 1; i <= 140; i++)
-          ListingRow('$i', 'Card $i', groups: ['g'], artwork: '$art$i.png'),
+          ListingRow(
+            '$i',
+            'Card $i',
+            groups: ['g', 'public'],
+            artwork: '$art$i.png',
+          ),
       ])
       ..commit();
     final arrived = Completer<void>(), blocked = Completer<void>();
@@ -198,7 +204,9 @@ void main() {
     expect(await titles.poster(items[3]), [12]);
     expect(await titles.poster(items[3]), [12]);
     final lock = LibraryKey(kind, 'g');
+    final cached = titles.poster(items[3]);
     db.setProtected(lock, enabled: true);
+    expect(await cached, isNull);
     await Future<void>.delayed(Duration.zero);
     expect(await titles.poster(items[3]), isNull);
     db.unlockGroup(lock);
