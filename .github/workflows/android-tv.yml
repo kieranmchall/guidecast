@@ -44,5 +44,25 @@ jobs:
         run: python3 apps/guidecast/android/check.py
       - name: Resolve locked dependencies
         run: flutter pub get --enforce-lockfile
+      - name: Verify Gradle before Android assembly
+        run: |
+          archive="$RUNNER_TEMP/gradle-9.5.0-bin.zip"
+          digest='553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746'
+          wrapper=apps/guidecast/android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fxq "distributionSha256Sum=$digest" "$wrapper"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 \
+            'https://services.gradle.org/distributions/gradle-9.5.0-bin.zip' -o "$archive"
+          echo "$digest  $archive" | sha256sum --check
+          # Give this disposable runner the verified local wrapper input.
+          python3 - "$archive" "$wrapper" <<'PY'
+          import sys
+          from pathlib import Path
+          archive, wrapper = map(Path, sys.argv[1:])
+          source = r'distributionUrl=https\://services.gradle.org/distributions/gradle-9.5.0-bin.zip'
+          properties = wrapper.read_text()
+          if properties.splitlines().count(source) != 1:
+              raise SystemExit("Unexpected Gradle distribution")
+          wrapper.write_text(properties.replace(source, 'distributionUrl=' + archive.as_uri()))
+          PY
       - name: Build and inspect the two unsigned TV packages
         run: bash apps/guidecast/android/build_unsigned.sh
