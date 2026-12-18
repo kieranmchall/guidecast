@@ -210,6 +210,11 @@ void main() {
             final file = File('${directory.path}/fixture.$ext');
             final length = await file.length();
             var starts = 0, ranges = 0, redirects = 0;
+            final seekSent = Completer<void>();
+            final rangeRequested = Completer<void>();
+            addTearDown(() {
+              if (!seekSent.isCompleted) seekSent.complete();
+            });
             server.listen((request) async {
               final response = request.response;
               try {
@@ -254,6 +259,9 @@ void main() {
                   starts++;
                 } else {
                   ranges++;
+                  if (seekSent.isCompleted && !rangeRequested.isCompleted) {
+                    rangeRequested.complete();
+                  }
                   if (invalid) {
                     if (route == _Route.ignoredSeek) {
                       response.statusCode = 200;
@@ -271,9 +279,16 @@ void main() {
                 // A chunked 206 still declares the total in Content-Range.
                 if (!delegated || episode)
                   response.contentLength = length - offset;
-                // Keep the end of the file out of the decoder's read-ahead.
+                // Prime playback without letting a slow start buffer either
+                // target. Release on command so an in-flight sequential read
+                // can finish before the player asks for the new byte offset.
+                var sent = 0;
                 await response.addStream(
                   file.openRead(offset).asyncMap((part) async {
+                    sent += part.length;
+                    if (offset == 0 && sent > length ~/ 3) {
+                      await seekSent.future;
+                    }
                     await Future<void>.delayed(
                       const Duration(milliseconds: 24),
                     );
@@ -287,7 +302,12 @@ void main() {
             });
 
             await IOOverrides.runWithIOOverrides(() async {
-              final engine = createMpvPlayer(policy, silent: true);
+              final diagnostics = MpvDiagnostics();
+              final engine = createMpvPlayer(
+                policy,
+                silent: true,
+                diagnostics: diagnostics,
+              );
               addTearDown(engine.dispose);
               final generations = <int>{};
               var opening = 0;
@@ -316,8 +336,9 @@ void main() {
               addTearDown(watch.stop);
               final pending = StreamIterator(watch.start(item, () => true));
               addTearDown(pending.cancel);
+              const timeout = Duration(seconds: 8);
               Future<OnDemandProgress> next() async {
-                while (await pending.moveNext()) {
+                while (await pending.moveNext().timeout(timeout)) {
                   final current = pending.current;
                   if (current.phase != OnDemandPhase.loading &&
                       current.phase != OnDemandPhase.buffering)
@@ -340,9 +361,14 @@ void main() {
               } else {
                 watch.seek(first, first.seekLimit! * .75);
               }
+              seekSent.complete();
+              // mpv can announce the target clock before it requests bytes.
+              // Require a new positive range and a fresh picture from the seek.
+              await rangeRequested.future.timeout(timeout);
+              expect(ranges, greaterThan(prior));
               if (invalid) {
                 OnDemandPhase? failure;
-                while (await pending.moveNext()) {
+                while (await pending.moveNext().timeout(timeout)) {
                   failure = pending.current.phase;
                 }
                 expect(failure, OnDemandPhase.failed);
@@ -351,6 +377,7 @@ void main() {
                 expect(opening, 1);
                 return;
               }
+              final frames = diagnostics.decodedFrames;
               var event = await next();
               while (event.position.inMilliseconds <=
                   (delegated ? 10200 : 13250)) {
@@ -358,10 +385,19 @@ void main() {
                 event = await next();
               }
               expect(event.phase, OnDemandPhase.playing);
-              expect(ranges, greaterThan(prior));
               if (!delegated) {
                 expect(event.position.inMilliseconds, closeTo(13500, 500));
                 expect(saved!.inMilliseconds, closeTo(13500, 500));
+              }
+              while (diagnostics.decodedFrames <= frames ||
+                  diagnostics.delegatedRange == null ||
+                  event.position.inMilliseconds <=
+                      (delegated ? 10200 : 13700)) {
+                event = await next();
+                expect(event.phase, OnDemandPhase.playing);
+              }
+              expect(diagnostics.delegatedRange, delegated);
+              if (!delegated) {
                 watch.toggle(event);
                 while (event.phase == OnDemandPhase.playing) {
                   event = await next();
