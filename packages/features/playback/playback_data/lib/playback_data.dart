@@ -160,6 +160,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
     var playing = false, resumeSent = false;
     PlaybackInformation? information;
     var position = Duration.zero;
+    Duration? total;
     var phase = OnDemandPhase.loading;
     void report(OnDemandPhase next, [ResumeFailure? problem]) {
       if (out.isClosed) return;
@@ -171,6 +172,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
         phase: phase,
         resumeFailure: problem,
         position: position,
+        duration: total,
         seek: seek,
         information: active ? information : null,
       ));
@@ -298,6 +300,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
               target != null && (current - target).abs() <= _seekTolerance;
           if (reached) _clearManualSeek();
           position = current;
+          total = duration;
           if (playing) {
             _history?.observe(current, duration);
             if (reached || saved != null || phase == OnDemandPhase.paused)
@@ -431,6 +434,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
       phase: OnDemandPhase.cancelled,
       resumeFailure: null,
       position: Duration.zero,
+      duration: null,
       seek: false,
       information: null,
     ));

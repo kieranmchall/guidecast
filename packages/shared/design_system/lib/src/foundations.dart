@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 /// A single deadline governs entry information and recalled controls.
 const playbackInactivity = Duration(seconds: 5);
+const seekFeedback = Duration(seconds: 2);
 const guideBackHold = Duration(milliseconds: 500);
 const guideBackRepeat = Duration(milliseconds: 200);
 const _informationLines = 2;
@@ -142,6 +143,17 @@ class Roles extends ThemeExtension<Roles> {
   Color get selected => scheme.secondaryContainer;
   Color get scrim => scheme.scrim;
   double get transportOpacity => _transportOpacity;
+  double get seekTrack => tv ? _small : _unit;
+  double get playheadRadius => tv ? _medium : _small;
+  Color get seekRemaining => scheme.outline;
+  Color get seekElapsed => scheme.primary;
+  Color get playhead => scheme.onSurface;
+  Color get seekTarget => scheme.tertiary;
+  TextStyle? seekLabel(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return tv ? text.headlineSmall : text.titleMedium;
+  }
+
   Color get muted => scheme.onSurfaceVariant;
 
   static Roles of(BuildContext context) =>

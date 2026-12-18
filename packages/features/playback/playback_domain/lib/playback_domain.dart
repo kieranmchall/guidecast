@@ -236,8 +236,20 @@ typedef OnDemandProgress = ({
   PlaybackInformation? information,
   OnDemandPhase phase,
   Duration position,
+  Duration? duration,
   bool seek,
 });
+
+extension OnDemandControls on OnDemandProgress {
+  /// A time alone does not establish that this stream supports seeking.
+  Duration? get seekLimit {
+    final total = duration;
+    if (!seek || total == null || total <= Duration.zero) return null;
+    return phase == OnDemandPhase.playing || phase == OnDemandPhase.paused
+        ? total
+        : null;
+  }
+}
 
 /// Bound by the host to a single authorised movie or episode.
 typedef PlaybackHistory = ({

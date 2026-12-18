@@ -373,11 +373,39 @@ class DesignRules extends GeneralizingAstVisitor<void> {
         isPublicApi(node)) {
       final element = node.declaredFragment?.element;
       final name = node.name?.lexeme ?? '';
-      if (_style.hasMatch(name) || library && !semanticType(element?.type)) {
+      if (_style.hasMatch(name) ||
+          library && !semanticType(element?.type) && !_seekTime(element)) {
         fail('override', node, 'Arbitrary styling parameter $name');
       }
     }
     super.visitNode(node);
+  }
+
+  // Playback time is media data. Keep animation timing and other Duration
+  // overrides out of the design library's public component APIs.
+  bool _seekTime(FormalParameterElement? parameter) {
+    final owner = parameter?.enclosingElement;
+    if (path != '$design/lib/src/seek_bar.dart' ||
+        owner is! ConstructorElement ||
+        owner.enclosingElement.name != 'GcSeekBar') {
+      return false;
+    }
+    bool mediaTime(DartType type) =>
+        type is InterfaceType &&
+        type.element.library.uri.toString() == 'dart:core' &&
+        type.element.name == 'Duration';
+
+    final type = parameter!.type;
+    return switch (parameter.name) {
+      'position' || 'total' || 'step' => mediaTime(type),
+      'onSeek' =>
+        type is FunctionType &&
+            type.returnType is VoidType &&
+            type.formalParameters.length == 1 &&
+            type.formalParameters.single.isRequiredPositional &&
+            mediaTime(type.formalParameters.single.type),
+      _ => false,
+    };
   }
 
   // Accept content, slots, semantic choices and callbacks. Inspect the actual
