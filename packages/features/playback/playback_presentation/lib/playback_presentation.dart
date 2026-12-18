@@ -188,7 +188,11 @@ Future<void> showOnDemand(
   }
 }
 
-typedef _LiveState = ({LiveStatus status, PlaybackInformation? information});
+typedef _LiveState = ({
+  Object generation,
+  LiveStatus status,
+  PlaybackInformation? information,
+});
 
 String _liveFailure(List<LiveIncompatibility> issues) {
   if (issues.isEmpty)
@@ -240,11 +244,17 @@ bool _terminal(LiveStatus status) => switch (status) {
 };
 
 final class _LiveBloc extends Cubit<_LiveState> {
-  _LiveBloc(this.session) : super((status: session.status, information: null)) {
+  _LiveBloc(this.session)
+    : super((
+        generation: session.generation,
+        status: session.status,
+        information: null,
+      )) {
     _states = session.states.listen((status) {
       if (status == session.status && !isClosed) {
         if (status != LiveStatus.playing) _pictureGeneration = null;
         emit((
+          generation: session.generation,
           status: status,
           information: hasPicture ? session.information : null,
         ));
@@ -262,7 +272,11 @@ final class _LiveBloc extends Cubit<_LiveState> {
   void firstPicture(Object generation) {
     if (isClosed || hasPicture || !session.confirmPicture(generation)) return;
     _pictureGeneration = generation;
-    emit((status: session.status, information: session.information));
+    emit((
+      generation: generation,
+      status: session.status,
+      information: session.information,
+    ));
   }
 
   @override
@@ -392,6 +406,11 @@ class _BrowserState extends State<LiveBrowser> {
               return const GcStatus(message: 'Playback stopped.');
             }
             final status = state.status;
+            final generation = session.generation;
+            // A pointer held across a tune must never activate the action
+            // that replaced it, including a retry or a different channel.
+            ValueKey<Object> action(String name) =>
+                ValueKey((name, generation));
             return AspectPlayback(
               aspect: _aspect,
               information: state.information,
@@ -423,33 +442,39 @@ class _BrowserState extends State<LiveBrowser> {
               },
               terminal: _terminal(status),
               controls: (primary) => [
-                if (switching != null && status == LiveStatus.playing) ...[
+                if (status == LiveStatus.failed)
                   GcButton(
-                    label: 'Channel up',
+                    key: action('retry'),
+                    label: 'Retry',
                     focusNode: primary,
+                    onPressed: () {
+                      switching?.cancel();
+                      session.retry();
+                    },
+                  ),
+                if (switching != null &&
+                    (!_terminal(status) || status == LiveStatus.failed)) ...[
+                  GcButton(
+                    key: action('up'),
+                    label: 'Channel up',
+                    focusNode: status == LiveStatus.failed ? null : primary,
                     onPressed: () => switching.step(forward: false),
                   ),
                   GcButton(
+                    key: action('down'),
                     label: 'Channel down',
                     onPressed: () => switching.step(forward: true),
                   ),
+                  if (switching.canReturn)
+                    GcButton(
+                      key: action('previous'),
+                      label: 'Previous channel',
+                      onPressed: switching.previous,
+                    ),
                 ],
-                if (status == LiveStatus.failed)
-                  GcButton(
-                    label: 'Retry',
-                    focusNode: primary,
-                    onPressed: session.retry,
-                  ),
-                if (switching != null &&
-                    switching.canReturn &&
-                    (status == LiveStatus.playing ||
-                        status == LiveStatus.failed))
-                  GcButton(
-                    label: 'Previous channel',
-                    onPressed: switching.previous,
-                  ),
                 if (status == LiveStatus.rejected)
                   GcButton(
+                    key: action('account'),
                     label: 'Account settings',
                     focusNode: primary,
                     onPressed: () {

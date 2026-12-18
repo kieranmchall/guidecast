@@ -377,6 +377,40 @@ void main() {
         await tester.pumpAndSettle();
         await tap('Previous channel');
         expect(feed.calls, ['41', '42', '43', '41']);
+        feed.current.add(LiveEvent.failed);
+        await tester.pumpAndSettle();
+        await tap('Previous channel');
+        expect(feed.calls.last, '42');
+        await picture('42');
+        await key(LogicalKeyboardKey.escape);
+        await key(LogicalKeyboardKey.arrowUp);
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls.last, '41');
+        expect(find.text('Channel down').hitTestable(), findsOneWidget);
+        await key(LogicalKeyboardKey.arrowDown);
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls.last, '42');
+        feed.current.add(LiveEvent.buffering);
+        await tester.pumpAndSettle();
+        await tap('Channel down');
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls.last, '43');
+        final before = List.of(feed.calls);
+        final held = await tester.startGesture(
+          tester.getCenter(find.text('Channel up')),
+        );
+        feed.current.add(LiveEvent.failed);
+        await tester.pumpAndSettle();
+        await held.up();
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls, before);
+        expect(find.text('Retry'), findsOneWidget);
+        await tap('Previous channel');
+        expect(feed.calls.last, '41');
         await picture('41');
         await key(LogicalKeyboardKey.escape);
         expect(find.textContaining('Current 41'), findsNothing);
@@ -384,7 +418,17 @@ void main() {
         await key(LogicalKeyboardKey.escape);
         expect(find.text('Tune').hitTestable(), findsOneWidget);
         expect(feed.active, isTrue);
-        expect(feed.calls, ['41', '42', '43', '41']);
+        expect(feed.calls, [
+          '41',
+          '42',
+          '43',
+          '41',
+          '42',
+          '41',
+          '42',
+          '43',
+          '41',
+        ]);
       },
     );
 

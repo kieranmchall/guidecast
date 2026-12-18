@@ -298,9 +298,20 @@ class _OverlayState extends State<PlaybackOverlay> {
       final tracks = widget.message == null && widget.selectTrack != null
           ? widget.information?.tracks
           : null;
+      final switching = widget.switching;
+      final allowStep =
+          switching != null &&
+          !widget.terminal &&
+          widget.submenu == null &&
+          !_choosing;
       return GcBack(
         onBack: _back,
         child: GcPlaybackInput(
+          stepChannel: allowStep && !visible
+              ? (forward) {
+                  if (_picture.hasFocus) switching.step(forward: forward);
+                }
+              : null,
           activity: (held) =>
               _bloc.add(held ? _OverlayIntent.hold : _OverlayIntent.release),
           child: GcVideoSlot(
@@ -313,9 +324,11 @@ class _OverlayState extends State<PlaybackOverlay> {
             fullScreen: true,
             focusNode: _picture,
             controlFocus:
-                widget.terminal || (visible && widget.message == null),
+                widget.terminal ||
+                (visible && (widget.message == null || allowStep)),
             onPressed: () {
-              if (widget.message == null) _bloc.add(_OverlayIntent.reveal);
+              if (widget.message == null || allowStep)
+                _bloc.add(_OverlayIntent.reveal);
             },
             controls:
                 widget.submenu ??
@@ -328,6 +341,7 @@ class _OverlayState extends State<PlaybackOverlay> {
                           ...actions,
                           if (tracks != null)
                             GcButton(
+                              key: const ValueKey('track-selector'),
                               label: 'Audio and subtitles',
                               kind: GcButtonKind.secondary,
                               focusNode: actions.isEmpty ? _primary : _launcher,
@@ -336,6 +350,7 @@ class _OverlayState extends State<PlaybackOverlay> {
                               ),
                             ),
                           GcButton(
+                            key: const ValueKey('exit-playback'),
                             label: 'Exit playback',
                             focusNode: actions.isEmpty && tracks == null
                                 ? _primary
@@ -439,6 +454,7 @@ class _AspectState extends State<AspectPlayback> {
               ...controls,
               if (widget.message == null)
                 GcButton(
+                  key: const ValueKey('aspect-selector'),
                   label: 'Aspect ratio · ${shape.label}',
                   kind: GcButtonKind.secondary,
                   autofocus: controls.isEmpty,
