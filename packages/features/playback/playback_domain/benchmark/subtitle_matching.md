@@ -1,6 +1,6 @@
 # Offline subtitle matching · #141
 
-The staged search ranked the intended file first in **8 of 10** synthetic cases. Four first choices had a unique lead and an exact item ID with no conflicting version clues. Six searches still needed review, including both cases where another file came first. The fixture never selects or applies subtitles.
+The staged search ranked the intended file first in **12 of 14** synthetic cases. Four earned a likely label through a unique lead, an exact item ID and agreement on every supplied series key and version clue. Ten searches still needed review, including both cases where another file came first. The fixture never selects or applies subtitles.
 
 Run the [comparison](../test/subtitle_matching_test.dart) from `packages/features/playback/playback_domain` with the resolved workspace and Dart 3.14.3.
 
@@ -24,12 +24,18 @@ Each column uses the same ten invented files filtered by language and media type
 | Episode ID only | 0 | 0 | 1 | 0 | 1 | Likely |
 | Series and number | 2 | 2 | 0 | 1 | 1 | Review |
 | Renumbered special | 4 | 4 | 0 | −1 | 1 | Review |
-| **First / nonempty** | **1/7** | **1/8** | **3/5** | **1/2** | **8/10** | |
-| **Target found / cases** | **7/10** | **8/10** | **5/10** | **1/10** | **10/10** | |
+| Movie title contradicts exact ID | 3 | 3 | −1 | 0 | 1 | Review |
+| Movie ID from another source | 2 | 2 | 0 | 0 | 1 | Review |
+| Episode and series IDs from other sources | 2 | 2 | 0 | 0 | 1 | Review |
+| Exact episode with unverified series ID | 2 | 2 | 1 | 0 | 1 | Review |
+| **First / nonempty** | **1/11** | **1/12** | **4/7** | **1/2** | **12/14** | |
+| **Target found / cases** | **11/14** | **12/14** | **6/14** | **1/14** | **14/14** | |
 
-The staged experiment rejects conflicting IDs, years and ordinary episode details before trying item ID, series and number, then cleaned or alternate title. It stops at the first nonempty stage. Removing the synthetic feed prefix and quality suffix recovered both remakes. Year separated them. Within a stage, release and frame rate each earn one point. Ties retain catalogue order, so the unknown remake and cut stay second and third.
+The staged experiment rejects conflicting IDs within one source, incompatible titles, years and ordinary episode details before trying item ID, series and number, then cleaned or alternate title. It stops at the first nonempty stage. Removing the synthetic feed prefix and quality suffix recovered both remakes. Year separated them. Within a stage, release and frame rate each earn one point. Ties retain catalogue order, so the unknown remake and cut stay second and third.
 
-The number-only lookup within a series returned the wrong special. Requiring its episode title excluded that file. A matching title in the same series and season zero surfaced the differently numbered special for review. Nine additional negative controls returned no candidates, including contradictory adjacent episode IDs and numbers, missing episode information, a conflicting remake year and an unavailable language.
+An exact movie ID pointed to the wrong title. The staged search required a match to the cleaned primary or alternate name when supplied. That excluded the ID hit and surfaced the intended release for review. The fixture cannot map IMDb keys to TMDB keys, so a different source leaves identity unresolved. Title and year or episode details still recovered the target. Even an exact episode ID needed review when its series key was unverifiable.
+
+The number-only lookup within a series returned the wrong special. Requiring its episode title excluded that file. A matching title in the same series and season zero surfaced the differently numbered special for review. Eleven additional negative controls returned no candidates, including an unknown same-source movie ID, a contradictory title without a fallback, contradictory adjacent episode IDs and numbers, missing episode information, a conflicting remake year and an unavailable language.
 
 ## Limits
 

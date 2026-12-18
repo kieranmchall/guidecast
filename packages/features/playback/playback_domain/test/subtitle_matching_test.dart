@@ -76,17 +76,28 @@ String _clean(String title) => title
     .toLowerCase()
     .trim();
 
+// A key from another source supplies neither agreement nor a veto.
+bool _conflict(String? left, String? right) =>
+    left != null &&
+    right != null &&
+    left != right &&
+    left.split(':').first == right.split(':').first;
+
 typedef _Result = ({List<_Metadata> files, bool likely});
 
 _Result _staged(_Metadata query, List<_Metadata> files) {
+  final names = {
+    _clean(query.title),
+    if (query.alternate case final alternate?) _clean(alternate),
+  }..remove('');
+
   bool compatible(_Metadata file) {
-    if (query.id != null && file.id != null && query.id != file.id) {
-      return false;
-    }
+    if (_conflict(query.id, file.id)) return false;
+    if (names.isNotEmpty && !names.contains(_clean(file.title))) return false;
     if (!query.isEpisode) {
       return query.year == null || file.year == null || query.year == file.year;
     }
-    if (query.series != null && query.series != file.series) return false;
+    if (_conflict(query.series, file.series)) return false;
     if (query.episodeTitle != null && query.episodeTitle != file.episodeTitle) {
       return false;
     }
@@ -97,15 +108,12 @@ _Result _staged(_Metadata query, List<_Metadata> files) {
     // A differently numbered special needs explicit review, even with a title.
     return query.number?.$1 == 0 &&
         query.series != null &&
+        query.series == file.series &&
         query.episodeTitle != null &&
         file.number?.$1 == 0;
   }
 
   final eligible = files.where(compatible);
-  final names = {
-    _clean(query.title),
-    if (query.alternate case final alternate?) _clean(alternate),
-  }..remove('');
   final stages = <bool Function(_Metadata)>[
     if (query.id != null) (file) => file.id == query.id,
     if (query.series != null && query.number != null)
@@ -131,6 +139,7 @@ _Result _staged(_Metadata query, List<_Metadata> files) {
         unique &&
         query.id != null &&
         query.id == top.id &&
+        (query.series == null || query.series == top.series) &&
         (query.number == null || query.number == top.number) &&
         (query.release == null || query.release == top.release) &&
         (query.fps == null || query.fps == top.fps);
@@ -263,6 +272,43 @@ void main() {
     (4, 4, 0, -1, 1),
   );
 
+  compare(
+    'movie title contradicts exact ID',
+    const _Metadata('Kivo 9X', movieId: 'imdb:m2', release: 'web', fps: 24),
+    _web,
+    (3, 3, -1, 0, 1),
+  );
+  compare(
+    'movie ID from another source',
+    const _Metadata('Luma 7Q', movieId: 'tmdb:m8', year: 2023),
+    _remake,
+    (2, 2, 0, 0, 1),
+  );
+  compare(
+    'episode and series IDs from other sources',
+    const _Metadata(
+      'Velo 4K9',
+      episodeId: 'tmdb:e1',
+      series: 'imdb:s3',
+      number: (1, 2),
+      episodeTitle: 'Arc B7',
+    ),
+    _next,
+    (2, 2, 0, 0, 1),
+  );
+
+  compare(
+    'exact episode with unverified series ID',
+    const _Metadata(
+      'Velo 4K9',
+      episodeId: 'imdb:e2',
+      series: 'imdb:s3',
+      number: (1, 2),
+    ),
+    _next,
+    (2, 2, 1, 0, 1),
+  );
+
   test('no fallback to a different episode, season, series or remake', () {
     for (final query in const [
       _Metadata('Velo 4K9', series: _series, number: (1, 3)),
@@ -282,6 +328,8 @@ void main() {
       ),
       _Metadata('Velo 4K9', series: _series),
       _Metadata('Luma 7Q', movieId: 'imdb:m1', year: 2023),
+      _Metadata('Luma 7Q', movieId: 'imdb:m9', year: 2023),
+      _Metadata('Vexa Q3', movieId: 'imdb:m2'),
       _Metadata('Luma 7Q', language: 'de'),
       _Metadata(''),
     ]) {
