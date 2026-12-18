@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -11,21 +12,24 @@ import 'package:vault_testing/vault_testing.dart';
 final class _Memory implements WindowsRecords {
   final values = <String, Uint8List>{};
   VaultFailure? failRead;
+  Uint8List? lastRead;
+  int mutations = 0;
   String? denyWrite;
   bool interrupted = false;
   String? denyRemove;
 
   CredentialVault open(VaultAccount account) =>
-      WindowsVault(account, (request) async => request.perform(this));
+      createWindowsCredentialVault(account, storage: WindowsStorage(this));
 
   @override
   Uint8List? read(String target) {
     if (failRead case final error?) throw error;
-    return values[target]?.sublist(0);
+    return lastRead = values[target]?.sublist(0);
   }
 
   @override
   void write(String target, Uint8List data) {
+    mutations++;
     if (target == denyWrite) throw VaultFailure.denied;
     if (data.length > windowsRecordLimit) throw VaultFailure.invalid;
     values[target] = data.sublist(0);
@@ -33,6 +37,7 @@ final class _Memory implements WindowsRecords {
 
   @override
   void remove(String target) {
+    mutations++;
     if (target == denyRemove) throw VaultFailure.denied;
     if (interrupted && target.endsWith('/guide')) throw VaultFailure.denied;
     values.remove(target);
@@ -41,6 +46,106 @@ final class _Memory implements WindowsRecords {
 
 void main() {
   group('Windows record protocol', () => vaultContract(_Memory().open));
+
+  test('installer checks reject occupied records without mutation', () async {
+    final memory = _Memory();
+    final account = VaultAccount.generate();
+    final vault = memory.open(account);
+    addTearDown(vault.close);
+    Future<void> inspect(bool seeded) =>
+        checkWindowsInstallerVault(vault, seeded: seeded);
+    await inspect(false);
+    for (final slot in ['login', 'guide', 'verifier', 'subtitles']) {
+      for (final suffix in ['', '/0/0', '/1/31']) {
+        final target = '${account.id}/$slot$suffix';
+        // Even a tombstone would be cleaned up by a normal typed read.
+        memory.values[target] = Uint8List.fromList([1]);
+        for (final seeded in [false, true]) {
+          await expectLater(inspect(seeded), throwsA(VaultFailure.invalid));
+          expect(memory.lastRead?.single == 0, isTrue);
+          expect(memory.values[target]?.single == 1, isTrue);
+        }
+        memory.values.clear();
+      }
+    }
+    memory.values['${account.id}/pending'] = Uint8List.fromList([1]);
+    await expectLater(inspect(false), throwsA(VaultFailure.cleanupRequired));
+    expect(memory.lastRead?.single == 0, isTrue);
+    memory.values.clear();
+    for (final failure in [
+      VaultFailure.denied,
+      VaultFailure.inaccessible,
+      VaultFailure.failed,
+    ]) {
+      memory.failRead = failure;
+      await expectLater(inspect(false), throwsA(failure));
+    }
+    expect(memory.mutations, 0);
+
+    memory.failRead = null;
+    await vault.replace(ProviderCredentials('https://test.invalid', 'u', 'p'));
+    await expectLater(inspect(false), throwsA(VaultFailure.invalid));
+    await inspect(true);
+    memory.values['${account.id}/subtitles/1/31'] = Uint8List.fromList([42]);
+    await expectLater(inspect(true), throwsA(VaultFailure.invalid));
+    expect(memory.mutations, 1);
+  });
+
+  test('reset retries both fragment banks of the reserved slot', () async {
+    final memory = _Memory();
+    final account = VaultAccount.generate();
+    final vault = memory.open(account);
+    addTearDown(vault.close);
+    final target = '${account.id}/subtitles';
+    for (final suffix in ['', '/0/0', '/1/31']) {
+      memory.values['$target$suffix'] = Uint8List.fromList([42]);
+    }
+    memory.denyRemove = '$target/1/31';
+    await expectLater(vault.clear(), throwsA(VaultFailure.cleanupRequired));
+    final reopened = memory.open(account);
+    addTearDown(reopened.close);
+    await expectLater(
+      reopened.read(VaultKey.login),
+      throwsA(VaultFailure.cleanupRequired),
+    );
+    memory.denyRemove = null;
+    await reopened.clear();
+    expect(memory.values.isEmpty, isTrue);
+  });
+
+  test(
+    'the encoded 64 KiB limit preserves the scoped login on overflow',
+    () async {
+      final memory = _Memory();
+      final account = VaultAccount.generate();
+      final vault = memory.open(account);
+      addTearDown(vault.close);
+      final library = VaultAccount.generate();
+      const server = 'https://test.invalid';
+      final overhead = utf8
+          .encode(jsonEncode([server, 'u', '', library.id]))
+          .length;
+      final password = 'x' * (64 * 1024 - overhead);
+      ProviderCredentials login(String value) =>
+          ProviderCredentials(server, 'u', value, library: library);
+      await vault.replace(login(password));
+      await expectLater(
+        vault.replace(login('${password}x')),
+        throwsA(VaultFailure.invalid),
+      );
+      final saved = await vault.read(VaultKey.login);
+      expect(
+        saved.library?.id == library.id && saved.password == password,
+        isTrue,
+      );
+      expect(memory.lastRead?.every((byte) => byte == 0), isTrue);
+      memory.failRead = VaultFailure.failed;
+      await expectLater(
+        vault.read(VaultKey.login),
+        throwsA(VaultFailure.failed),
+      );
+    },
+  );
 
   test('Win32 errors cannot become a missing login', () {
     expect(windowsFailure(5), VaultFailure.denied);

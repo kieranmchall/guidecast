@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:account_application/account_application.dart';
 import 'package:database_core/database_core.dart';
+import 'package:database_testing/database_testing.dart';
 import 'package:guidecast/main_windows.dart' hide main;
 import 'package:protection_application/protection_application.dart';
 import 'package:protection_data/protection_data.dart';
@@ -20,8 +21,19 @@ void main() {
     late VaultAccount account, library;
     late FakeVaultStore store;
     File file(String name) => File('${folder.path}/$name');
-    Future<void> run(String stage) =>
-        _fixture(stage, folder, account, library, listener.port, store.open);
+    bool unexpected = false;
+    Future<void> run(String stage) => _fixture(
+      stage,
+      folder,
+      account,
+      library,
+      listener.port,
+      store.open,
+      (vault, {required seeded}) async {
+        if (unexpected) throw VaultFailure.invalid;
+        if (!seeded) await _empty(vault);
+      },
+    );
 
     setUp(() async {
       folder = Directory.systemTemp.createTempSync('setup-test-');
@@ -31,6 +43,7 @@ void main() {
       account = VaultAccount.generate();
       library = VaultAccount.generate();
       store = FakeVaultStore();
+      unexpected = false;
       file('account.id').writeAsStringSync(account.id);
       file('installer-test.txt').writeAsStringSync(library.id);
     });
@@ -65,6 +78,68 @@ void main() {
       expect(await vault.read(VaultKey.guide), same(prior));
       expect(folder.listSync().length, 2);
     });
+
+    test(
+      'refuse unexpected records at every stage without erasing data',
+      () async {
+        final vault = store.open(account);
+        addTearDown(vault.close);
+        unexpected = true;
+        await expectLater(run('seed'), throwsA(VaultFailure.invalid));
+        expect(folder.listSync(), hasLength(2));
+        await _empty(vault);
+        unexpected = false;
+        await run('seed');
+        unexpected = true;
+        for (final stage in ['verify', 'cleanup']) {
+          await expectLater(run(stage), throwsA(VaultFailure.invalid));
+        }
+        unexpected = false;
+        await run('verify');
+        await run('cleanup');
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    test('a replaced login or PIN blocks verification and cleanup', () async {
+      await run('seed');
+      final vault = store.open(account);
+      addTearDown(vault.close);
+      final login = await vault.read(VaultKey.login);
+      final verifier = await vault.read(VaultKey.verifier);
+      Future<void> refuse() async {
+        for (final stage in ['verify', 'cleanup']) {
+          await expectLater(run(stage), throwsA(isA<TestFailure>()));
+          expect(file('installer-vault.txt').existsSync(), isTrue);
+          expect(file('${library.id}.sqlite').existsSync(), isTrue);
+        }
+      }
+
+      final changed = ProviderCredentials(
+        login.server,
+        login.username,
+        'other',
+        library: library,
+      );
+      await vault.replace(changed);
+      await refuse();
+      expect(await vault.read(VaultKey.login), same(changed));
+      await vault.replace(login);
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      await SecureProtection(db, vault).replace('2468', current: () => true);
+      final other = await vault.read(VaultKey.verifier);
+      await refuse();
+      expect(await vault.read(VaultKey.verifier), same(other));
+      await vault.replace(verifier);
+      await run('verify');
+      // Cleanup follows a successful reset and cannot clear a new PIN.
+      await vault.replace(other);
+      await expectLater(run('cleanup'), throwsA(isA<TestFailure>()));
+      expect(await vault.read(VaultKey.verifier), same(other));
+      await vault.delete(VaultKey.verifier);
+      await run('cleanup');
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
     test(
       'refuse cleanup after a handle change and preserve both accounts',
@@ -115,6 +190,7 @@ void main() {
       VaultAccount.restore(env['GUIDECAST_INSTALLER_MARKER']!),
       int.parse(env['GUIDECAST_INSTALLER_PORT']!),
       createWindowsCredentialVault,
+      checkWindowsInstallerVault,
     );
   }, timeout: const Timeout(Duration(minutes: 2)));
 }
@@ -138,6 +214,7 @@ Future<void> _fixture(
   VaultAccount library,
   int port,
   CredentialVault Function(VaultAccount) open,
+  Future<void> Function(CredentialVault, {required bool seeded}) checkVault,
 ) async {
   File file(String name) => File('${folder.path}/$name');
   final claim = file('installer-vault.txt');
@@ -177,10 +254,29 @@ Future<void> _fixture(
     fail('Missing installer ownership record.');
   }
 
+  // A normal vault read may finish an interrupted delete. Inspect the
+  // physical records before typed reads, even on an apparently empty profile.
+  Future<PinVerifier> inspectOwner(CredentialVault vault) async {
+    await checkVault(vault, seeded: true);
+    final saved = await vault.read(VaultKey.login);
+    if (saved.library?.id != library.id ||
+        saved.server != _origin(port) ||
+        saved.username != 'fixture' ||
+        saved.password != 'synthetic') {
+      fail('Unexpected saved account.');
+    }
+    await expectLater(
+      vault.read(VaultKey.guide),
+      throwsA(VaultFailure.missing),
+    );
+    return vault.read(VaultKey.verifier);
+  }
+
+  late PinVerifier original;
   final vault = open(account);
   try {
     if (step == 'seed') {
-      await _empty(vault);
+      await checkVault(vault, seeded: false);
       claim.createSync(exclusive: true);
       claim.writeAsStringSync(owner, flush: true);
       await vault.replace(
@@ -191,24 +287,21 @@ Future<void> _fixture(
           library: library,
         ),
       );
-    } else {
-      // Never reset or clean up a login from a different test run.
+    } else if (step == 'verify') {
+      original = await inspectOwner(vault);
+      // Validate the fixture's PIN without opening or changing its database.
+      final scratch = MemoryDatabase();
       try {
-        final saved = await vault.read(VaultKey.login);
-        if (saved.library?.id != library.id || saved.server != _origin(port)) {
-          fail('Unexpected saved account.');
+        if (!await SecureProtection(scratch, vault).matches('0359')) {
+          fail('Unexpected installer PIN.');
         }
-      } on VaultFailure catch (failure) {
-        if (step != 'cleanup' || failure != VaultFailure.missing) rethrow;
+      } finally {
+        scratch.close();
       }
-      await expectLater(
-        vault.read(VaultKey.guide),
-        throwsA(VaultFailure.missing),
-      );
-    }
-    if (step == 'cleanup') {
-      await vault.clear();
-      await _empty(vault);
+    } else {
+      // Only verification may reset the vault. Refuse all residual records,
+      // including any new login or PIN that appeared after the reset.
+      await checkVault(vault, seeded: false);
       for (final file in files) {
         if (file.existsSync()) file.deleteSync();
       }
@@ -293,6 +386,12 @@ Future<void> _fixture(
         access.close();
       }
 
+      final current = await inspectOwner(session.vault);
+      if (current.salt != original.salt ||
+          current.digest != original.digest ||
+          current.iterations != original.iterations) {
+        fail('Installer PIN changed during verification.');
+      }
       // Exercise confirmed reset through the same storage boundaries.
       db.markResetPending();
       db.reset(keepPending: true);
@@ -301,7 +400,7 @@ Future<void> _fixture(
       expect(db.hasProtection, isFalse);
       expect(db.isSaved(favourite), isFalse);
       expect(db.count(LibraryKind.live), isNull);
-      await _empty(session.vault);
+      await checkVault(session.vault, seeded: false);
     } finally {
       session.close();
     }

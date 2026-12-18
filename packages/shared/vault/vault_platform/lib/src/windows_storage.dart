@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -6,52 +8,37 @@ import 'package:vault_core/vault_core.dart';
 
 import 'windows_records.dart';
 
-const _limit = 64 * 1024;
-const _partLimit = _limit ~/ windowsRecordLimit;
+// Keep the physical slot names available for reset and installer checks
+// even in a build that cannot decode every slot.
+final _slots = [
+  VaultKey.login.name,
+  VaultKey.guide.name,
+  VaultKey.verifier.name,
+  'subtitles',
+];
 
-Uint8List _encode(VaultSecret value) {
-  final fields = switch (value) {
-    ProviderCredentials() => [
-      value.server,
-      value.username,
-      value.password,
-      if (value.library case final scope?) scope.id,
-    ],
-    GuideAddress() => [value.url],
-    PinVerifier() => [value.salt, value.digest, value.iterations],
-  };
-  final bytes = utf8.encode(jsonEncode(fields));
-  if (bytes.length > _limit) {
-    bytes.fillRange(0, bytes.length, 0);
-    throw VaultFailure.invalid;
-  }
-  return bytes;
-}
+final class WindowsStorage {
+  const WindowsStorage([this._records]);
+  final WindowsRecords? _records;
 
-VaultSecret _decode(String key, Uint8List bytes) {
-  try {
-    return switch ((key, jsonDecode(utf8.decode(bytes)))) {
-      ('login', [String server, String user, String password]) =>
-        ProviderCredentials(server, user, password),
-      ('login', [String server, String user, String password, String scope]) =>
-        ProviderCredentials(
-          server,
-          user,
-          password,
-          library: VaultAccount.restore(scope),
-        ),
-      ('guide', [String address]) => GuideAddress(address),
-      ('verifier', [String salt, String digest, int iterations]) => PinVerifier(
-        salt,
-        digest,
-        iterations,
-      ),
-      _ => throw VaultFailure.invalid,
-    };
-  } catch (_) {
-    throw VaultFailure.invalid;
+  CredentialVault open(
+    VaultAccount account,
+    List<Object> Function(VaultSecret) fields,
+    VaultSecret Function(String, List<int>) decode,
+    int limit,
+  ) => _WindowsVault(account, this, _Protocol(fields, decode, limit));
+
+  Future<VaultSecret?> _dispatch(_WindowsRequest request) async {
+    if (_records case final records?) return request.perform(records);
+    return _native(request);
   }
 }
+
+// Capture only this operation, never a session, widget or outstanding Future.
+Future<VaultSecret?> _native(_WindowsRequest request) => Isolate.run(() {
+  if (!Platform.isWindows) throw VaultFailure.inaccessible;
+  return request.perform(const CredentialManager());
+});
 
 // Most items are one atomic WinCred record. For a longer value fill only
 // the inactive set, then switch with one atomic write. Since inline JSON
@@ -64,29 +51,114 @@ typedef _Parts = ({int bank, int count});
 const _deleted = 1;
 bool _isDeleted(Uint8List head) => head.length == 1 && head.first == _deleted;
 
-_Parts? _parts(Uint8List? head) {
-  if (head == null || head.isNotEmpty && head.first == 91) return null;
-  if (head.length != 3 ||
-      head.first != 0 ||
-      head[1] > 1 ||
-      head[2] < 2 ||
-      head[2] > _partLimit) {
+final class _Protocol {
+  const _Protocol(this._fields, this._decode, this.limit);
+  final List<Object> Function(VaultSecret) _fields;
+  final VaultSecret Function(String, List<int>) _decode;
+  final int limit;
+
+  int get _partLimit => limit ~/ windowsRecordLimit;
+
+  Iterable<String> _fragments(String target) sync* {
+    for (final bank in [0, 1]) {
+      for (var i = 0; i < _partLimit; i++) {
+        yield '$target/$bank/$i';
+      }
+    }
+  }
+
+  // Typed reads can finish a previously committed delete. Installer checks
+  // must never mutate an unclaimed profile, even if only a fragment survives.
+  bool _matchesFixture(WindowsRecords records, String id, bool seeded) {
+    for (final slot in _slots) {
+      final target = '$id/$slot';
+      final head = records.read(target);
+      if (head != null) {
+        try {
+          if (!seeded ||
+              (slot != VaultKey.login.name && slot != VaultKey.verifier.name)) {
+            return false;
+          }
+          // The fixture writes two small inline records. Neither deletion
+          // markers nor multipart descriptors belong to it.
+          if (_isDeleted(head) || _parts(head) != null) return false;
+          decode(slot, head);
+        } finally {
+          head.fillRange(0, head.length, 0);
+        }
+      }
+      for (final fragment in _fragments(target)) {
+        if (_present(records, fragment)) return false;
+      }
+    }
+    return true;
+  }
+
+  Uint8List encode(VaultSecret value) {
+    final bytes = utf8.encode(jsonEncode(_fields(value)));
+    if (bytes.length <= limit) return bytes;
+    bytes.fillRange(0, bytes.length, 0);
     throw VaultFailure.invalid;
   }
-  return (bank: head[1], count: head[2]);
+
+  VaultSecret decode(String slot, Uint8List bytes) {
+    // Only a malformed record is invalid. Native read failures keep their cause.
+    try {
+      return _decode(slot, bytes);
+    } on VaultFailure catch (failure) {
+      if (failure != VaultFailure.failed) rethrow;
+      throw VaultFailure.invalid;
+    }
+  }
+
+  _Parts? _parts(Uint8List? head) {
+    if (head == null || head.isNotEmpty && head.first == 91) return null;
+    if (head.length != 3 ||
+        head.first != 0 ||
+        head[1] > 1 ||
+        head[2] < 2 ||
+        head[2] > _partLimit) {
+      throw VaultFailure.invalid;
+    }
+    return (bank: head[1], count: head[2]);
+  }
+
+  void _purge(WindowsRecords records, String target) {
+    for (final fragment in _fragments(target)) {
+      records.remove(fragment);
+    }
+    // Remove the marker last. A failed account reset must still surface as
+    // cleanupRequired, so only individual deletes use the best-effort wrapper.
+    records.remove(target);
+  }
+
+  void _finishDeletion(WindowsRecords records, String target) {
+    try {
+      _purge(records, target);
+    } catch (_) {
+      // Deletion committed before cleanup. Reporting failure here would leave
+      // the old database projection in place. A read, retry or reset resumes
+      // the sweep, including after an application restart.
+    }
+  }
 }
 
-VaultSecret _read(WindowsRecords records, String target, String key) {
+VaultSecret _read(
+  WindowsRecords records,
+  String target,
+  String key,
+  _Protocol protocol,
+) {
   final head = records.read(target);
   if (head == null) throw VaultFailure.missing;
   var data = head;
   try {
     if (_isDeleted(head)) {
-      _finishDeletion(records, target);
+      protocol._finishDeletion(records, target);
       throw VaultFailure.missing;
     }
-    final parts = _parts(head);
-    if (parts == null) return _decode(key, data);
+    final parts = protocol._parts(head);
+    if (parts == null) return protocol.decode(key, data);
     data = Uint8List(parts.count * windowsRecordLimit);
     var offset = 0;
     for (var i = 0; i < parts.count; i++) {
@@ -104,25 +176,30 @@ VaultSecret _read(WindowsRecords records, String target, String key) {
         part.fillRange(0, part.length, 0);
       }
     }
-    return _decode(key, Uint8List.sublistView(data, 0, offset));
+    return protocol.decode(key, Uint8List.sublistView(data, 0, offset));
   } finally {
     data.fillRange(0, data.length, 0);
     head.fillRange(0, head.length, 0);
   }
 }
 
-void _replace(WindowsRecords records, String target, VaultSecret value) {
-  final data = _encode(value);
+void _replace(
+  WindowsRecords records,
+  String target,
+  VaultSecret value,
+  _Protocol protocol,
+) {
+  final data = protocol.encode(value);
   Uint8List? old;
   try {
     old = records.read(target);
     // A repository may need to restore its old value after a database
     // rollback. A failed cleanup must not prevent that replacement either.
     if (old != null && _isDeleted(old)) {
-      _finishDeletion(records, target);
+      protocol._finishDeletion(records, target);
       old = null;
     }
-    final active = _parts(old);
+    final active = protocol._parts(old);
     if (data.length <= windowsRecordLimit) {
       records.write(target, data);
     } else {
@@ -162,32 +239,25 @@ void _discard(WindowsRecords records, String target, int bank, int count) {
   }
 }
 
-void _purge(WindowsRecords records, String target) {
-  for (final bank in [0, 1]) {
-    for (var i = 0; i < _partLimit; i++) {
-      records.remove('$target/$bank/$i');
-    }
-  }
-  // Remove the marker last. A failed account reset must still surface as
-  // cleanupRequired, so only individual deletes use the best-effort wrapper.
-  records.remove(target);
+bool _present(WindowsRecords records, String target) {
+  final bytes = records.read(target);
+  if (bytes == null) return false;
+  bytes.fillRange(0, bytes.length, 0);
+  return true;
 }
 
-void _finishDeletion(WindowsRecords records, String target) {
-  try {
-    _purge(records, target);
-  } catch (_) {
-    // Deletion committed before cleanup. Reporting failure here would leave
-    // the old database projection in place. A read, retry or reset resumes
-    // the sweep, including after an application restart.
-  }
-}
+enum _Action { read, replace, delete, clear, inspectEmpty, inspectSeeded }
 
-enum _Action { read, replace, delete, clear }
-
-final class WindowsRequest {
-  WindowsRequest._(this._account, this._action, this._key, this._value);
+final class _WindowsRequest {
+  _WindowsRequest._(
+    this._account,
+    this._action,
+    this._key,
+    this._value,
+    this._protocol,
+  );
   final VaultAccount _account;
+  final _Protocol _protocol;
   final _Action _action;
   final String _key;
   final VaultSecret? _value;
@@ -199,22 +269,34 @@ final class WindowsRequest {
       // Leave the marker until the last item is gone. The account repository
       // retries an interrupted clear before opening any library.
       records.write(marker, Uint8List.fromList([1]));
-      for (final key in [VaultKey.login, VaultKey.guide, VaultKey.verifier]) {
-        _purge(records, '$id/${key.name}');
+      for (final slot in _slots) {
+        _protocol._purge(records, '$id/$slot');
       }
       records.remove(marker);
       return null;
     }
-    if (records.read(marker) != null) throw VaultFailure.cleanupRequired;
+    if (_present(records, marker)) throw VaultFailure.cleanupRequired;
+    if (_action == _Action.inspectEmpty || _action == _Action.inspectSeeded) {
+      if (!_protocol._matchesFixture(
+        records,
+        id,
+        _action == _Action.inspectSeeded,
+      )) {
+        throw VaultFailure.invalid;
+      }
+      return null;
+    }
     final target = '$id/$_key';
     switch (_action) {
       case _Action.read:
-        return _read(records, target, _key);
+        return _read(records, target, _key, _protocol);
       case _Action.replace:
-        _replace(records, target, _value!);
+        _replace(records, target, _value!, _protocol);
       case _Action.delete:
         records.write(target, Uint8List.fromList([_deleted]));
-        _finishDeletion(records, target);
+        _protocol._finishDeletion(records, target);
+      case _Action.inspectEmpty:
+      case _Action.inspectSeeded:
       case _Action.clear:
         throw VaultFailure.failed;
     }
@@ -222,10 +304,21 @@ final class WindowsRequest {
   }
 }
 
-final class WindowsVault implements CredentialVault {
-  WindowsVault(this._account, this._dispatch);
+/// Validate the disposable installer's expected record set without reading
+/// secrets into the caller. Reject any other adapter.
+Future<void> checkWindowsInstallerVault(
+  CredentialVault vault, {
+  required bool seeded,
+}) async {
+  if (vault is! _WindowsVault) throw VaultFailure.inaccessible;
+  await vault._run(seeded ? _Action.inspectSeeded : _Action.inspectEmpty);
+}
+
+final class _WindowsVault implements CredentialVault {
+  _WindowsVault(this._account, this._storage, this._protocol);
   final VaultAccount _account;
-  final Future<VaultSecret?> Function(WindowsRequest) _dispatch;
+  final _Protocol _protocol;
+  final WindowsStorage _storage;
 
   // Account and library scopes share an ordered queue. The native runner
   // holds an exclusive per-user lock throughout the application's lifetime.
@@ -249,8 +342,8 @@ final class WindowsVault implements CredentialVault {
         if (_pending) throw VaultFailure.cleanupRequired;
       }
       try {
-        final result = await _dispatch(
-          WindowsRequest._(_account, action, key, value),
+        final result = await _storage._dispatch(
+          _WindowsRequest._(_account, action, key, value, _protocol),
         );
         if (clearing) _pending = false;
         if (action == _Action.read && (_closed || generation != _generation)) {

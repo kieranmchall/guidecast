@@ -5,6 +5,7 @@ import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 import 'package:vault_core/vault_core.dart';
+import 'package:vault_platform/src/windows_storage.dart';
 
 CredentialVault createCredentialVault(VaultAccount account) => _Vault(account);
 
@@ -191,3 +192,9 @@ final class _Vault implements CredentialVault {
   @override
   void close() => _closed = true;
 }
+
+/// Windows uses the same private record format as the other platform stores.
+CredentialVault createWindowsCredentialVault(
+  VaultAccount account, {
+  WindowsStorage storage = const WindowsStorage(),
+}) => storage.open(account, _fields, _decode, _capacity);
