@@ -18,13 +18,24 @@ final class OnDemandTarget {
   final String? format;
   final EpisodeSelection? episode;
   final bool restart;
-  OnDemandTarget fromStart() => OnDemandTarget(
-    providerId,
-    title,
-    format: format,
-    episode: episode,
-    restart: true,
-  );
+  // Restart changes the history command, not the selected playback. Keep
+  // the opaque selection token for a subsequent Retry without replaying
+  // the request to clear progress.
+  static final _selections = Expando<Object>();
+  Object get selectionToken => _selections[this] ??= Object();
+
+  OnDemandTarget fromStart() {
+    final copy = OnDemandTarget(
+      providerId,
+      title,
+      format: format,
+      episode: episode,
+      restart: true,
+    );
+    _selections[copy] = selectionToken;
+    return copy;
+  }
+
   String get identity {
     final row = episode;
     if (row == null) return title;

@@ -6,7 +6,7 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
-// A retry uses the same selection instance. The player retains only a fresh
+// Live retries use the same channel instance. The player retains only a fresh
 // opaque token and cannot recover the selection, address or credentials.
 final _outputKeys = Expando<Object>();
 Object _outputKey(Object selection) => _outputKeys[selection] ??= Object();
@@ -272,7 +272,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
           return MediaSource(
             uri,
             ext == 'mkv' ? StreamFormat.mkv : StreamFormat.mp4,
-            outputRetryKey: _outputKey(item),
+            outputRetryKey: item.selectionToken,
             permitsHandoff: (target) {
               final destination = target.toString().toLowerCase();
               return tune.active &&
