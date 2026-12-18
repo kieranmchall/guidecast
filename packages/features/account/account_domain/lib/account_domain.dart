@@ -90,7 +90,12 @@ abstract interface class AccountRepository {
 /// the setup path to silently allocate a second library.
 enum AccountChange { rotated, replaced, signedOut }
 
-enum EditIssue implements Exception {
+abstract interface class EditError implements Exception {
+  String get code;
+  EditIssue get reason;
+}
+
+enum EditIssue implements EditError {
   invalidAddress('AC101'),
   missingFields('AC102'),
   rejected('AC103'),
@@ -110,6 +115,9 @@ enum EditIssue implements Exception {
   wrongPin('AC202'),
   throttled('AC203'),
   pinUnavailable('AC204'),
+  pinRecord('AC205'),
+  pinBusy('AC206'),
+  pinStorage('AC207'),
   readDenied('AC301'),
   readFailed('AC302'),
   writeDenied('AC303'),
@@ -130,7 +138,10 @@ enum EditIssue implements Exception {
   unknown('AC999');
 
   const EditIssue(this.code);
+  @override
   final String code;
+  @override
+  EditIssue get reason => this;
 }
 
 /// Only this operation may cross the boundary into a destructive change.

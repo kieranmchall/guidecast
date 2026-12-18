@@ -30,11 +30,12 @@ Future<ByteData> font(String name) async {
   return ByteData.sublistView(await file.readAsBytes());
 }
 
-final class _InterruptedCleanup implements CredentialVault {
-  _InterruptedCleanup(this.vault, this.store);
+final class _TestVault implements CredentialVault {
+  _TestVault(this.vault, this.store);
   final CredentialVault vault;
   final FakeVaultStore store;
   bool first = true;
+  Completer<void>? pending;
   @override
   Future<void> clear() async {
     if (first) store.failure = VaultFailure.denied;
@@ -53,7 +54,13 @@ final class _InterruptedCleanup implements CredentialVault {
   @override
   Future<T> read<T extends VaultSecret>(VaultKey<T> key) => vault.read(key);
   @override
-  Future<void> replace(VaultSecret candidate) => vault.replace(candidate);
+  Future<void> replace(VaultSecret candidate) async {
+    if (pending case final operation?) {
+      await operation.future;
+      throw VaultFailure.denied;
+    }
+    await vault.replace(candidate);
+  }
 }
 
 void main() {
@@ -81,7 +88,7 @@ void main() {
       final now = DateTime.utc(2026, 12, 18);
       final account = VaultAccount.generate();
       final vault = FakeVaultStore();
-      final handle = vault.open(account);
+      final handle = _TestVault(vault.open(account), vault);
       final first = VaultAccount.generate();
       await handle.replace(
         ProviderCredentials(
@@ -120,6 +127,11 @@ void main() {
       final favourite = LibraryKey(movies, '1');
       final movie = ProgressKey.movie('1');
       final lateArtwork = Completer<NetworkResponse>();
+      var delayed = false;
+      // Synthetic blue PNG reused from the guide logo fixture.
+      final poster = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAABgAAAAwCAYAAAALiLqjAAAAOklEQVR4nO3NMREAMAgAMbxUSf1LQUQrgYGF4zL8+olzM4pep2oOAAAAgDFAawAAAAAAAAAAAADWAB8mXuAIS3ZmPgAAAABJRU5ErkJggg==',
+      );
       final databases = <MemoryDatabase>[];
       int artwork = 0;
       final player = ScriptedPlayer();
@@ -132,6 +144,14 @@ void main() {
           db.beginSection(kind)
             ..stage([
               GroupRow('a', 'Comedy'),
+              if (kind == movies && databases.length == 1)
+                ListingRow(
+                  '2',
+                  'Animation',
+                  groups: ['a'],
+                  artwork: '/delayed.png',
+                  format: 'mp4',
+                ),
               ListingRow(
                 '1',
                 'Film',
@@ -159,7 +179,7 @@ void main() {
           databasePath: 'unused',
           openDatabase: (_) => db,
           openVault: (account) => tv && databases.length == 2
-              ? _InterruptedCleanup(vault.open(account), vault)
+              ? _TestVault(vault.open(account), vault)
               : vault.open(account),
           createPlayer: (_) =>
               databases.length == 1 ? player : ScriptedPlayer(),
@@ -168,7 +188,15 @@ void main() {
             FakeNetworkTransport((request, _) {
               if (request.uri.path == '/poster.png') {
                 artwork++;
-                if (databases.length == 1) return lateArtwork.future;
+                return NetworkResponse(
+                  200,
+                  NetworkHeaders({}),
+                  Stream.value(poster),
+                );
+              }
+              if (request.uri.path == '/delayed.png') {
+                delayed = true;
+                return lateArtwork.future;
               }
               throw NetworkFailure.offline;
             }),
@@ -231,8 +259,32 @@ void main() {
         });
       }
 
+      Future<void> waitForDecode() async {
+        for (var i = 0; i < 100 && GcArtwork.retained.bytes == 0; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(GcArtwork.retained.bytes, greaterThan(0));
+      }
+
+      Future<void> hideAndResume() async {
+        for (final transition in [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(transition);
+          await tester.pumpAndSettle();
+        }
+      }
+
       await tap('Movies');
       expect(artwork, greaterThan(0));
+      expect(delayed, isTrue);
+      await waitForDecode();
       await tap('Settings');
       await tap('Edit login');
       expect(
@@ -244,17 +296,42 @@ void main() {
       );
       await capture('edit');
       await fill('other');
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      await tester.pumpAndSettle();
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
+      await tester.enterText(
+        formField(GcTextField).first,
+        'http://fixture.invalid',
+      );
+      await tap('Verify and save');
+      expect(find.text('Allow HTTP'), findsOneWidget);
+      await hideAndResume();
+      expect(find.text('Allow HTTP'), findsNothing);
+      expect(find.textContaining('fixture.invalid'), findsNothing);
+      expect(logins, isEmpty);
       expect(find.text('Account change cancelled'), findsOneWidget);
       expect(find.text('other'), findsNothing);
       await tap('Close');
+      await tap('Sign out');
+      await tap('Continue');
+      expect(find.text('Erase and sign out'), findsOneWidget);
+      await hideAndResume();
+      expect(find.text('Erase and sign out'), findsNothing);
+      expect(find.text('Account change cancelled'), findsOneWidget);
+      expect(db.resetPending, isFalse);
+      await tap('Close');
       await tap('Edit login');
       await fill('other');
+      vault.failure = VaultFailure.denied;
+      await tap('Verify and save');
+      expect(find.textContaining('AC2101'), findsOneWidget);
+      expect(
+        find.textContaining('Allow secure storage access'),
+        findsOneWidget,
+      );
+      vault.failure = VaultFailure.invalid;
+      await tap('Verify and save');
+      expect(find.textContaining('AC2104'), findsOneWidget);
+      expect(find.textContaining('Cannot read the saved PIN'), findsOneWidget);
+      vault.failure = null;
+      expect(logins, isEmpty);
       await tap('Verify and save');
       expect(find.textContaining('AC103'), findsOneWidget);
       expect(databases, hasLength(1));
@@ -272,9 +349,35 @@ void main() {
         isTrue,
       );
       await fill('person');
+      handle.pending = Completer<void>();
+      await tap('Verify and save');
+      expect(find.text('Saving changes…'), findsOneWidget);
+      await hideAndResume();
+      handle.pending!.complete();
+      await tester.pumpAndSettle();
+      handle.pending = null;
+      expect(find.textContaining('AC303'), findsOneWidget);
+      expect(find.text('person'), findsNothing);
+      expect(find.text('Verify and save'), findsNothing);
+      expect(
+        (await handle.read(VaultKey.login)).password == 'synthetic',
+        isTrue,
+      );
+      await tap('Close');
+      await tap('Edit login');
+      await fill('person');
+      handle.pending = Completer<void>();
+      await tap('Verify and save');
+      handle.pending!.complete();
+      await tester.pumpAndSettle();
+      handle.pending = null;
+      expect(find.textContaining('AC303'), findsOneWidget);
+      await tap('Verify and save');
+      expect(find.textContaining('AC101'), findsOneWidget);
+      await fill('person');
       await tap('Verify and save');
       expect(find.textContaining('Login updated.'), findsOneWidget);
-      expect(logins, [true, false, false]);
+      expect(logins, [true, false, false, false, false]);
       expect(accounts.library!.id == first.id, isTrue);
       expect((await handle.read(VaultKey.login)).password == 'updated', isTrue);
       expect(await handle.read(VaultKey.guide), same(guide));
@@ -291,7 +394,9 @@ void main() {
       final delayedFrame = diagnostics.onFirstFrame!;
       final staged = db.beginSection(movies)..stage([ListingRow('2', 'Old')]);
       final writer = db.progress.begin(movie);
+      expect(GcArtwork.retained.bytes, greaterThan(0));
       await tap('Erase and replace');
+      expect(GcArtwork.retained, (entries: 0, bytes: 0, live: 0, pending: 0));
       expect(databases, hasLength(2));
       expect(accounts.library!.id == first.id, isFalse);
       await expectLater(
@@ -304,13 +409,14 @@ void main() {
       delayedFrame(1);
       player.publish(const PositionChanged(1, Duration(minutes: 2)));
       lateArtwork.complete(
-        NetworkResponse(200, NetworkHeaders({}), Stream.value([1, 2, 3])),
+        NetworkResponse(200, NetworkHeaders({}), Stream.value(poster)),
       );
       await tester.pumpAndSettle();
       expect(
         () => staged.commit(success: now),
         throwsA(isA<DatabaseFailure>()),
       );
+      expect(GcArtwork.retained, (entries: 0, bytes: 0, live: 0, pending: 0));
       expect(writer.save(WatchProgress.watched(now)), isFalse);
       final clean = databases.last;
       expect(clean.count(movies), 1);
@@ -321,6 +427,7 @@ void main() {
       final before = artwork;
       await tap('Movies');
       expect(artwork, greaterThan(before));
+      await waitForDecode();
       await tap('Settings');
       await tap('Sign out');
       await tap('Continue');
@@ -343,7 +450,9 @@ void main() {
         vault.failure = null;
         await tap('Continue');
       }
+      expect(GcArtwork.retained.bytes, greaterThan(0));
       await tap('Erase and sign out');
+      expect(GcArtwork.retained, (entries: 0, bytes: 0, live: 0, pending: 0));
       if (tv) {
         expect(find.textContaining('AC446'), findsOneWidget);
         expect(clean.resetPending, isTrue);
@@ -352,7 +461,7 @@ void main() {
       }
       expect(find.text('Sign in to Guidecast'), findsOneWidget);
       expect(await accounts.restore(), isFalse);
-      expect(logins, hasLength(4));
+      expect(logins, hasLength(6));
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
     });
   }

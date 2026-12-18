@@ -7,6 +7,7 @@ import 'package:test/test.dart';
 final class _Accounts implements AccountChanges {
   bool cancelled = false;
   int requests = 0;
+  int signOutReads = 0;
   Object? error;
   @override
   void cancel() => cancelled = true;
@@ -16,6 +17,7 @@ final class _Accounts implements AccountChanges {
     required void Function() committing,
     required ClearAccount clear,
   }) async {
+    signOutReads++;
     committing();
     await clear();
   }
@@ -132,6 +134,7 @@ void main() {
       );
       expect(commits, 0);
       expect(clears, 0);
+      expect(accounts.signOutReads, 0);
       active = true;
       expect(
         await run(input: null, confirm: (_) async => true),

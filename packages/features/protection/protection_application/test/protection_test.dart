@@ -51,7 +51,56 @@ class Store implements ProtectionStore {
   }
 }
 
+class _BrokenStore extends Store {
+  _BrokenStore(this.stage, this.error);
+  final PinStep stage;
+  final Object error;
+  @override
+  Future<bool> configured() async {
+    if (stage == PinStep.inspect) throw error;
+    return true;
+  }
+
+  @override
+  Attempts get attempts {
+    if (stage == PinStep.attempts) throw error;
+    return super.attempts;
+  }
+
+  @override
+  Future<bool> matches(String pin) async {
+    if (stage == PinStep.verify) throw error;
+    return stage == PinStep.resetAttempts;
+  }
+
+  @override
+  void record(Attempts value) => throw error;
+}
+
 void main() {
+  test('account PIN errors retain only stage and typed cause', () async {
+    for (final (step, error, code) in <(PinStep, Object, String)>[
+      (PinStep.inspect, PinCause.denied, 'AC2101'),
+      (PinStep.inspect, PinCause.missing, 'AC2103'),
+      (PinStep.attempts, PinCause.busy, 'AC2212'),
+      (PinStep.verify, PinCause.invalid, 'AC2304'),
+      (PinStep.verify, StateError('sensitive synthetic marker'), 'AC2399'),
+      (PinStep.recordFailure, PinCause.storage, 'AC2415'),
+      (PinStep.resetAttempts, PinCause.closedDatabase, 'AC2513'),
+    ]) {
+      final policy = ManageProtection(_BrokenStore(step, error), stop: () {});
+      await expectLater(
+        policy.authorizeAccount('1234'),
+        throwsA(
+          isA<PinFailure>()
+              .having((f) => f.step, 'step', step)
+              .having((f) => f.toString(), 'redacted diagnostic', code),
+        ),
+      );
+      expect(policy.pending, isNull);
+      policy.close();
+    }
+  });
   const a = (family: Family.movies, id: 'a'),
       b = (family: Family.movies, id: 'b');
   const setup = (action: Action.setPin, group: null),

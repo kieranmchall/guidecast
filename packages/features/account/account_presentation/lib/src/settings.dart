@@ -28,10 +28,10 @@ class AccountSettings extends StatelessWidget {
   });
   final EditAccount editor;
   final bool Function() Function() guard;
-  final Future<EditIssue?> Function(String) authorize;
+  final Future<EditError?> Function(String) authorize;
   final ClearAccount clear;
   final void Function(AccountChange) complete;
-  final void Function(EditIssue) interrupted;
+  final void Function(EditError) interrupted;
 
   void _open(BuildContext context, bool signingOut) {
     final current = guard();
@@ -64,11 +64,11 @@ class AccountSettings extends StatelessWidget {
 
 enum _Phase { editing, checking, saving, saved, expired }
 
-typedef _EditState = ({_Phase phase, EditIssue? issue});
+typedef _EditState = ({_Phase phase, EditError? issue});
 
 final class _EditCubit extends Cubit<_EditState> {
   _EditCubit() : super((phase: _Phase.editing, issue: null));
-  void show(_Phase phase, [EditIssue? issue]) {
+  void show(_Phase phase, [EditError? issue]) {
     if (!isClosed) emit((phase: phase, issue: issue));
   }
 }
@@ -94,6 +94,8 @@ class _AccountFormState extends State<_AccountForm>
   final _bloc = _EditCubit();
   final _submit = FocusNode();
   final _first = FocusNode();
+  final _dialogs = GcConfirmationScope();
+  bool _hidden = false;
 
   @override
   void initState() {
@@ -115,15 +117,15 @@ class _AccountFormState extends State<_AccountForm>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_closed ||
-        _bloc.state.phase == _Phase.saving ||
-        _bloc.state.phase == _Phase.saved)
-      return;
+    if (_closed || _bloc.state.phase == _Phase.saved) return;
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      widget.settings.editor.cancel();
+      _hidden = true;
+      _dialogs.dismiss();
       _server = _username = _password = _pin = '';
+      if (_bloc.state.phase == _Phase.saving) return;
+      widget.settings.editor.cancel();
       _bloc.show(_Phase.expired);
     }
   }
@@ -141,7 +143,7 @@ class _AccountFormState extends State<_AccountForm>
     super.dispose();
   }
 
-  Future<bool> _confirm(bool signingOut) => GcConfirmation.ask(
+  Future<bool> _confirm(bool signingOut) => _dialogs.ask(
     context,
     title: signingOut
         ? 'Sign out and erase this library?'
@@ -163,8 +165,8 @@ class _AccountFormState extends State<_AccountForm>
       final change = await settings.editor.run(
         input: widget.signingOut ? null : Login(_server, _username, _password),
         authorize: () => settings.authorize(_pin),
-        current: () => mounted && !_closed && widget.current(),
-        consent: (origin) => GcConfirmation.ask(
+        current: () => mounted && !_closed && !_hidden && widget.current(),
+        consent: (origin) => _dialogs.ask(
           context,
           title: 'Use an insecure connection?',
           message:
@@ -173,27 +175,36 @@ class _AccountFormState extends State<_AccountForm>
           confirm: 'Allow HTTP',
         ),
         confirm: _confirm,
-        committing: () => _bloc.show(_Phase.saving),
+        committing: () {
+          // The saving page unmounts every field. A later write failure
+          // must never resubmit a hidden draft from the previous form.
+          _server = _username = _password = _pin = '';
+          _bloc.show(_Phase.saving);
+        },
         clear: () {
           _clearing = true;
           return settings.clear();
         },
       );
       if (!mounted || _closed) return;
-      _server = _username = _password = _pin = '';
       _bloc.show(_Phase.saved);
       if (change != AccountChange.rotated) {
         _leave();
         settings.complete(change);
       }
-    } on EditIssue catch (issue) {
+    } on EditError catch (issue) {
       if (!mounted || _closed || _bloc.state.phase == _Phase.expired) return;
+      if (_hidden && !_clearing) {
+        _bloc.show(_Phase.expired, issue);
+        return;
+      }
+      final resetForm = _bloc.state.phase == _Phase.saving;
       _bloc.show(_Phase.editing, issue);
       if (_clearing) {
         _leave();
         settings.interrupted(issue);
       } else {
-        GcFocus.afterLayout(_submit);
+        GcFocus.afterLayout(resetForm ? _first : _submit);
       }
     }
   }
@@ -204,10 +215,23 @@ class _AccountFormState extends State<_AccountForm>
     child: BlocBuilder<_EditCubit, _EditState>(
       bloc: _bloc,
       builder: (_, state) {
+        if (state.phase == _Phase.saving) {
+          return const GcPage(
+            title: 'Provider login',
+            body: GcStatus(
+              kind: GcStatusKind.loading,
+              message: 'Saving changes…',
+            ),
+          );
+        }
         if (state.phase == _Phase.expired) {
           return GcPage(
-            title: 'Account change cancelled',
-            description: 'For your privacy, reopen this form from Settings.',
+            title: state.issue == null
+                ? 'Account change cancelled'
+                : 'Could not save login',
+            description: state.issue == null
+                ? 'For your privacy, reopen this form from Settings.'
+                : '${_message(state.issue!)} (${state.issue!.code}) Reopen this form from Settings.',
             body: GcButton(label: 'Close', autofocus: true, onPressed: _leave),
           );
         }
@@ -273,18 +297,15 @@ class _AccountFormState extends State<_AccountForm>
                         onPressed: _apply,
                       )
                     else
-                      GcStatus(
+                      const GcStatus(
                         kind: GcStatusKind.loading,
-                        message: state.phase == _Phase.checking
-                            ? 'Checking your account…'
-                            : 'Saving changes…',
+                        message: 'Checking your account…',
                       ),
-                    if (state.phase != _Phase.saving)
-                      GcButton(
-                        label: 'Cancel',
-                        kind: GcButtonKind.secondary,
-                        onPressed: _leave,
-                      ),
+                    GcButton(
+                      label: 'Cancel',
+                      kind: GcButtonKind.secondary,
+                      onPressed: _leave,
+                    ),
                   ],
                 ],
               ),
@@ -296,7 +317,7 @@ class _AccountFormState extends State<_AccountForm>
   );
 }
 
-String _message(EditIssue issue) => switch (issue) {
+String _message(EditError issue) => switch (issue.reason) {
   EditIssue.invalidAddress => 'Check the server address and port.',
   EditIssue.missingFields => 'Enter a username and password.',
   EditIssue.rejected => 'Login rejected. Check the username and password.',
@@ -317,6 +338,11 @@ String _message(EditIssue issue) => switch (issue) {
   EditIssue.pinRequired => 'Enter your current four-digit PIN.',
   EditIssue.wrongPin => 'Incorrect PIN. Please try again.',
   EditIssue.throttled => 'Too many attempts. Wait before trying again.',
+  EditIssue.pinRecord =>
+    'Cannot read the saved PIN. Use Forgot PIN in Settings for a full reset.',
+  EditIssue.pinBusy => 'PIN attempts are busy. Wait and try again.',
+  EditIssue.pinStorage =>
+    'Cannot check PIN attempts. Check local storage and reopen Guidecast.',
   EditIssue.pinUnavailable =>
     'Cannot check the PIN. Check secure storage or use Forgot PIN in Settings.',
   EditIssue.readDenied ||

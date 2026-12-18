@@ -67,6 +67,30 @@ EpisodeCheckpoint episodeCheckpoint(ViewingSession recorder) {
       : const EpisodeCheckpoint.stale();
 }
 
+final class _AccountPinFailure implements EditError {
+  const _AccountPinFailure(this.failure);
+  final PinFailure failure;
+  @override
+  String get code => failure.code;
+  @override
+  EditIssue get reason => switch (failure.cause) {
+    PinCause.denied => EditIssue.readDenied,
+    PinCause.inaccessible ||
+    PinCause.closed ||
+    PinCause.failed => EditIssue.readFailed,
+    PinCause.missing ||
+    PinCause.invalid ||
+    PinCause.cleanup => EditIssue.pinRecord,
+    PinCause.busy => EditIssue.pinBusy,
+    PinCause.storage ||
+    PinCause.migration ||
+    PinCause.invalidDatabase ||
+    PinCause.closedDatabase ||
+    PinCause.finished => EditIssue.pinStorage,
+    PinCause.unknown => EditIssue.pinUnavailable,
+  };
+}
+
 enum _ResetStep {
   retire('AC40'),
   mark('AC41'),
@@ -364,6 +388,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     var step = _ResetStep.retire;
     try {
       _shutdown();
+      GcArtwork.evictAll();
       step = _ResetStep.mark;
       session.database.markResetPending();
       step = _ResetStep.drain;
@@ -397,15 +422,20 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             final active = policy.accountGuard();
             return () => mounted && !_resetting && !_lockedOut && active();
           },
-          authorize: (pin) async =>
-              switch (await policy.authorizeAccount(pin)) {
+          authorize: (pin) async {
+            try {
+              return switch (await policy.authorizeAccount(pin)) {
                 Decision.accepted => null,
                 Decision.invalid => EditIssue.pinRequired,
                 Decision.incorrect || Decision.mismatch => EditIssue.wrongPin,
                 Decision.throttled => EditIssue.throttled,
                 Decision.cancelled => EditIssue.cancelled,
                 Decision.unavailable => EditIssue.pinUnavailable,
-              },
+              };
+            } on PinFailure catch (failure) {
+              return _AccountPinFailure(failure);
+            }
+          },
           clear: () {
             setState(() => _resetting = true);
             return _resetJob = _clear();

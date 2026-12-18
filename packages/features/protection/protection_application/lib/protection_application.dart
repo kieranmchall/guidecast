@@ -48,35 +48,59 @@ final class ManageProtection {
   Future<Decision> authorizeAccount(String current) {
     final valid = accountGuard();
     if (_pending != null || !valid()) return Future.value(Decision.cancelled);
+    var step = PinStep.inspect;
+    PinFailure? failure;
     Future<Decision> authorize() async {
       try {
         final required = await configured();
         if (!valid()) return Decision.cancelled;
         if (!required) return Decision.accepted;
-        final result = await _verify(current, () => !valid());
+        final result = await _verify(
+          current,
+          () => !valid(),
+          checking: (value) => step = value,
+        );
         if (!valid()) return Decision.cancelled;
         if (result == Decision.accepted) {
+          step = PinStep.resetAttempts;
           _store.record((failures: 0, retryAfter: null));
         }
         return result;
-      } catch (_) {
+      } catch (error) {
+        failure = PinFailure(
+          step,
+          error is PinCause ? error : PinCause.unknown,
+        );
         return Decision.unavailable;
       }
     }
 
-    return _pending = authorize().whenComplete(() {
+    // Shutdown awaits the non-throwing drain. Only the account operation
+    // receives the redacted failure after the shared challenge is released.
+    final drain = _pending = authorize().whenComplete(() {
       _pending = null;
+    });
+    return drain.then((result) {
+      if (failure case final issue?) throw issue;
+      return result;
     });
   }
 
-  Future<Decision> _verify(String current, bool Function() expired) async {
+  Future<Decision> _verify(
+    String current,
+    bool Function() expired, {
+    void Function(PinStep)? checking,
+  }) async {
     if (!validPin(current)) return Decision.invalid;
+    checking?.call(PinStep.attempts);
     final attempts = _store.attempts;
     if (attempts.retryAfter?.isAfter(now()) ?? false) return Decision.throttled;
+    checking?.call(PinStep.verify);
     final valid = await _store.matches(current);
     if (expired()) return Decision.cancelled;
     if (!valid) {
       final updated = failedAttempt(attempts.failures, now());
+      checking?.call(PinStep.recordFailure);
       _store.record(updated);
       return updated.retryAfter == null
           ? Decision.incorrect

@@ -72,7 +72,7 @@ final class EditAccount {
 
   Future<AccountChange> run({
     required Login? input,
-    required Future<EditIssue?> Function() authorize,
+    required Future<EditError?> Function() authorize,
     required bool Function() current,
     required Future<bool> Function(String) consent,
     required Future<bool> Function(bool signingOut) confirm,
@@ -94,7 +94,7 @@ final class EditAccount {
       if (!valid()) throw EditIssue.cancelled;
       if (issue != null) throw issue;
       if (login == null) {
-        if (!await confirm(true)) throw EditIssue.cancelled;
+        if (!await confirm(true) || !valid()) throw EditIssue.cancelled;
         await _accounts.signOut(committing: begin, clear: clear);
         return AccountChange.signedOut;
       }
@@ -124,7 +124,7 @@ final class EditAccount {
         SignInFailure.differentAccount => EditIssue.changed,
         SignInFailure.cancelled => EditIssue.cancelled,
       };
-    } on EditIssue {
+    } on EditError {
       rethrow;
     } catch (_) {
       throw EditIssue.unknown;

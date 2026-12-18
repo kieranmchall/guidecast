@@ -181,3 +181,25 @@ class GcForm extends StatelessWidget {
     ),
   );
 }
+
+/// The installation has a single library. Flutter's shared cache holds
+/// MemoryImage keys (encoded bytes) and decoded poster and logo frames even
+/// after their views go away. Drop pending listeners and live entries too.
+abstract final class GcArtwork {
+  /// Observe cache lifetime without exposing artwork keys or image data.
+  static ({int entries, int bytes, int live, int pending}) get retained {
+    final cache = PaintingBinding.instance.imageCache;
+    return (
+      entries: cache.currentSize,
+      bytes: cache.currentSizeBytes,
+      live: cache.liveImageCount,
+      pending: cache.pendingImageCount,
+    );
+  }
+
+  static void evictAll() {
+    PaintingBinding.instance.imageCache
+      ..clear()
+      ..clearLiveImages();
+  }
+}
