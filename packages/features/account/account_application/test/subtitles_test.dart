@@ -12,7 +12,9 @@ final class _Account implements SubtitleAccount {
   final auth = Completer<void>(), write = Completer<void>();
   final now = DateTime.utc(2030);
   @override
-  Future<DateTime?> expiry() => throw StateError('synthetic-marker');
+  Future<DateTime?> expiry() =>
+      inspect?.call() ?? (throw StateError('synthetic-marker'));
+  Future<DateTime?> Function()? inspect;
   @override
   Future<DateTime> connect(
     SubtitleLogin login,
@@ -59,6 +61,34 @@ void main() {
   );
   Matcher diagnostic(String code) =>
       throwsA(isA<SubtitleFailure>().having((e) => e.code, 'code', code));
+
+  test('inspection retires only current, unavailable grants without a vault mutation', () async {
+    final changes = <bool>[];
+    useCase = ManageSubtitleAccount(
+      source,
+      () => source.now,
+      onCommit: changes.add,
+    );
+    final late = Completer<DateTime?>();
+    source.inspect = () => late.future;
+    final pending = useCase.inspect();
+    useCase.cancel();
+    late.complete(null);
+    await expectLater(pending, diagnostic('OS103'));
+    source.inspect = () async => source.now.add(const Duration(minutes: 1));
+    expect(await useCase.inspect(), isNotNull);
+    expect(changes, isEmpty);
+    source.inspect = () async => null;
+    expect(await useCase.inspect(), isNull);
+    source.inspect = () async => source.now;
+    expect(await useCase.inspect(), source.now);
+    source.inspect = () async =>
+        throw const SubtitleFailure(SubtitleStep.inspect, SubtitleCause.denied);
+    await expectLater(useCase.inspect(), diagnostic('OS122'));
+    expect(changes, [true, false, true, false, true, false]);
+    expect(source.saves, 0);
+    expect(source.removals, 0);
+  });
 
   test('no PIN or sign-in attempt without a configured service', () async {
     source.configured = false;

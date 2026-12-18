@@ -18,9 +18,14 @@ final class _DelayedGrant implements CredentialVault {
   _DelayedGrant(this.vault);
   final CredentialVault vault;
   Completer<void>? next;
+  int? denyAt;
+  int reads = 0;
 
   @override
   Future<T> read<T extends VaultSecret>(VaultKey<T> key) async {
+    if (key == VaultKey.openSubtitles && ++reads == denyAt) {
+      throw VaultFailure.denied;
+    }
     final result = await vault.read(key);
     if (key == VaultKey.openSubtitles && next != null) {
       final pending = next!;
@@ -682,12 +687,13 @@ void main() {
       addTearDown(directory.close);
     }
 
-    Future<void> download() async {
+    Future<void> download({Future<void> Function()? beforeDelivery}) async {
       final stop = Completer<void>();
       final offer = (await directory.search(
         query,
         cancelled: stop.future,
       )).single;
+      if (beforeDelivery != null) await beforeDelivery();
       final attach = await directory.downloadSubtitle!(
         offer,
         selection: target.selectionToken,
@@ -757,6 +763,7 @@ void main() {
       Future<void> reopen({
         VaultAccount? owner,
         bool staleDigest = false,
+        bool supplyArchive = true,
         bool reuse = true,
       }) async {
         directory.close();
@@ -767,7 +774,11 @@ void main() {
           fileDigest: (file) =>
               staleDigest ? digest : sha256.convert(file.bytes).toString(),
         );
-        connect(archive: archive, account: owner ?? account, reuse: reuse);
+        connect(
+          archive: supplyArchive ? archive : null,
+          account: owner ?? account,
+          reuse: reuse,
+        );
         await play();
       }
 
@@ -854,6 +865,111 @@ void main() {
         expect(selected(), 'Subtitle 1');
         expect(archive.reads, 0);
       });
+
+      // Neither launch can use the private archive. A later authorized
+      // launch receives the original snapshot, even after invalidation.
+      for (final memoryOnly in [false, true]) {
+        group(memoryOnly ? 'memory only' : 'reuse disabled', () {
+          setUp(() => reopen(reuse: memoryOnly, supplyArchive: !memoryOnly));
+
+          Future<void> checkRevoked() async {
+            expect(events.last.phase, OnDemandPhase.playing);
+            expect(archive.files.values.single, payload);
+            expect(db.subtitleChoices.archiveSample(), isNull);
+            expiredBy = null;
+            now = DateTime.utc(2030);
+            await vault.replace(grant);
+            await reopen();
+            expect(archive.reads, 0);
+            expect(selected(), 'Subtitle 1');
+          }
+
+          Future<void> search() async {
+            await directory.search(query, cancelled: Completer<void>().future);
+          }
+
+          test('a healthy search and shutdown preserve the link', () async {
+            await search();
+            expect(archive.reads, 0);
+            await reopen();
+            expect(selected(), 'Subtitle 2');
+            expect(transfers, 1);
+          });
+
+          for (final (stage, problem) in [
+            ('search', SubtitleSearchProblem.expired),
+            ('delivery', SubtitleSearchProblem.downloadExpired),
+          ]) {
+            test('early expiry during $stage revokes the link', () async {
+              expiredBy = stage;
+              await expectLater(download(), throwsA(problem));
+              await checkRevoked();
+            });
+          }
+
+          test(
+            'a changed grant on the first search revokes the link',
+            () async {
+              await vault.replace(OpenSubtitlesSession('changed', expiry));
+              await search();
+              await checkRevoked();
+            },
+          );
+
+          test('a missing grant revokes the link', () async {
+            await vault.delete(VaultKey.openSubtitles);
+            await expectLater(
+              search(),
+              throwsA(SubtitleSearchProblem.notConnected),
+            );
+            await checkRevoked();
+          });
+
+          test('an elapsed grant revokes the link', () async {
+            now = expiry;
+            await expectLater(search(), throwsA(SubtitleSearchProblem.expired));
+            await checkRevoked();
+          });
+
+          test('expiry between search and delivery revokes the link', () async {
+            await expectLater(
+              download(
+                beforeDelivery: () async {
+                  now = expiry;
+                },
+              ),
+              throwsA(SubtitleSearchProblem.downloadExpired),
+            );
+            await checkRevoked();
+          });
+
+          test('a changed grant before delivery revokes the link', () async {
+            await expectLater(
+              download(
+                beforeDelivery: () =>
+                    vault.replace(OpenSubtitlesSession('changed', expiry)),
+              ),
+              throwsA(SubtitleSearchProblem.sessionChanged),
+            );
+            await checkRevoked();
+          });
+
+          // Each step checks the grant before dispatch and on reply.
+          for (var index = 1; index <= 4; index++) {
+            test(
+              'a denied vault read at step $index revokes the link',
+              () async {
+                reader.denyAt = reader.reads + index;
+                await expectLater(
+                  download(),
+                  throwsA(SubtitleSearchProblem.sessionDenied),
+                );
+                await checkRevoked();
+              },
+            );
+          }
+        });
+      }
 
       test('an interrupted Off cleanup still revokes the old file', () async {
         await reopen();

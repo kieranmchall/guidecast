@@ -26,13 +26,15 @@ import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
 final class _ArchiveFailure implements LocalDatabase {
-  Object error = DatabaseFailure.storage;
+  Object? error;
   @override
   late final subtitleChoices = SubtitleChoices(
     read: (_) => null,
     save: (_, _) => false,
     archiveSample: () => null,
-    revokeArchive: () => throw error,
+    revokeArchive: () {
+      if (error case final failure?) throw failure;
+    },
   );
   @override
   void close() {}
@@ -208,6 +210,19 @@ void main() {
         (StateError('private-marker'), '30'),
       ]) {
         db.error = cause;
+        await session.vault.delete(VaultKey.openSubtitles);
+        await expectLater(
+          manager.inspect(),
+          throwsA(
+            isA<SubtitleFailure>().having(
+              (e) => e.toString(),
+              'safe inspection diagnostic',
+              'OS1$suffix',
+            ),
+          ),
+        );
+        await session.vault.replace(grant);
+        expect(await manager.inspect(), grant.expiresAt);
         for (final disconnect in [false, true]) {
           final prefix = disconnect ? 'OS5' : 'OS4';
           await expectLater(
@@ -305,10 +320,7 @@ void main() {
               : const Size(1024, 768);
           addTearDown(tester.view.reset);
           final controls = _Controls(tester, tv);
-          final db = _ArchiveFailure()
-            ..error = disconnect
-                ? DatabaseFailure.busy
-                : StateError('private-marker');
+          final db = _ArchiveFailure();
           final session = localSession(db, _Prepared(), FakeVaultStore());
           addTearDown(session.close);
           final grant = OpenSubtitlesSession(
@@ -357,6 +369,9 @@ void main() {
             );
             await tester.pump();
           }
+          db.error = disconnect
+              ? DatabaseFailure.busy
+              : StateError('private-marker');
           await controls.tap(disconnect ? 'Remove session' : 'Connect');
           final message = disconnect
               ? 'Account unchanged. Try again shortly. (OS532)'
@@ -372,6 +387,7 @@ void main() {
           expect(first!.hasFocus, isTrue);
           await controls.capture('archive-$stage', null);
           await controls.back();
+          db.error = null;
           expect(await manager.inspect(), disconnect ? grant.expiresAt : null);
         },
       );
@@ -1219,7 +1235,31 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   expect(archive!.files.values.single, _caption.codeUnits);
   await tracks('Subtitle 2', 'reselected');
   await leave();
-  final transfers = tv ? 2 : 1;
+  // Observe loss through Settings on a launch without archive access.
+  // Even a later launch with the original grant and files must not replay.
+  await close();
+  await open();
+  expect(await settings.account.inspect(), service.grant.expiresAt);
+  expect(session.database.subtitleChoices.archiveSample(), isNotNull);
+  if (tv) {
+    await handle.replace(OpenSubtitlesSession('synthetic-expired', now));
+    expect(await settings.account.inspect(), now);
+  } else {
+    await handle.delete(VaultKey.openSubtitles);
+    expect(await settings.account.inspect(), isNull);
+  }
+  expect(session.database.subtitleChoices.archiveSample(), isNull);
+  await close();
+  await handle.replace(service.grant);
+  await open(reuseDownloads: true);
+  expect(archive!.files.values.single, _caption.codeUnits);
+  await tap(play);
+  expect(player.attached, isNull);
+  expect(archive!.reads, 0);
+  expect(service.chosen, hasLength(tv ? 2 : 1));
+  await choose(_caption);
+  await leave();
+  final transfers = tv ? 3 : 2;
   // Replacing even an identical grant retires the old prepared files.
   await change(const SubtitleLogin('synthetic-viewer', 'synthetic-input'));
   expect(prepared.files, isEmpty);

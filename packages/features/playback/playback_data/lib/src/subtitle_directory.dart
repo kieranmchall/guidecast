@@ -84,7 +84,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     _lastGrant = null;
     _files.clear();
     if (identical(_session._replay, this)) _session._saved?.revokeDownload();
-    if (retire && _archive != null) {
+    if (retire) {
       try {
         _retireArchive();
       } catch (_) {
@@ -154,7 +154,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
       grant = await _session._vault.read(VaultKey.openSubtitles);
     } catch (error) {
       check();
-      if (_lastGrant != null || _archive != null) _forget();
+      _forget();
       throw switch (error) {
         VaultFailure.missing => SubtitleSearchProblem.notConnected,
         VaultFailure.inaccessible => SubtitleSearchProblem.sessionInaccessible,
@@ -169,35 +169,33 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     // Only a current request may retire old bytes. This also catches a
     // rotation observed by search between two visits to the same video.
     check();
-    if (identical(_session._replay, this)) {
-      final stamp = _stamp(grant);
-      if (_lastGrant == null && _archive != null) {
-        final SubtitleBinding? sample;
-        try {
-          sample = _session._db.subtitleChoices.archiveSample();
-        } catch (error) {
-          throw switch (error) {
-            DatabaseFailure.invalid =>
-              SubtitleSearchProblem.archiveCheckInvalid,
-            DatabaseFailure.busy => SubtitleSearchProblem.archiveCheckBusy,
-            DatabaseFailure.closed => SubtitleSearchProblem.archiveCheckClosed,
-            DatabaseFailure.finished =>
-              SubtitleSearchProblem.archiveCheckFinished,
-            DatabaseFailure.storage =>
-              SubtitleSearchProblem.archiveCheckStorage,
-            DatabaseFailure.migration =>
-              SubtitleSearchProblem.archiveCheckMigration,
-            _ => SubtitleSearchProblem.archiveCheckUnknown,
-          };
-        }
-        if (sample != null && sample.proof != _proof(stamp, sample.nonce)) {
-          _forget();
-        }
-      } else if (_lastGrant != null && stamp != _lastGrant) {
+    // The library may have a durable link from an earlier authorized
+    // launch even when this launch cannot read or retain subtitle files.
+    final stamp = _stamp(grant);
+    if (_lastGrant == null) {
+      final SubtitleBinding? sample;
+      try {
+        sample = _session._db.subtitleChoices.archiveSample();
+      } catch (error) {
+        throw switch (error) {
+          DatabaseFailure.invalid => SubtitleSearchProblem.archiveCheckInvalid,
+          DatabaseFailure.busy => SubtitleSearchProblem.archiveCheckBusy,
+          DatabaseFailure.closed => SubtitleSearchProblem.archiveCheckClosed,
+          DatabaseFailure.finished =>
+            SubtitleSearchProblem.archiveCheckFinished,
+          DatabaseFailure.storage => SubtitleSearchProblem.archiveCheckStorage,
+          DatabaseFailure.migration =>
+            SubtitleSearchProblem.archiveCheckMigration,
+          _ => SubtitleSearchProblem.archiveCheckUnknown,
+        };
+      }
+      if (sample != null && sample.proof != _proof(stamp, sample.nonce)) {
         _forget();
       }
-      _lastGrant = stamp;
+    } else if (stamp != _lastGrant) {
+      _forget();
     }
+    _lastGrant = stamp;
     return grant;
   }
 

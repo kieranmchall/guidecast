@@ -12,8 +12,8 @@ final class ManageSubtitleAccount {
     void Function(bool changing)? onCommit,
   }) : _onCommit = onCommit;
 
-  /// Revoke consumers of the previous grant before dispatching a mutation.
-  /// No fresh grant is safe to use until the vault acknowledges the write.
+  /// Retire consumers of a lost grant or guard an explicit vault mutation.
+  /// Only the latter writes to the vault.
   final void Function(bool changing)? _onCommit;
   final SubtitleAccount _account;
   final DateTime Function() _now;
@@ -36,8 +36,34 @@ final class ManageSubtitleAccount {
     cancel();
   }
 
-  Future<DateTime?> inspect() =>
-      _run(SubtitleStep.inspect, (_) => _account.expiry());
+  void _retire(SubtitleStep step) {
+    try {
+      _onCommit?.call(true);
+    } on SubtitleCause catch (cause) {
+      throw SubtitleFailure(step, cause);
+    } catch (_) {
+      throw SubtitleFailure(step, SubtitleCause.archiveUnknown);
+    }
+  }
+
+  Future<DateTime?> inspect() => _run(SubtitleStep.inspect, (check) async {
+    DateTime? expiry;
+    try {
+      expiry = await _account.expiry();
+      return expiry;
+    } finally {
+      // An unavailable grant cannot keep a replay permission alive. Preserve
+      // the original vault failure and ignore cancelled or late observations.
+      check();
+      if (expiry == null || !expiry.isAfter(_now())) {
+        try {
+          _retire(SubtitleStep.inspect);
+        } finally {
+          _onCommit?.call(false);
+        }
+      }
+    }
+  });
 
   Future<DateTime?> change({
     required SubtitleLogin? login,
@@ -58,14 +84,7 @@ final class ManageSubtitleAccount {
     void begin() {
       guard();
       _committing = true;
-      final step = login == null ? SubtitleStep.remove : SubtitleStep.save;
-      try {
-        _onCommit?.call(true);
-      } on SubtitleCause catch (cause) {
-        throw SubtitleFailure(step, cause);
-      } catch (_) {
-        throw SubtitleFailure(step, SubtitleCause.archiveUnknown);
-      }
+      _retire(login == null ? SubtitleStep.remove : SubtitleStep.save);
       committing();
     }
 

@@ -139,7 +139,7 @@ class _SubtitleFormState extends State<_SubtitleForm>
       } else {
         _bloc.show(_Mode.connected);
         _timer = Timer(remaining, () {
-          if (_active) _status(expiry);
+          if (_active) _check();
         });
       }
     }
