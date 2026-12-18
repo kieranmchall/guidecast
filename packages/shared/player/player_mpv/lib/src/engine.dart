@@ -319,6 +319,11 @@ final class TrackDelays {
     if (_failed && target != Duration.zero) _apply(Duration.zero);
   }
 
+  void forgetFile() {
+    _saved.clear();
+    _failed = !_apply(Duration.zero);
+  }
+
   void switchTrack(void Function() select, int? Function() read) {
     if (!_apply(Duration.zero)) throw SubtitleTimingFailure.rejected;
     _active = null;
@@ -516,9 +521,17 @@ final class _Playback {
           operation = (seek ?? 0) > 0
               ? MediaOperation.seekRead
               : MediaOperation.reposition;
+          final file = input.subtitles;
           final delegated = await input.reposition(requested);
           operation = MediaOperation.read;
           if (!tune.active) return;
+          if (!identical(file, input.subtitles)) {
+            // Retire held adjustments before feeding any replacement bytes.
+            // Republish even when the numeric IDs and languages did not change.
+            _tracks = null;
+            _lastTracks = null;
+            delays.forgetFile();
+          }
           if (diagnostics != null &&
               requested > 0 &&
               seek != 0 &&

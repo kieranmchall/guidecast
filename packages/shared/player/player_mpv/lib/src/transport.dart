@@ -403,6 +403,15 @@ final class _MediaInput {
     if (length <= 0) throw PlayerFailure.unsupported;
     await _iterator?.cancel();
     final reply = await _get(source.uri, offset);
+    // Equal length alone does not establish the same representation. Once
+    // uncertain, leave timing session-only until a fresh open.
+    subtitles = reply.uri == source.uri
+        ? subtitles?.confirm(
+            source.format,
+            length,
+            reply.response.headers[HttpHeaders.etagHeader],
+          )
+        : null;
     _iterator = StreamIterator(reply.response.timeout(_timeout));
     return reply.uri.origin != source.uri.origin;
   }

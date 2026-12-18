@@ -26,6 +26,16 @@ void main() {
   test('stable file and track are both required for the same opaque key', () {
     const original = ['"private-fixture"'];
     final file = EmbeddedSubtitles.identify(StreamFormat.mp4, 30, original)!;
+    expect(file.confirm(StreamFormat.mp4, 30, original), same(file));
+    for (final later in <List<String>?>[
+      null,
+      ['W/"private-fixture"'],
+      ['"replacement"'],
+      ['"private-fixture"', '"replacement"'],
+    ]) {
+      expect(file.confirm(StreamFormat.mp4, 30, later), isNull);
+    }
+    expect(file.confirm(StreamFormat.mp4, 31, original), isNull);
     final key = file.fingerprint(1)!;
     expect(key, matches(RegExp(r'^[a-f0-9]{64}$')));
     expect(file.fingerprint(null), isNull);

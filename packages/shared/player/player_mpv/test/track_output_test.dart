@@ -443,6 +443,68 @@ void main() {
     verifyTimedStream();
   });
 
+  test('a changed strong validator on a direct same-length range retires every timing binding', () async {
+    final extended = await Process.run('ffmpeg', [
+      '-loglevel',
+      'error',
+      '-stream_loop',
+      '3',
+      '-i',
+      'movie.mp4',
+      '-map',
+      '0',
+      '-c',
+      'copy',
+      '-movflags',
+      '+faststart',
+      'extended.mp4',
+    ], workingDirectory: fixture.directory.path);
+    expect(extended.exitCode, 0);
+    final player = createMpvPlayer(fixture.policy, silent: true);
+    addTearDown(player.dispose);
+    final timing = player as SubtitleTiming;
+    final tracks = player.events
+        .where((event) => event is TracksChanged)
+        .cast<TracksChanged>();
+    Future<TracksChanged> select(int id) {
+      final result = tracks.firstWhere((event) => event.subtitle == id);
+      player.select(TrackKind.subtitle, id);
+      return result.timeout(const Duration(seconds: 4));
+    }
+
+    final generation = await player.open(
+      MediaKind.onDemand,
+      (_) async => MediaSource(
+        fixture.address('/extended.mp4'),
+        StreamFormat.mp4,
+        permitsHandoff: (_) => false,
+      ),
+    );
+    final first = await select(1);
+    expect(first.subtitleFingerprint, isNotNull);
+    timing.setSubtitleOffset(const Duration(seconds: -1), expected: first);
+    final held = await select(2);
+    expect(held.subtitleFingerprint, isNotNull);
+    timing.setSubtitleOffset(const Duration(seconds: 1), expected: held);
+
+    fixture.rangeTag = '"replacement"';
+    final changed = tracks.firstWhere(
+      (event) => event.subtitle == 2 && event.subtitleFingerprint == null,
+    );
+    player.seek(const Duration(seconds: 37));
+    final current = await changed.timeout(const Duration(seconds: 8));
+    expect(fixture.observedRanges, contains(fixture.rangeTag));
+    expect(current.generation, generation);
+    expect(
+      () => timing.setSubtitleOffset(Duration.zero, expected: held),
+      throwsA(PlayerFailure.cancelled),
+    );
+    expect(timing.subtitleOffset(expected: current), Duration.zero);
+    final other = await select(1);
+    expect(other.subtitleFingerprint, isNull);
+    expect(timing.subtitleOffset(expected: other), Duration.zero);
+  });
+
   test('offsets stay with a selected track and expire with its tune', () async {
     final player = createMpvPlayer(fixture.policy, silent: true);
     addTearDown(player.dispose);

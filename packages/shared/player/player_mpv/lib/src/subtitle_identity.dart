@@ -30,6 +30,14 @@ final class EmbeddedSubtitles {
     return EmbeddedSubtitles._(digest.toString());
   }
 
+  /// A later response can only confirm the original representation. Never
+  /// adopt a replacement validator for a tune containing mixed bytes.
+  EmbeddedSubtitles? confirm(
+    StreamFormat format,
+    int bytes,
+    List<String>? tags,
+  ) => identify(format, bytes, tags)?._file == _file ? this : null;
+
   /// Ordinal within a specific embedded track list, never just the language.
   String? fingerprint(int? id) => id == null || id <= 0
       ? null
