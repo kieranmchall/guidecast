@@ -178,6 +178,8 @@ final class TracksChanged extends PlayerEvent {
   final int? subtitle;
 }
 
+enum SubtitleTimingFailure { invalidOffset, rejected, restore }
+
 /// Optional on-demand capability. Both operations require the current track
 /// snapshot and an active subtitle. Offsets belong to one track in one tune.
 abstract interface class SubtitleTiming {

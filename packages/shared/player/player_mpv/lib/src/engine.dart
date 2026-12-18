@@ -250,19 +250,14 @@ final class _Engine extends SessionPlayer implements SubtitleTiming {
   void setTrack(TrackKind kind, int? id) {
     if (kind == TrackKind.audio) return _send(2, id ?? 0);
     final playback = _currentPlayback!;
-    final previous = playback._selected(3);
-    if (previous == id) return;
-    // mpv's delay belongs to the player. Clear it before changing sid, then
-    // restore the correction for the track actually selected, even on failure.
-    playback._applyDelay(Duration.zero);
-    try {
-      _send(3, id ?? 0);
-      // Invalidate even if Off and re-enable happen within one poll.
-      playback._tracks = null;
-      playback._lastTracks = null;
-    } finally {
-      playback._applyDelay(playback._savedDelay(playback._selected(3)));
-    }
+    if (playback._selected(3) == id) return;
+    playback.delays.switchTrack(
+      () => _send(3, id ?? 0),
+      () => playback._selected(3),
+    );
+    // Invalidate even if Off and re-enable happen within one poll.
+    playback._tracks = null;
+    playback._lastTracks = null;
   }
 
   _Playback _checkTiming(TracksChanged expected) {
@@ -282,22 +277,74 @@ final class _Engine extends SessionPlayer implements SubtitleTiming {
 
   @override
   Duration subtitleOffset({required TracksChanged expected}) =>
-      _checkTiming(expected)._delay;
+      _checkTiming(expected).delays.offset;
 
   @override
   void setSubtitleOffset(Duration offset, {required TracksChanged expected}) {
     final playback = _checkTiming(expected);
-    if (offset < -SubtitleTiming.limit ||
-        offset > SubtitleTiming.limit ||
-        offset.inMicroseconds % Duration.microsecondsPerMillisecond != 0) {
-      throw PlayerFailure.unsupported;
+    playback.delays.set(offset);
+  }
+}
+
+/// mpv exposes a single global delay. Bind it to the observed selection,
+/// which may lag a command or change independently of a command.
+final class TrackDelays {
+  TrackDelays(this._write);
+  final bool Function(Duration) _write;
+  final _saved = <int, Duration>{};
+  int? _active;
+  bool _failed = false;
+  Duration _applied = Duration.zero;
+
+  Duration get offset {
+    if (_failed) throw SubtitleTimingFailure.restore;
+    return _applied;
+  }
+
+  bool _apply(Duration value) {
+    if (value == _applied) return true;
+    if (!_write(value)) return false;
+    _applied = value;
+    return true;
+  }
+
+  void observe(int? id) {
+    // Keep a rejected restore visible until reset or a different selection.
+    // Polling the same sid must not resubmit a failed write.
+    if (_active == id) return;
+    _active = id;
+    final target = _saved[id] ?? Duration.zero;
+    _failed = !_apply(target);
+    if (_failed && target != Duration.zero) _apply(Duration.zero);
+  }
+
+  void switchTrack(void Function() select, int? Function() read) {
+    if (!_apply(Duration.zero)) throw SubtitleTimingFailure.rejected;
+    _active = null;
+    _failed = false;
+    try {
+      select();
+    } finally {
+      // A failed delay restore never turns a successful sid change into a
+      // failed selection. The timing reader reports the separate problem.
+      observe(read());
     }
-    playback._applyDelay(offset);
-    final id = expected.subtitle!;
-    if (offset == Duration.zero) {
-      playback._delays.remove(id);
+  }
+
+  void set(Duration value) {
+    final active = _active;
+    if (active == null) throw PlayerFailure.cancelled;
+    if (value < -SubtitleTiming.limit ||
+        value > SubtitleTiming.limit ||
+        value.inMicroseconds % Duration.microsecondsPerMillisecond != 0) {
+      throw SubtitleTimingFailure.invalidOffset;
+    }
+    if (!_apply(value)) throw SubtitleTimingFailure.rejected;
+    _failed = false;
+    if (value == Duration.zero) {
+      _saved.remove(active);
     } else {
-      playback._delays[id] = offset;
+      _saved[active] = value;
     }
   }
 }
@@ -557,17 +604,11 @@ final class _Playback {
   int? _lastPosition;
   String? _lastTracks;
   TracksChanged? _tracks;
-  final _delays = <int, Duration>{};
-  Duration _delay = Duration.zero;
-
-  Duration _savedDelay(int? id) => _delays[id] ?? Duration.zero;
-
-  void _applyDelay(Duration delay) {
-    if (_delay == delay) return;
-    engine._send(5, delay.inMilliseconds);
-    _delay = delay;
+  late final delays = TrackDelays((value) {
+    if (_command(handle, 5, value.inMilliseconds) < 0) return false;
     _resized = true;
-  }
+    return true;
+  });
 
   SourceVideo? _lastVideo;
   void _observeVideo() {
@@ -658,6 +699,7 @@ final class _Playback {
     final aid = _selected(2), sid = _selected(3);
     final fingerprint = '$caps/$aid/$sid/$audioLanguages/$subtitleLanguages';
     if (fingerprint != _lastTracks) {
+      delays.observe(sid);
       _lastTracks = fingerprint;
       engine.publish(
         _tracks = TracksChanged(

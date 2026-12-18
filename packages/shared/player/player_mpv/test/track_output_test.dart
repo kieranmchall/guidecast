@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
-import 'package:player_mpv/src/engine.dart' show Frame, framesFor;
+import 'package:player_mpv/src/engine.dart' show Frame, framesFor, TrackDelays;
 import 'package:test/test.dart';
 
 import 'fixtures.dart';
@@ -40,8 +40,7 @@ Future<void> _card(Directory directory, {bool timed = false}) async {
     'drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=black:t=fill',
     '-c:v',
     'mpeg4',
-    // Keep the timed card small enough to avoid ordinary demuxer range
-    // reads, so an additional request always fails the continuity check.
+    // Keep the timed card compact for the local decoder.
     if (timed) ...[
       '-q:v',
       '16',
@@ -89,6 +88,47 @@ Future<void> _card(Directory directory, {bool timed = false}) async {
 }
 
 void main() {
+  test('late native changes restore only the observed track and report failed writes', () {
+    var native = Duration.zero;
+    var reject = false;
+    final delays = TrackDelays((value) {
+      if (reject) return false;
+      native = value;
+      return true;
+    });
+    const early = Duration(milliseconds: -100);
+    delays.observe(1);
+    delays.set(early);
+    delays.switchTrack(() {}, () => 1);
+    expect(native, early);
+    delays.observe(2);
+    expect(native, Duration.zero);
+    delays.observe(null);
+    delays.observe(1);
+    expect(native, early);
+    delays.observe(null);
+    reject = true;
+    var selected = false;
+    delays.switchTrack(() => selected = true, () => 1);
+    expect(selected, isTrue);
+    reject = false;
+    delays.observe(1);
+    expect(native, Duration.zero);
+    reject = true;
+    expect(() => delays.offset, throwsA(SubtitleTimingFailure.restore));
+    expect(() => delays.set(early), throwsA(SubtitleTimingFailure.rejected));
+    reject = false;
+    delays.set(Duration.zero);
+    expect(delays.offset, Duration.zero);
+    delays.set(early);
+    reject = true;
+    expect(
+      () => delays.switchTrack(() => fail('unexpected sid change'), () => 2),
+      throwsA(SubtitleTimingFailure.rejected),
+    );
+    expect(delays.offset, early);
+  });
+
   final fixture = Fixtures();
   setUpAll(() async {
     await fixture.start();
@@ -96,7 +136,30 @@ void main() {
     await _card(fixture.directory);
   });
   tearDownAll(fixture.close);
-  setUp(fixture.requests.clear);
+  setUp(() {
+    fixture.requests.clear();
+    fixture.timedReads.clear();
+    fixture.peakTimedReads = 0;
+  });
+
+  void verifyTimedStream({bool replacement = false}) {
+    // A demuxer can request a nonzero range on the same input, even at
+    // zero delay. Never accept a second open or concurrent video requests.
+    final reads = fixture.timedReads;
+    expect(fixture.peakTimedReads, 1);
+    expect(reads.length, inInclusiveRange(1, 2));
+    expect(reads.first.ranged, isFalse);
+    expect(reads.first.offset, 0);
+    for (final read in reads.skip(1)) {
+      expect(read.ranged, isTrue);
+      expect(read.length, reads.first.length);
+      expect(read.offset, inExclusiveRange(0, read.length));
+    }
+    expect(fixture.requests, [
+      for (final _ in reads) '/timed.mp4',
+      if (replacement) '/movie.mp4',
+    ]);
+  }
 
   test(
     'decoded audio changes from 330 to 660 Hz and back on one player',
@@ -319,7 +382,7 @@ void main() {
         ),
         hasLength(1),
       );
-      expect(fixture.requests, ['/timed.mp4']);
+      verifyTimedStream();
       final times = positions.map((e) => e.position.inMilliseconds).toList();
       for (var i = 1; i < times.length; i++) {
         expect(times[i] - times[i - 1], inInclusiveRange(-125, 600));
@@ -377,7 +440,7 @@ void main() {
       expect(events.whereType<PhaseChanged>().last.phase, PlaybackPhase.paused);
       expect(diagnostics.decodedFrames, decoded);
     }
-    expect(fixture.requests, ['/timed.mp4']);
+    verifyTimedStream();
   });
 
   test('offsets stay with a selected track and expire with its tune', () async {
@@ -406,7 +469,7 @@ void main() {
     ]) {
       expect(
         () => timing.setSubtitleOffset(invalid, expected: first),
-        throwsA(PlayerFailure.unsupported),
+        throwsA(SubtitleTimingFailure.invalidOffset),
       );
     }
     const earlier = Duration(milliseconds: -125);
@@ -437,7 +500,7 @@ void main() {
     );
     expect(timing.subtitleOffset(expected: await select(1)), Duration.zero);
     final previous = await select(2);
-    expect(fixture.requests, ['/timed.mp4']);
+    verifyTimedStream();
     await player.open(
       MediaKind.onDemand,
       fixture.source('/movie.mp4', StreamFormat.mp4),
@@ -448,6 +511,6 @@ void main() {
       throwsA(PlayerFailure.cancelled),
     );
     expect(timing.subtitleOffset(expected: fresh), Duration.zero);
-    expect(fixture.requests, ['/timed.mp4', '/movie.mp4']);
+    verifyTimedStream(replacement: true);
   });
 }

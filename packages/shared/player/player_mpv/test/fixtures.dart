@@ -8,6 +8,8 @@ final class Fixtures {
   late final Directory directory;
   late final HttpServer server;
   final requests = <String>[];
+  final timedReads = <({int offset, int length, bool ranged})>[];
+  int _activeReads = 0, peakTimedReads = 0;
   final manifests = <String, String>{};
   final redirects = <String, String>{};
 
@@ -123,6 +125,8 @@ final class Fixtures {
     final path = request.uri.path;
     final response = request.response;
     requests.add(path);
+    final timed = path == '/timed.mp4';
+    if (timed && ++_activeReads > peakTimedReads) peakTimedReads = _activeReads;
     try {
       if (redirects[path] case final target?) {
         response.statusCode = 302;
@@ -144,6 +148,13 @@ final class Fixtures {
             'bytes $offset-${length - 1}/$length',
           );
         }
+        if (timed) {
+          timedReads.add((
+            offset: offset,
+            length: length,
+            ranged: response.statusCode == 206,
+          ));
+        }
         response.contentLength = length - offset;
         await response.addStream(file.openRead(offset));
       } else {
@@ -152,6 +163,8 @@ final class Fixtures {
       await response.close();
     } on IOException {
       // Switching tunes can cancel a response in flight.
+    } finally {
+      if (timed) _activeReads--;
     }
   }
 
