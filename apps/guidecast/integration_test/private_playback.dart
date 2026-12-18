@@ -45,7 +45,14 @@ enum Outcome {
   stale,
   routing,
   configuration,
-  busy,
+  localLockBusy,
+  localLockUnavailable,
+  initialActivityMissing,
+  initialActivityInvalid,
+  initialActivityActive,
+  preTuneActivityMissing,
+  preTuneActivityInvalid,
+  preTuneActivityActive,
   invalidConfiguration,
   initialLoginRejected,
   initialLoginExpired,
@@ -338,12 +345,23 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
       throw Outcome.routing;
     }
     // Exact same process lock as the restricted probe. Never unlink it.
-    lock = File('$home/.guidecast-playback.lock')
-        .openSync(mode: FileMode.append);
+    try {
+      lock = File('$home/.guidecast-playback.lock')
+          .openSync(mode: FileMode.append);
+    } on FileSystemException {
+      throw Outcome.localLockUnavailable;
+    }
     try {
       lock.lockSync(FileLock.exclusive);
-    } on FileSystemException {
-      throw Outcome.busy;
+    } on FileSystemException catch (error) {
+      // Nonblocking POSIX record locks report EACCES or EAGAIN on conflict.
+      // Never expose the OS message or infer contention from other I/O errors.
+      final code = error.osError?.errorCode;
+      if ((Platform.isLinux && (code == 11 || code == 13)) ||
+          (Platform.isMacOS && (code == 35 || code == 13))) {
+        throw Outcome.localLockBusy;
+      }
+      throw Outcome.localLockUnavailable;
     }
     for (final signal in [ProcessSignal.sigint, ProcessSignal.sigterm]) {
       signals.add(signal.watch().listen((_) => check.abort(Outcome.cancelled)));
@@ -375,7 +393,14 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
       Outcome.passed => 0,
       Outcome.refused || Outcome.stale => 64,
       Outcome.routing ||
-      Outcome.busy ||
+      Outcome.localLockBusy ||
+      Outcome.localLockUnavailable ||
+      Outcome.initialActivityMissing ||
+      Outcome.initialActivityInvalid ||
+      Outcome.initialActivityActive ||
+      Outcome.preTuneActivityMissing ||
+      Outcome.preTuneActivityInvalid ||
+      Outcome.preTuneActivityActive ||
       Outcome.configuration ||
       Outcome.invalidConfiguration ||
       Outcome.missingMedia => 77,
@@ -456,8 +481,22 @@ final class _Check {
     try {
       await account.authenticate(login, approvedOrigin: login.insecureOrigin);
       _active();
-      if (!account.reportedConnections || account.connectionInUse != false) {
-        throw Outcome.busy;
+      if (!account.reportedConnections) {
+        throw preTune
+            ? Outcome.preTuneActivityMissing
+            : Outcome.initialActivityMissing;
+      }
+      switch (account.connectionInUse) {
+        case null:
+          throw preTune
+              ? Outcome.preTuneActivityInvalid
+              : Outcome.initialActivityInvalid;
+        case true:
+          throw preTune
+              ? Outcome.preTuneActivityActive
+              : Outcome.initialActivityActive;
+        case false:
+          break;
       }
       return account.activePolicy;
     } on SignInFailure catch (failure) {
