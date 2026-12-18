@@ -86,12 +86,18 @@ final class XtreamOnDemandSession implements OnDemandSession {
       report(OnDemandPhase.failed, problem);
     }
 
-    void failure(Object reason) {
+    void failure(Object reason, [SeekFailure? seekFailure]) {
       if (!permitted()) return report(OnDemandPhase.denied);
       // Drivers can report a decode error while the seek is pending.
       // That alone does not establish rejection of the seek command.
       if (resumeSent && resume != null && reason == PlayerFailure.decode) {
-        return resumeFailed(const ResumeFailure(ResumeStep.interrupted));
+        return resumeFailed(
+          ResumeFailure(
+            seekFailure == SeekFailure.rejected
+                ? ResumeStep.rejected
+                : ResumeStep.interrupted,
+          ),
+        );
       }
       report(switch (reason) {
         PlayerFailure.authentication => OnDemandPhase.rejected,
@@ -143,8 +149,8 @@ final class XtreamOnDemandSession implements OnDemandSession {
     _events = _engine.events.listen((event) {
       if (out.isClosed || event.generation != generation) return;
       switch (event) {
-        case PlaybackFailed(failure: final reason):
-          failure(reason);
+        case PlaybackFailed(failure: final reason, :final seekFailure):
+          failure(reason, seekFailure);
         case PhaseChanged(:final phase):
           if (phase == PlaybackPhase.playing) {
             playing = true;

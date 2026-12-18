@@ -133,8 +133,16 @@ void main() {
           if (step != ResumeStep.unavailable) driver.tracks(true);
           await Future<void>.delayed(Duration.zero);
           if (step == ResumeStep.ended) driver.ended(driver.tune);
-          if (step == ResumeStep.interrupted)
-            driver.fail(driver.tune, PlayerFailure.decode);
+          if (step == ResumeStep.interrupted || step == ResumeStep.rejected) {
+            expect(driver.seeks, [const Duration(seconds: 50)]);
+            driver.fail(
+              driver.tune,
+              PlayerFailure.decode,
+              seekFailure: step == ResumeStep.rejected
+                  ? SeekFailure.rejected
+                  : null,
+            );
+          }
         }
         final event = await result;
         expect(event.phase, OnDemandPhase.failed);
@@ -152,6 +160,7 @@ void main() {
         (ResumeStep.read, 'W105'),
         (ResumeStep.open, 'W400'),
         (ResumeStep.restart, 'W502'),
+        (ResumeStep.rejected, 'R103'),
         (ResumeStep.ended, 'R104'),
         (ResumeStep.interrupted, 'R105'),
       ]) {
