@@ -80,6 +80,48 @@ enum SignInFailure implements Exception {
   cancelled,
 }
 
+/// Stable sign-in diagnostics. Values contain no account or native data.
+enum LoginStorageStep {
+  restore('1'),
+  recheck('2'),
+  save('3'),
+  cleanup('4');
+
+  const LoginStorageStep(this.digit);
+  final String digit;
+}
+
+enum LoginStorageCause {
+  denied('01'),
+  unavailable('02'),
+  invalid('03'),
+  missing('04'),
+  failed('05'),
+  closed('06'),
+  pending('07'),
+  changed('08'),
+  unknown('99');
+
+  const LoginStorageCause(this.digits);
+  final String digits;
+}
+
+final class LoginStorageError implements Exception {
+  const LoginStorageError(this.step, this.cause);
+  final LoginStorageStep step;
+  final LoginStorageCause cause;
+  String get code => 'SI${step.digit}${cause.digits}';
+
+  SignInFailure get reason => switch ((step, cause)) {
+    (
+      LoginStorageStep.restore || LoginStorageStep.recheck,
+      LoginStorageCause.denied || LoginStorageCause.unavailable,
+    ) =>
+      SignInFailure.accessDenied,
+    _ => SignInFailure.storage,
+  };
+}
+
 abstract interface class AccountRepository {
   Future<bool> restore();
   Future<void> authenticate(ProviderLogin login, {String? approvedOrigin});

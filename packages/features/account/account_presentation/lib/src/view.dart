@@ -81,17 +81,16 @@ class _SignInPageState extends State<SignInPage> {
         title: 'Access your saved account',
         body: GcForm(
           children: [
-            GcStatus(
-              kind: GcStatusKind.error,
-              message: _message(state.failure ?? SignInFailure.storage),
-            ),
+            GcStatus(kind: GcStatusKind.error, message: _message(state)),
             GcButton(
               label: 'Try again',
               autofocus: true,
               focusNode: _nodes[AccountFocus.submit],
               onPressed: () => widget.bloc.add(Restore()),
             ),
-            if (state.failure == SignInFailure.accessDenied)
+            if (state.failure == SignInFailure.accessDenied &&
+                (widget.usesKeychain ||
+                    state.storage?.cause != LoginStorageCause.unavailable))
               GcButton(
                 label: 'Sign in again',
                 onPressed: () => widget.bloc.add(SignInAgain()),
@@ -113,16 +112,46 @@ class _SignInPageState extends State<SignInPage> {
     },
   );
 
-  String _message(SignInFailure reason) {
-    if (!widget.usesKeychain) {
-      if (reason == SignInFailure.accessDenied) {
-        return 'Guidecast can’t read your saved login. Try again or sign in again with your TV provider. Your library is still saved.';
-      }
-      if (reason == SignInFailure.storage) {
-        return 'Guidecast can’t access secure storage. Unlock your device and try again. If the problem continues, restart your device.';
-      }
+  String _message(AccountState state) {
+    final reason = state.failure ?? SignInFailure.storage;
+    if (widget.usesKeychain ||
+        (reason != SignInFailure.accessDenied &&
+            reason != SignInFailure.storage)) {
+      return _signInMessage(reason);
     }
-    return _signInMessage(reason);
+    final problem =
+        state.storage ??
+        LoginStorageError(
+          state.phase == AccountPhase.recovery
+              ? LoginStorageStep.restore
+              : LoginStorageStep.save,
+          reason == SignInFailure.accessDenied
+              ? LoginStorageCause.denied
+              : LoginStorageCause.unknown,
+        );
+    final action = switch (problem.step) {
+      LoginStorageStep.restore => 'read your saved login',
+      LoginStorageStep.recheck => 'confirm your saved login',
+      LoginStorageStep.save => 'save your login',
+      LoginStorageStep.cleanup => 'finish clearing your saved login',
+    };
+    final guidance = switch (problem.cause) {
+      LoginStorageCause.denied when problem.step == LoginStorageStep.restore => 'Allow access and try again, or sign in again with your TV provider. Your library is still saved.',
+      LoginStorageCause.denied =>
+        'Allow access to secure storage and try again.',
+      LoginStorageCause.unavailable => 'Unlock your device and try again.',
+      LoginStorageCause.missing || LoginStorageCause.invalid =>
+        'Keep your app data and request help with this code.',
+      LoginStorageCause.changed =>
+        'Your saved login changed. Reopen Guidecast and try again.',
+      LoginStorageCause.pending => 'Reopen Guidecast to finish the reset.',
+      LoginStorageCause.closed => 'Reopen Guidecast and try again.',
+      LoginStorageCause.failed =>
+        'Check storage access and available space, then try again.',
+      LoginStorageCause.unknown =>
+        'Try again. If this continues, request help with this code.',
+    };
+    return 'Guidecast can’t $action. $guidance (${problem.code})';
   }
 
   Widget _form(AccountState state) {
@@ -169,8 +198,8 @@ class _SignInPageState extends State<SignInPage> {
                       ? () => widget.bloc.add(BackToRecovery())
                       : null,
                 ),
-              if (state.failure case final reason?)
-                GcStatus(kind: GcStatusKind.error, message: _message(reason)),
+              if (state.failure != null)
+                GcStatus(kind: GcStatusKind.error, message: _message(state)),
               if (state.phase == AccountPhase.checking)
                 const GcStatus(
                   kind: GcStatusKind.loading,
