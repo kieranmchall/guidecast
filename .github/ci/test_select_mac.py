@@ -11,7 +11,8 @@ INLINE = b"await tester.sendKeyEvent(code, platform: tv ? 'android' : 'macos');"
 
 def widget(*lines):
     return b"\n".join((b"import 'package:flutter_test/flutter_test.dart';",
-                       b"  testWidgets('keys', (tester) async {", *lines, b"  });"))
+                       b"void main() {", b"  testWidgets('keys', (tester) async {",
+                       *lines, b"  });", b"}"))
 
 
 class Selection(unittest.TestCase):
@@ -148,6 +149,33 @@ class Selection(unittest.TestCase):
                     git.side_effect = [b"false", b"b" * 40, WIDGET + b"\0", sign + b"  " + line, source]
                     self.assertEqual(plan("a" * 40, "c" * 40)[0], set())
                     git.assert_called_with("cat-file", "blob", revision + ":" + WIDGET.decode())
+
+    @patch("select_mac.git")
+    def test_ambiguous_callback_scope_on_either_side(self, git):
+        cases = [
+            (DEVICE, widget(PRESS).replace(b"void main", DEVICE + b"\nvoid main")),
+            (DEVICE, widget(b"{", DEVICE, b"}", PRESS)),
+            (INLINE, widget() + b"\nFuture<void> other() async {\n" + INLINE + b"\n}"),
+        ]
+        for lines in [(INLINE,), (DEVICE, PRESS)]:
+            for source in [
+                widget(b"final tester = NativeKeyboard(widgetTester);", *lines)
+                .replace(b"(tester)", b"(widgetTester)"),
+                widget(b"Future<void> key(NativeKeyboard tester) async {", *lines, b"}"),
+                widget(b"tester = NativeKeyboard(tester);", *lines),
+                widget(*lines).replace(b"void main", b"void testWidgets(String label, Function cb) {}\nvoid main"),
+                widget(*lines).replace(b"  testWidgets", b"  native.\n  testWidgets"),
+                widget(*lines).replace(b"void main", b"part 'helpers.dart';\nvoid main"),
+                widget(b"/*", *lines, b"*/"),
+                widget(b"const example = '''", *lines, b"''';"),
+                widget(b'const example = """', *lines, b'""";'),
+            ]:
+                cases.append((lines[0], source))
+        for sign in (b"+", b"-"):
+            for line, source in cases:
+                with self.subTest(sign=sign, source=source):
+                    git.side_effect = [b"false", b"b" * 40, WIDGET + b"\0", sign + line, source]
+                    self.assertEqual(plan("a" * 40, "c" * 40)[0], ALL)
 
     @patch("select_mac.git")
     def test_ambiguous_keyboard_input_needs_all_suites(self, git):

@@ -92,6 +92,39 @@ def git(*args):
     return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
 
 
+def widget_callback(source):
+    # Recognise one final Flutter callback. Reject ambiguous bindings,
+    # multiline strings and block comments instead of trying to parse Dart.
+    if ("import 'package:flutter_test/flutter_test.dart';" not in source.split("\n")
+            or source.count("testWidgets") != 1
+            or any(token in source for token in ("/*", "'''", '"""'))):
+        return False
+    callback = re.search(
+        r"^[ \t]*testWidgets\(\s*'[^'\\\n]*',\s*\(\s*tester,?\s*\) async \{\n", source, re.M,
+    )
+    if not callback:
+        return False
+    prefix = source[:callback.start()].rstrip()
+    if not prefix.endswith(("{", ";")) or re.search(r"\b(?:tester|device|part)\b", prefix):
+        return False
+    body = source[callback.end():]
+    if re.search(r"\btester\b(?!\.)", body):
+        return False
+    # Only simple single-quoted strings and line comments can hide braces.
+    # The device must belong to the callback itself, not a nested scope.
+    depth = 1
+    for token in re.finditer(r"""//.*|'[^'\\\n]*'|[{}'"]|final device =""", body):
+        if token[0] in ("'", '"') or (token[0] == "final device =" and depth != 1):
+            return False
+        if token[0] == "{":
+            depth += 1
+        if token[0] == "}":
+            depth -= 1
+            if not depth:
+                return bool(re.fullmatch(r",?\s*\);[\s}]*", body[token.end():]))
+    return False
+
+
 def native_mac_reference(path, delta, ancestor, head):
     # Only exact synthetic keyboard statements in ordinary widget tests are
     # exempt. Check removals against the old blob, additions against the new.
@@ -108,8 +141,7 @@ def native_mac_reference(path, delta, ancestor, head):
         if any(line != DEVICE and not INLINE_KEY.fullmatch(line) for line in statements):
             return True
         source = git("cat-file", "blob", f"{revision}:{path}").decode()
-        if ("import 'package:flutter_test/flutter_test.dart';" not in source.split("\n")
-                or not re.search(r"^[ \t]*testWidgets\(", source, re.M)):
+        if not widget_callback(source):
             return True
         if DEVICE in statements:
             # Include unchanged uses too. Sharing the value with anything
