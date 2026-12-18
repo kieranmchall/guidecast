@@ -6,6 +6,8 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 import 'package:vault_core/vault_core.dart';
 
+import 'subtitle_record.dart';
+
 CredentialVault createCredentialVault(VaultAccount account) => _Vault(account);
 
 enum _Action { read, replace, delete, clear }
@@ -45,6 +47,7 @@ List<Object> _fields(VaultSecret value) => switch (value) {
 };
 
 VaultSecret _decode(String slot, List<int> bytes) {
+  if (slot == VaultKey.openSubtitles.name) return decodeSubtitleRecord(bytes);
   try {
     return switch ((slot, jsonDecode(utf8.decode(bytes)))) {
       ('login', [String server, String user, String password]) =>
@@ -56,10 +59,6 @@ VaultSecret _decode(String slot, List<int> bytes) {
           password,
           library: VaultAccount.restore(scope),
         ),
-      ('subtitles', [String token, int expiry]) => OpenSubtitlesSession(
-        token,
-        DateTime.fromMicrosecondsSinceEpoch(expiry, isUtc: true),
-      ),
       ('guide', [String address]) => GuideAddress(address),
       ('verifier', [String salt, String digest, int iterations]) => PinVerifier(
         salt,

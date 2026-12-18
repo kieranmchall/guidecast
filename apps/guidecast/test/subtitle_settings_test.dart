@@ -221,7 +221,17 @@ void main() {
             expect(auth.calls, 0);
             await tap('Close');
           } else {
+            final connectButton = tester
+                .widget<GcButton>(
+                  find.widgetWithText(GcButton, 'Connect OpenSubtitles'),
+                )
+                .focusNode!;
+            expect(connectButton.hasFocus, isTrue);
             await enter();
+            expect(
+              tester.widget<GcTextField>(fields(GcTextField).first).focusNode,
+              isNot(same(connectButton)),
+            );
             expect(
               tester
                   .widget<GcTextField>(fields(GcTextField).first)
@@ -288,6 +298,14 @@ void main() {
             expect(find.text('Session saved on this device.'), findsOneWidget);
             redacted();
             await capture('saved');
+            final check = find.widgetWithText(GcButton, 'Check status');
+            final initial = tester.widget<GcButton>(check).focusNode!;
+            expect(initial.hasFocus, isTrue);
+            await enter();
+            final refreshed = tester.widget<GcButton>(check).focusNode!;
+            expect(refreshed, isNot(same(initial)));
+            expect(refreshed.hasFocus, isTrue);
+            await capture('rechecked');
             store.failure = VaultFailure.denied;
             await tap('Check status');
             expect(find.textContaining('OS122'), findsOneWidget);
@@ -366,6 +384,7 @@ void main() {
             OpenSubtitlesSession('synthetic-grant', DateTime.utc(2031)),
           );
           await tap('Forgot PIN');
+          expect(find.textContaining('subtitle session'), findsOneWidget);
           await tester.tap(find.text('Erase all data'));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 300));

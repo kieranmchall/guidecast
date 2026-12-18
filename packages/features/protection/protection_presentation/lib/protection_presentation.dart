@@ -131,7 +131,7 @@ Future<void> _forgot(BuildContext context, void Function() reset) async {
   final confirmed = await GcConfirmation.ask(
     context,
     title: 'Erase all Guidecast data?',
-    message: 'This permanently deletes your login, PIN, group restrictions, favourites, settings, viewing history, cached artwork, listings and TV guides on this device. You will need to sign in again.',
+    message: 'This permanently deletes your login, subtitle session, PIN, group restrictions, favourites, settings, viewing history, cached artwork, listings and TV guides on this device. You will need to sign in again.',
     cancel: 'Cancel',
     confirm: 'Erase all data',
   );

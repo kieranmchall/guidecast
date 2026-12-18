@@ -66,7 +66,6 @@ class _SubtitleForm extends StatefulWidget {
 class _SubtitleFormState extends State<_SubtitleForm>
     with WidgetsBindingObserver {
   final _bloc = _SessionCubit();
-  final _first = FocusNode();
   ManageSubtitleAccount get _account => widget.settings.account;
   bool _closed = false, _hidden = false;
   Timer? _timer;
@@ -112,7 +111,6 @@ class _SubtitleFormState extends State<_SubtitleForm>
       _hidden = true;
       if (_bloc.state.mode != _Mode.saving) {
         _bloc.show(_Mode.hidden);
-        GcFocus.afterLayout(_first);
       }
     }
   }
@@ -123,13 +121,13 @@ class _SubtitleFormState extends State<_SubtitleForm>
     if (!_closed) _cancel();
     _closed = true;
     _bloc.close();
-    _first.dispose();
     super.dispose();
   }
 
   void _status(DateTime? expiry, {SubtitleFailure? failure}) {
     if (!mounted || _closed) return;
     _timer?.cancel();
+    _wipe();
     if (_hidden) {
       _bloc.show(_Mode.hidden, failure: failure);
     } else if (expiry == null) {
@@ -145,7 +143,6 @@ class _SubtitleFormState extends State<_SubtitleForm>
         });
       }
     }
-    GcFocus.afterLayout(_first);
   }
 
   Future<void> _check({bool initial = false}) async {
@@ -165,7 +162,6 @@ class _SubtitleFormState extends State<_SubtitleForm>
     _timer?.cancel();
     _wipe();
     _bloc.show(mode, failure: failure, pin: pin);
-    GcFocus.afterLayout(_first);
   }
 
   Future<void> _apply() async {
@@ -196,7 +192,7 @@ class _SubtitleFormState extends State<_SubtitleForm>
     }
   }
 
-  Widget _actions(_SessionView view) {
+  Widget _actions(_SessionView view, FocusNode first) {
     final expired = view.mode == _Mode.expired;
     final saved = view.mode == _Mode.connected || expired;
     final connect = view.mode == _Mode.connect;
@@ -205,7 +201,6 @@ class _SubtitleFormState extends State<_SubtitleForm>
     final canConnect =
         configured && view.failure == null && (!saved || expired);
     return GcForm(
-      key: _fields,
       children: [
         if (view.failure case final issue?)
           GcStatus(message: _subtitleMessage(issue), kind: GcStatusKind.error),
@@ -218,7 +213,7 @@ class _SubtitleFormState extends State<_SubtitleForm>
           if (connect) ...[
             GcTextField(
               label: 'OpenSubtitles username',
-              focusNode: _first,
+              focusNode: first,
               onChanged: (text) => _name = text,
             ),
             GcPasswordField(
@@ -231,7 +226,7 @@ class _SubtitleFormState extends State<_SubtitleForm>
             ),
           GcPasswordField(
             label: 'Guidecast PIN (if set)',
-            focusNode: connect ? null : _first,
+            focusNode: connect ? null : first,
             onChanged: (text) => _pin = text,
           ),
           GcButton(
@@ -269,12 +264,12 @@ class _SubtitleFormState extends State<_SubtitleForm>
           if (canConnect)
             GcButton(
               label: 'Connect OpenSubtitles',
-              focusNode: _first,
+              focusNode: first,
               onPressed: () => _edit(_Mode.connect),
             ),
           GcButton(
             label: 'Check status',
-            focusNode: canConnect ? null : _first,
+            focusNode: canConnect ? null : first,
             kind: GcButtonKind.secondary,
             onPressed: _check,
           ),
@@ -293,7 +288,7 @@ class _SubtitleFormState extends State<_SubtitleForm>
           const GcStatus(
             message: 'For your privacy, reopen this screen from Settings.',
           ),
-          GcButton(label: 'Close', focusNode: _first, onPressed: _leave),
+          GcButton(label: 'Close', focusNode: first, onPressed: _leave),
         ] else ...[
           GcStatus(
             kind: GcStatusKind.loading,
@@ -329,7 +324,10 @@ class _SubtitleFormState extends State<_SubtitleForm>
               _Mode.disconnect => 'Disconnect OpenSubtitles',
               _ => 'Connection status',
             },
-            child: _actions(view),
+            child: _SessionFields(
+              key: _fields,
+              actions: (first) => _actions(view, first),
+            ),
           ),
           secondary: const GcPanel(
             title: 'About this connection',
@@ -341,6 +339,34 @@ class _SubtitleFormState extends State<_SubtitleForm>
       ),
     ),
   );
+}
+
+/// Each keyed replacement owns its initial focus. Moving the same node
+/// between forms can transfer focus without notifying the new focus ring.
+class _SessionFields extends StatefulWidget {
+  const _SessionFields({super.key, required this.actions});
+  final Widget Function(FocusNode) actions;
+
+  @override
+  State<_SessionFields> createState() => _SessionFieldsState();
+}
+
+class _SessionFieldsState extends State<_SessionFields> {
+  final _first = FocusNode();
+  @override
+  void initState() {
+    super.initState();
+    GcFocus.afterLayout(_first);
+  }
+
+  @override
+  void dispose() {
+    _first.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.actions(_first);
 }
 
 String _subtitleMessage(SubtitleFailure issue) {
