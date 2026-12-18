@@ -339,9 +339,14 @@ void main() {
     );
   });
 
-  for (final (start, reject) in [(5, false), (73, false), (73, true)]) {
+  for (final (start, reject, relock) in [
+    (5, false, false),
+    (73, false, false),
+    (73, true, false),
+    (73, false, true),
+  ]) {
     test(
-      'late seek waits for observed position and protects the old checkpoint at ${start}s, reject=$reject',
+      'late seek waits for observed position and protects the old checkpoint at ${start}s, reject=$reject, relock=$relock',
       () async {
         final db = MemoryDatabase();
         addTearDown(db.close);
@@ -376,8 +381,12 @@ void main() {
         addTearDown(session.stop);
         final phases = <OnDemandPhase>[];
         final problems = <String>[];
+        var allowed = true;
         final subscription = session
-            .play(const OnDemandTarget('1', 'Item', format: 'mp4'), () => true)
+            .play(
+              const OnDemandTarget('1', 'Item', format: 'mp4'),
+              () => allowed,
+            )
             .listen((value) {
               phases.add(value.phase);
               if (value.resumeFailure case final failure?)
@@ -388,6 +397,16 @@ void main() {
         expect(phases, isNot(contains(OnDemandPhase.playing)));
         expect(driver.seeks, isEmpty);
         expect(stored, isEmpty);
+        if (relock) {
+          allowed = false;
+          driver.tracks(true);
+          await Future<void>.delayed(Duration.zero);
+          expect(driver.seeks, isEmpty);
+          expect(driver.tune.active, isFalse);
+          expect(phases.last, OnDemandPhase.denied);
+          expect(ended, [false]);
+          return;
+        }
         driver.tracks(true);
         driver.tracks(true);
         driver.sample(2);

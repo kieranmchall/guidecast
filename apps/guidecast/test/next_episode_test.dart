@@ -101,6 +101,9 @@ void main() {
       'stop',
       'background',
       'relock',
+      'sharedRelock',
+      'retryRelock',
+      'playingRelock',
       'replaced',
       'writeDeclined',
       'missing',
@@ -128,19 +131,26 @@ void main() {
             ),
           ])
           ..commit(now);
+        final shared = scenario.endsWith('Relock');
+        final restricted = LibraryKey(LibraryKind.series, 'p');
         for (final kind in LibraryKind.values) {
           db.beginSection(kind)
             ..stage([
               GroupRow('g', 'Group'),
+              if (shared) GroupRow('p', 'Private'),
               ListingRow(
                 '1',
                 kind == LibraryKind.live ? 'News' : 'North Coast',
-                groups: ['g'],
+                groups: ['g', if (shared) 'p'],
                 format: kind == LibraryKind.movies ? 'mp4' : null,
                 guideId: kind == LibraryKind.live ? 'a' : null,
               ),
             ])
             ..commit(success: now);
+        }
+        if (shared) {
+          db.setProtected(restricted, enabled: true);
+          db.unlockGroup(restricted);
         }
         final rows = [
           EpisodeRow(
@@ -251,6 +261,40 @@ void main() {
         await tap(find.text('Play episode'));
         expect(events, [1]);
         expect(player.commands, ['open']);
+        if (shared) {
+          if (scenario == 'retryRelock') {
+            player.interrupt(PlayerFailure.decode);
+            await tester.pumpAndSettle();
+            expect(find.text('Retry'), findsOneWidget);
+          } else if (scenario == 'sharedRelock') {
+            player.finish();
+            await tester.pumpAndSettle();
+            expect(focused('Play now'), isTrue);
+          }
+          db.relockGroups();
+          // A protected title must disappear before the next countdown tick.
+          await tester.pumpAndSettle();
+          expect(player.commands, ['open', 'stop']);
+          final private = RegExp(
+            'North Coast|Harbour|Return|Play now|Retry|Synthetic picture',
+          );
+          expect(
+            find.textContaining(private, skipOffstage: false),
+            findsNothing,
+          );
+          expect(find.bySemanticsLabel(private), findsNothing);
+          expect(focused('Back'), isTrue);
+          if (scenario == 'sharedRelock') await capture('relocked');
+          db.unlockGroup(restricted);
+          await tester.pump(const Duration(seconds: 12));
+          await tester.pumpAndSettle();
+          expect(events, [1]);
+          expect(find.text('Play now'), findsNothing);
+          expect(find.text('Episode 9 · Harbour'), findsNothing);
+          await back();
+          expect(find.text('North Coast'), findsWidgets);
+          return;
+        }
         if (scenario == 'failure') {
           player.interrupt(PlayerFailure.decode);
         } else if (scenario == 'stop') {

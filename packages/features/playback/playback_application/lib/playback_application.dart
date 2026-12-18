@@ -10,6 +10,10 @@ final class WatchOnDemand {
   WatchOnDemand(this._session);
   final OnDemandSession _session;
   final episodes = EpisodeCountdown();
+  Stream<void> get accessChanges => switch (_session) {
+    PlaybackAccess(:final accessChanges) => accessChanges,
+    _ => const Stream<void>.empty(),
+  };
   static const skip = Duration(seconds: 10);
 
   Stream<OnDemandProgress> start(OnDemandTarget item, bool Function() allowed) {
@@ -133,6 +137,44 @@ final class PlaybackSession {
   Object _generation = Object();
   Object _selection = Object();
   String? _latest, _previous;
+  StreamSubscription<void>? _access;
+  LiveAccessFailure? _restriction;
+  LiveAccessFailure? get restriction => _restriction;
+  Object get selection => _selection;
+
+  // Keep observing while the engine is idle between retries. Never retain
+  // a protected label or restore channel history after a later unlock.
+  bool _checkAccess() {
+    final channel = _channel;
+    if (channel == null) return false;
+    if (_transport case LiveAccess access) {
+      if (access.accessFailure ?? access.restriction(channel)
+          case final failure?) {
+        _deny(failure);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _deny(LiveAccessFailure failure) {
+    _restriction = failure;
+    _forgetChannels();
+    _finish(LiveStatus.blocked);
+  }
+
+  void _changed(LiveAccess access) {
+    if (!_checkAccess()) return;
+    // Drop any queued step chosen from the previous channel directory.
+    _selection = Object();
+    bool restricted(String? id) =>
+        id != null && access.restriction(LiveChannel(id)) != null;
+    if (restricted(_previous)) _previous = null;
+    if (restricted(_latest)) _latest = null;
+    // Another channel may share this station's programmes. Refresh the
+    // visible banner even if the active tune and history are still allowed.
+    _states.add(_status);
+  }
 
   /// Capture before attaching the image callback. A playing clock alone
   /// cannot establish that the requested channel ever displayed a picture.
@@ -140,6 +182,7 @@ final class PlaybackSession {
   bool confirmPicture(Object generation) {
     if (generation != _generation || _status != LiveStatus.playing)
       return false;
+    if (!_checkAccess()) return false;
     final id = _channel!.id;
     if (id != _latest) {
       _previous = _latest;
@@ -149,6 +192,8 @@ final class PlaybackSession {
   }
 
   void _forgetChannels() {
+    unawaited(_access?.cancel());
+    _access = null;
     _selection = Object();
     _previous = _latest = null;
     _channel = null;
@@ -163,9 +208,13 @@ final class PlaybackSession {
     if (_states.isClosed) return;
     _release();
     _videoProblem = null;
+    _restriction = null;
     _issues.clear();
     _selection = Object();
     _channel = channel;
+    if (_transport case LiveAccess access) {
+      _access ??= access.accessChanges.listen((_) => _changed(access));
+    }
     _format = LiveFormat.hls;
     _attempt = 0;
     _publish(LiveStatus.loading);
@@ -186,6 +235,7 @@ final class PlaybackSession {
   }
 
   void _start() {
+    if (!_checkAccess()) return;
     final generation = _generation;
     void observe(LiveEvent event) {
       if (generation != _generation) return;
@@ -222,7 +272,11 @@ final class PlaybackSession {
         case LiveEvent.providerLimit:
           _finish(LiveStatus.providerLimit);
         case LiveEvent.blocked:
-          _finish(LiveStatus.blocked);
+          if (_transport case LiveAccess(accessFailure: final failure?)) {
+            _deny(failure);
+          } else {
+            _finish(LiveStatus.blocked);
+          }
         case LiveEvent.failed:
           if (_transport case VideoFailureSource(:final videoProblem)) {
             _videoProblem = videoProblem;
@@ -275,6 +329,7 @@ final class PlaybackSession {
 
   void stop() {
     if (_states.isClosed) return;
+    _restriction = null;
     _forgetChannels();
     _finish(LiveStatus.idle);
   }
