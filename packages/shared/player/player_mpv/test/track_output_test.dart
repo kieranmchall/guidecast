@@ -11,25 +11,31 @@ import 'fixtures.dart';
 /// bright source pixels, and a changing image from a frozen caption overlay.
 Future<void> _card(Directory directory) async {
   String stamp(int n) => '00:00:${n.toString().padLeft(2, '0')},000';
-  await File('${directory.path}/repeated.srt').writeAsString(
-    [
-      for (var i = 0; i < 12; i++)
-        '${i + 1}\n${stamp(i)} --> ${stamp(i + 1)}\nCAPTION TEST\n',
-    ].join('\n'),
-  );
+  for (final cue in ['TEST', 'SECOND CAPTION TRACK']) {
+    await File('${directory.path}/$cue.srt').writeAsString(
+      [
+        for (var i = 0; i < 12; i++)
+          '${i + 1}\n${stamp(i)} --> ${stamp(i + 1)}\n$cue\n',
+      ].join('\n'),
+    );
+  }
   final generated = await Process.run('ffmpeg', [
     '-loglevel',
     'error',
     '-i',
     'movie.mp4',
     '-i',
-    'repeated.srt',
+    'TEST.srt',
+    '-i',
+    'SECOND CAPTION TRACK.srt',
     '-map',
     '0:v',
     '-map',
     '0:a',
     '-map',
     '1:s',
+    '-map',
+    '2:s',
     '-vf',
     'drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=black:t=fill',
     '-c:v',
@@ -51,17 +57,23 @@ Future<void> _card(Directory directory) async {
       .rename('${directory.path}/movie.mp4');
 }
 
-({int motion, bool cue}) _sample(Frame frame) {
+({int motion, int cueWidth}) _sample(Frame frame) {
   final pixels = frame.rgba!;
   final middle = pixels.length ~/ 2;
   var motion = 0, white = 0;
   for (var i = 0; i < middle; i += 32) {
     motion = ((motion * 31) ^ pixels[i]).toUnsigned(31);
   }
+  var left = frame.columns, right = 0;
   for (var i = middle; i < pixels.length; i += 4) {
-    if (pixels[i] > 180 && pixels[i + 1] > 180 && pixels[i + 2] > 180) white++;
+    if (pixels[i] > 180 && pixels[i + 1] > 180 && pixels[i + 2] > 180) {
+      white++;
+      final column = (i ~/ 4) % frame.columns;
+      if (column < left) left = column;
+      if (column > right) right = column;
+    }
   }
-  return (motion: motion, cue: white >= 16);
+  return (motion: motion, cueWidth: white >= 16 ? right - left + 1 : 0);
 }
 
 void main() {
@@ -116,18 +128,27 @@ void main() {
     },
   );
 
-  test('moving picture and subtitles off, on, off across audio switches keep the same tune', () async {
+  test('moving picture and two distinct subtitle tracks, then off across audio switches keep the same tune', () async {
     final player = createMpvPlayer(fixture.policy, silent: true);
     addTearDown(player.dispose);
     final events = <PlayerEvent>[];
     final history = player.events.listen(events.add);
     addTearDown(history.cancel);
     final motion = <int>{};
-    var caption = false;
+    int? caption;
+    var shortWidth = 0;
     final pictures = framesFor(player).listen((frame) {
       if (frame == null) return;
       final sample = _sample(frame);
-      if (sample.cue == caption) {
+      // The long second line must occupy more of the masked area. A
+      // stale first subtitle with a new track ID must fail this check.
+      final matches = switch (caption) {
+        null => sample.cueWidth == 0,
+        1 => sample.cueWidth > 0,
+        _ => shortWidth > 0 && sample.cueWidth > 2 * shortWidth,
+      };
+      if (matches) {
+        if (caption == 1) shortWidth = sample.cueWidth;
         motion.add(sample.motion);
       } else {
         motion.clear();
@@ -145,7 +166,7 @@ void main() {
     Future<void> observe(int audio, int? subtitle) async {
       final start = position();
       final timeout = Stopwatch()..start();
-      caption = subtitle != null;
+      caption = subtitle;
       motion.clear();
       while (timeout.elapsed < const Duration(seconds: 5)) {
         await Future<void>.delayed(const Duration(milliseconds: 40));
@@ -178,6 +199,9 @@ void main() {
     await observe(2, null);
     player.select(TrackKind.subtitle, 1, expected: getTracks());
     await observe(2, 1);
+    expect(getTracks().capabilities.subtitles, [1, 2]);
+    player.select(TrackKind.subtitle, 2, expected: getTracks());
+    await observe(2, 2);
     player.select(TrackKind.subtitle, null, expected: getTracks());
     await observe(2, null);
     player.select(TrackKind.audio, 1, expected: getTracks());

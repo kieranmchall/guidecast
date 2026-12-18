@@ -38,8 +38,9 @@ From `packages/shared/player/player_mpv`, run
 `flutter test --no-pub test/track_output_test.dart test/aspect_test.dart`
 for the generated output checks. A test-only libmpv filter measures decoded
 tones at 330 Hz, 660 Hz and back at 330 Hz before silent output. The adapter
-test checks for moving frames and visible caption pixels switching off, on
-and off again on one advancing timeline. These checks use no audio device.
+test checks for moving frames as captions change from off to a short cue,
+then to a wider cue on a second subtitle track and back to off. It requires
+one advancing timeline. These checks use no audio device.
 
 ## Verification
 
