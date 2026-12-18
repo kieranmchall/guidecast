@@ -27,6 +27,7 @@ final class _MemorySearch implements LibrarySearchIndex {
     String query, {
     required int offset,
     required int limit,
+    Map<SearchSection, int>? offsets,
   }) async {
     final visible = LibraryKind.values.any(
       (kind) =>
@@ -40,10 +41,13 @@ final class _MemorySearch implements LibrarySearchIndex {
       );
     if (query.length > 1024) throw DatabaseFailure.invalid;
     final term = query.toLowerCase();
-    Iterable<LibraryMatch> matches(
-      LibraryKind kind, {
-      bool programmes = false,
-    }) sync* {
+    final requested =
+        offsets ??
+        {for (final section in SearchSection.values) section: offset};
+    Iterable<LibraryMatch> matches(SearchSection section) sync* {
+      final kind = section.family ?? LibraryKind.live;
+      final programmes = section == SearchSection.programmes;
+      final offset = requested[section]!;
       for (final row in store._visible(
         LibraryPage(kind, includeHidden: true, offset: offset, limit: limit),
       )) {
@@ -92,19 +96,81 @@ final class _MemorySearch implements LibrarySearchIndex {
       }
     }
 
-    List<LibraryMatch> page(Iterable<LibraryMatch> matches) =>
-        List.unmodifiable(matches.skip(offset).take(limit));
+    List<LibraryMatch> page(SearchSection section) => List.unmodifiable(
+      matches(section).skip(requested[section]!).take(limit),
+    );
     return (
       visible: true,
       titles: {
-        for (final kind in LibraryKind.values) kind: page(matches(kind)),
+        for (final section in requested.keys)
+          if (section.family case final family?) family: page(section),
       },
-      programmes: page(matches(LibraryKind.live, programmes: true)),
+      programmes: requested.containsKey(SearchSection.programmes)
+          ? page(SearchSection.programmes)
+          : const <LibraryMatch>[],
     );
   }
 }
 
 void _searchContract(LocalDatabase Function() open) {
+  test('independent cursors read only requested families, preserving provider order and access', () async {
+    final db = open();
+    for (final family in LibraryKind.values) {
+      db.beginSection(family)
+        ..stage([
+          GroupRow('locked', 'Locked'),
+          for (var i = 0; i < 50; i++)
+            ListingRow(
+              '$i',
+              'Star $i',
+              groups: i == 4 ? ['locked'] : [],
+              guideId: 's$i',
+            ),
+        ])
+        ..commit();
+      db.setProtected(LibraryKey(family, 'locked'), enabled: true);
+    }
+    final now = DateTime.utc(2026);
+    db.beginGuide(GuideSource.provider)
+      ..stage([
+        for (var i = 0; i < 50; i++) ...[
+          GuideStation('s$i'),
+          GuideInterval(
+            's$i',
+            now,
+            now.add(const Duration(hours: 1)),
+            'Star programme $i',
+          ),
+        ],
+      ])
+      ..commit(now);
+    final window = await db.search.read(
+      'star',
+      offset: 0,
+      limit: 3,
+      offsets: {SearchSection.movies: 3, SearchSection.series: 24},
+    );
+    expect(window.titles[LibraryKind.movies]!.map((e) => e.id), [
+      '3',
+      '5',
+      '6',
+    ]);
+    expect(window.titles[LibraryKind.series]!.map((e) => e.id), [
+      '25',
+      '26',
+      '27',
+    ]);
+    expect(window.titles.containsKey(LibraryKind.live), isFalse);
+    expect(window.programmes, isEmpty);
+    final guide = await db.search.read(
+      'star',
+      offset: 0,
+      limit: 2,
+      offsets: {SearchSection.programmes: 14},
+    );
+    expect(guide.titles, isEmpty);
+    expect(guide.programmes.map((e) => e.id), ['15', '16']);
+  });
   test('ASCII queries match Unicode letters folded into ASCII in titles and programmes', () async {
     final db = open();
     db.beginSection(LibraryKind.live)

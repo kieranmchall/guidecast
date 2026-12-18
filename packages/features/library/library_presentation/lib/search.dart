@@ -43,16 +43,28 @@ final class _SearchBloc extends Bloc<_Intent, SearchView> {
   }
 }
 
+final class _Matches implements GcResultFeed {
+  _Matches(this.count, this.card, this.reveal);
+  @override
+  final int count;
+  @override
+  final Widget? Function(int index) card;
+  @override
+  final void Function(int first, int last) reveal;
+}
+
 /// Search remains mounted beneath detail and preview routes.
 class LibrarySearch extends StatefulWidget {
   const LibrarySearch({
     super.key,
     required this.source,
+    required this.loadPoster,
     required this.field,
     required this.back,
     required this.open,
   });
   final SearchSource source;
+  final GcPosterLoader Function(SearchHit hit) loadPoster;
   final FocusNode field;
   final void Function() back;
   final Future<void> Function(BuildContext, SearchHit) open;
@@ -68,6 +80,8 @@ class _SearchState extends State<LibrarySearch> {
   SearchHit? _anchor;
   // Widget diagnostics must never stringify a listing, feed or station.
   final _keys = <SearchHit, Object>{};
+  final _positions = <SearchKind, GcResultMemory>{};
+  SearchQuery? _generation;
   bool _restore = false;
 
   @override
@@ -88,6 +102,7 @@ class _SearchState extends State<LibrarySearch> {
     _opening = false;
     _anchor = null;
     _keys.clear();
+    _positions.clear();
     _restore = false;
     final owner = _bloc = _SearchBloc(SearchLibrary(widget.source));
     _opens = _bloc._open.stream.listen((selection) async {
@@ -125,43 +140,52 @@ class _SearchState extends State<LibrarySearch> {
   Widget _results(SearchView view) => GcSectionsList(
     children: [
       for (final kind in SearchKind.values)
-        if (view.page!.hits.any((hit) => hit.kind == kind))
-          GcShelf(
-            key: ValueKey(kind),
-            title: switch (kind) {
-              SearchKind.channel => 'Channels',
-              SearchKind.programme => 'Programmes',
-              SearchKind.movie => 'Movies',
-              SearchKind.series => 'Series',
-            },
-            fallback: widget.field,
-            children: [
-              for (final hit in view.page!.hits.where(
-                (hit) => hit.kind == kind,
-              ))
-                GcTile(
-                  key: ValueKey(_keys.putIfAbsent(hit, Object.new)),
-                  focusNode: hit == _anchor ? _opener : null,
-                  label: hit.title,
-                  detail: hit.start == null
-                      ? null
-                      : '${hit.channel} · ${hit.start!.toLocal().toString().split('.').first}',
-                  symbol: switch (kind) {
-                    SearchKind.channel || SearchKind.programme => GcSymbol.live,
-                    SearchKind.movie => GcSymbol.movies,
-                    SearchKind.series => GcSymbol.series,
-                  },
-                  onPressed: () => _bloc.add(_Select(view, hit)),
-                ),
-            ],
-          ),
-      if (view.page!.more)
-        GcButton(
-          label: 'More results',
-          onPressed: () => _bloc.search.next(view),
-        ),
+        if (view.rows[kind] case final row?) _row(view, kind, row),
     ],
   );
+
+  Widget _row(SearchView view, SearchKind kind, SearchWindow row) {
+    final memory = _positions.putIfAbsent(kind, GcResultMemory.new);
+    final posters = kind == SearchKind.movie || kind == SearchKind.series;
+    return GcResultRow(
+      key: ValueKey(memory),
+      title: switch (kind) {
+        SearchKind.channel => 'Channels',
+        SearchKind.programme => 'Programmes',
+        SearchKind.movie => 'Movies',
+        SearchKind.series => 'Series',
+      },
+      memory: memory,
+      posters: posters,
+      programmes: kind == SearchKind.programme,
+      feed: _Matches(row.count, (index) {
+        final hit = row.at(index);
+        if (hit == null) return null;
+        final key = ValueKey(_keys.putIfAbsent(hit, Object.new));
+        final focus = hit == _anchor ? _opener : null;
+        void open() => _bloc.add(_Select(view, hit));
+        return posters
+            ? GcPosterCard(
+                key: key,
+                artworkKey: key,
+                focusNode: focus,
+                label: hit.title,
+                poster: widget.loadPoster(hit),
+                onPressed: open,
+              )
+            : GcTile(
+                key: key,
+                focusNode: focus,
+                label: hit.title,
+                detail: hit.start == null
+                    ? null
+                    : '${hit.channel} · ${hit.start!.toLocal().toString().split('.').first}',
+                symbol: GcSymbol.live,
+                onPressed: open,
+              );
+      }, (first, last) => _bloc.search.reveal(view, kind, first, last)),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => GcForm(
@@ -170,14 +194,24 @@ class _SearchState extends State<LibrarySearch> {
       GcTextField(
         label: 'Search your library',
         focusNode: widget.field,
-        onChanged: _bloc.search.edit,
+        onChanged: (text) {
+          _positions.clear();
+          _anchor = null;
+          _bloc.search.edit(text);
+        },
       ),
       BlocBuilder<_SearchBloc, SearchView>(
         bloc: _bloc,
         builder: (_, view) {
-          _keys.removeWhere((hit, _) => view.page?.hits.contains(hit) != true);
+          if (!identical(_generation, view.query)) {
+            _generation = view.query;
+            _keys.clear();
+          }
+          bool contains(SearchHit? hit) =>
+              hit != null && view.rows[hit.kind]?.hits.contains(hit) == true;
+          _keys.removeWhere((hit, _) => !contains(hit));
           if (view.phase != SearchPhase.loading) {
-            if (view.page?.hits.contains(_anchor) != true) _anchor = null;
+            if (!contains(_anchor)) _anchor = null;
             if (_restore) {
               _restore = false;
               GcFocus.afterLayout(_anchor == null ? widget.field : _opener);
@@ -185,11 +219,6 @@ class _SearchState extends State<LibrarySearch> {
           }
           return GcForm(
             children: [
-              if (view.page != null && view.previous)
-                GcButton(
-                  label: 'Previous results',
-                  onPressed: () => _bloc.search.previous(view),
-                ),
               switch (view.phase) {
                 SearchPhase.loading => const GcStatus(
                   kind: GcStatusKind.loading,
@@ -200,9 +229,6 @@ class _SearchState extends State<LibrarySearch> {
                 ),
                 SearchPhase.prompt => const GcStatus(
                   message: 'Type a title or channel name to search saved listings, even offline.',
-                ),
-                SearchPhase.noMatches when view.previous => const GcStatus(
-                  message: 'No more matches on this page. Return to previous results.',
                 ),
                 SearchPhase.noMatches => const GcStatus(
                   message: 'No matches. Try a different name.',

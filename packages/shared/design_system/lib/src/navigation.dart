@@ -9,6 +9,7 @@ import 'foundations.dart';
 import 'layout.dart';
 
 part 'browse.dart';
+part 'result_row.dart';
 
 /// Native Back uses the route's pop protocol. Escape and remote key events
 /// only reach this layer when it owns focus. A dialog gets first refusal.
