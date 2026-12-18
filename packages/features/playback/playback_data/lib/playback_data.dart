@@ -52,11 +52,19 @@ final class _TrackBinding {
     }
   }
   final TracksChanged event;
-  TrackResult? get problem => switch (event.subtitleSwitchFailure) {
-    SubtitleSwitchFailure.rejected => TrackResult.subtitleRejected,
-    SubtitleSwitchFailure.unconfirmed => TrackResult.subtitleUnconfirmed,
+  TrackResult? get pauseProblem => switch (event.deferredPauseFailure) {
+    DeferredPauseFailure.pause => TrackResult.pauseRejected,
+    DeferredPauseFailure.resume => TrackResult.resumeRejected,
     null => null,
   };
+  TrackResult? get problem => _switchProblem(event.subtitleSwitchFailure);
+  TrackResult? _switchProblem(SubtitleSwitchFailure? failure) =>
+      switch (failure) {
+        SubtitleSwitchFailure.submission => TrackResult.subtitleSubmission,
+        SubtitleSwitchFailure.rejected => TrackResult.subtitleRejected,
+        SubtitleSwitchFailure.unconfirmed => TrackResult.subtitleUnconfirmed,
+        null => null,
+      };
   final bool Function() allowed, active;
   final _ids = Map<PlaybackTrack, int?>.identity();
   late final List<PlaybackTrack> choices = List.unmodifiable(_ids.keys);
@@ -72,6 +80,8 @@ final class _TrackBinding {
         expected: event,
       );
       return TrackResult.accepted;
+    } on SubtitleSwitchFailure catch (error) {
+      return _switchProblem(error)!;
     } on SubtitleTimingFailure {
       return TrackResult.timing;
     } on PlayerFailure catch (failure) {
@@ -277,6 +287,7 @@ final class XtreamOnDemandSession
             binding.choices,
             savedSubtitleProblem: saved.problem,
             trackProblem: binding.problem,
+            pauseProblem: binding.pauseProblem,
           );
         }
       }
@@ -431,6 +442,7 @@ final class XtreamOnDemandSession
             item.identity,
             tracks: _tracks?.choices,
             trackProblem: _tracks?.problem,
+            pauseProblem: _tracks?.pauseProblem,
             codec: video.codec?.label,
             width: video.width,
             height: video.height,
@@ -454,6 +466,7 @@ final class XtreamOnDemandSession
           information = information?.withTracks(
             tracks.choices,
             trackProblem: tracks.problem,
+            pauseProblem: tracks.pauseProblem,
           );
           seek = capabilities.seek;
           resumeIfReady();

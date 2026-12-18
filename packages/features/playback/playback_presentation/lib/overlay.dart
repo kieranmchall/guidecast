@@ -123,7 +123,13 @@ class _OverlayState extends State<PlaybackOverlay> {
 
   String? get _subtitleMessage {
     final track = widget.information?.trackProblem;
-    if (track != null) return _trackIssue(track);
+    final pause = widget.information?.pauseProblem;
+    if (track != null || pause != null) {
+      return [
+        if (track != null) _trackIssue(track),
+        if (pause != null) _trackIssue(pause),
+      ].whereType<String>().join(' ');
+    }
     final problem = widget.information?.savedSubtitleProblem;
     return problem == null ? null : _searchIssue(problem);
   }
@@ -162,6 +168,10 @@ class _OverlayState extends State<PlaybackOverlay> {
       TrackResult.videoSurface ||
       TrackResult.videoDraw ||
       TrackResult.videoOutput => "Video output failed. Retry playback or exit.",
+      TrackResult.subtitleSubmission =>
+        'Couldn’t send subtitle switch. Choose the track again.',
+      TrackResult.pauseRejected => 'Couldn’t pause. Try Pause again.',
+      TrackResult.resumeRejected => 'Couldn’t resume. Try Resume again.',
       TrackResult.subtitleRejected =>
         'Subtitle switch rejected. Choose another track.',
       TrackResult.subtitleUnconfirmed =>
@@ -288,7 +298,8 @@ class _OverlayState extends State<PlaybackOverlay> {
         // A refreshed track snapshot follows a rejected or uncertain Off.
         // Keep the recovery visible until the viewer acts.
         if (_result != TrackResult.subtitleOff &&
-            _result != TrackResult.subtitleOffUnconfirmed) {
+            _result != TrackResult.subtitleOffUnconfirmed &&
+            _result != TrackResult.subtitleSubmission) {
           _result = TrackResult.accepted;
         }
         GcFocus.afterLayout(_firstTrack);
@@ -298,7 +309,8 @@ class _OverlayState extends State<PlaybackOverlay> {
         (widget.information?.savedSubtitleProblem != null &&
             widget.information?.savedSubtitleProblem !=
                 oldWidget.information?.savedSubtitleProblem) ||
-        (widget.information?.trackProblem != null &&
+        ((widget.information?.trackProblem != null ||
+                widget.information?.pauseProblem != null) &&
             widget.information?.tracks != oldWidget.information?.tracks);
     if (newWarning &&
         _bloc.state == _Layer.hidden &&

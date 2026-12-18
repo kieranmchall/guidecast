@@ -55,7 +55,9 @@ packets while paused. The player keeps supplying bytes while it waits for
 the switch. Only an acknowledged change with matching track readback can
 replace a saved preference. OS826 identifies a rejected command and OS827
 an unconfirmed selection. A missing reply stops playback after 15 seconds
-with OS828. Retry starts a fresh tune.
+with OS828. Retry starts a fresh tune. OS829 means the switch could not be
+submitted. Try choosing the track again. If a queued pause or resume also
+fails, OS830 or OS831 appears alongside the track result. Retry Pause or Resume.
 
 A failed selection keeps the current track and position. The chooser
 shows recovery guidance and a stable code. TRACK-101–TRACK-103 identify a stale

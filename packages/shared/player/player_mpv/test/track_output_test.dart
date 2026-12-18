@@ -13,6 +13,7 @@ import 'package:player_mpv/src/engine.dart'
         attachmentFailure,
         matchesNativeSubtitle,
         embeddedSwitchFailure,
+        deferredPauseFailure,
         subtitleRetirementFailure;
 import 'package:test/test.dart';
 
@@ -224,6 +225,35 @@ void main() {
       if (replacement) '/movie.mp4',
     ]);
   }
+
+  test('failed sid submission restores the previous delay without waiting for a reply', () {
+    final applied = <Duration>[];
+    final delays = TrackDelays((value) {
+      applied.add(value);
+      return true;
+    });
+    const correction = Duration(milliseconds: -250);
+    delays.observe(2);
+    delays.set(correction);
+    expect(
+      () => delays.selectSubtitle(
+        1,
+        embedded: true,
+        read: () => 2,
+        command: (op, id) => -1,
+      ),
+      throwsA(SubtitleSwitchFailure.submission),
+    );
+    expect(applied, [correction, Duration.zero, correction]);
+    expect(delays.offset, correction);
+  });
+  test('deferred control errors distinguish pause and resume', () {
+    expect(deferredPauseFailure(false, -1), DeferredPauseFailure.resume);
+    expect(deferredPauseFailure(true, -1), DeferredPauseFailure.pause);
+    for (final paused in [true, false]) {
+      expect(deferredPauseFailure(paused, 0), isNull);
+    }
+  });
 
   test('embedded switches require both accepted command and authoritative readback', () {
     SubtitleSwitchFailure? result(

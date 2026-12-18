@@ -55,24 +55,29 @@ final class _Delayed extends SessionPlayer
     publish(PhaseChanged(tune.generation, PlaybackPhase.playing));
   }
 
-  void tracks({bool known = true, int? id = 1, SubtitleSwitchFailure? issue}) =>
-      publish(
-        TracksChanged(
-          tune.generation,
-          (
-            seek: true,
-            hardwareDecoding: false,
-            audio: const [1],
-            subtitles: const [1, 2],
-          ),
-          1,
-          id,
-          subtitleKnown: known,
-          subtitleSwitchFailure: issue,
-          videoFingerprint: video,
-          attachedSubtitles: {2: digest},
-        ),
-      );
+  void tracks({
+    bool known = true,
+    int? id = 1,
+    SubtitleSwitchFailure? issue,
+    DeferredPauseFailure? pauseIssue,
+  }) => publish(
+    TracksChanged(
+      tune.generation,
+      (
+        seek: true,
+        hardwareDecoding: false,
+        audio: const [1],
+        subtitles: const [1, 2],
+      ),
+      1,
+      id,
+      subtitleKnown: known,
+      subtitleSwitchFailure: issue,
+      deferredPauseFailure: pauseIssue,
+      videoFingerprint: video,
+      attachedSubtitles: {2: digest},
+    ),
+  );
 
   @override
   void setPosition(Duration position) => seeks.add(position);
@@ -469,19 +474,43 @@ void main() {
         await play();
         driver.tracks(id: 2);
         await settle();
+        driver.failure = SubtitleSwitchFailure.submission;
+        expect(
+          session.selectTrack(track('Subtitle 1')),
+          TrackResult.subtitleSubmission,
+        );
+        driver.failure = null;
+        driver.tracks(id: 2, issue: SubtitleSwitchFailure.submission);
+        await settle();
+        expect(info().trackProblem?.code, 'OS829');
+        expect(db.subtitleChoices.read(key)?.digest, first);
         for (final (issue, result) in [
           (SubtitleSwitchFailure.rejected, TrackResult.subtitleRejected),
           (SubtitleSwitchFailure.unconfirmed, TrackResult.subtitleUnconfirmed),
         ]) {
           await select('Subtitle 1');
-          driver.tracks(id: 1, issue: issue);
+          driver.tracks(
+            id: 1,
+            issue: issue,
+            pauseIssue: DeferredPauseFailure.pause,
+          );
           await settle();
           expect(info().trackProblem, result);
+          expect(info().pauseProblem?.code, 'OS830');
+          driver.tracks(
+            id: 1,
+            issue: issue,
+            pauseIssue: DeferredPauseFailure.resume,
+          );
+          await settle();
+          expect(info().trackProblem, result);
+          expect(info().pauseProblem?.code, 'OS831');
           expect(db.subtitleChoices.read(key)?.digest, first);
           expect(events.last.phase, OnDemandPhase.playing);
           driver.tracks(id: 2);
           await settle();
           expect(info().trackProblem, isNull);
+          expect(info().pauseProblem, isNull);
         }
       },
     );

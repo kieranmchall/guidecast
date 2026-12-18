@@ -170,7 +170,13 @@ enum TrackLanguage {
   final String label;
 }
 
-enum SubtitleSwitchFailure { rejected, unconfirmed }
+enum SubtitleSwitchFailure implements Exception {
+  submission,
+  rejected,
+  unconfirmed,
+}
+
+enum DeferredPauseFailure { pause, resume }
 
 final class TracksChanged extends PlayerEvent {
   const TracksChanged(
@@ -183,6 +189,7 @@ final class TracksChanged extends PlayerEvent {
     this.subtitleFingerprint,
     this.subtitleKnown = true,
     this.subtitleSwitchFailure,
+    this.deferredPauseFailure,
     this.videoFingerprint,
     this.attachedSubtitles = const {},
   });
@@ -198,9 +205,12 @@ final class TracksChanged extends PlayerEvent {
   /// A missing selection can mean Off only after successful readback.
   final bool subtitleKnown;
 
-  /// A submitted embedded switch failed. The snapshot still describes the
+  /// An embedded switch failed. The snapshot still describes the
   /// observed state and the prior preference must not be replaced.
   final SubtitleSwitchFailure? subtitleSwitchFailure;
+
+  /// A queued pause or resume can fail independently of the switch itself.
+  final DeferredPauseFailure? deferredPauseFailure;
 
   /// Opaque SHA-256 of a strongly identified direct video representation.
   /// A weak, missing or invalidated validator cannot support restoration.

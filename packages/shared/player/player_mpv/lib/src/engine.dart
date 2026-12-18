@@ -178,6 +178,13 @@ SubtitleSwitchFailure? embeddedSwitchFailure({
   return null;
 }
 
+DeferredPauseFailure? deferredPauseFailure(bool paused, int result) =>
+    result >= 0
+    ? null
+    : paused
+    ? DeferredPauseFailure.pause
+    : DeferredPauseFailure.resume;
+
 PlayerFailure? subtitleRetirementFailure(int result) => switch (result) {
   0 => null,
   -1 => PlayerFailure.subtitleOff,
@@ -286,6 +293,9 @@ final class _Engine extends SessionPlayer
       return;
     }
     _send(0, paused ? 1 : 0);
+    if (playback._tracks?.deferredPauseFailure != null) {
+      playback._lastTracks = null;
+    }
   }
 
   @override
@@ -327,12 +337,14 @@ final class _Engine extends SessionPlayer
     playback.delays.selectSubtitle(
       id,
       read: read,
+      embedded: embedded,
       command: (op, value) {
         // Retire the snapshot before a change, even if Off is unconfirmed.
         playback._invalidateTracks();
         playback._resized = true;
         if (!embedded) return _command(playback.handle, op, value);
         final result = _command(playback.handle, 7, value);
+        playback._submissionFailed = result < 0;
         if (result >= 0) {
           playback._switching = value;
           playback._externalPossible =
@@ -445,6 +457,7 @@ final class TrackDelays {
     int? target, {
     required int Function() read,
     required int Function(int, int) command,
+    bool embedded = false,
   }) {
     if (target != null && target > 0 && read() == target) return;
     switchTrack(
@@ -454,6 +467,7 @@ final class TrackDelays {
           if (subtitleRetirementFailure(result) case final failure?)
             throw failure;
         } else if (command(3, target) < 0) {
+          if (embedded) throw SubtitleSwitchFailure.submission;
           throw PlayerFailure.unsupported;
         }
       },
@@ -570,6 +584,7 @@ final class _Playback {
   Timer? _clock, _deadline;
   bool _pumping = false, _started = false, _ready = false;
   int? _switching;
+  bool _submissionFailed = false;
   bool _externalPossible = false;
   bool? _pauseRequest;
   Timer? _switchDeadline;
@@ -771,11 +786,21 @@ final class _Playback {
           _switchDeadline?.cancel();
           _switchDeadline = null;
           _switching = null;
-          if (_pauseRequest case final paused?) {
-            _pauseRequest = null;
-            engine.setPaused(paused);
-          }
-          _observe(requested: requested, rejected: event == -3);
+          // A rejected deferred control is independent of the sid reply.
+          // Publish both outcomes with the actual native selection and phase.
+          final paused = _pauseRequest;
+          _pauseRequest = null;
+          final pauseFailure = paused == null
+              ? null
+              : deferredPauseFailure(
+                  paused,
+                  _command(handle, 0, paused ? 1 : 0),
+                );
+          _observe(
+            requested: requested,
+            rejected: event == -3,
+            pauseFailure: pauseFailure,
+          );
         } else if (event == 3) {
           if (_recovery.waiting) return _outputFailed();
           return engine.ended(tune);
@@ -905,7 +930,11 @@ final class _Playback {
     throw PlayerFailure.unsupported;
   }
 
-  void _observe({int? requested, bool rejected = false}) {
+  void _observe({
+    int? requested,
+    bool rejected = false,
+    DeferredPauseFailure? pauseFailure,
+  }) {
     _observeVideo();
     final count = _status(handle, 8);
     if (UnsupportedChecks.tracks(count) case final limit?) _limit(limit);
@@ -973,7 +1002,10 @@ final class _Playback {
           audioLanguages: Map.unmodifiable(audioLanguages),
           subtitleLanguages: Map.unmodifiable(subtitleLanguages),
           subtitleKnown: status >= 0,
-          subtitleSwitchFailure: requested == null
+          deferredPauseFailure: pauseFailure,
+          subtitleSwitchFailure: _submissionFailed
+              ? SubtitleSwitchFailure.submission
+              : requested == null
               ? null
               : embeddedSwitchFailure(
                   requested: requested,
@@ -991,6 +1023,7 @@ final class _Playback {
               : null,
         ),
       );
+      _submissionFailed = false;
     }
     final phase = switch (_status(handle, 1)) {
       1 => PlaybackPhase.paused,

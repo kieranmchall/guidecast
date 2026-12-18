@@ -150,6 +150,9 @@ enum TrackResult {
   subtitleRejected('OS826'),
   subtitleUnconfirmed('OS827'),
   subtitleTimeout('OS828'),
+  subtitleSubmission('OS829'),
+  pauseRejected('OS830'),
+  resumeRejected('OS831'),
   unknown('TRACK-199');
 
   const TrackResult(this.code);
@@ -214,6 +217,7 @@ final class PlaybackInformation {
     this.tracks,
     this.savedSubtitleProblem,
     this.trackProblem,
+    this.pauseProblem,
     this.codec,
     this.width,
     this.height,
@@ -223,17 +227,19 @@ final class PlaybackInformation {
   final String identity;
   final List<PlaybackTrack>? tracks;
   final SubtitleSearchProblem? savedSubtitleProblem;
-  final TrackResult? trackProblem;
+  final TrackResult? trackProblem, pauseProblem;
   PlaybackInformation withTracks(
     List<PlaybackTrack> choices, {
     SubtitleSearchProblem? savedSubtitleProblem,
     TrackResult? trackProblem,
+    TrackResult? pauseProblem,
   }) => PlaybackInformation(
     generation,
     identity,
     tracks: choices,
     savedSubtitleProblem: savedSubtitleProblem,
     trackProblem: trackProblem,
+    pauseProblem: pauseProblem,
     codec: codec,
     width: width,
     height: height,

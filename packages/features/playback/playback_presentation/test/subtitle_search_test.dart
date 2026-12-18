@@ -18,8 +18,9 @@ final class _Playback implements OnDemandSession, PlaybackAccess {
   final events = StreamController<OnDemandProgress>();
   late OnDemandTarget target;
   var starts = 0;
+  var submissions = 0;
   SubtitleSearchProblem? savedProblem;
-  TrackResult? trackProblem;
+  TrackResult? trackProblem, pauseProblem, submission;
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
     target = item;
@@ -29,18 +30,29 @@ final class _Playback implements OnDemandSession, PlaybackAccess {
   }
 
   void tick(int second) => events.add((
-    phase: OnDemandPhase.playing,
+    phase: pauseProblem == TrackResult.resumeRejected
+        ? OnDemandPhase.paused
+        : OnDemandPhase.playing,
     information: PlaybackInformation(
       7,
       target.identity,
       fps: 24,
       savedSubtitleProblem: savedProblem,
       trackProblem: trackProblem,
-      tracks: trackProblem != null
-          ? const [
-              PlaybackTrack('Audio 1', subtitle: false, selected: true),
-              PlaybackTrack('Subtitles off', subtitle: true, selected: true),
-              PlaybackTrack('Subtitle 1', subtitle: true, selected: false),
+      pauseProblem: pauseProblem,
+      tracks: trackProblem != null || submission != null || pauseProblem != null
+          ? [
+              const PlaybackTrack('Audio 1', subtitle: false, selected: true),
+              const PlaybackTrack(
+                'Subtitles off',
+                subtitle: true,
+                selected: true,
+              ),
+              const PlaybackTrack(
+                'Subtitle 1',
+                subtitle: true,
+                selected: false,
+              ),
             ]
           : savedProblem != null
           ? const [
@@ -60,7 +72,14 @@ final class _Playback implements OnDemandSession, PlaybackAccess {
   @override
   void seek(Duration position) => fail('Unexpected seek');
   @override
-  TrackResult selectTrack(PlaybackTrack choice) => fail('Unexpected selection');
+  TrackResult selectTrack(PlaybackTrack choice) {
+    if (submission != null && choice.label == 'Subtitle 1') {
+      submissions++;
+      return submission!;
+    }
+    return fail('Unexpected selection');
+  }
+
   @override
   void stop() {}
 }
@@ -111,6 +130,7 @@ void main() {
       'empty-file',
       'saved-file',
       'embedded-switch',
+      'submission',
     ]) {
       testWidgets('$mode subtitle search without embedded tracks · $scenario', (
         tester,
@@ -122,6 +142,8 @@ void main() {
         addTearDown(tester.view.reset);
         final session = _Playback();
         final restoring = scenario == 'saved-file';
+        if (scenario == 'submission')
+          session.submission = TrackResult.subtitleSubmission;
         if (scenario == 'embedded-switch')
           session.trackProblem = TrackResult.subtitleRejected;
         if (restoring) session.savedProblem = SubtitleSearchProblem.fileChanged;
@@ -230,6 +252,30 @@ void main() {
         await press(LogicalKeyboardKey.arrowRight);
         await press(LogicalKeyboardKey.arrowRight);
         await press(activate);
+        if (scenario == 'submission') {
+          await press(LogicalKeyboardKey.arrowRight);
+          await press(LogicalKeyboardKey.arrowRight);
+          await press(activate);
+          final guidance = find.textContaining(
+            'Couldn’t send subtitle switch. Choose the track again. (OS829)',
+          );
+          expect(guidance.hitTestable(), findsOneWidget);
+          session.tick(2);
+          await tester.pumpAndSettle();
+          expect(guidance.hitTestable(), findsOneWidget);
+          expect(session.submissions, 1);
+          await press(LogicalKeyboardKey.arrowRight);
+          await press(LogicalKeyboardKey.arrowRight);
+          await capture('-focused');
+          await press(activate);
+          expect(session.submissions, 2);
+          expect(guidance.hitTestable(), findsOneWidget);
+          await back();
+          await back();
+          await back();
+          await closed;
+          return;
+        }
         if (scenario == 'embedded-switch') {
           expect(
             find
@@ -253,6 +299,30 @@ void main() {
           );
           await press(LogicalKeyboardKey.arrowRight);
           await capture('-unconfirmed');
+          session.trackProblem = TrackResult.subtitleRejected;
+          session.pauseProblem = TrackResult.pauseRejected;
+          session.tick(3);
+          await tester.pumpAndSettle();
+          expect(
+            find
+                .textContaining(
+                  '(OS826) Couldn’t pause. Try Pause again. (OS830)',
+                )
+                .hitTestable(),
+            findsOneWidget,
+          );
+          await capture('-pause');
+          session.trackProblem = null;
+          session.pauseProblem = TrackResult.resumeRejected;
+          session.tick(4);
+          await tester.pumpAndSettle();
+          expect(
+            find
+                .textContaining('Couldn’t resume. Try Resume again. (OS831)')
+                .hitTestable(),
+            findsOneWidget,
+          );
+          await capture('-resume');
           expect(tester.element(find.text('Picture')), same(picture));
           await back();
           await back();
