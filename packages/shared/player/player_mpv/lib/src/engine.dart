@@ -45,8 +45,30 @@ enum MediaRefusal {
   restricted,
 }
 
+/// Independent of the decoder. Fixed, non-sensitive fallback diagnostics.
+enum VideoOutput {
+  gpu(1, null),
+  software(0, null),
+  noRegistry(-1, 'VIDEO-REGISTRY'),
+  noGraphicsContext(-2, 'VIDEO-CONTEXT'),
+  registrationFailed(-3, 'VIDEO-TEXTURE'),
+  rendererUnavailable(-4, 'VIDEO-RENDERER'),
+  surfaceUnavailable(-5, 'VIDEO-SURFACE'),
+  renderFailed(-6, 'VIDEO-DRAW');
+
+  const VideoOutput(this.nativeValue, this.code);
+  final int nativeValue;
+  final String? code;
+}
+
 /// Optional per-engine observation for the trusted single-tune smoke check.
 final class MpvDiagnostics {
+  VideoOutput? _output;
+  VideoOutput? get output => _output;
+  int _textureFrames = 0;
+
+  /// Unique images acquired by the Flutter raster thread.
+  int get textureFrames => _textureFrames;
   // Per tune. A redraw, repeat or metadata update is not a decoded picture.
   int _frames = 0, _seek = 0;
   bool _delegatedOpen = false;
@@ -78,7 +100,7 @@ PlayerEngine createMpvPlayer(
   bool useEnvironmentProxy = false,
 }) => _Engine(policy, silent, diagnostics, useEnvironmentProxy);
 
-typedef Frame = ({Uint8List rgba, int columns, int rows});
+typedef Frame = ({Uint8List? rgba, int? textureId, int columns, int rows});
 
 /// Private to this package. Only the Flutter bridge subscribes to frames.
 Stream<Frame?> framesFor(PlayerEngine player) {
@@ -93,7 +115,9 @@ Stream<Frame?> framesFor(PlayerEngine player) {
   });
 }
 
+const _softwareRasterLimit = (columns: 1920, rows: 1080);
 const _chunk = 65536;
+const _switchedToSoftware = 2;
 const _poll = Duration(milliseconds: 8);
 
 final class _Engine extends SessionPlayer {
@@ -109,10 +133,15 @@ final class _Engine extends SessionPlayer {
   final bool _silent;
   final _frames = StreamController<Frame?>.broadcast();
   Frame? _latest;
+  // A renderer lost mid-stream may disable the last active track. Only the
+  // next explicit open uses this fallback, and it never initiates a request.
+  int _unrecoveredOutput = 0;
   _Playback? _currentPlayback;
 
   @override
   void load(Tune tune, MediaSource source) {
+    _diagnostics?._output = null;
+    _diagnostics?._textureFrames = 0;
     _diagnostics?._frames = 0;
     _diagnostics?._seek = 0;
     _diagnostics?._delegatedOpen = false;
@@ -182,11 +211,20 @@ final class _Playback {
   Pointer<Void> handle = nullptr;
   Pointer<Uint8> _buffer = nullptr, _pixels = nullptr;
   int _pixelBytes = 0;
+  int? _texture;
   Timer? _clock, _deadline;
   bool _pumping = false, _started = false, _ready = false;
   int _offset = 0, _consumed = 0;
   List<int> _pending = const [];
   int get id => tune.generation;
+
+  void _readOutput() {
+    final value = _status(handle, 13);
+    _texture = value == VideoOutput.gpu.nativeValue ? _selected(14) : null;
+    engine._diagnostics?._output = VideoOutput.values.singleWhere(
+      (v) => v.nativeValue == value,
+    );
+  }
 
   Future<void> start() async {
     try {
@@ -202,8 +240,11 @@ final class _Playback {
         },
         tune.kind == MediaKind.live ? -1 : input.length,
         engine._silent ? 1 : 0,
+        engine._unrecoveredOutput,
       );
+      engine._unrecoveredOutput = 0;
       if (handle == nullptr) throw PlayerFailure.unavailable;
+      _readOutput();
       _deadline = Timer(
         _timeout,
         () => engine.fail(tune, PlayerFailure.decode),
@@ -407,10 +448,44 @@ final class _Playback {
   }
 
   void _render() {
-    final w = _status(handle, 6), h = _status(handle, 7);
+    var w = _status(handle, 6), h = _status(handle, 7);
     if (w <= 0 || h <= 0) return;
     if (w > 8192 || h > 8192 || w * h > 4096 * 2160)
       throw PlayerFailure.unsupported;
+    final texture = _texture;
+    if (texture != null) {
+      final result = _draw(handle, w, h, nullptr);
+      final diagnostics = engine._diagnostics;
+      if (result == _switchedToSoftware || result < 0) {
+        _readOutput();
+        engine._unrecoveredOutput = _status(handle, 13);
+        engine._latest = null;
+        engine._frames.add(null);
+        if (result < 0) throw PlayerFailure.decode;
+        return;
+      }
+      if (diagnostics != null) diagnostics._textureFrames = _status(handle, 15);
+      if (result == 0) return;
+      if (diagnostics != null && _status(handle, 12) == 1)
+        diagnostics._frames++;
+      final frame = (textureId: texture, rgba: null, columns: w, rows: h);
+      if (engine._latest != frame) {
+        engine._latest = frame;
+        engine._frames.add(frame);
+      }
+      return;
+    }
+    // Bound CPU work only when a Mac cannot use the GPU. Keep original
+    // stream metadata in _observeVideo, including the actual resolution.
+    if (Platform.isMacOS &&
+        (w > _softwareRasterLimit.columns || h > _softwareRasterLimit.rows)) {
+      final scale = min(
+        _softwareRasterLimit.columns / w,
+        _softwareRasterLimit.rows / h,
+      );
+      w = max(1, (w * scale).round());
+      h = max(1, (h * scale).round());
+    }
     final length = w * h * 4;
     if (length != _pixelBytes) {
       if (_pixels != nullptr) malloc.free(_pixels);
@@ -421,10 +496,12 @@ final class _Playback {
     final result = _draw(handle, w, h, _pixels);
     if (result < 0) throw PlayerFailure.decode;
     if (result == 1) {
+      engine._unrecoveredOutput = 0;
       if (engine._diagnostics != null && _status(handle, 12) == 1) {
         engine._diagnostics!._frames++;
       }
       engine._latest = (
+        textureId: null,
         rgba: Uint8List.fromList(_pixels.asTypedList(length)),
         columns: w,
         rows: h,

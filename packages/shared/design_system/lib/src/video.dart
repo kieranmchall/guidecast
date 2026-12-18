@@ -168,12 +168,15 @@ class _SlotState extends State<GcVideoSlot> {
   }
 }
 
-/// Source dimensions describe media data, independent of the layout.
+/// Supply exactly one of a native texture ID or a software RGBA buffer.
+/// Texture updates are signalled by the platform. The feed only changes
+/// when the texture or its dimensions change. Null clears the last picture.
 abstract interface class GcVideoFeed {
-  Stream<({Uint8List rgba, int columns, int rows})?> get frames;
+  Stream<({Uint8List? rgba, int? textureId, int columns, int rows})?>
+  get frames;
 }
 
-/// The adapter supplies pixels. Sizing and aspect preservation live here.
+/// The adapter supplies the image. Sizing and aspect preservation live here.
 final class GcVideoPicture extends StatefulWidget {
   const GcVideoPicture({super.key, required this.feed});
   final GcVideoFeed feed;
@@ -184,6 +187,7 @@ final class GcVideoPicture extends StatefulWidget {
 final class _PictureState extends State<GcVideoPicture> {
   StreamSubscription<Object?>? _subscription;
   ui.Image? _image;
+  ({int id, int columns, int rows})? _texture;
   Object? _decoding;
 
   @override
@@ -203,6 +207,7 @@ final class _PictureState extends State<GcVideoPicture> {
   }
 
   void _clear() {
+    _texture = null;
     _decoding = null;
     _image?.dispose();
     _image = null;
@@ -210,15 +215,22 @@ final class _PictureState extends State<GcVideoPicture> {
 
   void _attach() {
     _subscription = widget.feed.frames.listen((frame) {
-      if (frame == null) {
+      if (frame == null || (frame.textureId == null && frame.rgba == null)) {
         setState(_clear);
+        return;
+      }
+      if (frame.textureId case final int id) {
+        setState(() {
+          _clear();
+          _texture = (id: id, columns: frame.columns, rows: frame.rows);
+        });
         return;
       }
       // Drop excess frames instead of queuing unbounded decodes.
       if (_decoding != null) return;
       final pending = _decoding = Object();
       ui.decodeImageFromPixels(
-        frame.rgba,
+        frame.rgba!,
         frame.columns,
         frame.rows,
         ui.PixelFormat.rgba8888,
@@ -244,8 +256,18 @@ final class _PictureState extends State<GcVideoPicture> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      RawImage(image: _image, fit: BoxFit.contain);
+  Widget build(BuildContext context) {
+    final texture = _texture;
+    if (texture == null) return RawImage(image: _image, fit: BoxFit.contain);
+    return FittedBox(
+      fit: BoxFit.contain,
+      child: SizedBox(
+        width: texture.columns.toDouble(),
+        height: texture.rows.toDouble(),
+        child: Texture(textureId: texture.id),
+      ),
+    );
+  }
 }
 
 /// A modal surface above the existing route. The caller retains the sole
