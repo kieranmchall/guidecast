@@ -14,11 +14,21 @@ SOURCE = ANDROID / "app/src/main"
 APP = "com.kieranmchall.guidecast"
 NS = "{http://schemas.android.com/apk/res/android}"
 TARGETS = {"armeabi-v7a": (1, 40), "arm64-v8a": (2, 183)}
+TOUCH_FEATURES = ("android.hardware.touchscreen", "android.hardware.faketouch")
 
 
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
+
+
+def touch_free_group(group):
+    # Android requires every member of a group, even with required="false".
+    names = [f.get(NS + "name", "") for f in group.findall("uses-feature")]
+    return bool(names) and not any(
+        name == touch or name.startswith(touch + ".")
+        for name in names for touch in TOUCH_FEATURES
+    )
 
 
 def manifest(root, build=None):
@@ -36,10 +46,21 @@ def manifest(root, build=None):
         name = feature.get(NS + "name", "")
         features.setdefault(name, set()).add(feature.get(NS + "required", "true"))
     require(features.get("android.software.leanback") == {"true"}, "TV feature missing")
-    for touch in ("android.hardware.touchscreen", "android.hardware.faketouch"):
+    for touch in TOUCH_FEATURES:
         require(features.get(touch) == {"false"}, "Touch required")
         require(all(values == {"false"} for name, values in features.items()
                     if name.startswith(touch + ".")), "Multitouch required")
+    # Groups are alternatives. Direct feature requirements apply to all of them.
+    groups = root.findall("feature-group")
+    require(not groups or any(touch_free_group(group) for group in groups),
+            "Touch required by feature groups")
+    # Configuration alternatives can also require a finger or stylus. SDK
+    # dumps may use numeric values for undefined (0) and notouch (1).
+    configs = root.findall("uses-configuration")
+    require(not configs or any(
+        re.fullmatch(r"notouch|(?:0x)?0*[01]", c.get(NS + "reqTouchScreen", "notouch"))
+        for c in configs
+    ), "Touch required by device configurations")
     require(any(p.get(NS + "name") == "android.permission.INTERNET"
                 for p in root.findall("uses-permission")), "Network unavailable")
     launchers = [activity for activity in app.findall("activity")
@@ -142,6 +163,7 @@ def inspect_apk(path, abi, analyzer, aapt2, build):
     root = ET.fromstring(read(analyzer, "manifest", "print", path))
     manifest(root, build)
     elf_class, machine = TARGETS[abi]
+    header_size = 52 if elf_class == 1 else 64
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         tree = read(aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", path, text=True)
@@ -158,7 +180,8 @@ def inspect_apk(path, abi, analyzer, aapt2, build):
         require(all(f"lib/{abi}/{name}" in paths for name in required), "Missing native library")
         for name in libs:
             with archive.open(name) as binary:
-                elf = binary.read(20)
+                elf = binary.read(header_size)
+            require(len(elf) == header_size, "Truncated native ELF header")
             require(elf[:4] == b"\x7fELF" and elf[4:6] == bytes([elf_class, 1])
                     and int.from_bytes(elf[18:20], "little") == machine,
                     "Wrong native architecture")
@@ -194,9 +217,20 @@ def main():
     require(args.apkanalyzer and args.aapt2 and args.build is not None,
             "APK checks require apkanalyzer, aapt2 and build number")
     output = ANDROID.parent / "build/app/outputs/flutter-apk"
-    lines = [apk(output / f"app-{abi}-release.apk", abi, args.apkanalyzer, args.aapt2, args.build)
-             for abi in TARGETS]
-    (output / "SHA256SUMS.unsigned").write_text("\n".join(lines) + "\n")
+    sums = output / "SHA256SUMS.unsigned"
+    try:
+        # Remove a previous build's checksums before inspecting either split.
+        sums.unlink(missing_ok=True)
+        lines = [apk(output / f"app-{abi}-release.apk", abi, args.apkanalyzer, args.aapt2, args.build)
+                 for abi in TARGETS]
+        with tempfile.TemporaryDirectory(dir=output) as staging:
+            pending = Path(staging) / sums.name
+            pending.write_text("\n".join(lines) + "\n")
+            pending.replace(sums)
+    except Exception:
+        # SDK, ZIP and XML exceptions can contain input details. Preserve
+        # only the fixed SystemExit messages from the deliberate checks.
+        raise SystemExit("Cannot inspect the APK pair with the configured Android SDK") from None
     print("Both unsigned TV APKs and their ARM libraries passed inspection.")
 
 

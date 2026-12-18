@@ -38,18 +38,25 @@ def result(report=REPORT, code=0, error=""):
     return subprocess.CompletedProcess([], code, report, error)
 
 
-def write_split(path, abi, libraries=LIBRARIES):
+def write_split(path, abi, libraries=LIBRARIES, *, length=None):
     elf_class, machine = check.TARGETS[abi]
-    elf = b"\x7fELF" + bytes([elf_class, 1]) + bytes(12) + machine.to_bytes(2, "little")
+    elf = bytearray(52 if elf_class == 1 else 64)
+    elf[:7] = b"\x7fELF" + bytes([elf_class, 1, 1])
+    struct.pack_into("<HHI", elf, 16, 3, machine, 1)
+    struct.pack_into("<H", elf, len(elf) - 12, len(elf))
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("res/a1.xml", b"")
         for name in libraries:
-            archive.writestr(f"lib/{abi}/{name}", elf)
+            archive.writestr(f"lib/{abi}/{name}", elf[:length])
 
 
 class UpdateChecks(unittest.TestCase):
     def setUp(self):
-        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(check, "ANDROID", root / "android"))
+        directory = root / "build/app/outputs/flutter-apk"
+        directory.mkdir(parents=True)
+        self.sums = directory / "SHA256SUMS.unsigned"
         self.args = [str(directory), "1", "2", PIN.upper()]
         self.paths = []
         for abi in check.TARGETS:
@@ -83,6 +90,26 @@ class UpdateChecks(unittest.TestCase):
         self.assertFalse(output.getvalue())
         self.assertFalse(any(value in str(error.exception).lower() for value in (MARKER, PIN)))
         return str(error.exception)
+
+    def unsigned(self):
+        args = ["check.py", "--apkanalyzer", "analyzer", "--aapt2", "aapt2", "--build", "2"]
+        with patch.object(check.sys, "argv", args):
+            check.main()
+
+    def unsigned_rejected(self):
+        self.sums.write_text(MARKER)  # Simulate a previous successful build.
+        output = StringIO()
+        with redirect_stdout(output), redirect_stderr(output), self.assertRaises(SystemExit) as error:
+            self.unsigned()
+        self.assertFalse(output.getvalue())
+        self.assertFalse(self.sums.exists())
+        return str(error.exception)
+
+    def test_unsigned_checksums_cover_both_current_files(self):
+        self.sums.write_text(MARKER)
+        with redirect_stdout(StringIO()):
+            self.unsigned()
+        self.assertEqual(self.sums.read_text().splitlines(), [check.checksum(p) for p in self.paths])
 
     def test_both_final_hashes_only_after_verification_on_26_and_26_plus(self):
         expected = "".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name + "\n"
@@ -198,6 +225,46 @@ class UpdateChecks(unittest.TestCase):
                     self.assertEqual(self.rejected(), message)
                 self.manifest.remove(extra)
 
+    def test_group_members_require_touch_even_when_marked_optional(self):
+        group = ET.SubElement(self.manifest, "feature-group")
+        ET.SubElement(group, "uses-feature", {check.NS + "name": "android.software.leanback"})
+        member = ET.SubElement(group, "uses-feature")
+        for base in ("android.hardware.touchscreen", "android.hardware.faketouch"):
+            for name in (base, base + ".multitouch.distinct"):
+                for required in (None, "false", "true"):
+                    member.set(check.NS + "name", name)
+                    with self.subTest(name=name, required=required), patch.dict(member.attrib):
+                        if required is not None:
+                            member.set(check.NS + "required", required)
+                        self.assertEqual(self.rejected(), "Touch required by feature groups")
+
+    def test_touch_free_group_is_an_alternative_only_for_grouped_features(self):
+        for name in ("android.hardware.touchscreen", "android.hardware.faketouch.multitouch.distinct"):
+            group = ET.SubElement(self.manifest, "feature-group")
+            ET.SubElement(group, "uses-feature", {check.NS + "name": name})
+        self.assertEqual(self.rejected(), "Touch required by feature groups")
+
+        alternative = ET.SubElement(self.manifest, "feature-group")
+        ET.SubElement(alternative, "uses-feature", {check.NS + "name": "android.software.leanback"})
+        check.manifest(self.manifest, 2)
+        ET.SubElement(self.manifest, "uses-feature", {check.NS + "name": "android.hardware.faketouch"})
+        self.assertEqual(self.rejected(), "Touch required")
+
+    def test_remote_needs_a_configuration_without_finger_or_stylus(self):
+        config = ET.SubElement(self.manifest, "uses-configuration")
+        for value in ("finger", "stylus", "3", "0x00000002"):
+            config.set(check.NS + "reqTouchScreen", value)
+            with self.subTest(required=value):
+                self.assertEqual(self.rejected(), "Touch required by device configurations")
+
+        alternative = ET.SubElement(self.manifest, "uses-configuration")
+        alternative.set(check.NS + "reqNavigation", "dpad")
+        check.manifest(self.manifest, 2)
+        for value in ("notouch", "1", "0x00000001"):
+            alternative.set(check.NS + "reqTouchScreen", value)
+            with self.subTest(alternative=value):
+                check.manifest(self.manifest, 2)
+
     def test_incomplete_backup_rules_and_wrong_native_split(self):
         with patch.object(self, "rules", b"<data-extraction-rules/>"):
             self.rejected()
@@ -214,6 +281,15 @@ class UpdateChecks(unittest.TestCase):
                     with self.assertWarns(UserWarning):
                         write_split(path, abi, (*LIBRARIES, lib))
                     self.assertEqual(self.rejected(), "Duplicate native library")
+            write_split(path, abi)
+
+    def test_truncated_elf_headers_withhold_both_hashes_in_both_modes(self):
+        for abi, path in zip(check.TARGETS, self.paths):
+            for length in (19, 20, 51 if abi == "armeabi-v7a" else 63):
+                write_split(path, abi, length=length)
+                with self.subTest(abi=abi, length=length):
+                    self.assertEqual(self.rejected(), "Truncated native ELF header")
+                    self.assertEqual(self.unsigned_rejected(), "Truncated native ELF header")
             write_split(path, abi)
 
     def test_malformed_native_entries_withhold_both_hashes_and_member_names(self):
@@ -238,10 +314,14 @@ class UpdateChecks(unittest.TestCase):
                     archive.read(name)
                 self.assertEqual(self.rejected(),
                                  "Cannot inspect the APK pair with the configured Android SDK")
+                self.assertEqual(self.unsigned_rejected(),
+                                 "Cannot inspect the APK pair with the configured Android SDK")
 
     def test_unknown_resource_encoding_is_redacted(self):
         self.rules = f'<?xml version="1.0" encoding="{MARKER}"?><rules/>'.encode()
         self.assertEqual(self.rejected(), "Cannot inspect the APK pair with the configured Android SDK")
+        self.assertEqual(self.unsigned_rejected(),
+                         "Cannot inspect the APK pair with the configured Android SDK")
 
     def test_unsigned_checks_still_exclude_signature_entries(self):
         path = self.paths[0]

@@ -69,8 +69,11 @@ Use a larger positive build number for each update. Both splits use that
 number as the version code, with Flutter's ABI offsets disabled. In each
 merged manifest the helper checks that TV Home can resolve an enabled,
 exported activity without a caller permission, URI or MIME type. Touchscreen
-and simulated touch (`faketouch`) must be explicitly optional, including any
-declared multitouch features.
+and simulated touch (`faketouch`) must be explicitly optional at the top level,
+as must any direct multitouch declarations. Android requires every member
+of a feature group. If groups are present, at least one must work without
+touch or simulated touch. Any device configurations must also offer an
+alternative that needs neither a finger nor a stylus.
 
 Each split must contain one copy each of `libapp.so`, `libflutter.so` and
 `libsqlite3.so` directly under `lib/<abi>/`. The helper checks the ARM ELF
@@ -78,8 +81,10 @@ headers of all native libraries and the absence of signing blocks.
 For each APK, AAPT2 resolves the manifest's transfer policy through the
 compiled resource table. The check requires a single default XML file and
 verifies all nine domain exclusions for both cloud backup and device
-transfer using APK Analyzer. It writes `SHA256SUMS.unsigned`
-beside `app-armeabi-v7a-release.apk` and `app-arm64-v8a-release.apk` in
+transfer using APK Analyzer. The helper clears stale unsigned checksums
+before inspection. Only after both packages pass does it write
+`SHA256SUMS.unsigned` beside `app-armeabi-v7a-release.apk` and
+`app-arm64-v8a-release.apk` in
 `apps/guidecast/build/app/outputs/flutter-apk/`. Finally, the build checks
 that SDK `apksigner verify` explicitly rejects each unsigned output. A missing
 tool, an execution error or a certificate mismatch cannot pass that test.
