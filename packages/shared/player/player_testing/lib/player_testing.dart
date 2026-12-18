@@ -57,9 +57,15 @@ final class ScriptedPlayer extends SessionPlayer {
     ),
   );
 
+  final seeks = <Duration>[];
+  void advance(Duration position, {Duration? duration}) =>
+      publish(PositionChanged(_tune!.generation, position, duration: duration));
+
   @override
-  void setPosition(Duration position) =>
-      publish(PositionChanged(_tune!.generation, position));
+  void setPosition(Duration position) {
+    seeks.add(position);
+    advance(position);
+  }
 
   @override
   void setTrack(TrackKind kind, int? id) {

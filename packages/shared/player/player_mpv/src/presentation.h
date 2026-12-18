@@ -13,5 +13,5 @@ int gc_gpu_open(mpv_handle *mpv, void **state);
 void gc_gpu_close(void *state);
 int64_t gc_gpu_texture(void *state);
 int64_t gc_gpu_consumed(void *state);
-int gc_gpu_draw(void *state, int width, int height, int *fresh);
+int gc_gpu_draw(void *state, int width, int height, int *fresh, int resized);
 #endif

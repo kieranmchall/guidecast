@@ -55,6 +55,8 @@
     atomic_bool requested;
     int setup;
     atomic_uint_fast64_t size;
+    atomic_bool resizeRequested;
+    BOOL hasPicture; // Render thread only.
     atomic_int completion;
     atomic_bool stopped;
     atomic_bool notification;
@@ -208,15 +210,18 @@ enum { DRAWN = 1, FRESH = 2 };
 
 static void render_next(GCPresenter *p) {
     @autoreleasepool {
+        BOOL resize = atomic_exchange(&p->resizeRequested, false);
         uint64_t size = atomic_load(&p->size);
         if (!size || atomic_load(&p->stopped) || atomic_load(&p->completion) < 0) return;
-        if (mpv_render_context_update(p->render) & MPV_RENDER_UPDATE_FRAME) {
+        BOOL updated = (mpv_render_context_update(p->render) & MPV_RENDER_UPDATE_FRAME) != 0;
+        if (updated || (resize && p->hasPicture)) {
             mpv_render_frame_info frame = {0};
             mpv_render_param info = {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &frame};
-            BOOL fresh = mpv_render_context_get_info(p->render, info) >= 0 &&
+            BOOL fresh = updated && mpv_render_context_get_info(p->render, info) >= 0 &&
                 (frame.flags & MPV_RENDER_FRAME_INFO_PRESENT) &&
                 !(frame.flags & (MPV_RENDER_FRAME_INFO_REDRAW | MPV_RENDER_FRAME_INFO_REPEAT));
             int result = target(p, (int)(size >> 32), (int)(uint32_t)size, NO);
+            if (result == GC_GPU && fresh) p->hasPicture = YES;
             if (result < 0) atomic_store(&p->completion, result);
             else if (result) atomic_fetch_or(&p->completion, fresh ? (DRAWN | FRESH) : DRAWN);
         }
@@ -322,10 +327,13 @@ int64_t gc_gpu_consumed(void *state) {
     @synchronized(texture) { return texture.consumed; }
 }
 
-int gc_gpu_draw(void *state, int width, int height, int *fresh) {
+int gc_gpu_draw(void *state, int width, int height, int *fresh, int resized) {
     GCPresenter *p = (__bridge GCPresenter *)state;
     uint64_t size = ((uint64_t)width << 32) | (uint32_t)height;
-    if (atomic_exchange(&p->size, size) != size) request_frame(state);
+    if (atomic_exchange(&p->size, size) != size || resized) {
+        atomic_store(&p->resizeRequested, true);
+        request_frame(state);
+    }
     // Errors stay latched until teardown. Never start another GPU draw
     // while the owner is replacing the renderer with software.
     int result = atomic_load(&p->completion);

@@ -10,6 +10,8 @@ class _Transport implements LiveTransport, VideoFailureSource {
   VideoProblem? videoProblem;
   @override
   PlaybackInformation? get information => null;
+  @override
+  LiveIncompatibility? incompatibility;
   final calls = <LiveFormat>[];
   final attempts = <StreamController<LiveEvent>>[];
   bool active = false;
@@ -35,6 +37,41 @@ void main() {
     session = PlaybackSession(transport);
     addTearDown(session.dispose);
   });
+  test('only the current, allowed preview can expand', () {
+    fakeAsync((time) {
+      var allowed = true;
+      final action = SelectProgramme(session, (id) => allowed && id == '1');
+      final opened = <String>[];
+      void select(String id, String label) => opened.add('$id $label');
+      action.activate('2', 'Locked', select);
+      expect(opened, isEmpty);
+      expect(SelectProgramme.expands(session, '1'), isFalse);
+      session.tune(LiveChannel('1', label: 'First'));
+      expect(SelectProgramme.expands(session, '1'), isTrue);
+      expect(SelectProgramme.expands(session, '2'), isFalse);
+      expect(action.preview(select), isNull);
+      transport.attempts.single.add(LiveEvent.playing);
+      time.flushMicrotasks();
+      final first = action.preview(select)!;
+      expect(action.preview(select)!.generation, same(first.generation));
+      first.open();
+      expect(opened, ['1 First']);
+      allowed = false;
+      first.open();
+      allowed = true;
+      session.stop();
+      first.open();
+      // A replacement can even reuse the same channel identity.
+      session.tune(channel);
+      transport.attempts.last.add(LiveEvent.playing);
+      time.flushMicrotasks();
+      expect(action.preview(select)!.generation, isNot(same(first.generation)));
+      first.open();
+      expect(opened, ['1 First']);
+      expect(transport.calls, hasLength(2));
+    });
+  });
+
   test(
     'a stall can recover without a second stream or exhaust two retries',
     () {
@@ -107,6 +144,61 @@ void main() {
       expect(session.status, LiveStatus.failed);
     });
   });
+  test('terminal attempts preserve both causes and retry clears them', () {
+    fakeAsync((time) {
+      session.tune(channel);
+      transport.incompatibility = const LiveIncompatibility(
+        LiveFormat.hls,
+        LiveOperation.refresh,
+        LiveCause.missing,
+      );
+      transport.attempts.last.add(LiveEvent.incompatible);
+      time.elapse(const Duration(seconds: 1));
+      expect(session.incompatibilities, isEmpty);
+      transport.incompatibility = const LiveIncompatibility(
+        LiveFormat.transportStream,
+        LiveOperation.player,
+        LiveCause.frameLimit,
+      );
+      transport.attempts.last.add(LiveEvent.incompatible);
+      time.flushMicrotasks();
+      expect(session.status, LiveStatus.failed);
+      expect(session.incompatibilities.map((issue) => issue.code), [
+        'H201',
+        'T321',
+      ]);
+      session.retry();
+      expect(session.incompatibilities, isEmpty);
+      session.stop();
+      expect(session.incompatibilities, isEmpty);
+    });
+  });
+  for (final event in [
+    LiveEvent.playing,
+    LiveEvent.rejected,
+    LiveEvent.failed,
+    LiveEvent.blocked,
+    LiveEvent.providerLimit,
+  ]) {
+    test('fallback $event clears the first incompatibility', () {
+      fakeAsync((time) {
+        session.tune(channel);
+        transport.attempts.single.add(LiveEvent.incompatible);
+        time.elapse(const Duration(seconds: 1));
+        transport.attempts.last.add(event);
+        time.flushMicrotasks();
+        expect(session.incompatibilities, isEmpty);
+        if (event == LiveEvent.playing) {
+          transport.attempts.last.add(LiveEvent.incompatible);
+          time.flushMicrotasks();
+          expect(
+            session.incompatibilities.single.format,
+            LiveFormat.transportStream,
+          );
+        }
+      });
+    });
+  }
   test('switch and Back invalidate late failures and scheduled retries', () {
     fakeAsync((time) {
       session.tune(channel);

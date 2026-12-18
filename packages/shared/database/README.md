@@ -13,4 +13,12 @@ The original channel cursor operates on positive numeric live channel IDs. Use t
 
 The SQLite adapter uses `sqlite3` and its hash-checked native assets. Building requires access to the package's GitHub release binaries. Schema version 2 separates the legacy inline favourite flag into a keyed table. Version 3 preserves live channels, adds order and membership indexes, and tracks successful publications per family. Version 4 scopes favourites to their family and adds a nullable last-success time. Existing rows have no known update time until the next successful refresh. Upgrade and publication use explicit SQLite transactions. A failed upgrade rolls back and closes the connection. Repair the underlying problem and retry. Never delete the original file to mask a failure or downgrade an unknown version.
 
+## Movie and episode progress
+
+Schema 12 adds local watch positions and completed items. Use the database handle’s `progress` store with `ProgressKey.movie(movieId)` or `ProgressKey.episode(seriesId, episodeId)`. A single lookup returns a positive position with a UTC timestamp, a watched marker without a position, or null. Live channels have no progress key. Catalogue refreshes preserve dormant records. Reads and writes require an accessible listing and, for an episode, membership in its series cache. An account reset removes all progress.
+
+The playback repository should flush the previous item, call `begin(key)` once per tune, and keep the returned writer with that session. Pass `restart: true` to atomically clear an existing record before starting over. Save a `WatchProgress.resume(position, at)` checkpoint or finish with `WatchProgress.watched(at)`. The caller supplies its clock and decides when playback qualifies as complete. Close the writer after the final save. A later tune, completion, relock of the item or reset revokes the old writer. A stale save returns false. Manual `markWatched(key, at)` replaces a position with a watched marker. Supply null to clear the marker and the old position.
+
+## Verification
+
 Run `./tool/check.sh` for memory and temporary file contract tests, host consumers, boundary fixtures and the migration, reopen, publication failure and 20,000-channel checks. Mac CI also runs the SQLite suite and host tests. Minimum OS and device performance checks remain part of platform validation.

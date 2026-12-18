@@ -22,7 +22,17 @@ void main() {
       addTearDown(tester.view.reset);
       final feed = _Feed();
       addTearDown(feed.controller.close);
-      await tester.pumpWidget(GcApp(home: GcVideoPicture(feed: feed)));
+      var firstImages = 0;
+      await tester.pumpWidget(
+        GcApp(
+          home: GcVideoPicture(
+            feed: feed,
+            waiting: 'Waiting',
+            onFirstImage: () => firstImages++,
+          ),
+        ),
+      );
+      expect(find.text('Waiting'), findsOneWidget);
       feed.controller.add((
         textureId: 23,
         columns: 3840,
@@ -34,6 +44,8 @@ void main() {
             ? const Size(1280, 720)
             : const Size(800, 600);
         await tester.pumpAndSettle();
+        expect(firstImages, 1);
+        expect(find.text('Waiting'), findsNothing);
         final texture = find.byType(Texture);
         expect(tester.widget<Texture>(texture).textureId, 23);
         expect(

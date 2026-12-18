@@ -1,5 +1,8 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:design_system/design_system.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:playback_application/playback_application.dart';
@@ -7,14 +10,18 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
 final class _Refusal implements OnDemandSession {
-  _Refusal(this.phase);
+  _Refusal(this.phase, [this.failure]);
+  final ResumeFailure? failure;
+  final starts = <bool>[];
   final OnDemandPhase phase;
   int attempts = 0;
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
     attempts++;
+    starts.add(item.restart);
     return Stream.value((
       information: null,
+      resumeFailure: failure,
       phase: phase,
       position: Duration.zero,
       seek: false,
@@ -30,8 +37,110 @@ final class _Refusal implements OnDemandSession {
 }
 
 void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    Future<ByteData> font(String name) async {
+      final file = File(
+        '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/$name',
+      );
+      return ByteData.sublistView(await file.readAsBytes());
+    }
+
+    await (FontLoader('Roboto')
+          ..addFont(font('Roboto-Regular.ttf'))
+          ..addFont(font('Roboto-Medium.ttf')))
+        .load();
+    await (FontLoader(
+      'MaterialIcons',
+    )..addFont(font('MaterialIcons-Regular.otf'))).load();
+  });
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform resume failures offer explicit recovery without repeating a refused request',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: const GcPage(
+              title: 'Library',
+              body: GcStatus(message: 'Ready'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        for (final (problem, code) in const [
+          (ResumeFailure(ResumeStep.read, ProgressCause.storage), 'W105'),
+          (ResumeFailure(ResumeStep.open), 'W400'),
+          (ResumeFailure(ResumeStep.restart, ProgressCause.busy), 'W502'),
+          (ResumeFailure(ResumeStep.timeout), 'R102'),
+          (ResumeFailure(ResumeStep.unavailable), 'R101'),
+          (ResumeFailure(ResumeStep.rejected), 'R103'),
+          (ResumeFailure(ResumeStep.ended), 'R104'),
+          (ResumeFailure(ResumeStep.interrupted), 'R105'),
+          (ResumeFailure(ResumeStep.unknown), 'R100'),
+        ]) {
+          final restart = problem.step == ResumeStep.restart;
+          final session = _Refusal(OnDemandPhase.failed, problem);
+          final closed = showOnDemand(
+            tester.element(find.text('Ready')),
+            WatchOnDemand(session),
+            OnDemandTarget(
+              '42',
+              'private-fixture',
+              format: 'mp4',
+              episode: tv
+                  ? (id: '2', title: 'Part', number: 1, season: 1)
+                  : null,
+            ),
+            (_) => const GcStatus(message: 'No picture'),
+            () => true,
+            restart: restart,
+          );
+          await tester.pumpAndSettle();
+          expect(find.textContaining('($code)'), findsOneWidget);
+          expect(find.textContaining('private-fixture'), findsNothing);
+          expect(find.text('Retry').hitTestable(), findsOneWidget);
+          expect(
+            find.text('Start over'),
+            restart ? findsNothing : findsOneWidget,
+          );
+          expect(session.starts, [restart]);
+          final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+          if (directory != null && problem.step == ResumeStep.timeout) {
+            final shot = captureImage(tester.element(find.byType(GcApp)));
+            await tester.runAsync(() async {
+              final image = await shot;
+              final bytes = await image.toByteData();
+              image.dispose();
+              await File('$directory/$platform-resume.rgba')
+                  .writeAsBytes(bytes!.buffer.asUint8List());
+            });
+          }
+          final activate = tv
+              ? LogicalKeyboardKey.select
+              : LogicalKeyboardKey.enter;
+          await tester.sendKeyEvent(activate);
+          await tester.pumpAndSettle();
+          expect(session.starts, [restart, restart]);
+          if (!restart) {
+            await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+            await tester.pumpAndSettle();
+            await tester.sendKeyEvent(activate);
+            await tester.pumpAndSettle();
+            expect(session.starts, [false, false, true]);
+          }
+          await tester.tap(find.text('Exit playback'));
+          await tester.pumpAndSettle();
+          await closed;
+        }
+      },
+    );
     testWidgets(
       '$platform on-demand failures focus Retry only for recoverable errors',
       (tester) async {

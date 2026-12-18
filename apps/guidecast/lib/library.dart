@@ -63,6 +63,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
   late ManageFavourites _favourites;
+  late ManageHistory _history;
   GuideBloc? _guide;
   WatchGuideWindow? _window;
   CorrectSchedule? _corrections;
@@ -87,12 +88,46 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _resetJob = _erase();
         return;
       }
+      _history = ManageHistory(StoredHistory(session.database), widget.now);
       _watch = WatchOnDemand(
         XtreamOnDemandSession(
           session.player,
           session.database,
           session.vault,
           session.origins,
+          beginHistory: (item) {
+            late final ViewingSession recorder;
+            try {
+              recorder = _history.begin((
+                listing: item.providerId,
+                episode: item.episode?.id,
+              ), restart: item.restart);
+            } on HistoryFailure catch (failure) {
+              throw ResumeFailure(
+                switch (failure.operation) {
+                  HistoryOperation.read => ResumeStep.read,
+                  HistoryOperation.restart => ResumeStep.restart,
+                  _ => ResumeStep.open,
+                },
+                switch (failure.cause) {
+                  HistoryCause.invalid => ProgressCause.invalid,
+                  HistoryCause.busy => ProgressCause.busy,
+                  HistoryCause.closed => ProgressCause.closed,
+                  HistoryCause.finished => ProgressCause.finished,
+                  HistoryCause.storage => ProgressCause.storage,
+                  HistoryCause.migration => ProgressCause.migration,
+                  HistoryCause.inaccessible => ProgressCause.inaccessible,
+                  HistoryCause.unknown => ProgressCause.unknown,
+                },
+              );
+            }
+            return (
+              resume: recorder.resume,
+              observe: recorder.observe,
+              flush: recorder.flush,
+              finish: recorder.finish,
+            );
+          },
         ),
       );
       _video = widget.video ?? GuidecastVideo(session).surface;
@@ -398,6 +433,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     );
     bool available(String id) =>
         protection.policy.mayOpen(key(Shelf.live, id), const []);
+    final selection = SelectProgramme(_session!.playback, available);
     OnDemandTarget target(Listing item) =>
         OnDemandTarget(item.id.providerId, item.title, format: item.format);
     OnDemandTarget episodeTarget(Listing show, Episode episode) =>
@@ -451,21 +487,40 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                   compact: compact,
                   afterRemoval: afterRemoval,
                 ),
+            viewingActions: (item, episode, focus, allowed, play) =>
+                ViewingActions(
+                  history: _history,
+                  id: (
+                    listing: item.id.providerId,
+                    episode: episode?.id.providerId,
+                  ),
+                  focus: focus,
+                  allowed: allowed,
+                  play: play,
+                ),
             canPlayEpisode: (show, episode) =>
                 show.id.shelf == Shelf.series &&
                 episode.id.series == show.id &&
                 episodeTarget(show, episode).supported,
-            playEpisode: (context, show, episode, allowed) => showOnDemand(
-              context,
-              _watch!,
-              episodeTarget(show, episode),
-              _video!,
-              allowed,
-            ),
+            playEpisode: (context, show, episode, allowed, restart) =>
+                showOnDemand(
+                  context,
+                  _watch!,
+                  episodeTarget(show, episode),
+                  _video!,
+                  allowed,
+                  restart: restart,
+                ),
             canPlay: (item) =>
                 item.id.shelf == Shelf.movies && target(item).supported,
-            playMovie: (context, item, allowed) =>
-                showOnDemand(context, _watch!, target(item), _video!, allowed),
+            playMovie: (context, item, allowed, restart) => showOnDemand(
+              context,
+              _watch!,
+              target(item),
+              _video!,
+              allowed,
+              restart: restart,
+            ),
           ),
         );
     return ProtectionGate(
@@ -506,20 +561,16 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 ),
                 child: ScheduleBrowser(
                   preview: widget.livePreview ?? preview,
+                  openPreview: widget.livePreview == null && preview != null
+                      ? selection.preview(play)
+                      : null,
                   navigation: _navigation,
                   window: _window!,
                   corrections: _corrections,
                   favourite: (id, title, {required compact}) =>
                       favourite(Shelf.live, back, id, title, compact: compact),
-                  onTune: (id, label) {
-                    if (!available(id)) return;
-                    final onTune = widget.onTune;
-                    if (onTune != null) {
-                      onTune(id, label);
-                    } else {
-                      play(id, label);
-                    }
-                  },
+                  onTune: (id, label) =>
+                      selection.activate(id, label, widget.onTune ?? play),
                   allowed: available,
                   notice: notice,
                 ),

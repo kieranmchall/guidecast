@@ -382,3 +382,137 @@ class _FavouriteState extends State<FavouriteAction> {
     ),
   );
 }
+
+enum _HistoryIntent { watched, unwatched, reload }
+
+sealed class _HistoryState {}
+
+final class _HistoryReady extends _HistoryState {
+  _HistoryReady(this.value);
+  final ViewingState value;
+}
+
+final class _HistoryError extends _HistoryState {
+  _HistoryError(this.failure, this.retry);
+  final HistoryFailure failure;
+  final _HistoryIntent retry;
+
+  String get message {
+    final explanation = switch (retry) {
+      _HistoryIntent.reload => 'Couldn’t read watch progress.',
+      _HistoryIntent.watched => 'Couldn’t mark as watched.',
+      _HistoryIntent.unwatched => 'Couldn’t mark as unwatched.',
+    };
+    return '$explanation (${failure.code})';
+  }
+}
+
+final class _HistoryBloc extends Bloc<_HistoryIntent, _HistoryState> {
+  _HistoryBloc(ManageHistory history, ViewingId id, bool Function() allowed)
+    : super(_read(history, id)) {
+    on<_HistoryIntent>((intent, emit) {
+      if (!allowed()) return;
+      if (intent != _HistoryIntent.reload) {
+        try {
+          history.mark(id, watched: intent == _HistoryIntent.watched);
+        } on HistoryFailure catch (failure) {
+          emit(_HistoryError(failure, intent));
+          return;
+        }
+      }
+      // A failed refresh after a committed edit retries only the read.
+      emit(_read(history, id));
+    }, transformer: (events, mapper) => events.asyncExpand(mapper));
+  }
+
+  static _HistoryState _read(ManageHistory history, ViewingId id) {
+    try {
+      return _HistoryReady(history.read(id));
+    } on HistoryFailure catch (failure) {
+      return _HistoryError(failure, _HistoryIntent.reload);
+    }
+  }
+}
+
+class ViewingActions extends StatefulWidget {
+  ViewingActions({
+    required this.history,
+    required this.id,
+    required this.focus,
+    required this.allowed,
+    required this.play,
+  }) : super(key: ValueKey(id));
+  final ManageHistory history;
+  final ViewingId id;
+  final FocusNode? focus;
+  final bool Function() allowed;
+  final void Function(bool restart) play;
+  @override
+  State<ViewingActions> createState() => _ViewingActionsState();
+}
+
+class _ViewingActionsState extends State<ViewingActions> {
+  late final _bloc = _HistoryBloc(
+    widget.history,
+    widget.id,
+    () => mounted && widget.allowed(),
+  );
+
+  @override
+  void dispose() {
+    _bloc.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocBuilder<_HistoryBloc, _HistoryState>(
+        bloc: _bloc,
+        builder: (_, result) {
+          if (result is _HistoryError)
+            return GcForm(
+              children: [
+                GcStatus(message: result.message, kind: GcStatusKind.error),
+                GcButton(
+                  label: 'Retry progress',
+                  autofocus: widget.focus == null,
+                  focusNode: widget.focus,
+                  onPressed: () => _bloc.add(result.retry),
+                ),
+              ],
+            );
+          final state = (result as _HistoryReady).value;
+          final position = state.position;
+          return GcForm(
+            children: [
+              GcButton(
+                label: position != null
+                    ? 'Resume from ${ManageHistory.time(position)}'
+                    : widget.id.episode == null
+                    ? 'Play'
+                    : 'Play episode',
+                autofocus: widget.focus == null,
+                focusNode: widget.focus,
+                onPressed: () => widget.play(state.watched),
+              ),
+              if (position != null)
+                GcButton(
+                  label: 'Start over',
+                  kind: GcButtonKind.secondary,
+                  onPressed: () => widget.play(true),
+                ),
+              GcButton(
+                key: const ValueKey('watched-action'),
+                label: state.watched ? 'Mark unwatched' : 'Mark watched',
+                kind: GcButtonKind.secondary,
+                onPressed: () => _bloc.add(
+                  state.watched
+                      ? _HistoryIntent.unwatched
+                      : _HistoryIntent.watched,
+                ),
+              ),
+            ],
+          );
+        },
+      );
+}
