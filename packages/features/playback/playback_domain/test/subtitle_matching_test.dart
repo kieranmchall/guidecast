@@ -86,12 +86,16 @@ bool _conflict(String? left, String? right) =>
 typedef _Result = ({List<_Metadata> files, bool likely});
 
 _Result _staged(_Metadata query, List<_Metadata> files) {
+  if (query.movieId != null && query.isEpisode) {
+    return (files: [], likely: false);
+  }
   final names = {
     _clean(query.title),
     if (query.alternate case final alternate?) _clean(alternate),
   }..remove('');
 
   bool compatible(_Metadata file) {
+    if (file.movieId != null && file.isEpisode) return false;
     if (_conflict(query.id, file.id)) return false;
     if (names.isNotEmpty && !names.contains(_clean(file.title))) return false;
     if (!query.isEpisode) {
@@ -311,6 +315,7 @@ void main() {
 
   test('no fallback to a different episode, season, series or remake', () {
     for (final query in const [
+      _Metadata('', movieId: 'imdb:m1', episodeId: 'imdb:e2'),
       _Metadata('Velo 4K9', series: _series, number: (1, 3)),
       _Metadata('Velo 4K9', series: _series, number: (2, 1)),
       _Metadata('Velo 4K9', series: 'tmdb:s2', number: (1, 1)),

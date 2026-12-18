@@ -35,7 +35,7 @@ The staged experiment rejects conflicting IDs within one source, incompatible ti
 
 An exact movie ID pointed to the wrong title. The staged search required a match to the cleaned primary or alternate name when supplied. That excluded the ID hit and surfaced the intended release for review. The fixture cannot map IMDb keys to TMDB keys, so a different source leaves identity unresolved. Title and year or episode details still recovered the target. Even an exact episode ID needed review when its series key was unverifiable.
 
-The number-only lookup within a series returned the wrong special. Requiring its episode title excluded that file. A matching title in the same series and season zero surfaced the differently numbered special for review. Eleven additional negative controls returned no candidates, including an unknown same-source movie ID, a contradictory title without a fallback, contradictory adjacent episode IDs and numbers, missing episode information, a conflicting remake year and an unavailable language.
+The number-only lookup within a series returned the wrong special. Requiring its episode title excluded that file. A matching title in the same series and season zero surfaced the differently numbered special for review. Twelve additional negative controls returned no candidates, including mixed movie and episode IDs, an unknown same-source movie ID, a contradictory title without a fallback, contradictory adjacent episode IDs and numbers, missing episode information, a conflicting remake year and an unavailable language.
 
 ## Limits
 
