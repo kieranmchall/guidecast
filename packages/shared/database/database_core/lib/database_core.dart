@@ -1,7 +1,10 @@
 import 'guide.dart';
+import 'search.dart';
 
 export 'guide.dart';
+export 'search.dart';
 
+part 'home.dart';
 part 'progress.dart';
 
 enum DatabaseFailure implements Exception {
@@ -146,6 +149,13 @@ final class CatalogueTransaction {
 abstract interface class LocalDatabase {
   ProgressStore get progress;
 
+  /// Filter access and availability before applying the limit.
+  List<UnfinishedRow> unfinishedTitles(
+    int limit, {
+    bool Function(UnfinishedRow)? supported,
+  });
+  List<ListingRow> recentTitles(LibraryKind kind, int limit);
+
   /// Protection is independent of group order and hidden status. Grants
   /// expire with this handle and must never be persisted or shared.
   GroupAccess groupAccess(LibraryKey key);
@@ -191,6 +201,10 @@ abstract interface class LocalDatabase {
   bool isSaved(LibraryKey key);
   void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);
+
+  /// Search includes hidden groups. Any locked membership still excludes the
+  /// entire listing and its associated programmes before paging.
+  LibrarySearchIndex get search;
   ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group});
   bool visibleMovie(String id, String title);
   bool visibleSeries(String id, String title);

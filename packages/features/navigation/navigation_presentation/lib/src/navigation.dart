@@ -31,6 +31,7 @@ class GuidecastNavigation extends StatefulWidget {
   const GuidecastNavigation({
     super.key,
     this.status,
+    this.home,
     this.leaveGuide,
     this.extraGuide,
     this.protection,
@@ -38,12 +39,15 @@ class GuidecastNavigation extends StatefulWidget {
     this.live,
     this.movies,
     this.series,
+    this.search,
   });
   final Widget? status;
+  final Widget Function(FocusNode fallback, Widget shortcuts)? home;
   final bool Function()? leaveGuide;
   final Widget? extraGuide, protection, challenge;
   final Widget Function(FocusNode, void Function())? live;
   final Widget Function(FocusNode)? movies, series;
+  final Widget Function(FocusNode, void Function())? search;
   @override
   State<GuidecastNavigation> createState() => _NavigationState();
 }
@@ -159,12 +163,16 @@ class _NavigationState extends State<GuidecastNavigation> {
                       ? 'Move with arrows or the D-pad. Choose with Enter or OK. Press Escape or Back to return.'
                       : null,
                   body: switch (state.section) {
-                    Section.home => _home(),
+                    Section.home =>
+                      widget.home?.call(_focus[Anchor.home]!, _home()) ??
+                          _home(),
                     Section.settings => _settings(state),
                     Section.live => _status('No channels in your library yet.'),
                     Section.movies => _status('No movies in your library yet.'),
                     Section.series => _status('No series in your library yet.'),
-                    Section.search => _status('Search isn’t available yet.'),
+                    Section.search =>
+                      widget.search?.call(_focus[Anchor.back]!, _back) ??
+                          _status('Search isn’t available yet.'),
                   },
                 ),
         ),

@@ -57,6 +57,19 @@ class _Source implements ScheduleSource {
 }
 
 void main() {
+  test('an initial slot does not read eagerly or change ordinary re-entry', () {
+    final source = _Source();
+    final window = WatchGuideWindow(source, now: () => start);
+    addTearDown(window.dispose);
+    final later = start.add(const Duration(minutes: 20));
+    window.startAt('1', later);
+    expect(source.calls, 0);
+    final view = window.read();
+    expect(view.anchor, later);
+    expect(view.selected?.show?.title, 'Morning');
+    window.returnToNow();
+    expect(window.read().anchor, start);
+  });
   test('held Back stops at the first interval and in an empty gap', () {
     final source = _Source();
     final window = WatchGuideWindow(source, now: () => start);

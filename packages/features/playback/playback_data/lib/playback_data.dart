@@ -534,7 +534,12 @@ final class XtreamLive implements LiveTransport, VideoFailureSource {
     final key = LibraryKey(LibraryKind.live, channel.id);
     bool permitted() {
       try {
-        return _database.containsListing(key);
+        final current = channel.searchCurrent;
+        if (current == null) return _database.containsListing(key);
+        // Hidden groups are searchable. A route cannot override a lock or
+        // substitute a renamed channel, even on a delayed retry.
+        return current() &&
+            _database.search.listing(key)?.title == channel.label;
       } catch (_) {
         return false;
       }
@@ -545,7 +550,7 @@ final class XtreamLive implements LiveTransport, VideoFailureSource {
     _membership = _database.changes.listen((change) {
       if (events.isClosed ||
           change == DatabaseChange.favourites ||
-          change == DatabaseChange.guide ||
+          (change == DatabaseChange.guide && channel.searchCurrent == null) ||
           permitted())
         return;
       events.add(LiveEvent.blocked);
@@ -593,6 +598,8 @@ final class XtreamLive implements LiveTransport, VideoFailureSource {
     });
     Future<void> open() async {
       try {
+        if (channel.searchCurrent != null && !permitted())
+          throw PlayerFailure.refused;
         generation = await _engine.open(MediaKind.live, (tune) async {
           opening = tune;
           final credentials = await _vault.read(VaultKey.login);

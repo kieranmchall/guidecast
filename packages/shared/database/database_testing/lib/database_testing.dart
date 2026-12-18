@@ -3,19 +3,33 @@ import 'dart:async';
 import 'package:database_core/database_core.dart';
 import 'package:test/test.dart';
 
+part 'home.dart';
 part 'channel_switching.dart';
+part 'search.dart';
 
 final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
+  final _firstSeen = <LibraryKey, int>{};
+  @override
+  List<ListingRow> recentTitles(LibraryKind kind, int limit) =>
+      _recent(this, kind, limit);
+  @override
+  List<UnfinishedRow> unfinishedTitles(
+    int limit, {
+    bool Function(UnfinishedRow)? supported,
+  }) => _unfinished(this, limit, supported);
+
   final _progress = <ProgressKey, WatchProgress>{};
   bool _progressAllowed(ProgressKey key) {
     if (!containsListing(key.listing)) return false;
     if (key.episodeId == null) return true;
-    return _episodes.entries.any(
-      (entry) =>
-          entry.key.$1 == key.listing.id &&
-          entry.value.rows.any((episode) => episode.id == key.episodeId),
+    final row = _rows[LibraryKind.series]!.singleWhere(
+      (r) => r.id == key.listing.id,
     );
+    return _episodes[(row.id, row.title)]?.rows.any(
+          (episode) => episode.id == key.episodeId,
+        ) ??
+        false;
   }
 
   @override
@@ -48,6 +62,7 @@ final class MemoryDatabase implements LocalDatabase {
   void markResetPending() {
     _check();
     _resetPending = true;
+    _events.add(DatabaseChange.reset);
     progress.invalidate();
   }
 
@@ -151,6 +166,7 @@ final class MemoryDatabase implements LocalDatabase {
       extras: extras,
     );
     progress.recheckAccess();
+    _events.add(DatabaseChange.progress);
   }
 
   final _extras = <(String, String), TitleExtras>{};
@@ -475,6 +491,9 @@ final class MemoryDatabase implements LocalDatabase {
       : _visible(LibraryPage(kind, group: group)).length;
 
   @override
+  late final LibrarySearchIndex search = _MemorySearch(this);
+
+  @override
   ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group}) =>
       _liveChannel(this, id, lookup, group);
 
@@ -550,6 +569,12 @@ final class MemoryDatabase implements LocalDatabase {
       },
       publish: (success) {
         _published[kind] = success;
+        if (kind != LibraryKind.live) {
+          for (final id in listings.keys) {
+            _firstSeen[LibraryKey(kind, id)] ??=
+                success?.millisecondsSinceEpoch ?? 0;
+          }
+        }
         _rows[kind] = listings.values.toList();
         if (kind == LibraryKind.series)
           _episodes.removeWhere((key, _) => listings[key.$1]?.title != key.$2);
@@ -596,6 +621,7 @@ final class MemoryDatabase implements LocalDatabase {
     _extras.clear();
     _episodes.clear();
     _published.clear();
+    _firstSeen.clear();
     _groups.clear();
     _order.clear();
     _hidden.clear();
@@ -617,6 +643,9 @@ final class MemoryDatabase implements LocalDatabase {
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  _homeContract(open);
+  _searchContract(open);
+
   _channelSwitchingContract(open);
   group('on-demand progress', () {
     final movie = ProgressKey.movie('1');

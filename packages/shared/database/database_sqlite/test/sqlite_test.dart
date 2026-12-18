@@ -77,6 +77,92 @@ void main() {
     expect(open().progress.read(episode), isNull);
   });
 
+  test(
+    'v12 backfill rolls back on failure, retries and persists across relaunch',
+    () {
+      const kind = LibraryKind.movies;
+      final db = open();
+      final rows = [
+        ListingRow('1', 'No date'),
+        ListingRow('2', 'Later', added: '2025-12-01'),
+        ListingRow('3', 'Earlier', added: '2024-01-01'),
+      ];
+      db.beginSection(kind)
+        ..stage(rows)
+        ..commit(success: DateTime.utc(2025));
+      final key = ProgressKey.movie('1');
+      db.progress
+          .begin(key)
+          .save(
+            WatchProgress.resume(
+              const Duration(seconds: 12),
+              DateTime.utc(2025),
+            ),
+          );
+      db.close();
+      final old = sqlite3.open(path)
+        ..execute('DROP INDEX recent_titles')
+        ..execute('DROP INDEX unfinished_titles')
+        ..execute('DROP TABLE import_dates')
+        ..execute('ALTER TABLE channels DROP COLUMN added_ms')
+        ..execute('ALTER TABLE favourites RENAME TO missing')
+        ..userVersion = 12;
+      old.close();
+      expect(open, throwsA(DatabaseFailure.migration));
+      final retry = sqlite3.open(path);
+      expect(retry.userVersion, 12);
+      expect(
+        retry.select('PRAGMA table_info(channels)').map((r) => r['name']),
+        isNot(contains('added_ms')),
+      );
+      expect(retry.select('PRAGMA table_info(import_dates)'), isEmpty);
+      retry.execute('ALTER TABLE missing RENAME TO favourites');
+      retry.close();
+      final upgraded = open();
+      expect(upgraded.recentTitles(kind, 3).map((r) => r.id), ['2', '1', '3']);
+      upgraded.beginSection(kind)
+        ..stage(rows.reversed)
+        ..commit(success: DateTime.utc(2027));
+      upgraded.close();
+      final reopened = open();
+      expect(reopened.recentTitles(kind, 3).map((r) => r.id), ['2', '1', '3']);
+      expect(reopened.unfinishedTitles(1).single.listing, key.listing);
+      reopened.reset();
+      reopened.close();
+      final check = sqlite3.open(path);
+      expect(check.select('SELECT * FROM import_dates'), isEmpty);
+      check.close();
+    },
+  );
+
+  test('a stale episode cache cannot attach to a different parent title', () {
+    final db = open();
+    db.beginSection(LibraryKind.series)
+      ..stage([ListingRow('1', 'Original')])
+      ..commit();
+    db.cacheEpisodes('1', 'Original', [EpisodeRow('1', 'Former episode')]);
+    final id = ProgressKey.episode('1', '1');
+    db.progress
+        .begin(id)
+        .save(
+          WatchProgress.resume(const Duration(seconds: 21), DateTime.utc(2026)),
+        );
+    db.close();
+    final stale = sqlite3.open(path)
+      ..execute("UPDATE channels SET title='Replacement' WHERE kind='series'");
+    stale.close();
+    final reopened = open();
+    expect(reopened.unfinishedTitles(1), isEmpty);
+    expect(reopened.progress.read(id), isNull);
+    expect(
+      () => reopened.cacheEpisodes('1', 'Original', [
+        EpisodeRow('1', 'Stale response'),
+      ]),
+      throwsA(DatabaseFailure.invalid),
+    );
+    expect(reopened.seriesDetails('1', 'Replacement'), isNull);
+  });
+
   // The channel observations branch can set user_version before progress ships.
   void channelOnlyV12() {
     final seed = open();
@@ -97,8 +183,8 @@ void main() {
     fixture.close();
   }
 
-  void checkChannel(Database db) {
-    expect(db.userVersion, 12);
+  void checkChannel(Database db, {int version = 13}) {
+    expect(db.userVersion, version);
     expect(db.select('SELECT * FROM channel_video').single.values, [
       '1',
       'hevc',
@@ -172,7 +258,7 @@ void main() {
       broken.close();
       expect(open, throwsA(DatabaseFailure.migration));
       final retry = sqlite3.open(path);
-      checkChannel(retry);
+      checkChannel(retry, version: 12);
       expect(retry.select('SELECT * FROM watch_progress').single.values, [
         'movies',
         '1',
@@ -200,7 +286,7 @@ void main() {
       broken.close();
       expect(open, throwsA(DatabaseFailure.migration));
       final retry = sqlite3.open(path);
-      checkChannel(retry);
+      checkChannel(retry, version: 12);
       expect(
         retry.select(
           "SELECT name FROM sqlite_master WHERE name='watch_progress'",
@@ -373,7 +459,7 @@ void main() {
       upgraded.observeChannel('1', video);
       upgraded.close();
       final saved = sqlite3.open(path);
-      expect(saved.userVersion, 12);
+      expect(saved.userVersion, 13);
       expect(saved.select('SELECT * FROM watch_progress').single.values, [
         'movies',
         '1',
@@ -467,7 +553,7 @@ void main() {
 
   for (final legacyShape in ['v9', 'v10 descriptions', 'v10 corrections']) {
     test(
-      '$legacyShape preserves stations and reopens mappings and descriptions at v12',
+      '$legacyShape preserves stations and reopens mappings and descriptions at v13',
       () {
         final labels = legacyShape == 'v10 corrections';
         final descriptions = legacyShape == 'v10 descriptions';
@@ -531,7 +617,7 @@ void main() {
         publish(db, 'Regional');
         db.close();
         final upgraded = sqlite3.open(path);
-        expect(upgraded.userVersion, 12);
+        expect(upgraded.userVersion, 13);
         upgraded.close();
         final restored = open();
         expect(restored.programmes(window).single.description, 'Summary');
@@ -988,11 +1074,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 13;
+    final fixture = sqlite3.open(path)..userVersion = 14;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 13);
+    expect(original.userVersion, 14);
     original.close();
   });
 

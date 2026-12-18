@@ -95,7 +95,8 @@ final class XtreamMapper {
         artwork: _artwork(art),
         summary: field('plot') ?? field('genre'),
         rating: field('rating') ?? field('rating_5based'),
-        added: field('added') ?? field('last_modified'),
+        // A metadata correction is not a new addition to the library.
+        added: field('added'),
         year: field('year') ?? field('releaseDate') ?? field('release_date'),
         format: field('container_extension'),
         guideId: field('epg_channel_id'),

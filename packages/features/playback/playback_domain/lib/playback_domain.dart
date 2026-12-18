@@ -288,7 +288,18 @@ abstract interface class OnDemandSession implements TrackSelection {
 
 /// Local provider identity only. No address or account data crosses this API.
 final class LiveChannel {
-  LiveChannel(this.id, {this.label}) {
+  LiveChannel(String id, {String? label}) : this._(id, label, null);
+
+  /// Only an explicit choice in a still-current search may include a hidden
+  /// channel. This predicate cannot grant access to a protected listing.
+  LiveChannel.fromSearch(
+    String id, {
+    required String label,
+    required bool Function() current,
+  }) : this._(id, label, current);
+  final bool Function()? searchCurrent;
+
+  LiveChannel._(this.id, this.label, this.searchCurrent) {
     if (!RegExp(r'^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$').hasMatch(id)) {
       throw const FormatException('Invalid channel identity');
     }
