@@ -68,7 +68,10 @@ bash apps/guidecast/android/build_unsigned.sh 1
 Use a larger positive build number for each update. Both splits use that
 number as the version code, with Flutter's ABI offsets disabled. The helper
 checks each merged manifest, the native ARM ELF headers for Flutter, Dart and
-SQLite, and the absence of signing blocks. It writes `SHA256SUMS.unsigned`
+SQLite, and the absence of signing blocks. For each APK, AAPT2 resolves the
+manifest's transfer policy through the compiled resource table. The check
+requires a single default XML file and verifies all nine domain exclusions
+for both cloud backup and device transfer using APK Analyzer. It writes `SHA256SUMS.unsigned`
 beside `app-armeabi-v7a-release.apk` and `app-arm64-v8a-release.apk` in
 `apps/guidecast/build/app/outputs/flutter-apk/`.
 

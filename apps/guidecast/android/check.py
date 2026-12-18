@@ -2,6 +2,8 @@
 from pathlib import Path
 import argparse
 import hashlib
+import re
+import sys
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -53,6 +55,45 @@ def manifest(root, build=None):
         require(app.get(NS + "debuggable", "false") == "false", "Debuggable APK")
 
 
+def transfer_policy(rules):
+    domains = {"root", "file", "database", "sharedpref", "external",
+               "device_root", "device_file", "device_database", "device_sharedpref"}
+    require(rules.tag == "data-extraction-rules" and
+            sorted(section.tag for section in rules) == ["cloud-backup", "device-transfer"],
+            "Expected one cloud and one device transfer policy")
+    for section in rules:
+        excluded = {item.get("domain") for item in section
+                    if item.tag == "exclude" and item.get("path") == "." and not len(item)}
+        require(domains == excluded and len(section) == len(domains),
+                "Incomplete exclusions for " + section.tag)
+
+
+def transfer_resource(tree, table, names):
+    # Resolve the compiled reference, even if the optimizer renamed the file.
+    refs = re.findall(r"^\s*A: http://schemas\.android\.com/apk/res/android:"
+                      r"dataExtractionRules\(0x[0-9a-f]{8}\)=@(0x[0-9a-f]{8})(?=\s|$)",
+                      tree, re.MULTILINE)
+    require(len(refs) == 1, "Missing or ambiguous compiled transfer reference")
+    rows = table.splitlines()
+    entries = [i for i, row in enumerate(rows) if row.split()[:2] == ["resource", refs[0]]]
+    require(len(entries) == 1 and rows[entries[0]].split()[2:3] == ["xml/data_extraction_rules"],
+            "Wrong compiled transfer resource")
+
+    # A configuration-specific override could restore backups on some devices.
+    index = entries[0]
+    indent = len(rows[index]) - len(rows[index].lstrip())
+    values = []
+    for row in rows[index + 1:]:
+        if len(row) - len(row.lstrip()) <= indent:
+            break
+        values.append(row.strip())
+    require(len(values) == 1, "Expected a single transfer resource configuration")
+    match = re.fullmatch(r"\(\) \(file\) (res/[\w./-]+\.xml)(?: type=XML)?(?: src=.*)?", values[0])
+    require(match and ".." not in match[1] and names.count(match[1]) == 1,
+            "Missing or ambiguous default transfer file")
+    return match[1]
+
+
 def sources():
     root = ET.parse(SOURCE / "AndroidManifest.xml").getroot()
     manifest(root)
@@ -60,13 +101,9 @@ def sources():
             "@xml/data_extraction_rules", "Transfer rules not linked")
     for resource in (SOURCE / "res/drawable").glob("*.xml"):
         ET.parse(resource)
-    rules = ET.parse(SOURCE / "res/xml/data_extraction_rules.xml").getroot()
-    domains = {"root", "file", "database", "sharedpref", "external",
-               "device_root", "device_file", "device_database", "device_sharedpref"}
-    for mode in ("cloud-backup", "device-transfer"):
-        excluded = {item.get("domain") for item in rules.findall(mode + "/exclude")
-                    if item.get("path") == "."}
-        require(domains == excluded, "Incomplete exclusions for " + mode)
+    transfer_policy(ET.parse(SOURCE / "res/xml/data_extraction_rules.xml").getroot())
+    subprocess.run([sys.executable, "-B", "-m", "unittest", "discover",
+                    "-s", "test", "-p", "test_backup.py"], cwd=ANDROID, check=True)
     require("force-version-code-ignoring-abi=true" in
             (ANDROID / "gradle.properties").read_text().splitlines(),
             "Split version codes must share the requested build number")
@@ -84,12 +121,19 @@ def sources():
     print("TV launcher, SDK, backup and storage checks passed.")
 
 
-def apk(path, abi, analyzer, build):
+def apk(path, abi, analyzer, aapt2, build):
     xml = subprocess.check_output([analyzer, "manifest", "print", path])
     manifest(ET.fromstring(xml), build)
     elf_class, machine = TARGETS[abi]
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
+        tree = subprocess.check_output([aapt2, "dump", "xmltree", "--file",
+                                        "AndroidManifest.xml", path], text=True)
+        table = subprocess.check_output([aapt2, "dump", "resources", path], text=True)
+        resource = transfer_resource(tree, table, names)
+        rules = subprocess.check_output([analyzer, "resources", "xml", "--file",
+                                         "/" + resource, path])
+        transfer_policy(ET.fromstring(rules))
         require(not any(n.upper().startswith("META-INF/") and
                         n.upper().endswith((".SF", ".RSA", ".DSA", ".EC"))
                         for n in names), "Unexpected JAR signature")
@@ -113,14 +157,16 @@ def apk(path, abi, analyzer, build):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--apkanalyzer", type=Path)
+    parser.add_argument("--aapt2", type=Path)
     parser.add_argument("--build", type=int)
     args = parser.parse_args()
-    if args.apkanalyzer is None:
+    if args.apkanalyzer is None and args.aapt2 is None and args.build is None:
         sources()
         return
-    require(args.build is not None, "Missing build number")
+    require(args.apkanalyzer and args.aapt2 and args.build is not None,
+            "APK checks require apkanalyzer, aapt2 and build number")
     output = ANDROID.parent / "build/app/outputs/flutter-apk"
-    lines = [apk(output / f"app-{abi}-release.apk", abi, args.apkanalyzer, args.build)
+    lines = [apk(output / f"app-{abi}-release.apk", abi, args.apkanalyzer, args.aapt2, args.build)
              for abi in TARGETS]
     (output / "SHA256SUMS.unsigned").write_text("\n".join(lines) + "\n")
     print("Both unsigned TV APKs and their ARM libraries passed inspection.")
