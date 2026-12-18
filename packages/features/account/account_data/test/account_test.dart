@@ -51,6 +51,46 @@ void main() {
   });
 
   test(
+    'only reported whole counts can establish idle or active status',
+    () async {
+      for (final (value, busy) in <(Object?, bool?)>[
+        (0, false),
+        (0.0, null),
+        ('0', false),
+        ('0.00', false),
+        (1, true),
+        (1.0, true),
+        ('1.0', true),
+        (null, null),
+        ('0x0', null),
+        ('1e-500', null),
+        ('0.5', null),
+        (-1, null),
+        ('NaN', null),
+        (false, null),
+      ]) {
+        respond = (_) => _response(
+          jsonEncode({
+            'user_info': {'auth': 1, 'status': 'Active', 'active_cons': value},
+          }),
+        );
+        await accounts.authenticate(login);
+        expect(accounts.reportedConnections, isTrue);
+        expect(accounts.connectionInUse, busy);
+      }
+      respond = (_) => _response(
+        '{"user_info":{"auth":1,"status":"Active","active_cons":1e-500}}',
+      );
+      await accounts.authenticate(login);
+      expect(accounts.reportedConnections, isTrue);
+      expect(accounts.connectionInUse, isNull);
+      respond = (_) => _response(active);
+      await accounts.authenticate(login);
+      expect(accounts.reportedConnections, isFalse);
+    },
+  );
+
+  test(
     'finish interrupted vault reset before offering fresh sign in',
     () async {
       await accounts.authenticate(login);
