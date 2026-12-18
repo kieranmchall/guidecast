@@ -4,6 +4,8 @@ import 'dart:isolate';
 import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'src/guide_queries.dart';
+
 part 'src/home.dart';
 part 'src/subtitle_offsets.dart';
 part 'channel_switching.dart';
@@ -158,7 +160,7 @@ const _upsertChannelVideo = '''
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 13 || version < 0) throw DatabaseFailure.migration;
+    if (version > 14 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -284,7 +286,27 @@ void _migrate(Database db) {
       height INTEGER, fps REAL)''');
     // Validate the unique conflict target and columns without writing a row.
     db.prepare(_upsertChannelVideo).close();
+    // Both the guide and Search must reject a station shared with a locked
+    // channel. Look up bindings by station instead of scanning live channels
+    // for each visible row. These additive indexes also cover existing files.
+    db.execute(
+      'CREATE INDEX IF NOT EXISTS mapped_stations ON guide_mapping(source,station,live)',
+    );
+    db.execute(
+      'CREATE INDEX IF NOT EXISTS station_sources ON guide_stations(channel,source,occurrences)',
+    );
     if (version < 13) _migrateDates(db);
+    if (version < 14) {
+      db.execute('''CREATE TABLE IF NOT EXISTS guide_search(
+        source TEXT NOT NULL, channel TEXT NOT NULL, block INTEGER NOT NULL,
+        folded TEXT NOT NULL, PRIMARY KEY(channel,source,block)
+      ) WITHOUT ROWID''');
+      for (final source in GuideSource.values) {
+        _indexProgrammes(db, source.name);
+      }
+      db.userVersion = 14;
+    }
+    db.select('SELECT source,channel,block,folded FROM guide_search LIMIT 0');
     db.select('SELECT kind,id,first_ms FROM import_dates LIMIT 0');
     db.select('SELECT added_ms FROM channels LIMIT 0');
     db.select(
@@ -414,12 +436,7 @@ final class _SqliteStore implements LocalDatabase {
 
   // A single locked membership wins over a different visible or unlocked
   // group. Filter in each query before ordering, paging and projections.
-  static const _allowed = '''
-    NOT EXISTS (SELECT 1 FROM pin_state WHERE reset_pending=1)
-    AND NOT EXISTS (SELECT 1 FROM memberships mx JOIN protected_groups pg
-      ON pg.kind=mx.kind AND pg.id=mx.group_id
-      LEFT JOIN session_unlocks u ON u.kind=pg.kind AND u.id=pg.id
-      WHERE mx.kind=c.kind AND mx.id=c.id AND u.id IS NULL)''';
+  static const _allowed = allowedListing;
 
   @override
   bool get resetPending {
@@ -548,11 +565,18 @@ final class _SqliteStore implements LocalDatabase {
     _events.add(DatabaseChange.groups);
   }
 
+  // Five fixed statements, scoped to this connection. Reuse the compiled
+  // query only. Always read the current memberships, grants and programme
+  // intervals, even before asynchronous change notifications arrive.
+  final _guideReads = <String, PreparedStatement>{};
+  ResultSet _guideRows(String sql, List<Object> arguments) =>
+      _guideReads.putIfAbsent(sql, () => _db.prepare(sql)).select(arguments);
+
   @override
   bool canAccessListing(LibraryKey key) {
     _check();
     return _storage(
-      () => _db.select(
+      () => _guideRows(
         'SELECT 1 FROM channels c WHERE c.kind=? AND c.id=? AND $_allowed',
         [key.kind.name, key.id],
       ).isNotEmpty,
@@ -698,25 +722,30 @@ final class _SqliteStore implements LocalDatabase {
 
   @override
   GuideSettings? guideSettings(String liveId) {
-    if (!canAccessListing(LibraryKey(LibraryKind.live, liveId))) return null;
+    final key = LibraryKey(LibraryKind.live, liveId);
+    _check();
     return _storage(() {
-      final row = _db.select('SELECT * FROM guide_mapping WHERE live=?', [
-        liveId,
-      ]).firstOrNull;
-      final offsets = {
-        for (final o in _db.select('SELECT * FROM guide_offsets'))
-          o['source']: o['minutes'] as int,
-      };
+      final row = _guideRows(
+        '''
+        SELECT m.source,m.station,m.minutes,
+          (SELECT minutes FROM guide_offsets WHERE source='provider') AS provider,
+          (SELECT minutes FROM guide_offsets WHERE source='extra') AS extra
+        FROM channels c LEFT JOIN guide_mapping m ON m.live=c.id
+        WHERE c.kind='live' AND c.id=? AND $_allowed
+      ''',
+        [key.id],
+      ).firstOrNull;
+      if (row == null) return null;
       return GuideSettings(
-        manual: row?['source'] == null
+        manual: row['source'] == null
             ? null
             : (
-                source: GuideSource.values.byName(row!['source'] as String),
+                source: GuideSource.values.byName(row['source'] as String),
                 id: row['station'] as String,
               ),
-        channel: row?['minutes'] as int? ?? 0,
-        provider: offsets['provider'] ?? 0,
-        extra: offsets['extra'] ?? 0,
+        channel: row['minutes'] as int? ?? 0,
+        provider: row['provider'] as int? ?? 0,
+        extra: row['extra'] as int? ?? 0,
       );
     });
   }
@@ -745,12 +774,7 @@ final class _SqliteStore implements LocalDatabase {
     _events.add(DatabaseChange.guide);
   }
 
-  static const _visibleStation =
-      '''
-    NOT EXISTS (SELECT 1 FROM pin_state WHERE reset_pending=1)
-    AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.kind='live' AND c.guide_id=s.channel AND NOT ($_allowed))
-    AND NOT EXISTS (SELECT 1 FROM guide_mapping m JOIN channels c ON c.kind='live' AND c.id=m.live
-      WHERE m.station=s.channel AND m.source=s.source AND NOT ($_allowed))''';
+  static const _visibleStation = visibleStation;
 
   @override
   List<StationMatch> findStations(String query, int offset) {
@@ -785,15 +809,13 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     return _storage(
       () =>
-          _db
-                  .select(
-                    '''
+          _guideRows(
+                '''
       SELECT guide_id FROM channels c WHERE c.kind='live' AND c.id=? AND c.guide_id IS NOT NULL AND $_allowed
       AND NOT EXISTS (SELECT 1 FROM channels x WHERE x.kind='live' AND x.guide_id=c.guide_id AND x.id<>c.id)
     ''',
-                    [liveId],
-                  )
-                  .firstOrNull?['guide_id']
+                [liveId],
+              ).firstOrNull?['guide_id']
               as String?,
     );
   }
@@ -858,6 +880,7 @@ final class _SqliteStore implements LocalDatabase {
               'INSERT INTO guide_entries SELECT ?,* FROM staging_entries',
               [key],
             );
+            _indexProgrammes(_db, key);
             _db.execute('INSERT OR REPLACE INTO guide_sources VALUES(?,?)', [
               key,
               time.microsecondsSinceEpoch,
@@ -896,7 +919,7 @@ final class _SqliteStore implements LocalDatabase {
   bool hasStation(GuideSource source, String channel) {
     _check();
     return _storage(
-      () => _db.select(
+      () => _guideRows(
         'SELECT 1 FROM guide_stations s WHERE source=? AND channel=? AND occurrences=1 AND $_visibleStation',
         [source.name, channel],
       ).isNotEmpty,
@@ -910,6 +933,7 @@ final class _SqliteStore implements LocalDatabase {
     final args = [GuideSource.extra.name];
     _storage(
       () => _atomic(_db, () {
+        _db.execute('DELETE FROM guide_search WHERE source=?', args);
         _db.execute('DELETE FROM guide_entries WHERE source=?', args);
         _db.execute('DELETE FROM guide_stations WHERE source=?', args);
         _db.execute('DELETE FROM guide_sources WHERE source=?', args);
@@ -929,32 +953,21 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     return _storage(
       () => List.unmodifiable(
-        _db
-            .select(
-              '''
-      SELECT p.start,p.stop,p.title,p.description FROM guide_entries p
-      JOIN guide_stations s ON s.source=p.source AND s.channel=p.channel
-      WHERE p.source=? AND p.channel=? AND s.occurrences=1
-      AND $_visibleStation
-      AND p.start<? AND p.stop>? ORDER BY p.start,p.rowid LIMIT ?
-    ''',
-              [
-                window.source.name,
-                window.channel,
-                window.end.microsecondsSinceEpoch,
-                window.start.microsecondsSinceEpoch,
-                window.limit,
-              ],
-            )
-            .map(
-              (row) => GuideInterval(
-                window.channel,
-                _instant(row['start']),
-                _instant(row['stop']),
-                row['title'] as String,
-                description: row['description'] as String?,
-              ),
-            ),
+        _guideRows(guideWindowSql, [
+          window.source.name,
+          window.channel,
+          window.end.microsecondsSinceEpoch,
+          window.start.microsecondsSinceEpoch,
+          window.limit,
+        ]).map(
+          (row) => GuideInterval(
+            window.channel,
+            _instant(row['start']),
+            _instant(row['stop']),
+            row['title'] as String,
+            description: row['description'] as String?,
+          ),
+        ),
       ),
     );
   }
@@ -1326,15 +1339,20 @@ final class _SqliteStore implements LocalDatabase {
     final total = count(kind);
     if (total == null) return null;
     return _storage(() {
-      final where = _filter(LibraryPage(kind, group: group));
-      if (where == '1') return total;
-      return _db.select(
-            'SELECT COUNT(*) n FROM channels c WHERE c.kind=? AND $where',
-            [
-              kind.name,
-              if (group != null && group != LibraryPage.favourites) group,
-            ],
-          ).single['n']
+      final page = LibraryPage(kind, group: group);
+      final grouped = group != null && group != LibraryPage.favourites;
+      final source = grouped
+          ? groupedSource(
+              includeHidden: false,
+              restricted: hasProtection || resetPending,
+            )
+          : _filter(page);
+      if (!grouped && source == '1') return total;
+      final from = grouped ? source : 'channels c WHERE c.kind=? AND $source';
+      return _db.select('SELECT COUNT(*) n FROM $from', [
+            kind.name,
+            if (grouped) group,
+          ]).single['n']
           as int;
     });
   }
@@ -1352,12 +1370,21 @@ final class _SqliteStore implements LocalDatabase {
     return _storage(() {
       // Start with the saved keys. An empty or sparse favourites shelf
       // must not walk the entire catalogue on every local invalidation.
-      final source = page.group == LibraryPage.favourites
+      final grouped =
+          page.group != null && page.group != LibraryPage.favourites;
+      final source = grouped
+          ? groupedSource(
+              includeHidden: page.includeHidden,
+              restricted: hasProtection || resetPending,
+            )
+          : page.group == LibraryPage.favourites
           ? '''favourites f CROSS JOIN channels c ON c.kind=f.kind AND c.id=f.id
              WHERE f.kind=? AND $_allowed'''
           : 'channels c WHERE c.kind=? AND ${_filter(page)}';
       final rows = _db.select(
-        '''
+        grouped
+            ? groupedPageSql(source)
+            : '''
         WITH slice AS (SELECT c.* FROM $source ORDER BY c.position LIMIT ? OFFSET ?)
         SELECT s.*,m.group_id FROM slice s LEFT JOIN memberships m
         ON s.kind=m.kind AND s.id=m.id ORDER BY s.position,m.position
@@ -1514,6 +1541,7 @@ final class _SqliteStore implements LocalDatabase {
           'guide_mapping',
           'guide_offsets',
           'guide_stations',
+          'guide_search',
           'guide_entries',
           'guide_sources',
           'movie_extras',
@@ -1546,7 +1574,16 @@ final class _SqliteStore implements LocalDatabase {
     } finally {
       progress.invalidate();
       _events.close();
-      _storage(_db.close);
+      _storage(() {
+        try {
+          for (final query in _guideReads.values) {
+            query.close();
+          }
+        } finally {
+          _guideReads.clear();
+          _db.close();
+        }
+      });
     }
   }
 }
