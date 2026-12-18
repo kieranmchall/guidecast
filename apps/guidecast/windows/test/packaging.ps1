@@ -90,6 +90,7 @@ try {
     }
 
     $table = @('  DLL Name: KERNEL32.dll', ' DLL Name: api-ms-win-crt-runtime-l1-1-0.dll')
+    $table += 'DLL Name: api-ms-win-core-path-l1-1-0.dll'
     $engine = $table + @('DLL Name: MSVCP140.dll', 'DLL Name: OLEACC.dll', 'DLL Name: UIAutomationCore.dll')
     Assert-GuidecastImports 'flutter_windows.dll' $stage $engine
     Assert-GuidecastImports 'guidecast_mpv.dll' $stage ($table + 'DLL Name: libmpv-2.dll')
@@ -102,7 +103,7 @@ try {
     }
     # MSVC is installed on the build PC. Its runtime still has to be staged.
     Remove-Item -LiteralPath "$stage/msvcp140.dll"
-    foreach ($missing in 'MSVCP140.dll', 'libwinpthread-1.dll', 'api-ms-win-fake-l1-1-0.dll', 'ext-ms-unlisted.dll', 'uiautomationcore-fake.dll') {
+    foreach ($missing in 'MSVCP140.dll', 'libwinpthread-1.dll', 'api-ms-win-fake-l1-1-0.dll', 'api-ms-win-core-path-l1-2-0.dll', 'ext-ms-unlisted.dll', 'uiautomationcore-fake.dll') {
         Assert-Refused 'Unbundled native dependency.' {
             Assert-GuidecastImports 'test.dll' $stage ($table + "DLL Name: $missing")
         }

@@ -90,6 +90,8 @@ $WindowsInbox = @(
     'xinput1_4.dll',
     'api-ms-win-core-file-l1-2-0.dll', 'api-ms-win-core-file-l2-1-0.dll',
     'api-ms-win-core-localization-l1-2-0.dll', 'api-ms-win-core-processthreads-l1-1-1.dll',
+    # PathCch APIs are supported since Windows 8.
+    'api-ms-win-core-path-l1-1-0.dll',
     'api-ms-win-core-synch-l1-2-0.dll', 'api-ms-win-core-timezone-l1-1-0.dll'
 )
 foreach ($contract in 'console', 'datetime', 'debug', 'errorhandling', 'file', 'handle',
