@@ -19,7 +19,11 @@ The host test uses the Windows vault and a loopback server that shuts down befor
 
 The separate [installer test](test/installer.ps1) runs only on a fresh GitHub-hosted Windows runner in the owner's pull request job. It uses Inno Setup 6.7.3 and the production installer script to package two versions of the unsigned x64 host. It checks both checksums, a clean per-user install, the Start shortcut, file hashes, an in-place upgrade, refusal of the older installer in both the same and a different folder, and uninstall. The test refuses any existing profile or installation.
 
-Before and after the upgrade, the test launches the installed executable and waits for its window, which the runner shows on Flutter’s first frame. It checks the profile lock during each launch, closes the window and verifies a clean exit and lock release. The random installation handle created by the first launch and a disposable marker must survive upgrade, both refused downgrades and uninstall. This exercises an empty profile without signing in. Standard-user behaviour, actual library migration and playback with the reviewed media package need separate evidence.
+The first launch creates a random installation handle. A [test-only fixture](../test/windows_installer_profile_test.dart) uses that empty Windows vault and a fresh library ID to seed a synthetic saved login, local SQLite catalogue, guide, favourite, hidden group and PIN protection. Its only origin is reserved on loopback for the whole test. Any pending connection fails the check.
+
+Before and after the upgrade, the test waits for the installed executable’s first Flutter frame and verifies that the host holds the profile lock and opens the saved database until clean exit. After both refused downgrades and uninstall, the fixture reopens the library through the Windows host, verifies the rows and preferences, checks wrong and correct PINs and exercises storage reset. Cleanup requires both the original installation handle and the fixture’s ownership marker. Ordinary Flutter tests use a temporary directory and a fake vault for this fixture.
+
+The two builds use the same database schema. This checks offline restore across an installer upgrade. Live sign-in, UI interaction, standard-user behaviour and playback with the reviewed media package need separate evidence.
 
 ## Create a local installer
 

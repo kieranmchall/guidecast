@@ -32,6 +32,7 @@ if ($definition -notcontains 'PrivilegesRequired=lowest' -or $definition -match 
 }
 
 $local = [Environment]::GetFolderPath('LocalApplicationData')
+if ($local -ne $env:LOCALAPPDATA) { throw 'Unexpected local profile location.' }
 $programs = [Environment]::GetFolderPath('Programs', 'DoNotVerify')
 $profileDir = Join-Path $local 'Guidecast'
 $shortcut = Join-Path $programs 'Guidecast.lnk'
@@ -48,6 +49,8 @@ $marker = Join-Path $profileDir 'installer-test.txt'
 $accountFile = Join-Path $profileDir 'account.id'
 $lockFile = Join-Path $profileDir 'instance.lock'
 $sentinel = [Guid]::NewGuid().ToString('N')
+$database = Join-Path $profileDir "$sentinel.sqlite"
+$claim = Join-Path $profileDir 'installer-vault.txt'
 
 function Invoke-GuidecastSetup($Package, [int]$Expected, [string]$Destination = $install,
                                [string]$Refusal = 'Guidecast downgrade refused.') {
@@ -98,26 +101,55 @@ function Get-InstalledHashes {
 }
 
 function Assert-GuidecastProfile {
-    if ([IO.File]::ReadAllText($marker) -cne $sentinel) { throw 'Synthetic local data changed.' }
-    if ((Get-FileHash -LiteralPath $accountFile).Hash -cne $accountHash) {
-        throw 'The installation handle changed.'
+    if ([IO.File]::GetAttributes($profileDir) -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Unexpected profile location.'
     }
+    foreach ($item in (Get-ChildItem -LiteralPath $profileDir -Force)) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected profile link.' }
+    }
+    if ([IO.File]::ReadAllText($marker) -cne $sentinel) { throw 'Synthetic local data changed.' }
+    if ([IO.File]::ReadAllText($accountFile) -cne $accountId) { throw 'The installation handle changed.' }
 }
 
-function Assert-GuidecastLock([bool]$Held) {
+function Test-GuidecastInUse([string]$FilePath) {
     # Probe the existing file without creating it. Only ERROR_SHARING_VIOLATION
     # proves exclusion. Absence and other I/O failures must fail the check.
     try {
-        $probe = [IO.File]::Open($lockFile, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $probe = [IO.File]::Open($FilePath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     } catch {
-        if ($Held -and $_.Exception.GetBaseException().HResult -eq -2147024864) { return }
-        throw 'Could not verify the installation lock.'
+        if ($_.Exception.GetBaseException().HResult -eq -2147024864) { return $true }
+        throw 'Could not verify exclusive access.'
     }
     $probe.Dispose()
-    if ($Held) { throw 'The running host did not hold the installation lock.' }
+    return $false
 }
 
-function Test-InstalledGuidecast {
+function Invoke-GuidecastFixture([string]$Step) {
+    Assert-GuidecastProfile
+    if (Test-GuidecastInUse $lockFile) { throw 'Profile is still in use.' }
+    Push-Location -LiteralPath $AppRoot
+    try {
+        $env:GUIDECAST_INSTALLER_STEP = $Step
+        $env:GUIDECAST_INSTALLER_ACCOUNT = $accountId
+        $env:GUIDECAST_INSTALLER_MARKER = $sentinel
+        $env:GUIDECAST_INSTALLER_PORT = $listener.LocalEndpoint.Port
+        # Keep synthetic values, paths and even failure diagnostics out of logs.
+        flutter test --no-pub --plain-name disposable-installer-profile test/windows_installer_profile_test.dart *> $null
+        if ($LASTEXITCODE -ne 0) { throw "Installer profile check failed during $Step." }
+        if ((Test-Path -LiteralPath $claim -PathType Leaf) -ne ($Step -ne 'cleanup')) {
+            throw 'Unexpected installer profile ownership state.'
+        }
+    } finally {
+        $env:GUIDECAST_INSTALLER_STEP = $null
+        $env:GUIDECAST_INSTALLER_ACCOUNT = $null
+        $env:GUIDECAST_INSTALLER_MARKER = $null
+        $env:GUIDECAST_INSTALLER_PORT = $null
+        Pop-Location
+    }
+}
+
+function Test-InstalledGuidecast([switch]$SignedIn) {
+    if ($SignedIn -and (Test-GuidecastInUse $database)) { throw 'Library already in use.' }
     $exe = Join-Path $install 'guidecast.exe'
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.WorkingDirectory = $install
@@ -140,7 +172,19 @@ function Test-InstalledGuidecast {
             Start-Sleep -Milliseconds 100
         }
         if ($app.MainModule.FileName -ne $exe) { throw 'Unexpected host executable.' }
-        Assert-GuidecastLock $true
+        if (!(Test-GuidecastInUse $lockFile)) { throw 'Host did not lock the profile.' }
+        if ($SignedIn) {
+            # The first frame can precede asynchronous vault restoration.
+            # Only this random library is named in the synthetic login.
+            do {
+                if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 60) {
+                    throw 'Installed host did not open its saved library.'
+                }
+                Start-Sleep -Milliseconds 250
+            } until (Test-GuidecastInUse $database)
+            Start-Sleep -Milliseconds 250
+            if (!(Test-GuidecastInUse $database)) { throw 'Installed host lost its library.' }
+        }
         if (![regex]::IsMatch([IO.File]::ReadAllText($accountFile), '\A[0-9a-f]{32}\z')) {
             throw 'Invalid installation handle.'
         }
@@ -155,13 +199,16 @@ function Test-InstalledGuidecast {
         }
         $app.Dispose()
     }
-    Assert-GuidecastLock $false
+    if (Test-GuidecastInUse $lockFile) { throw 'Profile still locked after exit.' }
+    if ($SignedIn -and ((Test-GuidecastInUse $database) -or $listener.Pending())) {
+        throw 'Host did not release the library or attempted a connection.'
+    }
 }
 
 $null = New-Item -Path $work -ItemType Directory
 try {
     # Use check.ps1's release build and compile one adjacent file version.
-    # No decoder, credentials, signing or package uploads.
+    # No decoder, external accounts, signing or package uploads.
     $initial = [int]$NumberPart
     $other = if ($initial -eq 65535) { $initial - 1 } else { $initial + 1 }
     $packages = @()
@@ -190,46 +237,66 @@ try {
     $null = New-Item -Path $profileDir -ItemType Directory
     [IO.File]::WriteAllText($marker, $sentinel)
     Test-InstalledGuidecast
-    $accountHash = (Get-FileHash -LiteralPath $accountFile).Hash
+    $accountId = [IO.File]::ReadAllText($accountFile)
     Assert-GuidecastProfile
     Write-Host 'Installed host produced its first frame, created its handle and released its lock.'
 
-    Invoke-GuidecastSetup $newer 0
-    Assert-GuidecastInstalled $newer
-    Assert-GuidecastProfile
-    Test-InstalledGuidecast
-    Assert-GuidecastProfile
-    Write-Host 'Upgraded host produced its first frame, preserved the handle and released its lock.'
+    # Reserve a local-only destination for the entire lifetime of the
+    # synthetic login. Never serve or accept a request, even on loopback.
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $listener.ExclusiveAddressUse = $true
+    $listener.Start()
+    try {
+        Invoke-GuidecastFixture seed
+        Test-InstalledGuidecast -SignedIn
+        Assert-GuidecastProfile
 
-    $before = @(Get-InstalledHashes)
-    Invoke-GuidecastSetup $older 7
-    if (Compare-Object -ReferenceObject $before -DifferenceObject @(Get-InstalledHashes)) {
-        throw 'Downgrade modified the installed file set.'
-    }
-    Assert-GuidecastInstalled $newer
-    Assert-GuidecastProfile
-    $alternate = Join-Path $work 'Other Install'
-    Invoke-GuidecastSetup $older 7 $alternate 'Guidecast installation location change refused.'
-    if ((Test-Path -LiteralPath $alternate) -or
-        (Compare-Object -ReferenceObject $before -DifferenceObject @(Get-InstalledHashes))) {
-        throw 'An alternate installation path bypassed downgrade protection.'
-    }
-    Assert-GuidecastInstalled $newer
-    Assert-GuidecastProfile
-    Write-Host 'In-place and alternate-directory downgrades refused with the newer files and profile intact.'
+        Invoke-GuidecastSetup $newer 0
+        Assert-GuidecastInstalled $newer
+        Assert-GuidecastProfile
+        Test-InstalledGuidecast -SignedIn
+        Assert-GuidecastProfile
+        Write-Host 'Both installed hosts restored the synthetic library offline and released their locks.'
 
-    $uninstaller = Join-Path $install 'unins000.exe'
-    $removal = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
-    if ($removal.ExitCode -ne 0 -or (Test-Path -LiteralPath $registration) -or
-        (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath "$install\guidecast.exe")) {
-        throw 'Uninstall did not remove the host and registration.'
+        $before = @(Get-InstalledHashes)
+        Invoke-GuidecastSetup $older 7
+        if (Compare-Object -ReferenceObject $before -DifferenceObject @(Get-InstalledHashes)) {
+            throw 'Downgrade modified the installed file set.'
+        }
+        Assert-GuidecastInstalled $newer
+        Assert-GuidecastProfile
+        $alternate = Join-Path $work 'Other Install'
+        Invoke-GuidecastSetup $older 7 $alternate 'Guidecast installation location change refused.'
+        if ((Test-Path -LiteralPath $alternate) -or
+            (Compare-Object -ReferenceObject $before -DifferenceObject @(Get-InstalledHashes))) {
+            throw 'An alternate installation path bypassed downgrade protection.'
+        }
+        Assert-GuidecastInstalled $newer
+        Assert-GuidecastProfile
+        Write-Host 'In-place and alternate-directory downgrades refused with the newer files and profile intact.'
+
+        $uninstaller = Join-Path $install 'unins000.exe'
+        $removal = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+        if ($removal.ExitCode -ne 0 -or (Test-Path -LiteralPath $registration) -or
+            (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath "$install\guidecast.exe")) {
+            throw 'Uninstall did not remove the host and registration.'
+        }
+        Assert-GuidecastProfile
+        Invoke-GuidecastFixture verify
+    } finally {
+        try {
+            if (Test-Path -LiteralPath $claim) { Invoke-GuidecastFixture cleanup }
+            if ($listener.Pending()) { throw 'Unexpected synthetic connection.' }
+        } finally {
+            $listener.Stop()
+        }
     }
     Assert-GuidecastProfile
     [IO.File]::Delete($lockFile)
     [IO.File]::Delete($accountFile)
     [IO.File]::Delete($marker)
     [IO.Directory]::Delete($profileDir)
-    Write-Host 'Uninstall preserved the profile. No sign-in, library migration or playback was exercised.'
+    Write-Host 'Uninstall preserved the library and settings. Offline PIN and storage reset checks passed.'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force
 }
