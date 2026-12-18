@@ -1552,6 +1552,7 @@ final class _SqliteStore implements LocalDatabase {
           'watch_progress',
           'subtitle_offsets',
           'subtitle_choices',
+          'subtitle_archive',
           'import_dates',
         ]) {
           _db.execute('DELETE FROM $table');

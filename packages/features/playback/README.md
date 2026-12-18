@@ -50,9 +50,23 @@ After native selection confirmation and a successful choice save, the
 library keeps up to four files (1 MiB total) in memory, plus one pending
 selection. Replay checks the item, video, digest, current access and a
 fresh secure read of the same unexpired grant without another download.
-Settings changes, observed grant loss or rotation, expiry, reset and
-shutdown retire those files. No subtitle bytes are written to disk.
-A restart still needs a separate prepared source.
+By default these files disappear on shutdown.
+
+A trusted host that also has permission for reuse across launches can
+supply an isolated `SubtitleArchive` as `subtitleArchive`. Only the
+synthetic test host does so. It preloads at most four private files
+before playback and flushes the snapshot outside player callbacks. Each
+slot is opaque. No service token, filename, URL or raw catalogue ID is
+sent to the archive. The adapter owns storage protection and retention.
+
+On restart, playback verifies the current library and grant, rechecks
+the grant after lookup, parses the retrieved file and verifies its exact
+SHA-256 independently of the player's result. A valid restore uses the
+existing timing correction for that item and track. Off, replacement
+or an embedded track retires the previous file link. Settings changes,
+grant loss or rotation, expiry, relock and reset revoke access before
+a stale snapshot can restore anything. Missing or damaged files leave
+the picture running and allow another explicit search.
 
 When opening a search the host uses the primary system
 language, without script or region, falling back to `en` if unavailable.
@@ -92,7 +106,7 @@ OS833 means the prepared source has been retired. Reopen Guidecast and
 check the OpenSubtitles account in Settings. A reopened library needs a
 newly prepared source scoped to the same account.
 
-The shipping app supplies neither a prepared source nor a download service.
+The shipping app has no archive, prepared source or download service.
 Without a resolver or explicit download reuse, choice storage stays disabled.
 
 A confirmed external file or explicit **Subtitles off** applies to one movie

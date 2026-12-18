@@ -21,15 +21,35 @@ final class MemoryDatabase implements LocalDatabase {
   }) => _unfinished(this, limit, supported);
 
   final _choices = <SubtitleKey, SubtitleChoice>{};
+  final _bindings = <SubtitleKey, SubtitleBinding>{};
   @override
   late final subtitleChoices = SubtitleChoices(
-    read: (key) => _progressAllowed(key.item)
-        ? _choices[key] ?? const SubtitleChoice.none()
-        : null,
+    revokeArchive: () {
+      _check();
+      _bindings.clear();
+    },
+    archiveSample: () => resetPending ? null : _bindings.values.firstOrNull,
+    read: (key) {
+      if (!_progressAllowed(key.item)) return null;
+      final choice = _choices[key] ?? const SubtitleChoice.none();
+      if (choice.digest case final digest?) {
+        return SubtitleChoice.file(digest, binding: _bindings[key]);
+      }
+      return choice;
+    },
     save: (key, value) {
       if (!_progressAllowed(key.item)) return false;
+      _bindings.remove(key);
+      if (value.binding case final link?) {
+        if (_bindings.length == SubtitleChoices.archiveLimit) {
+          _bindings.remove(_bindings.keys.first);
+        }
+        _bindings[key] = link;
+      }
       if (value.selected) {
-        _choices[key] = value;
+        _choices[key] = value.digest == null
+            ? value
+            : SubtitleChoice.file(value.digest!);
       } else {
         _choices.remove(key);
       }
@@ -663,6 +683,7 @@ final class MemoryDatabase implements LocalDatabase {
     _progress.clear();
     _offsets.clear();
     _choices.clear();
+    _bindings.clear();
     _video.clear();
     _favourites.clear();
     _events.add(DatabaseChange.reset);

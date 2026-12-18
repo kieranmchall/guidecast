@@ -255,6 +255,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         ManageProtection(
           SecureProtection(session.database, session.vault),
           stop: () {
+            directory?.revokeAccess();
             session.playback.stop();
             session.player.stop();
           },
@@ -416,6 +417,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       await _draining;
       step = _ResetStep.erase;
       session.database.reset(keepPending: true);
+      session.clearSubtitleArchive();
       step = _ResetStep.vault;
       await session.vault.clear();
       step = _ResetStep.finish;
@@ -494,6 +496,9 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   void _shutdown() {
     if (_draining != null) return;
     final pin = _protection;
+    // Detach before policy disposal invokes the relock callback. Closing a
+    // library alone preserves approved restart files.
+    _session?.retirePreparedSubtitles();
     try {
       pin?.policy.close();
     } catch (_) {
@@ -502,7 +507,6 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     // Closing invalidates each producer synchronously. View subscriptions
     // may remain attached until the reset frame unmounts the library.
     pin?.close();
-    _session?.retirePreparedSubtitles();
     _subtitles?.close();
     _window?.dispose();
     _extra?.close();

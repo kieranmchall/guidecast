@@ -34,7 +34,12 @@ Both queries filter locks and the pending reset barrier before taking the reques
 An additive migration creates `subtitle_choices` alongside the timing table.
 The key combines the movie or individual series episode with a strong opaque
 video fingerprint. Each row holds one SHA-256 file digest or NULL for explicit
-Off. No row leaves the player default untouched. The database stores no
-subtitle bytes, names, addresses, paths or raw validators. Reads and writes
+Off. An absent row leaves the player default untouched. A nullable random
+nonce links only an approved download to `subtitle_archive`, which retains
+at most four nonce and HMAC proof pairs. A new confirmation uses a fresh
+nonce. The choice and link change in one transaction. Revocation removes
+the proof, so a stale copy of the separate archive cannot restore a file.
+The database stores no subtitle bytes, service tokens, names, addresses,
+paths or raw validators. Reads and writes
 check current listing and episode access. Refresh preserves choices for stable
 IDs, and account reset removes preferences and timing corrections together.

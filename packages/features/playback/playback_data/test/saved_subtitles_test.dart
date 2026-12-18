@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:network_core/network_core.dart';
@@ -33,6 +34,39 @@ final class _DelayedGrant implements CredentialVault {
   dynamic noSuchMethod(Invocation invocation) => fail('Unexpected vault call');
 }
 
+final class _Archive implements SubtitleArchive {
+  final files = <String, List<int>>{};
+  int reads = 0;
+  bool interrupted = false;
+  void Function()? onRead;
+
+  @override
+  List<int>? read(String slot) {
+    reads++;
+    final bytes = files[slot];
+    onRead?.call();
+    return bytes;
+  }
+
+  @override
+  void write(String slot, List<int> bytes) {
+    files[slot] = bytes;
+    if (interrupted) throw StateError('private-marker');
+  }
+
+  @override
+  void remove(String slot) {
+    if (interrupted) throw StateError('private-marker');
+    files.remove(slot);
+  }
+
+  @override
+  void clear() {
+    if (interrupted) throw StateError('private-marker');
+    files.clear();
+  }
+}
+
 final class _Faults implements LocalDatabase {
   Object? readError, saveError;
   bool denied = false;
@@ -43,6 +77,8 @@ final class _Faults implements LocalDatabase {
   bool visibleMovie(String id, String title) => true;
   @override
   late final subtitleChoices = SubtitleChoices(
+    revokeArchive: () => fail('Unexpected archive revocation'),
+    archiveSample: () => fail('Unexpected archive access'),
     read: (key) {
       reads++;
       if (readError case final error?) throw error;
@@ -189,14 +225,17 @@ void main() {
     CredentialVault? reader,
     void Function(List<int>)? inspect,
     int? initial = 1,
+    String Function(SubtitleDocument)? fileDigest,
   }) async {
     player = ScriptedPlayer(
       initialSubtitle: initial,
       videoFingerprint: weak ? null : fingerprint ?? video,
-      fileDigest: (file) {
-        inspect?.call(file.bytes);
-        return utf8.decode(file.bytes).contains('First') ? first : second;
-      },
+      fileDigest:
+          fileDigest ??
+          (file) {
+            inspect?.call(file.bytes);
+            return utf8.decode(file.bytes).contains('First') ? first : second;
+          },
     );
     addTearDown(player.dispose);
     session = XtreamOnDemandSession(
@@ -616,7 +655,11 @@ void main() {
     late _DelayedGrant reader;
     final inspected = <List<int>>[];
 
-    void connect({bool reuse = true}) {
+    void connect({
+      bool reuse = true,
+      SubtitleArchive? archive,
+      VaultAccount? account,
+    }) {
       directory = SessionSubtitleDirectory(
         session,
         () => now,
@@ -630,6 +673,8 @@ void main() {
           return Stream.value(payload);
         },
         reuseDownloads: reuse,
+        archive: archive,
+        account: account,
       );
       addTearDown(directory.close);
     }
@@ -662,6 +707,213 @@ void main() {
       await start(enabled: false, reader: reader, inspect: inspected.add);
       connect();
       await play();
+    });
+
+    group('approved restart archive', () {
+      late _Archive archive;
+      final account = VaultAccount.generate();
+      final digest = sha256.convert(bytes('First')).toString();
+
+      Future<void> reopen({
+        VaultAccount? owner,
+        bool staleDigest = false,
+        bool reuse = true,
+      }) async {
+        directory.close();
+        session.stop();
+        await start(
+          enabled: false,
+          reader: reader,
+          fileDigest: (file) =>
+              staleDigest ? digest : sha256.convert(file.bytes).toString(),
+        );
+        connect(archive: archive, account: owner ?? account, reuse: reuse);
+        await play();
+      }
+
+      setUp(() async {
+        archive = _Archive();
+        await reopen();
+        await download();
+        expect(archive.files.values.single, payload);
+        expect(db.subtitleChoices.read(key)?.binding, isNotNull);
+      });
+
+      test('an interrupted Off cleanup still revokes the old file', () async {
+        await reopen();
+        expect(selected(), 'Subtitle 2');
+        expect(transfers, 1);
+        archive.interrupted = true;
+        await select('Subtitles off');
+        expect(archive.files, hasLength(1));
+        expect(
+          info().savedSubtitleProblem,
+          SubtitleSearchProblem.saveChoiceStorage,
+        );
+        await reopen();
+        expect(selected(), 'Subtitles off');
+        expect(archive.reads, 1);
+      });
+
+      test(
+        'a replacement gets its own slot and never reuses stale bytes',
+        () async {
+          final old = archive.files.keys.single;
+          payload = bytes('Second');
+          await download();
+          expect(archive.files.keys.single, isNot(old));
+          expect(archive.files.values.single, payload);
+          await reopen();
+          expect(selected(), 'Subtitle 2');
+          expect(transfers, 2);
+          await select('Subtitle 1');
+          expect(archive.files, isEmpty);
+          await reopen();
+          expect(selected(), 'Subtitle 1');
+        },
+      );
+
+      test('damaged bytes fail even when a stale driver reports the expected digest', () async {
+        archive.files[archive.files.keys.single] = bytes('Other');
+        await reopen(staleDigest: true);
+        expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileChanged);
+        expect(selected(), 'Subtitle 1');
+        archive.onRead = () => throw StateError('private-marker');
+        await reopen();
+        expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileRead);
+        expect(events.last.phase, OnDemandPhase.playing);
+        expect(transfers, 1);
+      });
+
+      test('an interrupted write cannot publish the stored bytes', () async {
+        await select('Subtitles off');
+        archive.interrupted = true;
+        await download();
+        expect(
+          info().savedSubtitleProblem,
+          SubtitleSearchProblem.saveChoiceStorage,
+        );
+        expect(archive.files, hasLength(1));
+        expect(db.subtitleChoices.archiveSample(), isNull);
+        await reopen();
+        expect(selected(), 'Subtitle 1');
+        expect(archive.reads, 0);
+      });
+
+      test(
+        'a different vault handle rotating during file recovery wins',
+        () async {
+          archive.onRead = () {
+            unawaited(vault.replace(OpenSubtitlesSession('rotated', expiry)));
+          };
+          await reopen();
+          expect(selected(), 'Subtitle 1');
+          expect(
+            info().savedSubtitleProblem,
+            SubtitleSearchProblem.sessionChanged,
+          );
+          expect(db.subtitleChoices.archiveSample(), isNull);
+        },
+      );
+
+      test('protection changes between tunes retire the archive', () async {
+        session.stop();
+        directory.revokeAccess();
+        await reopen();
+        expect(selected(), 'Subtitle 1');
+        expect(archive.reads, 0);
+        expect(archive.files, isEmpty);
+      });
+
+      test(
+        'a nested revocation prevents attachment after a valid lookup',
+        () async {
+          archive.onRead = () {
+            directory.accountChanging(true);
+            directory.accountChanging(false);
+          };
+          await reopen();
+          expect(
+            info().savedSubtitleProblem,
+            SubtitleSearchProblem.lookupRevoked,
+          );
+          expect(selected(), 'Subtitle 1');
+          expect(db.subtitleChoices.archiveSample(), isNull);
+        },
+      );
+
+      test(
+        'Off during a pending fresh grant read wins and retires the link',
+        () async {
+          final gate = reader.next = Completer<void>();
+          await reopen();
+          expect(reader.next, isNull);
+          await select('Subtitles off');
+          gate.complete();
+          await settle();
+          await reopen();
+          expect(selected(), 'Subtitles off');
+          expect(archive.reads, 0);
+        },
+      );
+
+      test(
+        'a host without permission neither reads nor writes the archive',
+        () async {
+          await reopen(reuse: false);
+          expect(selected(), 'Subtitle 1');
+          await download();
+          expect(archive.files, hasLength(1));
+          expect(archive.reads, 0);
+        },
+      );
+
+      for (final reason in [
+        'expiry',
+        'rotate',
+        'disconnect',
+        'replace',
+        'relock',
+        'account',
+        'reset',
+      ]) {
+        test(
+          '$reason revokes persisted access even with an interrupted flush',
+          () async {
+            archive.interrupted = true;
+            switch (reason) {
+              case 'expiry':
+                now = expiry;
+              case 'rotate':
+                await vault.replace(OpenSubtitlesSession('changed', expiry));
+              case 'disconnect':
+                await vault.delete(VaultKey.openSubtitles);
+              case 'replace':
+                directory.accountChanging(true);
+                directory.accountChanging(false);
+              case 'relock':
+                allowed = false;
+              case 'account':
+                break;
+              case 'reset':
+                db.reset();
+                refresh();
+            }
+            await reopen(
+              owner: reason == 'account' ? VaultAccount.generate() : null,
+            );
+            expect(db.subtitleChoices.archiveSample(), isNull);
+            expect(archive.files, hasLength(1));
+            now = DateTime.utc(2030);
+            allowed = true;
+            await vault.replace(grant);
+            await reopen();
+            expect(archive.reads, 0);
+            expect(selected(), 'Subtitle 1');
+            expect(transfers, 1);
+          },
+        );
+      }
     });
 
     test(

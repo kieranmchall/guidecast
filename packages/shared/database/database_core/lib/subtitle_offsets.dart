@@ -47,12 +47,19 @@ final class SubtitleOffsets {
   }
 }
 
+/// An opaque, revocable link to a separately managed private archive.
+/// No file data, external identifiers or service credentials.
+typedef SubtitleBinding = ({String nonce, String proof});
+
 /// Embedded selection clears any remembered file. Only an explicit Off
 /// should override the player's default on a later tune.
 final class SubtitleChoice {
-  const SubtitleChoice.none() : selected = false, digest = null;
-  const SubtitleChoice.off() : selected = true, digest = null;
-  const SubtitleChoice.file(String file) : selected = true, digest = file;
+  const SubtitleChoice.none() : selected = false, digest = null, binding = null;
+  const SubtitleChoice.off() : selected = true, digest = null, binding = null;
+  const SubtitleChoice.file(String file, {this.binding})
+    : selected = true,
+      digest = file;
+  final SubtitleBinding? binding;
   final bool selected;
   final String? digest;
 }
@@ -61,8 +68,23 @@ final class SubtitleChoices {
   SubtitleChoices({
     required SubtitleChoice? Function(SubtitleKey) read,
     required bool Function(SubtitleKey, SubtitleChoice) save,
+    required this.revokeArchive,
+    required this.archiveSample,
   }) : _read = read,
        _save = save;
+  static const archiveLimit = 4;
+  final void Function() revokeArchive;
+  // One anonymous proof suffices to detect a rotated grant on first use.
+  final SubtitleBinding? Function() archiveSample;
+
+  void _check(SubtitleChoice? choice) {
+    _checkSubtitleDigest(choice?.digest);
+    if (choice?.binding case final link?) {
+      _checkSubtitleDigest(link.nonce);
+      _checkSubtitleDigest(link.proof);
+    }
+  }
+
   final SubtitleChoice? Function(SubtitleKey) _read;
   final bool Function(SubtitleKey, SubtitleChoice) _save;
 
@@ -70,13 +92,13 @@ final class SubtitleChoices {
   SubtitleChoice? read(SubtitleKey key) {
     _checkSubtitleDigest(key.fingerprint);
     final result = _read(key);
-    _checkSubtitleDigest(result?.digest);
+    _check(result);
     return result;
   }
 
   bool save(SubtitleKey key, SubtitleChoice choice) {
     _checkSubtitleDigest(key.fingerprint);
-    _checkSubtitleDigest(choice.digest);
+    _check(choice);
     return _save(key, choice);
   }
 }

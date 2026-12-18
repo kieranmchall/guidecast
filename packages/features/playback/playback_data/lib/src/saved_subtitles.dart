@@ -94,18 +94,32 @@ final class _SavedSubtitles {
     problem = null;
     if (!request.explicit) return;
     final digest = request.digest;
-    final choice = digest != null
-        ? SubtitleChoice.file(digest)
-        : request.id == null
-        ? const SubtitleChoice.off()
-        : const SubtitleChoice.none();
     try {
       final download = request.download;
-      if (download != null) _replay?._check(download);
-      if (!permitted() || !_db.subtitleChoices.save(request.key, choice)) {
+      final replay = _replay;
+      if (download != null) replay?._check(download);
+      if (!permitted()) throw SubtitleSearchProblem.saveChoiceDenied;
+      final previous = replay?._archive == null
+          ? null
+          : _db.subtitleChoices.read(request.key);
+      final choice = digest != null
+          ? SubtitleChoice.file(
+              digest,
+              binding: download != null && replay?._archive != null
+                  ? replay!._bind(download, digest)
+                  : previous?.digest == digest
+                  ? previous?.binding
+                  : null,
+            )
+          : request.id == null
+          ? const SubtitleChoice.off()
+          : const SubtitleChoice.none();
+      if (!_db.subtitleChoices.save(request.key, choice)) {
         problem = SubtitleSearchProblem.saveChoiceDenied;
+      } else if (replay?._archive != null) {
+        replay!._updateArchive(request.key, previous, choice, download);
       } else if (download != null && digest != null) {
-        _replay?._remember(request.key, digest, download);
+        replay?._remember(request.key, digest, download);
       }
     } on SubtitleSearchProblem catch (error) {
       problem = error;
@@ -132,6 +146,7 @@ final class _SavedSubtitles {
     final key = _key(video);
     final start = revision;
     _ReplayFile? pending;
+    var deferred = false;
     void validate() {
       if (start != revision ||
           !identical(binding, session._tracks) ||
@@ -163,16 +178,24 @@ final class _SavedSubtitles {
         final replay = _replay;
         final file = replay?._files[(key, digest)];
         if (replay != null && file != null) {
+          deferred = true;
           pending = file;
           await replay._authorize(file, validate);
+        } else if (choice.binding case final link?) {
+          if (replay?._archive == null) throw SubtitleSearchProblem.fileMissing;
+          deferred = true;
+          pending = await replay!._restoreArchive(key, digest, link, validate);
+        } else if (replay?._archive != null) {
+          throw SubtitleSearchProblem.fileMissing;
         }
         _attachPrepared(
           session._engine,
-          () => file?.bytes ?? _resolve?.call(digest),
+          () => pending?.bytes ?? _resolve?.call(digest),
           validate,
           expected: event,
           identify: true,
           expectedDigest: digest,
+          verifyBytes: choice.binding != null,
         );
       }
       final request = (
@@ -185,6 +208,8 @@ final class _SavedSubtitles {
       if (!_matches(event, request)) _pending = request;
     } on SubtitleSearchProblem catch (error) {
       if (start == revision) problem = error;
+    } on DatabaseFailure catch (error) {
+      if (start == revision) problem = _failure(error, writing: false);
     } on PlayerFailure catch (error) {
       problem = switch (error) {
         PlayerFailure.subtitleOff => SubtitleSearchProblem.restoreOff,
@@ -198,7 +223,7 @@ final class _SavedSubtitles {
     } catch (_) {
       problem = SubtitleSearchProblem.fileUnknown;
     } finally {
-      if (pending != null &&
+      if (deferred &&
           start == revision &&
           problem != null &&
           identical(session._saved, this)) {

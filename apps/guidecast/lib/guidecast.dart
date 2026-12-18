@@ -40,6 +40,7 @@ final class GuidecastSession {
     SubtitleDeliveryAdapter? subtitleDelivery,
     PreparedSubtitleSource? preparedSubtitles,
     bool reuseSubtitleDownloads = false,
+    SubtitleArchive? subtitleArchive,
     NetworkClient Function(OriginPolicy) connect = createNetworkClient,
   }) {
     final database = openDatabase(databasePath);
@@ -56,6 +57,8 @@ final class GuidecastSession {
             subtitleDelivery,
             preparedSubtitles,
             reuseSubtitleDownloads,
+            account,
+            subtitleArchive,
             network,
             vault,
             database,
@@ -87,6 +90,8 @@ final class GuidecastSession {
     this.subtitleDelivery,
     this._preparedSubtitles,
     this.reuseSubtitleDownloads,
+    this._account,
+    this._subtitleArchive,
     this.network,
     this.vault,
     this.database,
@@ -98,6 +103,8 @@ final class GuidecastSession {
   final SubtitleSearchAdapter? subtitleSearch;
   final SubtitleDeliveryAdapter? subtitleDelivery;
   final bool reuseSubtitleDownloads;
+  final VaultAccount _account;
+  final SubtitleArchive? _subtitleArchive;
   SessionSubtitleDirectory? _directory;
   PreparedSubtitleSource? _preparedSubtitles;
   bool _changingSubtitles = false;
@@ -116,6 +123,8 @@ final class GuidecastSession {
       search,
       delivery: subtitleDelivery,
       reuseDownloads: reuseSubtitleDownloads,
+      archive: _subtitleArchive,
+      account: _account,
     );
   }
 
@@ -148,6 +157,12 @@ final class GuidecastSession {
     _changingSubtitles = changing;
     _directory?.accountChanging(changing);
     if (!changing) return;
+    // A previous launch may have had permission to retain selected files.
+    if (_directory == null) database.subtitleChoices.revokeArchive();
+    _invalidatePrepared();
+  }
+
+  void _invalidatePrepared() {
     _subtitleRevision = Object();
     try {
       _preparedSubtitles?.invalidate();
@@ -157,10 +172,14 @@ final class GuidecastSession {
     }
   }
 
+  void clearSubtitleArchive() => _subtitleArchive?.clear();
+
   void retirePreparedSubtitles() {
-    subtitleAccountChanging(true);
+    // Ordinary shutdown releases only the in-memory playback scope.
+    _changingSubtitles = true;
     _directory?.close();
     _directory = null;
+    _invalidatePrepared();
     _preparedSubtitles = null;
   }
 

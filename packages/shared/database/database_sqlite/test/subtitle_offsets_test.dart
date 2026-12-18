@@ -29,6 +29,7 @@ void main() {
     first.progress.begin(item).save(WatchProgress.watched(DateTime.utc(2027)));
     first.close();
     final legacy = sqlite3.open(path);
+    legacy.execute('DROP TABLE subtitle_archive');
     legacy.execute('DROP TABLE subtitle_offsets');
     legacy.execute('DROP TABLE subtitle_choices');
     legacy.close();
@@ -53,11 +54,22 @@ void main() {
     final rows = records.select(
       'SELECT * FROM subtitle_choices ORDER BY video',
     );
-    expect(rows.columnNames, ['kind', 'listing', 'episode', 'video', 'digest']);
-    expect(rows.map((row) => row.values.toList()), [
-      ['movies', '1', '', track.fingerprint, 'a' * 64],
-      ['movies', '1', '', second.fingerprint, null],
+    expect(rows.columnNames, [
+      'kind',
+      'listing',
+      'episode',
+      'video',
+      'digest',
+      'archive_nonce',
     ]);
+    expect(rows.map((row) => row.values.toList()), [
+      ['movies', '1', '', track.fingerprint, 'a' * 64, null],
+      ['movies', '1', '', second.fingerprint, null, null],
+    ]);
+    // Reopen a previous choice-only schema. Its preferences must not
+    // acquire archive access until a new approved download is confirmed.
+    records.execute('ALTER TABLE subtitle_choices DROP COLUMN archive_nonce');
+    records.execute('DROP TABLE subtitle_archive');
     records.close();
 
     final again = open();
@@ -67,8 +79,23 @@ void main() {
     expect(again.subtitleChoices.read(track)?.digest, 'a' * 64);
     expect(again.subtitleChoices.read(second)?.selected, isTrue);
     expect(again.subtitleChoices.read(second)?.digest, isNull);
+    expect(again.subtitleChoices.read(track)?.binding, isNull);
+    final link = (nonce: 'b' * 64, proof: 'c' * 64);
+    expect(
+      again.subtitleChoices.save(
+        track,
+        SubtitleChoice.file('a' * 64, binding: link),
+      ),
+      isTrue,
+    );
     again.close();
+    final metadata = sqlite3.open(path);
+    final archived = metadata.select('SELECT * FROM subtitle_archive');
+    expect(archived.columnNames, ['nonce', 'proof']);
+    expect(archived.single.values, [link.nonce, link.proof]);
+    metadata.close();
     final reset = open();
+    expect(reset.subtitleChoices.read(track)?.binding, link);
     expect(reset.subtitleOffsets.read(track), earlier);
     expect(reset.subtitleOffsets.read(second), Duration.zero);
     reset.reset(keepPending: true);
@@ -77,9 +104,14 @@ void main() {
     addTearDown(raw.close);
     expect(raw.select('SELECT * FROM subtitle_offsets'), isEmpty);
     expect(raw.select('SELECT * FROM subtitle_choices'), isEmpty);
+    expect(raw.select('SELECT * FROM subtitle_archive'), isEmpty);
   });
 
-  for (final table in ['subtitle_offsets', 'subtitle_choices']) {
+  for (final table in [
+    'subtitle_offsets',
+    'subtitle_choices',
+    'subtitle_archive',
+  ]) {
     test(
       'incompatible $table aborts migration without dropping prior data',
       () {

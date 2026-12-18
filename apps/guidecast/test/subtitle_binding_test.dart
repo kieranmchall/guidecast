@@ -107,14 +107,16 @@ void main() {
   GuidecastSession localSession(
     MemoryDatabase db,
     _Prepared source,
-    FakeVaultStore store,
-  ) => GuidecastSession(
+    FakeVaultStore store, {
+    SubtitleArchive? archive,
+  }) => GuidecastSession(
     OriginPolicy(),
     account: VaultAccount.generate(),
     databasePath: 'unused',
     openDatabase: (_) => db,
     openVault: store.open,
     preparedSubtitles: source,
+    subtitleArchive: archive,
     createPlayer: (_) => ScriptedPlayer(),
     connect: (policy) => ScopedNetworkClient(
       FakeNetworkTransport((_, _) => throw NetworkFailure.offline),
@@ -129,7 +131,11 @@ void main() {
     final source = _Prepared()..files[_digest] = _caption.codeUnits;
     final db = MemoryDatabase()..markResetPending();
     final store = FakeVaultStore()..failure = VaultFailure.inaccessible;
-    final session = localSession(db, source, store);
+    final folder = Directory.systemTemp.createTempSync('subtitle-reset-');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final archive = _FixtureArchive(folder)
+      ..write('a' * 64, _caption.codeUnits);
+    final session = localSession(db, source, store, archive: archive);
     await tester.pumpWidget(
       GcApp(
         home: SignedInLibrary(
@@ -142,6 +148,7 @@ void main() {
     expect(db.resetPending, isTrue);
     expect(find.text('Retry reset'), findsOneWidget);
     expect(source.files, isEmpty);
+    expect(archive.files, isEmpty);
     expect(session.resolveSubtitle, isNull);
     store.failure = null;
     await tester.tap(find.text('Retry reset'));
@@ -180,7 +187,7 @@ void main() {
   for (final tv in [false, true]) {
     final mode = tv ? 'tv' : 'desktop';
     testWidgets(
-      '$mode signed-in replay restores only the exact prepared file',
+      '$mode signed-in replay restores the exact confirmed download after restart',
       (tester) => _replay(tester, tv),
     );
     testWidgets('$mode Settings grant authorizes the active subtitle search', (
@@ -580,6 +587,61 @@ const _digest =
 const _alternate =
     'b1905aaf69e56916785e1a6d111c13e8528265ffc66fd9da746578c2bc3afbe1';
 
+// Synthetic files only. Exercise a fresh archive and a real filesystem
+// boundary between sessions, with no file I/O inside playback callbacks.
+final class _FixtureArchive implements SubtitleArchive {
+  _FixtureArchive(this.folder) {
+    folder.createSync();
+    for (final file
+        in folder
+            .listSync(followLinks: false)
+            .whereType<File>()
+            .take(SubtitleChoices.archiveLimit)) {
+      final slot = file.uri.pathSegments.last;
+      if (_valid.hasMatch(slot) &&
+          file.lengthSync() <= SubtitleDocument.maxBytes) {
+        files[slot] = file.readAsBytesSync();
+      }
+    }
+  }
+
+  final Directory folder;
+  final files = <String, List<int>>{};
+  static final _valid = RegExp(r'^[a-f0-9]{64}$');
+  int reads = 0;
+
+  @override
+  List<int>? read(String slot) {
+    reads++;
+    return files[slot];
+  }
+
+  @override
+  void write(String slot, List<int> bytes) {
+    expect(_valid.hasMatch(slot), isTrue);
+    expect(bytes.length, lessThanOrEqualTo(SubtitleDocument.maxBytes));
+    files.remove(slot);
+    if (files.length == SubtitleChoices.archiveLimit)
+      files.remove(files.keys.first);
+    files[slot] = List.of(bytes);
+  }
+
+  @override
+  void remove(String slot) => files.remove(slot);
+  @override
+  void clear() => files.clear();
+
+  void flush() {
+    for (final file in folder.listSync(followLinks: false).whereType<File>()) {
+      file.deleteSync();
+    }
+    for (final entry in files.entries) {
+      File('${folder.path}/${entry.key}')
+          .writeAsBytesSync(entry.value, flush: true);
+    }
+  }
+}
+
 final class _Prepared implements PreparedSubtitleSource {
   final files = <String, List<int>>{};
   final reads = <String>[];
@@ -725,7 +787,11 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   late GuidecastSession session;
   late SubtitleSettings settings;
 
+  _FixtureArchive? archive;
   Future<void> open({bool reuseDownloads = false}) async {
+    archive = reuseDownloads
+        ? _FixtureArchive(Directory('${directory.path}/private'))
+        : null;
     player = _Player();
     prepared = _Prepared();
     session = GuidecastSession(
@@ -738,6 +804,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
       subtitleDelivery: service.deliver,
       preparedSubtitles: prepared,
       reuseSubtitleDownloads: reuseDownloads,
+      subtitleArchive: archive,
       createPlayer: (_) => player,
       connect: (policy) =>
           ScopedNetworkClient(network, policy, NetworkLimits(maxRetries: 0)),
@@ -780,6 +847,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
     );
     await tester.pumpAndSettle();
     expect(session.resolveSubtitle, isNull);
+    archive?.flush();
   }
 
   final play = tv ? 'Play episode' : 'Play';
@@ -873,12 +941,16 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
     throwsA(SubtitleSearchProblem.sourceRetired),
   );
 
-  // Reopen the same private SQLite library after refreshing the catalogue.
-  await open();
-  prepared.files[_digest] = _caption.codeUnits;
+  // Continue with new SQLite, vault, archive and player handles after
+  // refreshing the catalogue. No fixture or service prepares a second file.
+  await open(reuseDownloads: true);
+  expect(prepared.files, isEmpty);
+  expect(archive!.files.values.single, _caption.codeUnits);
   await tap('Resume from 00:24');
   expect(player.seeks, [position]);
-  expect(prepared.reads, [_digest]);
+  expect(prepared.reads, isEmpty);
+  expect(archive!.reads, 1);
+  expect(service.chosen, hasLength(1));
   expect(player.attached, _digest);
   expect(player.offset, earlier);
   await tracks('Subtitle 2', 'restored');
@@ -894,7 +966,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
 
   await replay('Start over');
   expect(player.seeks, [position]);
-  expect(prepared.reads, [_digest, _digest]);
+  expect(archive!.reads, 2);
   expect(player.attached, _digest);
   expect(player.offset, earlier);
   await leave();
@@ -905,20 +977,24 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   await tap(play);
   expect(player.attached, isNull);
   expect(player.offset, Duration.zero);
-  expect(prepared.reads, hasLength(2));
+  expect(archive!.reads, 2);
   await leave();
 
   player.video = 'b' * 64;
   await replay(play);
   expect(player.attached, isNull);
   expect(player.offset, Duration.zero);
-  expect(prepared.reads, hasLength(2));
+  expect(archive!.reads, 2);
   await leave();
   player.video = 'a' * 64;
 
   // Replacing even an identical grant retires the old prepared files.
   await change(const SubtitleLogin('synthetic-viewer', 'synthetic-input'));
   expect(prepared.files, isEmpty);
+  expect(archive!.files, isEmpty);
+  await close();
+  // Also exercise the independent prepared-source recovery paths.
+  await open();
   const unreadable =
       'Could not retrieve the selected file. Search again. (OS819)';
   for (final (stage, message) in [
@@ -931,7 +1007,11 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   ]) {
     prepared.failRead = stage == 'unreadable-file';
     final before = player.opens;
-    await replay(play);
+    if (stage == 'missing-file') {
+      await tap(play);
+    } else {
+      await replay(play);
+    }
     expect(player.opens, before + 1);
     expect(player.attached, isNull);
     expect(player.offset, Duration.zero);
@@ -941,7 +1021,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
     prepared.files[_digest] = _other.codeUnits;
   }
   prepared.failRead = false;
-  expect(prepared.reads, List.filled(5, _digest));
+  expect(prepared.reads, List.filled(3, _digest));
   prepared.beforeReturn = () {
     session.subtitleAccountChanging(true);
     session.subtitleAccountChanging(false);

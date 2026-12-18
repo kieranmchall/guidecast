@@ -2,6 +2,50 @@ part of 'database_testing.dart';
 
 void _subtitleOffsetContract(LocalDatabase Function() open) {
   test(
+    'archive permissions are bounded, revocable and independent of timing',
+    () {
+      final db = open();
+      addTearDown(db.close);
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Movie')])
+        ..commit();
+      final store = db.subtitleChoices;
+      final item = ProgressKey.movie('1');
+      SubtitleKey key(int n) => (item: item, fingerprint: '$n' * 64);
+      final digest = 'f' * 64;
+      for (var i = 1; i <= 5; i++) {
+        final link = (nonce: '$i' * 64, proof: 'e' * 64);
+        expect(
+          store.save(key(i), SubtitleChoice.file(digest, binding: link)),
+          isTrue,
+        );
+        expect(store.read(key(i))?.binding, link);
+      }
+      expect(store.read(key(1))?.binding, isNull);
+      expect(store.read(key(2))?.binding, isNotNull);
+      expect(store.save(key(2), const SubtitleChoice.off()), isTrue);
+      expect(store.read(key(2))?.binding, isNull);
+      expect(
+        () => store.save(
+          key(3),
+          SubtitleChoice.file(
+            digest,
+            binding: (nonce: 'private-marker', proof: 'e' * 64),
+          ),
+        ),
+        throwsA(DatabaseFailure.invalid),
+      );
+      expect(store.archiveSample(), isNotNull);
+      store.revokeArchive();
+      expect(store.archiveSample(), isNull);
+      for (var i = 3; i <= 5; i++) {
+        expect(store.read(key(i))?.binding, isNull);
+        expect(store.read(key(i))?.digest, digest);
+      }
+    },
+  );
+
+  test(
     'subtitle offsets follow exact items and tracks through refresh and reset',
     () {
       final db = open();

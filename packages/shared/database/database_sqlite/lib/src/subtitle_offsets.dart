@@ -22,7 +22,21 @@ void _migrateOffsets(Database db) {
     digest TEXT CHECK(digest IS NULL OR (length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*')),
     CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
     PRIMARY KEY(kind,listing,episode,video)) WITHOUT ROWID''');
+  if (!db
+      .select('PRAGMA table_info(subtitle_choices)')
+      .any((column) => column['name'] == 'archive_nonce')) {
+    db.execute(
+      '''ALTER TABLE subtitle_choices ADD COLUMN archive_nonce TEXT
+      CHECK(archive_nonce IS NULL OR (length(archive_nonce)=64 AND archive_nonce NOT GLOB '*[^0-9a-f]*'))''',
+    );
+  }
   db.prepare(_saveChoice).close();
+  db.execute(
+    '''CREATE TABLE IF NOT EXISTS subtitle_archive(
+    nonce TEXT NOT NULL PRIMARY KEY CHECK(length(nonce)=64 AND nonce NOT GLOB '*[^0-9a-f]*'),
+    proof TEXT NOT NULL CHECK(length(proof)=64 AND proof NOT GLOB '*[^0-9a-f]*'))''',
+  );
+  db.prepare(_bindChoice).close();
 }
 
 SubtitleOffsets _offsetStore(_SqliteStore store) {
@@ -74,11 +88,14 @@ SubtitleOffsets _offsetStore(_SqliteStore store) {
 }
 
 const _saveChoice = '''
-  INSERT INTO subtitle_choices(kind,listing,episode,video,digest)
-  VALUES(?,?,?,?,?)
+  INSERT INTO subtitle_choices(kind,listing,episode,video,digest,archive_nonce)
+  VALUES(?,?,?,?,?,?)
   ON CONFLICT(kind,listing,episode,video)
-  DO UPDATE SET digest=excluded.digest
+  DO UPDATE SET digest=excluded.digest,archive_nonce=excluded.archive_nonce
 ''';
+
+const _bindChoice = '''
+  INSERT INTO subtitle_archive(nonce,proof) VALUES(?,?)''';
 
 SubtitleChoices _choiceStore(_SqliteStore store) {
   final db = store._db;
@@ -86,16 +103,36 @@ SubtitleChoices _choiceStore(_SqliteStore store) {
     ...store._progressIds(key.item),
     key.fingerprint,
   ];
+  SubtitleBinding? binding(Row? row) {
+    if (row == null || row['nonce'] == null) return null;
+    return (nonce: row['nonce'] as String, proof: row['proof'] as String);
+  }
+
   return SubtitleChoices(
+    revokeArchive: () {
+      store._check();
+      _storage(() => db.execute('DELETE FROM subtitle_archive'));
+    },
+    archiveSample: () {
+      if (store.resetPending) return null;
+      return _storage(
+        () => binding(
+          db
+              .select('SELECT nonce,proof FROM subtitle_archive LIMIT 1')
+              .firstOrNull,
+        ),
+      );
+    },
     read: (key) {
       store._check();
       return _storage(() {
         // Distinguish a missing row from the NULL that records explicit Off.
         final row = db.select(
           '''
-          SELECT video,digest FROM (SELECT 1)
+          SELECT video,digest,nonce,proof FROM (SELECT 1)
           LEFT JOIN subtitle_choices
           ON kind=?1 AND listing=?2 AND episode=?3 AND video=?4
+          LEFT JOIN subtitle_archive ON nonce=archive_nonce
           WHERE EXISTS (${_SqliteStore._progressListing})''',
           ids(key),
         ).firstOrNull;
@@ -103,7 +140,7 @@ SubtitleChoices _choiceStore(_SqliteStore store) {
         if (row['video'] == null) return const SubtitleChoice.none();
         return switch (row['digest']) {
           null => const SubtitleChoice.off(),
-          String digest => SubtitleChoice.file(digest),
+          String digest => SubtitleChoice.file(digest, binding: binding(row)),
           _ => throw DatabaseFailure.invalid,
         };
       });
@@ -114,8 +151,23 @@ SubtitleChoices _choiceStore(_SqliteStore store) {
       _storage(
         () => _atomic(db, () {
           if (!store._progressAllowed(key.item)) return;
+          db.execute('''DELETE FROM subtitle_archive WHERE nonce=(
+            SELECT archive_nonce FROM subtitle_choices
+            WHERE kind=? AND listing=? AND episode=? AND video=?)''', ids(key));
+          if (value.binding case final link?) {
+            db.execute(_bindChoice, [link.nonce, link.proof]);
+            db.execute(
+              '''DELETE FROM subtitle_archive WHERE rowid NOT IN
+              (SELECT rowid FROM subtitle_archive ORDER BY rowid DESC LIMIT ?)''',
+              [SubtitleChoices.archiveLimit],
+            );
+          }
           if (value.selected) {
-            db.execute(_saveChoice, [...ids(key), value.digest]);
+            db.execute(_saveChoice, [
+              ...ids(key),
+              value.digest,
+              value.binding?.nonce,
+            ]);
           } else {
             db.execute('''DELETE FROM subtitle_choices
             WHERE kind=? AND listing=? AND episode=? AND video=?''', ids(key));

@@ -9,6 +9,7 @@ import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
 part 'src/subtitle_directory.dart';
+part 'src/subtitle_archive.dart';
 part 'src/subtitle_offsets.dart';
 part 'src/prepared_subtitles.dart';
 part 'src/saved_subtitles.dart';
@@ -153,6 +154,7 @@ final class XtreamOnDemandSession
   /// a [SessionSubtitleDirectory] that explicitly allows download reuse.
   final List<int>? Function(String digest)? resolveSubtitle;
   SessionSubtitleDirectory? _replay;
+  VaultAccount? _libraryScope;
   _SavedSubtitles? _saved;
   PlaybackHistory? _history;
   _Corrections? _corrections;
@@ -280,6 +282,7 @@ final class XtreamOnDemandSession
     void report(OnDemandPhase next, [ResumeFailure? problem]) {
       if (out.isClosed) return;
       phase = next;
+      if (next == OnDemandPhase.denied) _replay?._forget();
       final active =
           phase == OnDemandPhase.playing || phase == OnDemandPhase.paused;
       if (active && resume != null) return;
@@ -504,6 +507,7 @@ final class XtreamOnDemandSession
           information = PlaybackInformation(tune.generation, item.identity);
           final login = await _vault.read(VaultKey.login);
           if (!tune.active || !permitted()) throw PlayerFailure.refused;
+          _libraryScope = login.library;
           final base = Uri.parse(login.server);
           final parts = [login.username, login.password];
           if (!_policy.allows(base) ||

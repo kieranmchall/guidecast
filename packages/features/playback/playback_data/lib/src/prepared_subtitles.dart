@@ -205,6 +205,7 @@ void _requireAttachment(PlayerEngine engine, bool identify) {
   required TracksChanged? expected,
   required bool identify,
   String? expectedDigest,
+  bool verifyBytes = false,
 }) {
   if (expected == null) throw SubtitleSearchProblem.fileStale;
   validate();
@@ -231,7 +232,10 @@ void _requireAttachment(PlayerEngine engine, bool identify) {
         ? (engine as SubtitleIdentity).subtitleFileDigest(document)
         : null;
     validate();
-    if (expectedDigest != null && digest != expectedDigest) {
+    if (expectedDigest != null &&
+        (digest != expectedDigest ||
+            (verifyBytes &&
+                sha256.convert(document.bytes).toString() != expectedDigest))) {
       throw SubtitleSearchProblem.fileChanged;
     }
     (engine as SubtitleAttachment).attachSubtitle(document, expected: expected);

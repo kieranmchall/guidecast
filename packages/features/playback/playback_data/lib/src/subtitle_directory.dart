@@ -50,8 +50,12 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     this._search, {
     SubtitleDeliveryAdapter? delivery,
     bool reuseDownloads = false,
-  }) : _delivery = delivery {
-    // Opt in only when the service explicitly permits in-memory reuse.
+    SubtitleArchive? archive,
+    VaultAccount? account,
+  }) : _delivery = delivery,
+       _installation = account?.id ?? '',
+       _archive = reuseDownloads && delivery != null ? archive : null {
+    // Restart reuse additionally requires a private, explicitly supplied archive.
     if (reuseDownloads && delivery != null) {
       _session._replay?.close();
       _session._replay = this;
@@ -59,6 +63,8 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
   }
 
   final XtreamOnDemandSession _session;
+  final String _installation;
+  final SubtitleArchive? _archive;
   final DateTime Function() _now;
   final SubtitleSearchAdapter _search;
   final SubtitleDeliveryAdapter? _delivery;
@@ -73,11 +79,18 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
 
   _SubtitleGrant? _lastGrant;
 
-  void _forget() {
+  void _forget({bool retire = true}) {
     _account++;
     _lastGrant = null;
     _files.clear();
     if (identical(_session._replay, this)) _session._saved?.revokeDownload();
+    if (retire && _archive != null) {
+      try {
+        _retireArchive();
+      } catch (_) {
+        _closed = true;
+      }
+    }
   }
 
   void _check(_ReplayFile file) {
@@ -95,7 +108,8 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     _check(file);
     final slot = (key, digest);
     _files.remove(slot);
-    if (_files.length == 4) _files.remove(_files.keys.first);
+    if (_files.length == SubtitleChoices.archiveLimit)
+      _files.remove(_files.keys.first);
     _files[slot] = file;
   }
 
@@ -107,19 +121,27 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     if (current != file.grant) throw SubtitleSearchProblem.sessionChanged;
   }
 
+  /// Retire access on a protection change, including between tunes.
+  void revokeAccess() {
+    if (_closed) return;
+    _forget();
+    _abort?.call(SubtitleSearchProblem.denied);
+  }
+
   /// Settings may replace a grant with the same token and expiry. Retire
   /// lookups before the write, even if the OS later rejects the change.
   void accountChanging(bool changing) {
     _changing = changing;
     if (changing) {
-      _forget();
+      _forget(retire: false);
       _abort?.call(SubtitleSearchProblem.sessionChanged);
+      _retireArchive();
     }
   }
 
   void close() {
     _closed = true;
-    _forget();
+    _forget(retire: false);
     if (identical(_session._replay, this)) _session._replay = null;
     _abort?.call(SubtitleSearchProblem.denied);
   }
@@ -130,7 +152,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
       grant = await _session._vault.read(VaultKey.openSubtitles);
     } catch (error) {
       check();
-      if (_lastGrant != null) _forget();
+      if (_lastGrant != null || _archive != null) _forget();
       throw switch (error) {
         VaultFailure.missing => SubtitleSearchProblem.notConnected,
         VaultFailure.inaccessible => SubtitleSearchProblem.sessionInaccessible,
@@ -147,7 +169,14 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     check();
     if (identical(_session._replay, this)) {
       final stamp = _stamp(grant);
-      if (_lastGrant != null && stamp != _lastGrant) _forget();
+      if (_lastGrant == null && _archive != null) {
+        final sample = _session._db.subtitleChoices.archiveSample();
+        if (sample != null && sample.proof != _proof(stamp, sample.nonce)) {
+          _forget();
+        }
+      } else if (_lastGrant != null && stamp != _lastGrant) {
+        _forget();
+      }
       _lastGrant = stamp;
     }
     return grant;
