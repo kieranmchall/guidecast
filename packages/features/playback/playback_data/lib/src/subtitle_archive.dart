@@ -112,10 +112,13 @@ extension _Archive on SessionSubtitleDirectory {
 
     current();
     final grant = _stamp(await _read(current));
-    if (!_now().isBefore(grant.expiry)) {
+    void checkExpiry() {
+      if (_now().isBefore(grant.expiry)) return;
       if (epoch == _account) _forget();
       throw SubtitleSearchProblem.expired;
     }
+
+    checkExpiry();
     if (_proof(grant, link.nonce) != link.proof) {
       if (epoch == _account) _forget();
       throw SubtitleSearchProblem.sessionChanged;
@@ -138,6 +141,8 @@ extension _Archive on SessionSubtitleDirectory {
     final saved = await _read(current);
     if (_stamp(saved) != grant) throw SubtitleSearchProblem.sessionChanged;
     current();
+    // Expiry during the secure read must revoke access even if parsing fails.
+    checkExpiry();
     // A valid binding may predate the checks on service replies.
     final document = _serviceDocument(
       bytes,

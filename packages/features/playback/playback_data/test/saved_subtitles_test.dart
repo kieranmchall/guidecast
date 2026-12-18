@@ -1133,6 +1133,37 @@ void main() {
         expect(archive.reads, 0);
       });
 
+      for (final (name, content) in [
+        ('valid', bytes('First')),
+        ('malformed', [255]),
+        ('private', bytes(grant.token)),
+      ]) {
+        test(
+          'expiry during the second read wins over $name captions',
+          () async {
+            archive.files[archive.files.keys.single] = content;
+            final gate = Completer<void>();
+            archive.onRead = () => reader.next = gate;
+            await reopen();
+            expect(archive.reads, 1);
+            expect(reader.next, isNull);
+            now = expiry;
+            gate.complete();
+            await settle();
+            expect(info().savedSubtitleProblem?.code, 'OS608');
+            expect(db.subtitleChoices.archiveSample(), isNull);
+            expect(archive.files, isEmpty);
+            expect(
+              info().tracks!.where((track) => track.label == 'Subtitle 2'),
+              isEmpty,
+            );
+            expect(selected(), 'Subtitle 1');
+            expect(events.last.phase, OnDemandPhase.playing);
+            expect(transfers, 1);
+          },
+        );
+      }
+
       test(
         'a different vault handle rotating during file recovery wins',
         () async {

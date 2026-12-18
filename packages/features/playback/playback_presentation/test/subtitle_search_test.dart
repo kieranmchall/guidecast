@@ -134,6 +134,7 @@ void main() {
       'retry',
       'empty-file',
       'saved-file',
+      'saved-private',
       'embedded-switch',
       'submission',
     ]) {
@@ -147,6 +148,9 @@ void main() {
         addTearDown(tester.view.reset);
         final session = _Playback();
         final restoring = scenario == 'saved-file';
+        final privateFile = scenario == 'saved-private';
+        if (privateFile)
+          session.savedProblem = SubtitleSearchProblem.restorePrivate;
         if (scenario == 'submission')
           session.submission = TrackResult.subtitleSubmission;
         if (scenario == 'embedded-switch')
@@ -260,6 +264,9 @@ void main() {
           });
         }
 
+        if (privateFile) {
+          expect(find.textContaining('(OS834)').hitTestable(), findsOneWidget);
+        }
         if (restoring) {
           expect(
             find
@@ -368,7 +375,17 @@ void main() {
           await closed;
           return;
         }
-        if (restoring) {
+        if (privateFile) {
+          expect(
+            find.textContaining('Search again. (OS834)').hitTestable(),
+            findsOneWidget,
+          );
+          expect(
+            find.text('Search OpenSubtitles').hitTestable(),
+            findsOneWidget,
+          );
+          await capture('-recover');
+        } else if (restoring) {
           expect(find.text('Subtitles off'), findsOneWidget);
           expect(
             find.textContaining('Search again. (OS818)').hitTestable(),
@@ -489,6 +506,20 @@ void main() {
         await press(activate);
         expect(directory.queries.single.language, 'fr');
         expect(directory.queries.single.feedLabel, isNull);
+        if (privateFile) {
+          final replacement = SubtitleFile(directory.queries.single);
+          directory.replies.single.complete([replacement]);
+          await tester.pumpAndSettle();
+          expect(find.text('Choose file 1').hitTestable(), findsOneWidget);
+          expect(chosen, isEmpty);
+          await press(activate);
+          expect(chosen, [same(replacement)]);
+          expect(tester.element(find.text('Picture')), same(picture));
+          expect(session.starts, 1);
+          await back();
+          await closed;
+          return;
+        }
         if (scenario == 'retry') {
           final oldReply = directory.replies.single;
           await press(activate);
