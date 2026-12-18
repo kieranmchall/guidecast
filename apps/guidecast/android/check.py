@@ -24,27 +24,40 @@ def require(condition, message):
 def manifest(root, build=None):
     app = root.find("application")
     require(app is not None, "Missing application")
+    require(app.get(NS + "enabled", "true") == "true", "TV application disabled")
     require(app.get(NS + "allowBackup") == "false", "Backups enabled")
     require(app.get(NS + "fullBackupContent") == "false", "Full backups enabled")
     require(app.get(NS + "dataExtractionRules"), "Missing transfer policy")
     require(app.get(NS + "banner"), "Missing TV banner")
     require(app.get(NS + "usesCleartextTraffic") == "false", "Cleartext enabled")
-    features = {f.get(NS + "name"): f.get(NS + "required", "true")
-                for f in root.findall("uses-feature")}
-    require(features.get("android.software.leanback") == "true", "TV feature missing")
-    require(features.get("android.hardware.touchscreen") == "false", "Touch required")
+    # A later optional declaration must not hide a required feature.
+    features = {}
+    for feature in root.findall("uses-feature"):
+        name = feature.get(NS + "name", "")
+        features.setdefault(name, set()).add(feature.get(NS + "required", "true"))
+    require(features.get("android.software.leanback") == {"true"}, "TV feature missing")
+    for touch in ("android.hardware.touchscreen", "android.hardware.faketouch"):
+        require(features.get(touch) == {"false"}, "Touch required")
+        require(all(values == {"false"} for name, values in features.items()
+                    if name.startswith(touch + ".")), "Multitouch required")
     require(any(p.get(NS + "name") == "android.permission.INTERNET"
                 for p in root.findall("uses-permission")), "Network unavailable")
     launchers = [activity for activity in app.findall("activity")
                  if activity.get(NS + "name") in (".MainActivity", APP + ".MainActivity")]
     require(len(launchers) == 1 and launchers[0].get(NS + "exported") == "true",
             "TV activity missing")
+    launcher = launchers[0]
+    require(launcher.get(NS + "enabled", "true") == "true", "TV activity disabled")
+    require(not launcher.get(NS + "permission", app.get(NS + "permission")),
+            "TV launcher requires a permission")
+    # TV Home supplies neither a URI nor a MIME type with MAIN.
     require(any(
-        any(a.get(NS + "name") == "android.intent.action.MAIN" for a in f.findall("action"))
+        f.find("data") is None
+        and any(a.get(NS + "name") == "android.intent.action.MAIN" for a in f.findall("action"))
         and {"android.intent.category.LEANBACK_LAUNCHER",
              "android.intent.category.LAUNCHER"} <= {c.get(NS + "name")
                                                      for c in f.findall("category")}
-        for f in launchers[0].findall("intent-filter")
+        for f in launcher.findall("intent-filter")
     ), "Leanback launcher missing")
     if build is not None:
         require(root.get("package") == APP, "Unexpected APK identity")
@@ -138,8 +151,11 @@ def inspect_apk(path, abi, analyzer, aapt2, build):
         transfer_policy(ET.fromstring(rules))
         libs = [n for n in names if n.startswith("lib/") and n.endswith(".so")]
         require({n.split("/")[1] for n in libs} == {abi}, "Unexpected ABI in split")
-        require({"libapp.so", "libflutter.so", "libsqlite3.so"} <=
-                {Path(n).name for n in libs}, "Missing native library")
+        require(all(n.count("/") == 2 for n in libs), "Nested native library")
+        paths = set(libs)
+        require(len(libs) == len(paths), "Duplicate native library")
+        required = ("libapp.so", "libflutter.so", "libsqlite3.so")
+        require(all(f"lib/{abi}/{name}" in paths for name in required), "Missing native library")
         for name in libs:
             with archive.open(name) as binary:
                 elf = binary.read(20)

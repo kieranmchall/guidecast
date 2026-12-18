@@ -19,6 +19,7 @@ import verify_update
 
 PIN = "ab" * 32
 MARKER = "synthetic-detail"
+LIBRARIES = ("libapp.so", "libflutter.so", "libsqlite3.so")
 REPORT = f"""Verifies
 Verified using v1 scheme (JAR signing): false
 Verified using v2 scheme (APK Signature Scheme v2): true
@@ -37,19 +38,24 @@ def result(report=REPORT, code=0, error=""):
     return subprocess.CompletedProcess([], code, report, error)
 
 
+def write_split(path, abi, libraries=LIBRARIES):
+    elf_class, machine = check.TARGETS[abi]
+    elf = b"\x7fELF" + bytes([elf_class, 1]) + bytes(12) + machine.to_bytes(2, "little")
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("res/a1.xml", b"")
+        for name in libraries:
+            archive.writestr(f"lib/{abi}/{name}", elf)
+
+
 class UpdateChecks(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.args = [str(directory), "1", "2", PIN.upper()]
         self.paths = []
-        for abi, (elf_class, machine) in check.TARGETS.items():
+        for abi in check.TARGETS:
             path = directory / f"app-{abi}-release.apk"
             self.paths.append(path)
-            elf = b"\x7fELF" + bytes([elf_class, 1]) + bytes(12) + machine.to_bytes(2, "little")
-            with zipfile.ZipFile(path, "w") as archive:
-                archive.writestr("res/a1.xml", b"")
-                for lib in ("libapp", "libflutter", "libsqlite3"):
-                    archive.writestr(f"lib/{abi}/{lib}.so", elf)
+            write_split(path, abi)
 
         self.manifest = ET.parse(check.SOURCE / "AndroidManifest.xml").getroot()
         self.manifest.set("package", check.APP)
@@ -144,11 +150,71 @@ class UpdateChecks(unittest.TestCase):
             with patch.dict(node.attrib, {key: value}):
                 self.rejected()
 
+    def test_tv_home_rejects_disabled_or_permission_guarded_launchers(self):
+        for path in ("application", "application/activity"):
+            node = self.manifest.find(path)
+            for key, value, message in (
+                ("enabled", "false", f"TV {node.tag} disabled"),
+                ("permission", MARKER, "TV launcher requires a permission"),
+            ):
+                change = {check.NS + key: value}
+                with self.subTest(path=path, key=key), patch.dict(node.attrib, change):
+                    self.assertEqual(self.rejected(), message)
+
+    def test_tv_home_must_resolve_without_a_uri_or_mime_type(self):
+        activity = self.manifest.find("application/activity")
+        launcher = activity.find("intent-filter")
+        for key, value in (("scheme", "https"), ("mimeType", "video/mp4")):
+            data = ET.SubElement(launcher, "data", {check.NS + key: value})
+            with self.subTest(key=key):
+                self.assertEqual(self.rejected(), "Leanback launcher missing")
+            launcher.remove(data)
+
+        # A separate deep link does not constrain the launcher.
+        link = ET.SubElement(activity, "intent-filter")
+        ET.SubElement(link, "action", {check.NS + "name": "android.intent.action.VIEW"})
+        ET.SubElement(link, "data", {check.NS + "scheme": "https"})
+        activity.set(check.NS + "name", check.APP + ".MainActivity")
+        activity.set(check.NS + "enabled", "true")
+        self.manifest.find("application").set(check.NS + "enabled", "true")
+        check.manifest(self.manifest, 2)
+
+    def test_remote_setup_requires_explicitly_optional_touch_features(self):
+        for name in ("android.hardware.touchscreen", "android.hardware.faketouch"):
+            feature = self.manifest.find(f"uses-feature[@{check.NS}name='{name}']")
+            for key, value in (("name", MARKER), ("required", "true")):
+                change = {check.NS + key: value}
+                with self.subTest(name=name, key=key), patch.dict(feature.attrib, change):
+                    self.assertEqual(self.rejected(), "Touch required")
+            # An omitted required attribute defaults to true, even if a later
+            # declaration for the same hardware makes it optional.
+            for required, message in (
+                (name, "Touch required"),
+                (name + ".multitouch.distinct", "Multitouch required"),
+            ):
+                extra = ET.Element("uses-feature", {check.NS + "name": required})
+                self.manifest.insert(0, extra)
+                with self.subTest(default_required=required):
+                    self.assertEqual(self.rejected(), message)
+                self.manifest.remove(extra)
+
     def test_incomplete_backup_rules_and_wrong_native_split(self):
         with patch.object(self, "rules", b"<data-extraction-rules/>"):
             self.rejected()
         self.paths[1].write_bytes(self.paths[0].read_bytes())
         self.rejected()
+
+    def test_nested_or_duplicate_native_libraries_withhold_both_hashes(self):
+        for abi, path in zip(check.TARGETS, self.paths):
+            for lib in LIBRARIES:
+                with self.subTest(abi=abi, nested=lib):
+                    write_split(path, abi, [f"{MARKER}/{n}" if n == lib else n for n in LIBRARIES])
+                    self.assertEqual(self.rejected(), "Nested native library")
+                with self.subTest(abi=abi, duplicate=lib):
+                    with self.assertWarns(UserWarning):
+                        write_split(path, abi, (*LIBRARIES, lib))
+                    self.assertEqual(self.rejected(), "Duplicate native library")
+            write_split(path, abi)
 
     def test_malformed_native_entries_withhold_both_hashes_and_member_names(self):
         path = self.paths[1]

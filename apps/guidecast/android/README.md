@@ -66,12 +66,19 @@ bash apps/guidecast/android/build_unsigned.sh 1
 ```
 
 Use a larger positive build number for each update. Both splits use that
-number as the version code, with Flutter's ABI offsets disabled. The helper
-checks each merged manifest, the native ARM ELF headers for Flutter, Dart and
-SQLite, and the absence of signing blocks. For each APK, AAPT2 resolves the
-manifest's transfer policy through the compiled resource table. The check
-requires a single default XML file and verifies all nine domain exclusions
-for both cloud backup and device transfer using APK Analyzer. It writes `SHA256SUMS.unsigned`
+number as the version code, with Flutter's ABI offsets disabled. In each
+merged manifest the helper checks that TV Home can resolve an enabled,
+exported activity without a caller permission, URI or MIME type. Touchscreen
+and simulated touch (`faketouch`) must be explicitly optional, including any
+declared multitouch features.
+
+Each split must contain one copy each of `libapp.so`, `libflutter.so` and
+`libsqlite3.so` directly under `lib/<abi>/`. The helper checks the ARM ELF
+headers of all native libraries and the absence of signing blocks.
+For each APK, AAPT2 resolves the manifest's transfer policy through the
+compiled resource table. The check requires a single default XML file and
+verifies all nine domain exclusions for both cloud backup and device
+transfer using APK Analyzer. It writes `SHA256SUMS.unsigned`
 beside `app-armeabi-v7a-release.apk` and `app-arm64-v8a-release.apk` in
 `apps/guidecast/build/app/outputs/flutter-apk/`. Finally, the build checks
 that SDK `apksigner verify` explicitly rejects each unsigned output. A missing
