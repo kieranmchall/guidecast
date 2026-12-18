@@ -56,7 +56,7 @@ Future<void> _card(Directory directory) async {
   final middle = pixels.length ~/ 2;
   var motion = 0, white = 0;
   for (var i = 0; i < middle; i += 32) {
-    motion = ((motion * 31) ^ pixels[i]) & 0x7fffffff;
+    motion = ((motion * 31) ^ pixels[i]).toUnsigned(31);
   }
   for (var i = middle; i < pixels.length; i += 4) {
     if (pixels[i] > 180 && pixels[i + 1] > 180 && pixels[i + 2] > 180) white++;
