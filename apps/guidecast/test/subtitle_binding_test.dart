@@ -160,13 +160,21 @@ void main() {
       session.subtitleAccountChanging(true);
       session.subtitleAccountChanging(false);
     };
-    expect(() => resolve(_digest), throwsA(SubtitleSearchProblem.fileRead));
+    expect(
+      () => resolve(_digest),
+      throwsA(SubtitleSearchProblem.lookupRevoked),
+    );
     expect(source.files, isEmpty);
+    source.beforeReturn = () => throw SubtitleSearchProblem.sourceRetired;
+    expect(() => resolve(_digest), throwsA(SubtitleSearchProblem.fileRead));
     source.failInvalidation = true;
     session.close();
     expect(db.beginCatalogue, throwsA(DatabaseFailure.closed));
-    expect(() => resolve(_digest), throwsA(SubtitleSearchProblem.fileRead));
-    expect(source.reads, [_digest]);
+    expect(
+      () => resolve(_digest),
+      throwsA(SubtitleSearchProblem.sourceRetired),
+    );
+    expect(source.reads, [_digest, _digest]);
   });
 
   for (final tv in [false, true]) {
@@ -808,18 +816,26 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
 
   Future<void> change(SubtitleLogin? login) async {
     final resolve = session.resolveSubtitle!;
-    var revoked = false;
+    SubtitleSearchProblem? failure;
     await settings.account.change(
       login: login,
       authorize: () => settings.authorize(''),
       current: settings.guard(),
       committing: () {
         // The source is blocked before the vault mutation starts.
-        expect(() => resolve(_digest), throwsA(SubtitleSearchProblem.fileRead));
-        revoked = true;
+        try {
+          resolve(_digest);
+        } on SubtitleSearchProblem catch (problem) {
+          failure = problem;
+        }
       },
     );
-    expect(revoked, isTrue);
+    expect(
+      failure,
+      prepared.failInvalidation
+          ? SubtitleSearchProblem.sourceRetired
+          : SubtitleSearchProblem.lookupRevoked,
+    );
   }
 
   await open();
@@ -840,7 +856,10 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   final oldResolver = session.resolveSubtitle!;
   await close();
   expect(prepared.files, isEmpty);
-  expect(() => oldResolver(_digest), throwsA(SubtitleSearchProblem.fileRead));
+  expect(
+    () => oldResolver(_digest),
+    throwsA(SubtitleSearchProblem.sourceRetired),
+  );
 
   // Reopen the same private SQLite library after refreshing the catalogue.
   await open();
@@ -911,6 +930,23 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   }
   prepared.failRead = false;
   expect(prepared.reads, List.filled(5, _digest));
+  prepared.beforeReturn = () {
+    session.subtitleAccountChanging(true);
+    session.subtitleAccountChanging(false);
+  };
+  await replay(play);
+  expect(player.attached, isNull);
+  expect(
+    find
+        .textContaining(
+          'Subtitle account changed. Check Settings and search again. (OS832)',
+        )
+        .hitTestable(),
+    findsOneWidget,
+  );
+  await tracks('Subtitle 1', 'revoked-lookup', focus: 'Search OpenSubtitles');
+  await leave();
+  prepared.beforeReturn = null;
   expect(service.queries, hasLength(1));
   expect(service.chosen, hasLength(1));
 
@@ -951,7 +987,14 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   await replay(play);
   expect(player.attached, isNull);
   expect(prepared.reads, hasLength(calls));
-  expect(find.textContaining(unreadable).hitTestable(), findsOneWidget);
+  expect(
+    find
+        .textContaining(
+          'Saved subtitles disabled. Reopen Guidecast and check OpenSubtitles in Settings. (OS833)',
+        )
+        .hitTestable(),
+    findsOneWidget,
+  );
   await tracks('Subtitle 1', 'retired-source', focus: 'Search OpenSubtitles');
   expect(service.queries, hasLength(3));
   expect(service.chosen, hasLength(3));

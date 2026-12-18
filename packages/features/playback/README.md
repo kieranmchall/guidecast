@@ -76,8 +76,11 @@ to `XtreamOnDemandSession.resolveSubtitle`. It receives only the requested
 digest. The source must invalidate prepared files and pending additions
 before a Settings grant change, disconnect or library shutdown. Failed
 invalidation retires that source for the session. OS818 means a file is
-missing and OS819 means the source could not be read. A reopened library
-needs a newly prepared source scoped to the same account.
+missing and OS819 means the source could not be read. OS832 interrupts a
+lookup during an account change. Check Settings before searching again.
+OS833 means the prepared source has been retired. Reopen Guidecast and
+check the OpenSubtitles account in Settings. A reopened library needs a
+newly prepared source scoped to the same account.
 
 The shipping app supplies neither a prepared source nor a download service.
 Omitting the resolver disables both reading and recording subtitle choices.

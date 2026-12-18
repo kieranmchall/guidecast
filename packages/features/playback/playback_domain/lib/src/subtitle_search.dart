@@ -97,6 +97,8 @@ enum SubtitleSearchProblem implements Exception {
   fileUnknown('OS899'),
   fileMissing('OS818'),
   fileRead('OS819'),
+  lookupRevoked('OS832'),
+  sourceRetired('OS833'),
   fileChanged('OS822'),
   fileUnconfirmed('OS823'),
   restoreOff('OS824'),

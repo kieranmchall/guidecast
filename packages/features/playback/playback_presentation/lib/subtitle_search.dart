@@ -127,6 +127,9 @@ String _searchIssue(SubtitleSearchProblem error) {
     SubtitleSearchProblem.saveChoiceStorage ||
     SubtitleSearchProblem.saveChoiceUnknown =>
       'Subtitle preference not saved. Check storage and select again.',
+    SubtitleSearchProblem.lookupRevoked =>
+      'Subtitle account changed. Check Settings and search again.',
+    SubtitleSearchProblem.sourceRetired => 'Saved subtitles disabled. Reopen Guidecast and check OpenSubtitles in Settings.',
     SubtitleSearchProblem.fileRead =>
       'Could not retrieve the selected file. Search again.',
   };

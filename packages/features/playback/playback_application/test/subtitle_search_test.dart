@@ -131,6 +131,8 @@ void main() {
         SubtitleSearchProblem.fileUnknown: 'OS899',
         SubtitleSearchProblem.fileMissing: 'OS818',
         SubtitleSearchProblem.fileRead: 'OS819',
+        SubtitleSearchProblem.lookupRevoked: 'OS832',
+        SubtitleSearchProblem.sourceRetired: 'OS833',
         SubtitleSearchProblem.fileChanged: 'OS822',
         SubtitleSearchProblem.fileUnconfirmed: 'OS823',
         SubtitleSearchProblem.restoreOff: 'OS824',

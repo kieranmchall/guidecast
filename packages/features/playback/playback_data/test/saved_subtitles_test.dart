@@ -381,6 +381,18 @@ void main() {
     for (final (supply, issue)
         in <(List<int>? Function(String), SubtitleSearchProblem)>[
           ((_) => null, SubtitleSearchProblem.fileMissing),
+          (
+            (_) => throw SubtitleSearchProblem.lookupRevoked,
+            SubtitleSearchProblem.lookupRevoked,
+          ),
+          (
+            (_) => throw SubtitleSearchProblem.sourceRetired,
+            SubtitleSearchProblem.sourceRetired,
+          ),
+          (
+            (_) => throw SubtitleSearchProblem.quota,
+            SubtitleSearchProblem.fileRead,
+          ),
           ((_) => files[second], SubtitleSearchProblem.fileChanged),
           ((_) => [255], SubtitleSearchProblem.fileEncoding),
           (

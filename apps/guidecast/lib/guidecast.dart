@@ -101,18 +101,25 @@ final class GuidecastSession {
   List<int>? Function(String digest)? get resolveSubtitle =>
       _preparedSubtitles == null ? null : _resolveSubtitle;
 
-  // Playback retains this method, never the source itself. A revoked
-  // lookup is a read failure, distinct from an absent file.
+  // Only the session can report revocation. A source cannot impersonate
+  // a change of account or permanent retirement by throwing that code.
   List<int>? _resolveSubtitle(String digest) {
     final source = _preparedSubtitles;
-    if (source == null || _changingSubtitles) {
-      throw SubtitleSearchProblem.fileRead;
-    }
+    if (source == null) throw SubtitleSearchProblem.sourceRetired;
+    if (_changingSubtitles) throw SubtitleSearchProblem.lookupRevoked;
     final revision = _subtitleRevision;
-    final bytes = source.resolve(digest);
-    if (!identical(revision, _subtitleRevision)) {
-      throw SubtitleSearchProblem.fileRead;
+    List<int>? bytes;
+    var failed = false;
+    try {
+      bytes = source.resolve(digest);
+    } catch (_) {
+      failed = true;
     }
+    if (_preparedSubtitles == null) throw SubtitleSearchProblem.sourceRetired;
+    if (!identical(revision, _subtitleRevision)) {
+      throw SubtitleSearchProblem.lookupRevoked;
+    }
+    if (failed) throw SubtitleSearchProblem.fileRead;
     return bytes;
   }
 

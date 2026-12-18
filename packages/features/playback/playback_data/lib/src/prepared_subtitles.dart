@@ -198,8 +198,15 @@ String? _attachPrepared(
   final List<int>? source;
   try {
     source = read();
-  } catch (_) {
+  } catch (error) {
     validate();
+    // Only a saved-file lookup has a session-bound source. Keep all
+    // other callback failures on the fixed read-failure path.
+    if (expectedDigest != null &&
+        (identical(error, SubtitleSearchProblem.lookupRevoked) ||
+            identical(error, SubtitleSearchProblem.sourceRetired))) {
+      rethrow;
+    }
     throw SubtitleSearchProblem.fileRead;
   }
   validate();
