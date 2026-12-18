@@ -7,7 +7,7 @@ import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
-typedef _Frame = ({Uint8List rgba, int columns, int rows});
+typedef _Frame = ({Uint8List? rgba, int? textureId, int columns, int rows});
 
 class _Card implements GcVideoFeed {
   static const columns = 960;
@@ -34,7 +34,7 @@ class _Card implements GcVideoFeed {
     }
     stream.onListen = () {
       starts++;
-      stream.add((rgba: pixels, columns: columns, rows: rows));
+      stream.add((textureId: null, rgba: pixels, columns: columns, rows: rows));
     };
   }
   @override

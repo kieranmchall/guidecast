@@ -1,10 +1,26 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
+
+void _playUntilInterrupted((String, SendPort) args) async {
+  final db = openLocalDatabase(args.$1);
+  final writer = db.progress.begin(ProgressKey.movie('1'));
+  final saved = writer.save(
+    WatchProgress.resume(const Duration(seconds: 15), DateTime.utc(2027)),
+  );
+  // Keep the handle alive and wait for the next tick. The test terminates
+  // this isolate before it can run a normal shutdown or another save.
+  final next = ReceivePort();
+  args.$2.send(saved);
+  await next.first;
+  writer.close();
+  db.close();
+}
 
 void main() {
   late String path;
@@ -23,6 +39,283 @@ void main() {
   }
 
   group('file-backed SQLite', () => databaseContract(open));
+  test('v11 preserves catalogue and preferences, stores movie and episode across relaunch', () {
+    final old = open();
+    for (final kind in [LibraryKind.movies, LibraryKind.series]) {
+      old.beginSection(kind)
+        ..stage([ListingRow('1', 'Same')])
+        ..commit();
+    }
+    old.cacheEpisodes('1', 'Same', [EpisodeRow('1', 'Same')]);
+    final movie = ProgressKey.movie('1');
+    final episode = ProgressKey.episode('1', '1');
+    old.save(movie.listing, enabled: true);
+    old.close();
+    final legacy = sqlite3.open(path)
+      ..execute('DROP TABLE watch_progress')
+      ..userVersion = 11;
+    legacy.close();
+
+    final upgraded = open();
+    expect(upgraded.isSaved(movie.listing), isTrue);
+    expect(upgraded.progress.read(movie), isNull);
+    final at = DateTime.utc(2027, 2, 3, 4, 5, 6, 7, 8);
+    const position = Duration(seconds: 87, milliseconds: 54);
+    upgraded.progress.begin(movie).save(WatchProgress.watched(at));
+    final last = upgraded.progress.begin(episode);
+    last.save(WatchProgress.resume(position, at));
+    // No final checkpoint on shutdown. The preceding checkpoint must survive.
+    upgraded.close();
+
+    final reopened = open();
+    expect(last.save(WatchProgress.watched(at)), isFalse);
+    expect(reopened.progress.read(movie)!.watched, isTrue);
+    expect(reopened.progress.read(episode)!.updated, at);
+    expect(reopened.progress.read(episode)!.position, position);
+    reopened.progress.begin(episode, restart: true);
+    reopened.close();
+    expect(open().progress.read(episode), isNull);
+  });
+
+  // The channel observations branch can set user_version before progress ships.
+  void channelOnlyV12() {
+    final seed = open();
+    for (final kind in LibraryKind.values) {
+      seed.beginSection(kind)
+        ..stage([ListingRow('1', 'Same')])
+        ..commit();
+    }
+    seed.cacheEpisodes('1', 'Same', [EpisodeRow('1', 'Pilot')]);
+    seed.close();
+    final fixture = sqlite3.open(path)
+      ..execute('DROP TABLE watch_progress')
+      ..execute('''CREATE TABLE IF NOT EXISTS channel_video(
+        id TEXT PRIMARY KEY NOT NULL, codec TEXT, width INTEGER,
+        height INTEGER, fps REAL)''')
+      ..execute("INSERT INTO channel_video VALUES('1','hevc',3840,2160,59.94)")
+      ..userVersion = 12;
+    fixture.close();
+  }
+
+  void checkChannel(Database db) {
+    expect(db.userVersion, 12);
+    expect(db.select('SELECT * FROM channel_video').single.values, [
+      '1',
+      'hevc',
+      3840,
+      2160,
+      59.94,
+    ]);
+  }
+
+  test('one reset clears both video and progress after upgrades', () {
+    channelOnlyV12();
+    final db = open();
+    final key = ProgressKey.movie('1');
+    expect(
+      db.progress.begin(key).save(WatchProgress.watched(DateTime.utc(2027))),
+      isTrue,
+    );
+    expect(db.channelVideos({'1'}), isNotEmpty);
+    expect(db.progress.read(key), isNotNull);
+    db.reset();
+    db.close();
+    final reopened = sqlite3.open(path);
+    expect(reopened.select('SELECT * FROM channel_video'), isEmpty);
+    expect(reopened.select('SELECT * FROM watch_progress'), isEmpty);
+    reopened.close();
+  });
+
+  test('channel-only v12 gains progress without losing video observations', () {
+    channelOnlyV12();
+    final db = open();
+    final movie = ProgressKey.movie('1');
+    final episode = ProgressKey.episode('1', '1');
+    final at = DateTime.utc(2027);
+    const position = Duration(seconds: 42);
+    expect(db.progress.read(movie), isNull);
+    final writer = db.progress.begin(movie);
+    expect(writer.save(WatchProgress.resume(position, at)), isTrue);
+    expect(writer.save(WatchProgress.watched(at)), isTrue);
+    expect(
+      db.progress.begin(episode).save(WatchProgress.resume(position, at)),
+      isTrue,
+    );
+    db.close();
+
+    final reopened = open();
+    expect(reopened.progress.read(movie)!.watched, isTrue);
+    expect(reopened.progress.read(episode)!.position, position);
+    expect(reopened.progress.markWatched(movie, null), isTrue);
+    reopened.close();
+    final persisted = sqlite3.open(path);
+    checkChannel(persisted);
+    expect(
+      persisted.select('SELECT kind FROM watch_progress').single['kind'],
+      'series',
+    );
+    persisted.close();
+  });
+
+  test(
+    'v12 rejects an invalid progress conflict target and preserves both tables',
+    () {
+      channelOnlyV12();
+      final broken = sqlite3.open(path)
+        ..execute(
+          '''CREATE TABLE watch_progress(
+        kind TEXT, listing TEXT, episode TEXT, position_us INTEGER, updated_us INTEGER)''',
+        )
+        ..execute(
+          "INSERT INTO watch_progress VALUES('movies','1','',5000000,10)",
+        );
+      broken.close();
+      expect(open, throwsA(DatabaseFailure.migration));
+      final retry = sqlite3.open(path);
+      checkChannel(retry);
+      expect(retry.select('SELECT * FROM watch_progress').single.values, [
+        'movies',
+        '1',
+        '',
+        5000000,
+        10,
+      ]);
+      retry.execute(
+        'CREATE UNIQUE INDEX ids ON watch_progress(kind,listing,episode)',
+      );
+      retry.close();
+      expect(
+        open().progress.read(ProgressKey.movie('1'))!.position,
+        const Duration(seconds: 5),
+      );
+    },
+  );
+
+  test(
+    'v12 rolls back progress creation when later schema validation fails',
+    () {
+      channelOnlyV12();
+      final broken = sqlite3.open(path)
+        ..execute('ALTER TABLE favourites RENAME TO saved_favourites');
+      broken.close();
+      expect(open, throwsA(DatabaseFailure.migration));
+      final retry = sqlite3.open(path);
+      checkChannel(retry);
+      expect(
+        retry.select(
+          "SELECT name FROM sqlite_master WHERE name='watch_progress'",
+        ),
+        isEmpty,
+      );
+      retry.execute('ALTER TABLE saved_favourites RENAME TO favourites');
+      retry.close();
+      expect(open().progress.read(ProgressKey.movie('1')), isNull);
+    },
+  );
+
+  test(
+    'an interrupted writer leaves its last committed checkpoint readable',
+    () async {
+      final db = open();
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Movie')])
+        ..commit();
+      db.close();
+      final ready = ReceivePort(), exited = ReceivePort();
+      final isolate = await Isolate.spawn(
+        _playUntilInterrupted,
+        (path, ready.sendPort),
+        onError: ready.sendPort,
+        onExit: exited.sendPort,
+      );
+      try {
+        expect(await ready.first, isTrue);
+      } finally {
+        isolate.kill(priority: Isolate.immediate);
+        await exited.first;
+        ready.close();
+        exited.close();
+      }
+      expect(
+        open().progress.read(ProgressKey.movie('1'))!.position,
+        const Duration(seconds: 15),
+      );
+    },
+  );
+
+  test(
+    'incomplete progress schema rolls back the v11 upgrade and preserves data',
+    () {
+      final db = open();
+      final key = LibraryKey(LibraryKind.movies, '1');
+      db.save(key, enabled: true);
+      db.close();
+      final broken = sqlite3.open(path)
+        ..execute('DROP TABLE watch_progress')
+        ..execute('CREATE TABLE watch_progress (kind TEXT)')
+        ..userVersion = 11;
+      broken.close();
+      expect(open, throwsA(DatabaseFailure.migration));
+      final retry = sqlite3.open(path);
+      expect(retry.userVersion, 11);
+      retry.execute('DROP TABLE watch_progress');
+      retry.close();
+      expect(open().isSaved(key), isTrue);
+    },
+  );
+
+  test(
+    'v11 upgrade refuses progress columns without a unique conflict target',
+    () {
+      final db = open();
+      final key = LibraryKey(LibraryKind.movies, '1');
+      db.save(key, enabled: true);
+      db.close();
+      final broken = sqlite3.open(path)
+        ..execute('DROP TABLE watch_progress')
+        ..execute(
+          'CREATE TABLE watch_progress(kind TEXT,listing TEXT,episode TEXT,position_us INTEGER,updated_us INTEGER)',
+        )
+        ..userVersion = 11;
+      broken.close();
+      expect(open, throwsA(DatabaseFailure.migration));
+      final retry = sqlite3.open(path);
+      expect(retry.userVersion, 11);
+      retry.execute(
+        'CREATE UNIQUE INDEX ids ON watch_progress(kind,listing,episode)',
+      );
+      retry.close();
+      expect(open().isSaved(key), isTrue);
+    },
+  );
+
+  test('a failed progress write leaves the last checkpoint intact and emits nothing', () async {
+    final db = open();
+    db.beginSection(LibraryKind.movies)
+      ..stage([ListingRow('1', 'Movie')])
+      ..commit();
+    final key = ProgressKey.movie('1');
+    final writer = db.progress.begin(key);
+    final at = DateTime.utc(2027);
+    const position = Duration(seconds: 15);
+    writer.save(WatchProgress.resume(position, at));
+    final control = sqlite3.open(path);
+    control.execute(
+      "CREATE TRIGGER block_checkpoint BEFORE UPDATE ON watch_progress BEGIN SELECT RAISE(ABORT,'blocked'); END",
+    );
+    control.close();
+    final events = <DatabaseChange>[];
+    final subscription = db.changes.listen(events.add);
+    addTearDown(subscription.cancel);
+    expect(
+      () => writer.save(WatchProgress.watched(at)),
+      throwsA(DatabaseFailure.storage),
+    );
+    expect(db.progress.read(key)!.position, position);
+    await Future<void>.delayed(Duration.zero);
+    expect(events, isEmpty);
+  });
+
   test('v11 adds channel observations, persists across restart and isolates libraries', () {
     final old = open();
     old.beginSection(LibraryKind.live)

@@ -4,6 +4,8 @@ import 'search.dart';
 export 'guide.dart';
 export 'search.dart';
 
+part 'progress.dart';
+
 enum DatabaseFailure implements Exception {
   invalid,
   busy,
@@ -17,7 +19,7 @@ enum GroupAccess { normal, locked, unlocked }
 
 typedef PinAttempts = ({int failures, DateTime? retryAfter});
 
-enum DatabaseChange { catalogue, groups, favourites, guide, reset }
+enum DatabaseChange { catalogue, groups, favourites, guide, progress, reset }
 
 final class ChannelId {
   ChannelId(this.value) {
@@ -137,6 +139,8 @@ final class CatalogueTransaction {
 /// One app-private database for the current installation. Changes are
 /// non-replaying invalidations. Re-read a bounded page after each commit.
 abstract interface class LocalDatabase {
+  ProgressStore get progress;
+
   /// Protection is independent of group order and hidden status. Grants
   /// expire with this handle and must never be persisted or shared.
   GroupAccess groupAccess(LibraryKey key);

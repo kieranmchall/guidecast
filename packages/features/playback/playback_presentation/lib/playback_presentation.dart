@@ -10,17 +10,22 @@ import 'package:playback_domain/playback_domain.dart';
 
 part 'overlay.dart';
 
-enum _Control { play, toggle, rewind, forward }
+String _displayError(VideoProblem problem) =>
+    'Video output failed (${problem.code}). Retry playback or exit.';
+
+enum _Control { play, startOver, toggle, rewind, forward }
 
 const _opening = (
   phase: OnDemandPhase.loading,
+  resumeFailure: null,
   position: Duration.zero,
   seek: false,
   information: null,
 );
 
 final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
-  _OnDemandPlayer(this.watch, this.item, this.allowed) : super(_opening) {
+  _OnDemandPlayer(this.watch, this.item, this.allowed, this._restart)
+    : super(_opening) {
     on<OnDemandProgress>((progress, emit) {
       emit(progress);
     });
@@ -28,12 +33,21 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
       final current = state;
       try {
         switch (event) {
+          case _Control.startOver:
           case _Control.play:
             _subscription?.cancel();
             emit(_opening);
-            _subscription = watch.start(item, allowed).listen((value) {
-              if (!isClosed) add(value);
-            });
+            final restart =
+                _restart ||
+                event == _Control.startOver ||
+                current.phase == OnDemandPhase.ended ||
+                current.resumeFailure?.step == ResumeStep.restart;
+            _restart = false;
+            _subscription = watch
+                .start(restart ? item.fromStart() : item, allowed)
+                .listen((value) {
+                  if (!isClosed) add(value);
+                });
           case _Control.toggle:
             watch.toggle(current);
           case _Control.rewind:
@@ -44,6 +58,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
         watch.stop();
         emit((
           phase: OnDemandPhase.failed,
+          resumeFailure: null,
           position: Duration.zero,
           seek: false,
           information: null,
@@ -51,6 +66,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
       }
     });
   }
+  bool _restart;
   final WatchOnDemand watch;
   final OnDemandTarget item;
   final bool Function() allowed;
@@ -63,14 +79,30 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
   }
 }
 
+String _resumeMessage(ResumeFailure failure) {
+  final explanation = switch (failure.step) {
+    ResumeStep.read => 'Couldn’t read watch progress.',
+    ResumeStep.open => 'Couldn’t open watch progress.',
+    ResumeStep.restart => 'Couldn’t clear the saved position.',
+    ResumeStep.unavailable => 'Seeking is unavailable.',
+    ResumeStep.timeout => 'Timed out reaching the saved position.',
+    ResumeStep.rejected => 'The player rejected the saved position.',
+    ResumeStep.ended => 'Playback ended before the saved position.',
+    ResumeStep.interrupted => 'Playback stopped while resuming.',
+    ResumeStep.unknown => 'Couldn’t resume from the saved position.',
+  };
+  return '$explanation (${failure.code})';
+}
+
 Future<void> showOnDemand(
   BuildContext context,
   WatchOnDemand watch,
   OnDemandTarget item,
   GcVideoSurface surface,
-  bool Function() allowed,
-) async {
-  final player = _OnDemandPlayer(watch, item, allowed);
+  bool Function() allowed, {
+  bool restart = false,
+}) async {
+  final player = _OnDemandPlayer(watch, item, allowed, restart);
   final aspect = PlaybackAspect();
   try {
     player.add(_Control.play);
@@ -80,36 +112,52 @@ Future<void> showOnDemand(
         bloc: player,
         builder: (_, progress) {
           final phase = progress.phase;
+          final problem = progress.resumeFailure;
           final kind = item.episode == null ? 'movie' : 'episode';
-          final message = switch (phase) {
-            OnDemandPhase.loading => 'Opening $kind…',
-            OnDemandPhase.buffering => 'Buffering…',
-            OnDemandPhase.failed => 'Couldn’t play this $kind.',
-            OnDemandPhase.denied => 'Access to this $kind is restricted.',
-            OnDemandPhase.redirectBlocked =>
-              'Playback blocked by security policy.',
-            OnDemandPhase.rejected => 'Provider login rejected.',
-            OnDemandPhase.refused => 'Server refused playback.',
-            OnDemandPhase.cancelled => 'Playback stopped.',
-            OnDemandPhase.unsupported => 'Unsupported video format.',
-            OnDemandPhase.ended =>
-              item.episode == null ? 'Movie ended.' : 'Episode ended.',
-            _ => null,
-          };
+          final videoProblem = phase.videoProblem;
+          final message = videoProblem != null
+              ? _displayError(videoProblem)
+              : switch (phase) {
+                  OnDemandPhase.loading => 'Opening $kind…',
+                  OnDemandPhase.buffering => 'Buffering…',
+                  OnDemandPhase.failed =>
+                    problem == null
+                        ? 'Couldn’t play this $kind.'
+                        : _resumeMessage(problem),
+                  OnDemandPhase.denied => 'Access to this $kind is restricted.',
+                  OnDemandPhase.redirectBlocked =>
+                    'Playback blocked by security policy.',
+                  OnDemandPhase.rejected => 'Provider login rejected.',
+                  OnDemandPhase.refused => 'Server refused playback.',
+                  OnDemandPhase.cancelled => 'Playback stopped.',
+                  OnDemandPhase.unsupported => 'Unsupported video format.',
+                  OnDemandPhase.ended =>
+                    item.episode == null ? 'Movie ended.' : 'Episode ended.',
+                  _ => null,
+                };
           return AspectPlayback(
             aspect: aspect,
             surface: surface,
             exit: close,
             message: message,
             information: progress.information,
+            selectTrack: watch.selectTrack,
             announceEveryTune: false,
             terminal: phase.terminal,
             controls: (primary) => [
-              if (phase == OnDemandPhase.failed || phase == OnDemandPhase.ended)
+              if (phase == OnDemandPhase.failed ||
+                  phase == OnDemandPhase.ended ||
+                  videoProblem != null ||
+                  problem != null)
                 GcButton(
-                  label: phase == OnDemandPhase.failed ? 'Retry' : 'Replay',
+                  label: phase == OnDemandPhase.ended ? 'Replay' : 'Retry',
                   focusNode: primary,
                   onPressed: () => player.add(_Control.play),
+                ),
+              if (problem != null && problem.step != ResumeStep.restart)
+                GcButton(
+                  label: 'Start over',
+                  onPressed: () => player.add(_Control.startOver),
                 ),
               if (message == null) ...[
                 GcButton(
@@ -141,6 +189,46 @@ Future<void> showOnDemand(
 }
 
 typedef _LiveState = ({LiveStatus status, PlaybackInformation? information});
+
+String _liveFailure(List<LiveIncompatibility> issues) {
+  if (issues.isEmpty)
+    return 'Unable to play this channel. Playback requires a connection to your provider.';
+  String explain(LiveIncompatibility issue) {
+    final format = issue.format == LiveFormat.hls ? 'HLS' : 'MPEG-TS';
+    final subject = issue.operation == LiveOperation.refresh
+        ? '$format refresh'
+        : format;
+    final reason = switch (issue.cause) {
+      LiveCause.unknown when issue.operation == LiveOperation.player =>
+        'stopped playing',
+      LiveCause.unknown => 'could not start',
+      LiveCause.missing => 'stream was not found',
+      LiveCause.mediaType => 'format is unsupported',
+      LiveCause.masterPlaylist => 'needs a simpler playlist',
+      LiveCause.oversized => 'playlist is too large',
+      LiveCause.invalidEncoding => 'playlist text is unreadable',
+      LiveCause.invalidHeader => 'playlist header is invalid',
+      LiveCause.invalidSequence => 'playlist order is invalid',
+      LiveCause.invalidTargetDuration => 'playlist timing is invalid',
+      LiveCause.targetLimit => 'segments are too long',
+      LiveCause.missingDuration => 'segment duration is missing',
+      LiveCause.missingSegment => 'segment is missing',
+      LiveCause.afterEnd => 'playlist continues after its end',
+      LiveCause.empty => 'playlist is empty',
+      LiveCause.alternateRendition => 'has unsupported alternate streams',
+      LiveCause.key => 'has unsupported key settings',
+      LiveCause.byteRange => 'needs unsupported byte ranges',
+      LiveCause.discontinuity => 'has unsupported stream breaks',
+      LiveCause.initMap => 'needs an unsupported initial segment',
+      LiveCause.unknownFeature => 'has an unsupported playlist feature',
+      LiveCause.trackLimit => 'has too many tracks',
+      LiveCause.frameLimit => 'picture is too large',
+    };
+    return '$subject $reason (${issue.code}).';
+  }
+
+  return "${issues.map(explain).join(' ')} Try another channel.";
+}
 
 bool _terminal(LiveStatus status) => switch (status) {
   LiveStatus.failed ||
@@ -288,6 +376,7 @@ class _BrowserState extends State<LiveBrowser> {
             return AspectPlayback(
               aspect: _aspect,
               information: state.information,
+              selectTrack: session.selectTrack,
               surface: _picture,
               exit: () {
                 _dismissedPending =
@@ -306,7 +395,10 @@ class _BrowserState extends State<LiveBrowser> {
                   'The streaming server is limiting requests. Try again later.',
                 LiveStatus.blocked =>
                   'Stream refused. Check your server settings.',
-                LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
+                LiveStatus.failed =>
+                  session.videoProblem != null
+                      ? _displayError(session.videoProblem!)
+                      : _liveFailure(session.incompatibilities),
               },
               terminal: _terminal(status),
               controls: (primary) => [

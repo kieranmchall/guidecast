@@ -25,6 +25,8 @@ Serialise all provider work across jobs. Keep the usual private home and its sha
 
 The command imports only the selected section in memory, checks catalogue visibility and group access and uses the application's production session, resolver and libmpv with silent audio. An explicitly configured HTTP provider grants consent for that origin alone. TLS, destination validation, DNS pinning and isolation stay in the player. The check accepts only new native video frames, at least two seconds of advancing playback and a selected audio track. An on-demand case also requires a seek to 90 seconds, another successful range response, fresh video and renewed advancement. A short or fully cached item cannot establish this evidence. Hardware picture, speakers and A/V sync require separate verification.
 
+Terminal video output failures use the existing `result` field. The fixed categories are `videoRegistry`, `videoContext`, `videoTexture`, `videoRenderer`, `videoSurface`, `videoDraw` and `videoOutput` for an unknown cause. No renderer text is recorded. The headless software check cannot verify Flutter texture presentation.
+
 ### Authentication and account activity
 
 The fixed `result` identifies where verification stopped. A failed sign-in ends the run immediately. The second idle check occurs only after successful initial authentication and catalogue selection. Never retry a rejection to diagnose it.
@@ -82,6 +84,12 @@ A blocked redirect fails the check. Stop immediately, even when audio was select
 The operation is captured at request start. `open` covers initial loading, `read` covers continued reads, `reposition` covers native repositioning before an explicit seek and `seekRead` covers repositioning started after the command. The last category does not prove the command succeeded. The verifier clears decoded and advancement evidence when it seeks. A selected audio track can remain set across that reset.
 
 The response stage identifies the responding side as `provider` or `delegated`. Fixed refusal reasons are `missingRedirect`, `emptyRedirect`, `invalidRedirect`, `crossOrigin`, `sameOriginPolicy` and `redirectLimit`. A local policy refusal during connection or header processing ends in `connection.localPolicy` or `headers.localPolicy`. Missing or inconsistent diagnostics retain `blockedRedirect`. Never infer a specific stage from an older generic result.
+
+### Isolated live incompatibility
+
+For a known incompatibility, `result` contains `unsupported.<format>.<operation>.<stage>.<cause>`. The player supplies only [fixed categories](../../../packages/shared/player/README.md#live-incompatibility-diagnostics). For example, `unsupported.hls.open.response.http415` identifies the initial response. A master playlist produces `unsupported.hls.open.manifest.masterPlaylist`. Track and frame limits use the player operation. An unknown cause without a fixed mapping retains `unsupported`. Never include a tag, address or exception in the result.
+
+An isolated HLS failure ends that check. A successful isolated TS check cannot explain the HLS failure or demonstrate that the guide switched formats automatically. Keep the two records separate and verify transitions with the controlled guide tests.
 
 ### Seek checks
 

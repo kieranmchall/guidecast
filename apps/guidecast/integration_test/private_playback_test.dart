@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:catalogue_data/catalogue_data.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
+import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
 import 'package:test/test.dart';
 
@@ -13,6 +14,17 @@ import 'private_playback_fixture.dart' show alternateHost, simulatedHost;
 const _head = '0000000000000000000000000000000000000000';
 
 void main() {
+  test('output failure categories remain distinct and contain no raw text', () {
+    final causes = PlayerFailure.values.where(
+      (cause) => cause.name.startsWith('video'),
+    );
+    expect(causes, hasLength(7));
+    for (final cause in causes) {
+      expect(playbackFailure(cause, false).name, cause.name);
+      expect(playbackFailure(cause, null).name, cause.name);
+    }
+    expect(playbackFailure(PlayerFailure.decode, false), Outcome.seekCommand);
+  });
   final executable = File(
     '../../build/private-fixture/bundle/bin/private_playback_fixture',
   ).absolute.path;
@@ -311,6 +323,20 @@ void main() {
                 ? 403
                 : 503;
             reply.write('fixture-body');
+          } else if (mode == 'live404' || mode == 'live415') {
+            reply.statusCode = mode == 'live404' ? 404 : 415;
+            reply.write('fixture-private');
+          } else if (mode == 'badHeader') {
+            reply.write('fixture-private');
+          } else if (mode == 'tooLarge') {
+            reply.write('x' * (1024 * 1024 + 1));
+          } else if (mode == 'master' || mode == 'feature') {
+            reply.write('#EXTM3U\n');
+            reply.write(
+              mode == 'master'
+                  ? '#EXT-X-STREAM-INF:fixture-private\n'
+                  : '#fixture-private\n',
+            );
           } else if (path.endsWith('7.m3u8')) {
             reply.write(
               '#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXTINF:8,\n/part.ts\n#EXT-X-ENDLIST\n',
@@ -408,6 +434,7 @@ void main() {
     int status,
     Outcome expected, {
     String? redirect,
+    String? unsupported,
   }) async {
     final raw = process.stdout.transform(utf8.decoder).join();
     final errors = process.stderr.transform(utf8.decoder).join();
@@ -455,7 +482,8 @@ void main() {
     expect(data['revision'], _head);
     expect(data['case'], env['GUIDECAST_PLAYBACK_CASE']);
     if (redirect != null) expect(expected, Outcome.blockedRedirect);
-    expect(data['result'], redirect ?? expected.name);
+    if (unsupported != null) expect(expected, Outcome.unsupported);
+    expect(data['result'], unsupported ?? redirect ?? expected.name);
     expect(data['cleanup'], isTrue);
     for (final key in ['decoded', 'advanced', 'audio']) {
       expect(data[key], isA<bool>());
@@ -836,6 +864,27 @@ void main() {
       );
       expect(auth, 2);
       expect(streams, count);
+    });
+  }
+  for (final (scenario, code) in [
+    ('live404', 'response.http404'),
+    ('live415', 'response.http415'),
+    ('badHeader', 'manifest.invalidHeader'),
+    ('tooLarge', 'manifest.oversized'),
+    ('master', 'manifest.masterPlaylist'),
+    ('feature', 'manifest.unknownFeature'),
+  ]) {
+    test('isolated HLS single request and fixed result $scenario', () async {
+      mode = scenario;
+      env['GUIDECAST_PLAYBACK_CASE'] = 'liveHls';
+      await verify(
+        await start(),
+        1,
+        Outcome.unsupported,
+        unsupported: 'unsupported.hls.open.$code',
+      );
+      expect(auth, 2);
+      expect(streams, 1);
     });
   }
   for (final scenario in ['limit', 'denied', 'failure']) {

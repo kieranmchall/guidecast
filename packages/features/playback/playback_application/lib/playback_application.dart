@@ -27,6 +27,8 @@ final class WatchOnDemand {
     _session.seek(target.isNegative ? Duration.zero : target);
   }
 
+  TrackResult selectTrack(PlaybackTrack choice) => _session.selectTrack(choice);
+
   void stop() => _session.stop();
 }
 
@@ -86,10 +88,18 @@ final class PlaybackSession {
   LiveStatus _status = LiveStatus.idle;
   LiveStatus get status => _status;
   LiveChannel? _channel;
+  VideoProblem? _videoProblem;
+  VideoProblem? get videoProblem =>
+      _status == LiveStatus.failed ? _videoProblem : null;
   String? get channelId => _channel?.id;
   String? get channelLabel => _channel?.label;
   PlaybackInformation? get information =>
       _status == LiveStatus.playing ? _transport.information : null;
+  // Preserve the first incompatible attempt only while trying the fallback.
+  // Neither attempt is shown while the fallback can still succeed.
+  final _issues = <LiveIncompatibility>[];
+  List<LiveIncompatibility> get incompatibilities =>
+      _status == LiveStatus.failed ? List.unmodifiable(_issues) : const [];
   LiveFormat _format = LiveFormat.hls;
   StreamSubscription<LiveEvent>? _events;
   Timer? _timer;
@@ -104,6 +114,8 @@ final class PlaybackSession {
   void tune(LiveChannel channel) {
     if (_states.isClosed) return;
     _release();
+    _videoProblem = null;
+    _issues.clear();
     _channel = channel;
     _format = LiveFormat.hls;
     _attempt = 0;
@@ -111,8 +123,17 @@ final class PlaybackSession {
     _start();
   }
 
+  TrackResult selectTrack(PlaybackTrack choice) => _status == LiveStatus.playing
+      ? _transport.selectTrack(choice)
+      : TrackResult.inactive;
+
   void retry() {
-    if (_status == LiveStatus.failed && _channel != null) tune(_channel!);
+    if (_status != LiveStatus.failed || _channel == null) return;
+    if (_videoProblem == null) return tune(_channel!);
+    // A display failure must not switch back to an already rejected format.
+    _videoProblem = null;
+    _publish(LiveStatus.loading);
+    _start();
   }
 
   void _start() {
@@ -121,6 +142,7 @@ final class PlaybackSession {
       if (generation != _generation) return;
       switch (event) {
         case LiveEvent.playing:
+          _issues.clear();
           _timer?.cancel();
           _timer = null;
           _publish(LiveStatus.playing);
@@ -130,11 +152,19 @@ final class PlaybackSession {
         case LiveEvent.interrupted:
           _reconnect();
         case LiveEvent.incompatible:
+          _issues.add(
+            _transport.incompatibility ??
+                LiveIncompatibility(
+                  _format,
+                  LiveOperation.open,
+                  LiveCause.unknown,
+                ),
+          );
           if (_format == LiveFormat.hls) {
             _format = LiveFormat.transportStream;
-            _reconnect();
+            _reconnect(incompatible: true);
           } else {
-            _finish(LiveStatus.failed);
+            _finish(LiveStatus.failed, incompatible: true);
           }
         case LiveEvent.rejected:
           _finish(LiveStatus.rejected);
@@ -145,6 +175,9 @@ final class PlaybackSession {
         case LiveEvent.blocked:
           _finish(LiveStatus.blocked);
         case LiveEvent.failed:
+          if (_transport case VideoFailureSource(:final videoProblem)) {
+            _videoProblem = videoProblem;
+          }
           _finish(LiveStatus.failed);
       }
     }
@@ -162,9 +195,10 @@ final class PlaybackSession {
     }
   }
 
-  void _reconnect() {
+  void _reconnect({bool incompatible = false}) {
     _release();
     if (_attempt >= 2) {
+      if (!incompatible) _issues.clear();
       _publish(LiveStatus.failed);
       return;
     }
@@ -184,7 +218,8 @@ final class PlaybackSession {
     _transport.stop();
   }
 
-  void _finish(LiveStatus status) {
+  void _finish(LiveStatus status, {bool incompatible = false}) {
+    if (!incompatible) _issues.clear();
     _release();
     _publish(status);
   }
@@ -198,6 +233,7 @@ final class PlaybackSession {
   void dispose() {
     if (_states.isClosed) return;
     _release();
+    _issues.clear();
     _channel = null;
     unawaited(_states.close());
   }

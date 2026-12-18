@@ -14,12 +14,17 @@ final class _Feed implements GcVideoComposer {
   void Function(double?) get positionCaptions =>
       (bottom) => positionCaptionsFor(player, bottom);
   @override
-  Stream<({Uint8List rgba, int columns, int rows})?> get frames =>
-      framesFor(player).map(
-        (frame) => frame == null
-            ? null
-            : (rgba: frame.rgba, columns: frame.columns, rows: frame.rows),
-      );
+  Stream<({Uint8List? rgba, int? textureId, int columns, int rows})?>
+  get frames => framesFor(player).map(
+    (frame) => frame == null
+        ? null
+        : (
+            rgba: frame.rgba,
+            textureId: frame.textureId,
+            columns: frame.columns,
+            rows: frame.rows,
+          ),
+  );
 }
 
 /// Create once alongside the engine. Moving the surface never opens media.
