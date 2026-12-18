@@ -1,0 +1,303 @@
+import 'dart:async';
+
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_domain/subtitle_matching.dart';
+import 'package:test/test.dart';
+
+final class _Player implements OnDemandSession, SubtitlePlaybackAccess {
+  bool active = true;
+  @override
+  bool canSearchSubtitles(int generation) => generation == 7 && active;
+  @override
+  Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) =>
+      Stream.value((
+        phase: OnDemandPhase.paused,
+        position: const Duration(seconds: 9),
+        information: PlaybackInformation(7, item.identity, fps: 24),
+        seek: false,
+        resumeFailure: null,
+      ));
+  @override
+  void stop() {}
+  @override
+  TrackResult selectTrack(PlaybackTrack choice) => TrackResult.accepted;
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      fail('Unexpected player command');
+}
+
+final class _Directory implements SubtitleDirectory {
+  late Completer<List<SubtitleFile>> reply;
+  late SubtitleMetadata sent;
+  late Future<void> cancellation;
+  @override
+  Future<List<SubtitleFile>> search(
+    SubtitleMetadata query, {
+    required Future<void> cancelled,
+  }) {
+    sent = query;
+    cancellation = cancelled;
+    reply = Completer();
+    return reply.future;
+  }
+}
+
+const movie = OnDemandTarget('1', '[Arc] Echo 9X [HD]', format: 'mp4');
+const id = SubtitleId(SubtitleSource.imdb, 'm9');
+const hints = SubtitleMetadata(
+  SubtitleMedia.movie,
+  'Echo 9X',
+  language: 'en',
+  feedLabel: 'Arc',
+  movieId: id,
+  year: 2021,
+);
+Future<List<SubtitleOffer>?> submit(SubtitleLookup lookup) =>
+    lookup.search(title: 'Echo 9X', language: 'fr', year: '2021');
+
+void main() {
+  final errors = SubtitleSearchProblem.values;
+  test('search and handoff codes are unique', () {
+    expect(errors.map((e) => e.code).toSet(), hasLength(errors.length));
+  });
+
+  final directory = _Directory();
+  late WatchOnDemand watch;
+  late PlaybackInformation info;
+  late SubtitleLookup lookup;
+  late _Player player;
+  late bool allowed, reject;
+  late List<bool Function()> active;
+  late List<SubtitleFile> selected;
+  Future<PlaybackInformation> start(OnDemandTarget item) async =>
+      (await watch.start(item, () => allowed).first).information!;
+
+  setUp(() async {
+    player = _Player();
+    allowed = true;
+    reject = false;
+    active = [];
+    selected = [];
+    watch = WatchOnDemand(
+      player,
+      subtitles: directory,
+      subtitleMetadata: (_) => hints,
+      preferredLanguage: 'fr',
+      receiveSubtitle:
+          (file, {required selection, required generation, required current}) {
+            if (reject) throw StateError('internal detail');
+            selected.add(file);
+            active.add(current);
+          },
+    );
+    info = await start(movie);
+    lookup = watch.openSubtitleSearch(info)!;
+  });
+
+  Future<List<SubtitleOffer>> results() async {
+    final future = submit(lookup);
+    directory.reply.complete([SubtitleFile(directory.sent)]);
+    return (await future)!;
+  }
+
+  test('prefill and ranking preserve exact file identity across identical alternatives', () async {
+    expect(lookup.initial.title, 'Echo 9X');
+    expect(lookup.initial.language, 'fr');
+    expect(lookup.initial.year, 2021);
+    final pending = submit(lookup);
+    final request = directory.sent;
+    expect(request.movieId, id);
+    expect(request.feedLabel, isNull);
+    expect(request.framesPerSecond, 24);
+    final second = SubtitleFile(request);
+    directory.reply.complete([SubtitleFile(request), second]);
+    final offers = (await pending)!;
+    expect(offers.map((o) => o.review), everyElement(SubtitleReview.tie));
+    expect(selected, isEmpty);
+    lookup.choose(offers.last);
+    expect(selected.single, same(second));
+    expect(
+      () => lookup.choose(offers.first),
+      throwsA(SubtitleSearchProblem.stale),
+    );
+    lookup.close();
+    expect(active.single(), isTrue);
+    watch.selectTrack(
+      const PlaybackTrack('Off', subtitle: true, selected: false),
+    );
+    expect(active.single(), isFalse);
+  });
+
+  test(
+    'observed revocation survives reauthorization and session invalidation',
+    () async {
+      lookup.choose((await results()).single);
+      allowed = false;
+      expect(active.single(), isFalse);
+      allowed = true;
+      expect(active.single(), isFalse);
+      lookup.choose((await results()).single);
+      watch.episodes.invalidate();
+      expect(active.last(), isFalse);
+      expect(watch.openSubtitleSearch(info), isNull);
+    },
+  );
+
+  test(
+    'unknown or contradictory episode metadata is never attached to this tune',
+    () async {
+      const episode = OnDemandTarget(
+        '8',
+        'Luma',
+        format: 'mp4',
+        episode: (id: '9', title: 'Echo', season: 1, number: 2),
+      );
+      for (final number in [(1, 2), (1, 3)]) {
+        watch = WatchOnDemand(
+          player,
+          subtitles: directory,
+          subtitleMetadata: (_) => SubtitleMetadata(
+            SubtitleMedia.episode,
+            'Luma',
+            language: 'fr',
+            episodeId: id,
+            episodeTitle: 'Echo',
+            number: number,
+          ),
+        );
+        final info = await start(episode);
+        final form = watch.openSubtitleSearch(info)!;
+        expect(form.initial.number, (1, 2));
+        expect(form.initial.episodeId, number == (1, 2) ? id : null);
+      }
+    },
+  );
+
+  test('no receiver reports the specific handoff problem', () async {
+    watch = WatchOnDemand(player, subtitles: directory);
+    final info = await start(movie);
+    lookup = watch.openSubtitleSearch(info)!;
+    final offer = (await results()).single;
+    expect(
+      () => lookup.choose(offer),
+      throwsA(SubtitleSearchProblem.noReceiver),
+    );
+  });
+
+  test('replacement and stop revoke the previous receiver', () async {
+    lookup.choose((await results()).single);
+    lookup.choose((await results()).single);
+    expect(active.first(), isFalse);
+    expect(active.last(), isTrue);
+    watch.stop();
+    expect(active.last(), isFalse);
+    expect(watch.openSubtitleSearch(info), isNull);
+  });
+
+  test(
+    'a cancelled request cannot displace a newer response or offer',
+    () async {
+      final old = (await results()).single;
+      final pending = submit(lookup);
+      final lateReply = directory.reply;
+      final signal = directory.cancellation;
+      final fresh = (await results()).single;
+      await signal;
+      expect(await pending, isNull);
+      lateReply.completeError(StateError('internal detail'));
+      expect(() => lookup.choose(old), throwsA(SubtitleSearchProblem.stale));
+      lookup.choose(fresh);
+      expect(selected, hasLength(1));
+    },
+  );
+
+  test(
+    'same display identity and generation never revive a previous tune',
+    () async {
+      final pending = submit(lookup);
+      final reply = directory.reply;
+      final fresh = await start(
+        const OnDemandTarget('2', '[Arc] Echo 9X [HD]', format: 'mp4'),
+      );
+      expect(await pending, isNull);
+      reply.complete([SubtitleFile(directory.sent)]);
+      expect(watch.openSubtitleSearch(info), isNull);
+      await expectLater(submit(lookup), throwsA(SubtitleSearchProblem.denied));
+      expect(watch.openSubtitleSearch(fresh), isNotNull);
+      expect(selected, isEmpty);
+    },
+  );
+
+  for (final pin in [false, true]) {
+    test(
+      'recheck ${pin ? "PIN" : "tune"} before search, publication and transfer',
+      () async {
+        void permit(bool value) {
+          if (pin) {
+            allowed = value;
+          } else {
+            player.active = value;
+          }
+        }
+
+        final pending = submit(lookup);
+        permit(false);
+        directory.reply.complete([SubtitleFile(directory.sent)]);
+        await expectLater(pending, throwsA(SubtitleSearchProblem.denied));
+        await expectLater(
+          submit(lookup),
+          throwsA(SubtitleSearchProblem.denied),
+        );
+        expect(watch.openSubtitleSearch(info), isNull);
+        permit(true);
+        final offer = (await results()).single;
+        permit(false);
+        expect(
+          () => lookup.choose(offer),
+          throwsA(SubtitleSearchProblem.selectionDenied),
+        );
+        permit(true);
+        expect(
+          () => lookup.choose(offer),
+          throwsA(SubtitleSearchProblem.stale),
+        );
+        expect(selected, isEmpty);
+      },
+    );
+  }
+
+  test(
+    'typed failures are recoverable and transfer errors stay private',
+    () async {
+      for (final (error, expected) in [
+        for (final issue in [
+          SubtitleSearchProblem.expired,
+          SubtitleSearchProblem.quota,
+          SubtitleSearchProblem.offline,
+        ])
+          (issue, issue),
+        (TimeoutException('internal detail'), SubtitleSearchProblem.timeout),
+        (StateError('internal detail'), SubtitleSearchProblem.unknown),
+      ]) {
+        final pending = submit(lookup);
+        directory.reply.completeError(error);
+        await expectLater(pending, throwsA(expected));
+      }
+      final pending = submit(lookup);
+      directory.reply.complete(List.filled(101, SubtitleFile(directory.sent)));
+      await expectLater(pending, throwsA(SubtitleSearchProblem.malformed));
+      final offer = (await results()).single;
+      expect(offer.review, isNull);
+      reject = true;
+      expect(
+        () => lookup.choose(offer),
+        throwsA(SubtitleSearchProblem.transfer),
+      );
+      expect(selected, isEmpty);
+      reject = false;
+      lookup.choose((await results()).single);
+      expect(selected, hasLength(1));
+    },
+  );
+}

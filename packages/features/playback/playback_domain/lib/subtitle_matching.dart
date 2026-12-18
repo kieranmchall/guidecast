@@ -2,6 +2,8 @@
 /// The caller must present the alternatives and wait for an explicit choice.
 library;
 
+part 'src/subtitle_search.dart';
+
 enum SubtitleMedia { movie, episode }
 
 enum SubtitleSource { imdb, tmdb }
@@ -84,7 +86,10 @@ final class SubtitleMetadata {
 }
 
 final _spaces = RegExp(r'\s+');
-final _quality = RegExp(r'(?: \[(?:hd|uhd|4k|720p|1080p|2160p)\])+$');
+final _quality = RegExp(
+  r'(?: \[(?:hd|uhd|4k|720p|1080p|2160p)\])+$',
+  caseSensitive: false,
+);
 final _language = RegExp(r'^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$');
 
 String _normal(String? text) =>
@@ -93,11 +98,16 @@ String _normal(String? text) =>
 /// Only explicit feed prefixes and terminal, bracketed quality tags are
 /// disposable. Preserve years, numerals within names and unrecognised tags.
 String cleanSubtitleTitle(String title, {String? feedLabel}) {
-  var name = _normal(title);
+  return subtitleSearchTitle(title, feedLabel: feedLabel).toLowerCase();
+}
+
+/// Keep the original capitalisation in the editable draft.
+String subtitleSearchTitle(String title, {String? feedLabel}) {
+  var name = title.trim().replaceAll(_spaces, ' ');
   final label = _normal(feedLabel);
   if (label.isNotEmpty) {
     for (final prefix in ['[$label]', '$label | ']) {
-      if (name.startsWith(prefix)) {
+      if (name.toLowerCase().startsWith(prefix)) {
         name = name.substring(prefix.length).trimLeft();
         break;
       }

@@ -1,0 +1,257 @@
+part of 'playback_presentation.dart';
+
+String _searchIssue(SubtitleSearchProblem error) {
+  final message = switch (error) {
+    SubtitleSearchProblem.unavailable => 'OpenSubtitles search is unavailable in this build. Go back to the track menu.',
+    SubtitleSearchProblem.title => 'Enter a title without links or file paths.',
+    SubtitleSearchProblem.language => 'Enter a language code such as en or fr.',
+    SubtitleSearchProblem.year => 'Correct the year or leave it empty.',
+    SubtitleSearchProblem.episode =>
+      'Check the episode title and numbers. Use season 0 for specials.',
+    SubtitleSearchProblem.denied || SubtitleSearchProblem.selectionDenied =>
+      'Access changed. Return to the library.',
+    SubtitleSearchProblem.empty => 'No matches. Check the title, language and episode details and search again.',
+    SubtitleSearchProblem.expired =>
+      'Sign-in expired. Reconnect OpenSubtitles in Settings.',
+    SubtitleSearchProblem.quota => 'Search limit reached. Try again later.',
+    SubtitleSearchProblem.offline => 'Check your connection and try again.',
+    SubtitleSearchProblem.malformed =>
+      'Unexpected search response. Try again later.',
+    SubtitleSearchProblem.timeout => 'Search timed out. Try again.',
+    SubtitleSearchProblem.unknown => 'Search failed. Try again later.',
+    SubtitleSearchProblem.stale => 'Results changed. Search again.',
+    SubtitleSearchProblem.noReceiver =>
+      'This player cannot use external subtitles. Go back to the track menu.',
+    SubtitleSearchProblem.transfer =>
+      'Could not pass the selection to the player. Search again.',
+  };
+  return '$message (${error.code})';
+}
+
+String _details(SubtitleOffer offer) {
+  final note = switch (offer.review) {
+    null => 'Likely match',
+    SubtitleReview.renumberedSpecial => 'Check numbering',
+    SubtitleReview.unverifiedItem => 'Check title',
+    SubtitleReview.unverifiedSeries => 'Check series',
+    SubtitleReview.unverifiedYear => 'Check year',
+    SubtitleReview.release => 'Check release',
+    SubtitleReview.frameRate => 'Check frame rate',
+    SubtitleReview.tie => 'Multiple versions',
+    SubtitleReview.alternative => 'Alternative version',
+  };
+  return [
+    if (offer.review != null) 'Uncertain',
+    note,
+    offer.language,
+    if (offer.year case final year?) '$year',
+    if (offer.number case (final season, final episode)) 'S$season E$episode',
+    offer.release.isEmpty ? 'Unknown release' : offer.release,
+    if (offer.frameRate case final rate?) '$rate fps',
+    if (offer.hearingImpaired case final hi?)
+      hi ? 'Hearing-impaired captions' : 'Standard subtitles',
+  ].join(' · ');
+}
+
+final class _SearchView {
+  const _SearchView({this.problem, this.offers = const []}) : busy = false;
+  // The pending view also identifies this request across edits and retries.
+  _SearchView.pending() : busy = true, problem = null, offers = const [];
+  final bool busy;
+  final SubtitleSearchProblem? problem;
+  final List<SubtitleOffer> offers;
+}
+
+final class _SearchCubit extends Cubit<_SearchView> {
+  _SearchCubit(this.lookup)
+    : super(
+        _SearchView(
+          problem: lookup.available ? null : SubtitleSearchProblem.unavailable,
+        ),
+      );
+
+  final SubtitleLookup lookup;
+  late String title = lookup.initial.title;
+  late String language = lookup.initial.language;
+  late String year = lookup.initial.year?.toString() ?? '';
+  late String season = lookup.season?.toString() ?? '';
+  late String episode = lookup.episode?.toString() ?? '';
+  late String episodeTitle = lookup.initial.episodeTitle ?? '';
+
+  void edit() {
+    if (isClosed || !lookup.available) return;
+    lookup.cancel();
+    emit(const _SearchView());
+  }
+
+  Future<void> submit() async {
+    if (isClosed || state.busy) return;
+    final pending = _SearchView.pending();
+    emit(pending);
+    try {
+      final offers = await lookup.search(
+        title: title,
+        language: language,
+        year: year,
+        season: season,
+        episode: episode,
+        episodeTitle: episodeTitle,
+      );
+      if (!isClosed && state == pending && offers != null) {
+        emit(_SearchView(offers: offers));
+      }
+    } on SubtitleSearchProblem catch (error) {
+      if (!isClosed && state == pending) emit(_SearchView(problem: error));
+    }
+  }
+
+  bool choose(SubtitleOffer offer) {
+    if (isClosed || !state.offers.contains(offer)) return false;
+    try {
+      lookup.choose(offer);
+      return true;
+    } on SubtitleSearchProblem catch (error) {
+      emit(_SearchView(problem: error));
+      return false;
+    }
+  }
+
+  @override
+  Future<void> close() {
+    lookup.close();
+    return super.close();
+  }
+}
+
+class _SubtitleSearch extends StatefulWidget {
+  const _SubtitleSearch({
+    super.key,
+    required this.lookup,
+    required this.back,
+    required this.chosen,
+  });
+  final SubtitleLookup lookup;
+  final void Function() back, chosen;
+
+  @override
+  State<_SubtitleSearch> createState() => _SubtitleSearchState();
+}
+
+class _SubtitleSearchState extends State<_SubtitleSearch> {
+  late final _bloc = _SearchCubit(widget.lookup);
+  final _search = FocusNode(), _first = FocusNode(), _back = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    GcFocus.afterLayout(widget.lookup.available ? _search : _back);
+  }
+
+  @override
+  void dispose() {
+    _bloc.close();
+    _back.dispose();
+    _first.dispose();
+    _search.dispose();
+    super.dispose();
+  }
+
+  Widget _field(String label, String value, void Function(String) update) =>
+      GcTextField(
+        label: label,
+        initialValue: value,
+        onChanged: (text) {
+          update(text);
+          _bloc.edit();
+        },
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final tv = widget.lookup.initial.media == SubtitleMedia.episode;
+    return GcPage(
+      title: 'Search OpenSubtitles',
+      body: GcSections(
+        primary: GcPanel(
+          title: tv ? 'Episode details' : 'Movie details',
+          child: GcForm(
+            children: [
+              _field(
+                tv ? 'Series title' : 'Movie title',
+                _bloc.title,
+                (v) => _bloc.title = v,
+              ),
+              _field(
+                'Language code',
+                _bloc.language,
+                (v) => _bloc.language = v,
+              ),
+              if (tv) ...[
+                _field('Season', _bloc.season, (v) => _bloc.season = v),
+                _field('Episode', _bloc.episode, (v) => _bloc.episode = v),
+                _field(
+                  'Episode title',
+                  _bloc.episodeTitle,
+                  (v) => _bloc.episodeTitle = v,
+                ),
+              ] else
+                _field('Year (optional)', _bloc.year, (v) => _bloc.year = v),
+            ],
+          ),
+        ),
+        secondary: BlocConsumer<_SearchCubit, _SearchView>(
+          bloc: _bloc,
+          listener: (_, view) {
+            if (view.offers.isNotEmpty) GcFocus.afterLayout(_first);
+            if (view.problem != null) GcFocus.afterLayout(_search);
+          },
+          builder: (_, view) => GcPanel(
+            title: 'Subtitle files',
+            child: GcForm(
+              children: [
+                if (widget.lookup.available)
+                  GcButton(
+                    label: view.busy ? 'Cancel search' : 'Search',
+                    focusNode: _search,
+                    onPressed: view.busy ? _bloc.edit : _bloc.submit,
+                  ),
+                GcButton(
+                  label: 'Back to tracks',
+                  kind: GcButtonKind.secondary,
+                  focusNode: _back,
+                  onPressed: widget.back,
+                ),
+                if (view.problem case final issue?)
+                  GcStatus(
+                    message: _searchIssue(issue),
+                    kind: GcStatusKind.error,
+                  )
+                else if (view.busy)
+                  const GcStatus(
+                    message: 'Searching…',
+                    kind: GcStatusKind.loading,
+                  )
+                else if (view.offers.isEmpty)
+                  const GcStatus(
+                    message: 'Check the details, then search for subtitles.',
+                  ),
+                for (final offer in view.offers) ...[
+                  GcStatus(message: _details(offer)),
+                  GcButton(
+                    key: ValueKey(offer),
+                    focusNode: offer == view.offers.first ? _first : null,
+                    label: 'Choose file ${offer.position}',
+                    kind: GcButtonKind.secondary,
+                    onPressed: () {
+                      if (_bloc.choose(offer)) widget.chosen();
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

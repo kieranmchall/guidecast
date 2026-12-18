@@ -1,13 +1,28 @@
 import 'dart:async';
 
 import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_domain/subtitle_matching.dart';
 
 part 'channel_switching.dart';
 part 'next_episode.dart';
+part 'subtitle_search.dart';
 
 /// Detail retrieval is independent of playback eligibility.
 final class WatchOnDemand {
-  WatchOnDemand(this._session);
+  WatchOnDemand(
+    this._session, {
+    this.subtitles,
+    this.receiveSubtitle,
+    this.subtitleMetadata,
+    this.preferredLanguage = 'en',
+  });
+  final SubtitleDirectory? subtitles;
+  final SubtitleReceiver? receiveSubtitle;
+  final SubtitleMetadata? Function(OnDemandTarget)? subtitleMetadata;
+  final String preferredLanguage;
+  _SubtitlePlayback? _playback;
+  SubtitleLookup? openSubtitleSearch(PlaybackInformation info) =>
+      _playback?.open(info);
   final OnDemandSession _session;
   final episodes = EpisodeCountdown();
   Stream<void> get accessChanges => switch (_session) {
@@ -17,8 +32,13 @@ final class WatchOnDemand {
   static const skip = Duration(seconds: 10);
 
   Stream<OnDemandProgress> start(OnDemandTarget item, bool Function() allowed) {
+    _playback?.retire();
     episodes.invalidate();
-    return _session.play(item, allowed);
+    final playback = _playback = _SubtitlePlayback(this, item, allowed);
+    return _session.play(item, allowed).map((progress) {
+      if (_playback == playback) playback.observe(progress);
+      return progress;
+    });
   }
 
   void toggle(OnDemandProgress progress) {
@@ -36,7 +56,13 @@ final class WatchOnDemand {
     _session.seek(target.isNegative ? Duration.zero : target);
   }
 
-  TrackResult selectTrack(PlaybackTrack choice) => _session.selectTrack(choice);
+  TrackResult selectTrack(PlaybackTrack choice) {
+    final result = _session.selectTrack(choice);
+    if (choice.subtitle && result == TrackResult.accepted) {
+      _playback?.choice = null;
+    }
+    return result;
+  }
 
   TimingResult timing(PlaybackTrack track, TimingAction action) {
     final session = _session;
@@ -57,6 +83,8 @@ final class WatchOnDemand {
   }
 
   void stop() {
+    _playback?.retire();
+    _playback = null;
     episodes.invalidate();
     _session.stop();
   }

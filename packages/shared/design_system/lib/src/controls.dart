@@ -5,15 +5,19 @@ import 'focus.dart';
 import 'foundations.dart';
 import 'layout.dart';
 
-class GcTextField extends StatelessWidget {
+class GcTextField extends StatefulWidget {
   const GcTextField({
     super.key,
     required this.label,
     required this.onChanged,
+    this.initialValue,
     this.error,
     this.autofocus = false,
     this.focusNode,
   });
+
+  /// Used once when the field mounts. A new key starts a new draft.
+  final String? initialValue;
   final String label;
   final ValueChanged<String>? onChanged;
   final String? error;
@@ -21,12 +25,28 @@ class GcTextField extends StatelessWidget {
   final FocusNode? focusNode;
 
   @override
+  State<GcTextField> createState() => _TextFieldState();
+}
+
+class _TextFieldState extends State<GcTextField> {
+  late final _controller = widget.initialValue == null
+      ? null
+      : TextEditingController(text: widget.initialValue);
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => _Field(
-    label: label,
-    onChanged: onChanged,
-    error: error,
-    autofocus: autofocus,
-    focusNode: focusNode,
+    controller: _controller,
+    label: widget.label,
+    onChanged: widget.onChanged,
+    error: widget.error,
+    autofocus: widget.autofocus,
+    focusNode: widget.focusNode,
     password: false,
   );
 }
@@ -65,7 +85,9 @@ class _Field extends StatelessWidget {
     required this.autofocus,
     required this.focusNode,
     required this.password,
+    this.controller,
   });
+  final TextEditingController? controller;
   final String label;
   final ValueChanged<String>? onChanged;
   final String? error;
@@ -88,6 +110,7 @@ class _Field extends StatelessWidget {
         ),
       },
       child: TextField(
+        controller: controller,
         enabled: onChanged != null,
         autofocus: autofocus,
         focusNode: focusNode,

@@ -1,0 +1,345 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:design_system/design_system.dart';
+import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
+import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_domain/subtitle_matching.dart';
+import 'package:playback_presentation/playback_presentation.dart';
+
+final class _Playback implements OnDemandSession, PlaybackAccess {
+  final access = StreamController<void>.broadcast();
+  @override
+  Stream<void> get accessChanges => access.stream;
+  final events = StreamController<OnDemandProgress>();
+  late OnDemandTarget target;
+  var starts = 0;
+  @override
+  Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
+    target = item;
+    starts++;
+    tick(1);
+    return events.stream;
+  }
+
+  void tick(int second) => events.add((
+    phase: OnDemandPhase.playing,
+    information: PlaybackInformation(
+      7,
+      target.identity,
+      fps: 24,
+      tracks: target.episode == null ? null : const [],
+    ),
+    position: Duration(seconds: second),
+    seek: false,
+    resumeFailure: null,
+  ));
+  @override
+  void pause(bool paused) => fail('Unexpected pause');
+  @override
+  void seek(Duration position) => fail('Unexpected seek');
+  @override
+  TrackResult selectTrack(PlaybackTrack choice) => fail('Unexpected selection');
+  @override
+  void stop() {}
+}
+
+final class _Directory implements SubtitleDirectory {
+  final queries = <SubtitleMetadata>[];
+  final replies = <Completer<List<SubtitleFile>>>[];
+  int cancelled = 0;
+  @override
+  Future<List<SubtitleFile>> search(
+    SubtitleMetadata query, {
+    required Future<void> cancelled,
+  }) {
+    queries.add(query);
+    cancelled.then((_) => this.cancelled++);
+    final reply = Completer<List<SubtitleFile>>();
+    replies.add(reply);
+    return reply.future;
+  }
+}
+
+void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    Future<ByteData> font(String name) async {
+      final file = File(
+        '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/$name',
+      );
+      return ByteData.sublistView(await file.readAsBytes());
+    }
+
+    await (FontLoader('Roboto')
+          ..addFont(font('Roboto-Regular.ttf'))
+          ..addFont(font('Roboto-Medium.ttf')))
+        .load();
+    await (FontLoader(
+      'MaterialIcons',
+    )..addFont(font('MaterialIcons-Regular.otf'))).load();
+  });
+
+  for (final tv in [false, true]) {
+    final mode = tv ? 'tv' : 'desktop';
+    for (final scenario in ['choose', 'unavailable', 'relock', 'retry']) {
+      testWidgets('$mode subtitle search without embedded tracks · $scenario', (
+        tester,
+      ) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final session = _Playback();
+        addTearDown(session.events.close);
+        addTearDown(session.access.close);
+        final directory = _Directory();
+        final chosen = <SubtitleFile>[];
+        var allowed = true;
+        final media = tv ? SubtitleMedia.episode : SubtitleMedia.movie;
+        final item = OnDemandTarget(
+          '91',
+          '[Studio] Luma 7Q [HD]',
+          format: 'mp4',
+          episode: tv ? (id: '5', title: 'Arc A7', season: 0, number: 2) : null,
+        );
+        final watch = WatchOnDemand(
+          session,
+          subtitles: scenario == 'unavailable' ? null : directory,
+          preferredLanguage: 'fr',
+          subtitleMetadata: (_) => SubtitleMetadata(
+            media,
+            'Luma 7Q',
+            feedLabel: 'Studio',
+            language: 'fr',
+            year: tv ? null : 2024,
+          ),
+          receiveSubtitle:
+              (
+                file, {
+                required selection,
+                required generation,
+                required current,
+              }) {
+                expect(selection, same(item.selectionToken));
+                expect(generation, 7);
+                expect(current(), isTrue);
+                chosen.add(file);
+              },
+        );
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: const GcPage(
+              title: 'Library',
+              body: GcStatus(message: 'Ready'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final closed = showOnDemand(
+          tester.element(find.text('Ready')),
+          watch,
+          item,
+          (_) => const GcStatus(message: 'Picture'),
+          () => allowed,
+        );
+        await tester.pumpAndSettle();
+        final picture = tester.element(find.text('Picture'));
+        final activate = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> back() async {
+          if (tv) {
+            await tester.binding.handlePopRoute();
+          } else {
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          }
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> capture([String suffix = '']) async {
+          final root = Platform.environment['GUIDECAST_EVIDENCE'];
+          if (root == null) return;
+          final shot = captureImage(tester.element(find.byType(GcApp)));
+          await tester.runAsync(() async {
+            final image = await shot;
+            final bytes = await image.toByteData();
+            image.dispose();
+            await File('$root/$mode-$scenario$suffix.rgba')
+                .writeAsBytes(bytes!.buffer.asUint8List());
+          });
+        }
+
+        await press(activate);
+        await press(LogicalKeyboardKey.arrowRight);
+        await press(LogicalKeyboardKey.arrowRight);
+        await press(activate);
+        expect(find.text('No embedded subtitles'), findsOneWidget);
+        await press(activate);
+        expect(find.text('Luma 7Q'), findsOneWidget);
+        expect(find.text('fr'), findsOneWidget);
+        if (tv) {
+          expect(find.text('0'), findsOneWidget);
+          expect(find.text('2'), findsOneWidget);
+          expect(find.text('Arc A7'), findsOneWidget);
+        } else {
+          expect(find.text('2024'), findsOneWidget);
+        }
+        expect(directory.queries, isEmpty);
+        if (scenario == 'unavailable') {
+          expect(
+            find.textContaining('unavailable in this build'),
+            findsOneWidget,
+          );
+          expect(find.textContaining('(OS601)'), findsOneWidget);
+          await capture();
+          await back();
+          expect(find.text('No embedded subtitles'), findsOneWidget);
+          await press(activate);
+          expect(find.text('Back to tracks'), findsOneWidget);
+          await press(activate);
+          await back();
+          await back();
+          await back();
+          await closed;
+          return;
+        }
+        await press(activate);
+        expect(directory.queries.single.language, 'fr');
+        expect(directory.queries.single.feedLabel, isNull);
+        if (scenario == 'retry') {
+          final oldReply = directory.replies.single;
+          await press(activate);
+          expect(directory.cancelled, 1);
+          oldReply.complete([SubtitleFile(directory.queries.single)]);
+          await tester.pumpAndSettle();
+          expect(find.text('Choose file 1'), findsNothing);
+          for (final (error, guidance) in [
+            (
+              SubtitleSearchProblem.expired,
+              'Reconnect OpenSubtitles in Settings. (OS608)',
+            ),
+            (SubtitleSearchProblem.quota, 'Try again later. (OS609)'),
+            (
+              SubtitleSearchProblem.offline,
+              'Check your connection and try again. (OS610)',
+            ),
+            (
+              StateError('synthetic internal detail'),
+              'Search failed. Try again later. (OS699)',
+            ),
+          ]) {
+            await press(activate);
+            directory.replies.last.completeError(error);
+            await tester.pumpAndSettle();
+            expect(find.textContaining(guidance), findsOneWidget);
+            expect(
+              find.textContaining('synthetic internal detail'),
+              findsNothing,
+            );
+          }
+          await press(activate);
+          await tester.pump(const Duration(seconds: 16));
+          await tester.pumpAndSettle();
+          expect(
+            find.textContaining('Search timed out. Try again. (OS612)'),
+            findsOneWidget,
+          );
+          await press(activate);
+          final finalReply = directory.replies.last;
+          await back();
+          finalReply.complete([SubtitleFile(directory.queries.last)]);
+          await tester.pumpAndSettle();
+          expect(find.text('No embedded subtitles'), findsOneWidget);
+          expect(chosen, isEmpty);
+          await back();
+          await back();
+          await back();
+          await closed;
+          return;
+        }
+        if (scenario == 'relock') {
+          allowed = false;
+          session.access.add(null);
+          await tester.pumpAndSettle();
+          expect(directory.cancelled, 1);
+          directory.replies.single.complete([
+            SubtitleFile(directory.queries.single),
+          ]);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('Luma'), findsNothing);
+          expect(find.text('Search OpenSubtitles'), findsNothing);
+          expect(chosen, isEmpty);
+          await closed;
+          return;
+        }
+        directory.replies.single.complete([]);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('(OS607)'), findsOneWidget);
+        await tester.enterText(find.byType(GcTextField).first, 'Luma 8Q');
+        session.tick(3);
+        await tester.pumpAndSettle();
+        expect(find.text('Luma 8Q'), findsOneWidget);
+        await tester.tap(find.text('Search'));
+        await tester.pumpAndSettle();
+        final query = directory.queries.last;
+        expect(query.title, 'Luma 8Q');
+        expect(query.number, tv ? (0, 2) : null);
+        expect(query.episodeTitle, tv ? 'Arc A7' : null);
+        expect(query.year, tv ? null : 2024);
+        SubtitleFile file(int rate, String name, {bool wrong = false}) =>
+            SubtitleFile(
+              SubtitleMetadata(
+                media,
+                query.title,
+                language: 'fr',
+                framesPerSecond: rate.toDouble(),
+                hearingImpaired: rate == 24,
+                release: name,
+                year: wrong && !tv ? 1980 : query.year,
+                number: wrong && tv ? (0, 3) : query.number,
+                episodeTitle: query.episodeTitle,
+              ),
+            );
+        final second = file(25, 'Disc 7Q');
+        directory.replies.last.complete([
+          file(24, 'Mismatch', wrong: true),
+          second,
+          file(24, 'Web 7Q'),
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Mismatch'), findsNothing);
+        expect(find.textContaining('Uncertain'), findsNWidgets(2));
+        expect(find.textContaining('Web 7Q · 24 fps'), findsOneWidget);
+        expect(find.textContaining('Hearing-impaired'), findsOneWidget);
+        expect(find.textContaining('Disc 7Q'), findsOneWidget);
+        expect(chosen, isEmpty);
+        await capture();
+        await press(LogicalKeyboardKey.arrowDown);
+        expect(find.text('Choose file 2').hitTestable(), findsOneWidget);
+        expect(
+          find.textContaining('Disc 7Q · 25 fps').hitTestable(),
+          findsOneWidget,
+        );
+        await capture('-second');
+        await press(activate);
+        expect(chosen, [same(second)]);
+        expect(tester.element(find.text('Picture')), same(picture));
+        expect(session.starts, 1);
+        await back();
+        await closed;
+      });
+    }
+  }
+}

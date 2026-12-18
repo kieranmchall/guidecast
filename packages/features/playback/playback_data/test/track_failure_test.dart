@@ -225,6 +225,8 @@ void main() {
     player.problem = null;
     player.failure = SubtitleTimingFailure.rejected;
     expect(session.selectTrack(tracks.last).code, 'TRACK-123');
+    expect(session.canSearchSubtitles(player.snapshot.generation), isTrue);
+    expect(session.canSearchSubtitles(player.snapshot.generation + 1), isFalse);
     allowed = false;
     expect(session.timing(selected, Duration.zero).problem?.code, 'TIME-103');
     allowed = true;
@@ -242,6 +244,10 @@ void main() {
     expect(session.timing(selected, Duration.zero).problem?.code, 'TIME-101');
     expect(player.offset, correction);
     expect(player.opens, 1);
+    allowed = false;
+    expect(session.canSearchSubtitles(generation), isFalse);
+    await Future<void>.delayed(Duration.zero);
+    expect(progress.last.phase, OnDemandPhase.denied);
   });
 
   test('track failure codes preserve cause without exception text or optimistic progress', () async {

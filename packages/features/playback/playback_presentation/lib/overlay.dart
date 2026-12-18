@@ -60,6 +60,7 @@ class PlaybackOverlay extends StatefulWidget {
     this.information,
     this.switching,
     this.selectTrack,
+    this.search,
     this.announceEveryTune = true,
     this.shape = GcPictureShape.automatic,
     this.terminal = false,
@@ -74,6 +75,7 @@ class PlaybackOverlay extends StatefulWidget {
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
+  final SubtitleLookup? Function()? search;
 
   /// Live switches announce each generation. A film or episode retry stays
   /// in the same full-screen presentation and does not consume an extra Back.
@@ -92,7 +94,27 @@ class _OverlayState extends State<PlaybackOverlay> {
   final _primary = FocusNode();
   final _bloc = _OverlayBloc();
   final _launcher = FocusNode();
-  final _choice = FocusNode();
+  final _choice = FocusNode(), _lookupButton = FocusNode();
+  SubtitleLookup? _lookup;
+  bool get _searchFirst =>
+      widget.search != null && (widget.information?.tracks?.isEmpty ?? true);
+  FocusNode get _firstTrack => _searchFirst ? _lookupButton : _choice;
+
+  void _openSearch() {
+    if (!mounted || !_choosing || _lookup != null) return;
+    final lookup = widget.search?.call();
+    setState(() {
+      _lookup = lookup;
+      if (lookup == null) _result = TrackResult.stale;
+    });
+  }
+
+  void _leaveSearch() {
+    _lookup?.close();
+    setState(() => _lookup = null);
+    GcFocus.afterLayout(_lookupButton);
+  }
+
   bool _choosing = false;
   TrackResult _result = TrackResult.accepted;
 
@@ -146,10 +168,12 @@ class _OverlayState extends State<PlaybackOverlay> {
       _result = TrackResult.accepted;
     });
     _bloc.menu(true);
-    GcFocus.afterLayout(_choice);
+    GcFocus.afterLayout(_firstTrack);
   }
 
   void _closeTracks({bool showPicture = false}) {
+    _lookup?.close();
+    _lookup = null;
     setState(() => _choosing = false);
     _bloc.menu(false);
     if (showPicture) {
@@ -185,15 +209,22 @@ class _OverlayState extends State<PlaybackOverlay> {
                 _closeTracks(showPicture: true);
               } else {
                 setState(() => _result = result);
-                GcFocus.afterLayout(_choice);
+                GcFocus.afterLayout(_firstTrack);
               }
             },
           ),
         if (!tracks.any((track) => track.subtitle))
           const GcStatus(message: 'No embedded subtitles'),
+        if (widget.search != null)
+          GcButton(
+            label: 'Search OpenSubtitles',
+            focusNode: _lookupButton,
+            kind: GcButtonKind.secondary,
+            onPressed: _openSearch,
+          ),
         GcButton(
           label: 'Done',
-          focusNode: current == null ? _choice : null,
+          focusNode: current == null && !_searchFirst ? _choice : null,
           onPressed: _closeTracks,
         ),
       ],
@@ -224,13 +255,18 @@ class _OverlayState extends State<PlaybackOverlay> {
       if (widget.submenu != null ||
           widget.message != null ||
           widget.selectTrack == null ||
-          widget.information?.tracks == null ||
+          (widget.information?.tracks == null && widget.search == null) ||
+          (_lookup != null && widget.search == null) ||
+          widget.information?.identity != oldWidget.information?.identity ||
           widget.information?.generation != oldWidget.information?.generation) {
+        _lookup?.close();
+        _lookup = null;
         _choosing = false;
         _bloc.menu(false);
-      } else if (widget.information?.tracks != oldWidget.information?.tracks) {
+      } else if (_lookup == null &&
+          widget.information?.tracks != oldWidget.information?.tracks) {
         _result = TrackResult.accepted;
-        GcFocus.afterLayout(_choice);
+        GcFocus.afterLayout(_firstTrack);
       }
     }
     if (widget.information?.generation != oldWidget.information?.generation) {
@@ -253,6 +289,8 @@ class _OverlayState extends State<PlaybackOverlay> {
 
   @override
   void dispose() {
+    _lookup?.close();
+    _lookupButton.dispose();
     _bloc.close();
     _launcher.dispose();
     _choice.dispose();
@@ -273,7 +311,9 @@ class _OverlayState extends State<PlaybackOverlay> {
   }
 
   void _back() {
-    if (_choosing) {
+    if (_lookup != null) {
+      _leaveSearch();
+    } else if (_choosing) {
       _closeTracks();
     } else if (widget.submenu != null) {
       widget.closeSubmenu!();
@@ -298,7 +338,8 @@ class _OverlayState extends State<PlaybackOverlay> {
       final actions = widget.controls(_primary);
       final programme = info == null ? null : _programme();
       final tracks = widget.message == null && widget.selectTrack != null
-          ? widget.information?.tracks
+          ? widget.information?.tracks ??
+                (widget.search != null ? const <PlaybackTrack>[] : null)
           : null;
       final switching = widget.switching;
       final allowStep =
@@ -318,7 +359,7 @@ class _OverlayState extends State<PlaybackOverlay> {
               _bloc.add(held ? _OverlayIntent.hold : _OverlayIntent.release),
           child: GcVideoSlot(
             surface: widget.surface,
-            information: info == null
+            information: info == null || _lookup != null
                 ? null
                 : (title: info.identity, format: info.format),
             shape: widget.shape,
@@ -334,7 +375,16 @@ class _OverlayState extends State<PlaybackOverlay> {
             },
             controls:
                 widget.submenu ??
-                (_choosing && tracks != null ? _trackMenu(tracks) : null) ??
+                (_lookup != null
+                    ? _SubtitleSearch(
+                        key: ValueKey(_lookup),
+                        lookup: _lookup!,
+                        back: _leaveSearch,
+                        chosen: () => _closeTracks(showPicture: true),
+                      )
+                    : _choosing && tracks != null
+                    ? _trackMenu(tracks)
+                    : null) ??
                 (visible || widget.message != null
                     ? GcTransportBar(
                         key: const ValueKey('transport-controls'),
@@ -394,6 +444,7 @@ class AspectPlayback extends StatefulWidget {
     this.information,
     this.switching,
     this.selectTrack,
+    this.search,
     this.timing,
     this.announceEveryTune = true,
     this.terminal = false,
@@ -406,6 +457,7 @@ class AspectPlayback extends StatefulWidget {
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
+  final SubtitleLookup? Function()? search;
   final TimingResult Function(PlaybackTrack, TimingAction)? timing;
   final bool announceEveryTune;
   final bool terminal;
@@ -556,6 +608,7 @@ class _AspectState extends State<AspectPlayback> {
           information: widget.information,
           switching: widget.switching,
           selectTrack: widget.selectTrack,
+          search: widget.search,
           announceEveryTune: widget.announceEveryTune,
           terminal: widget.terminal,
           returnFocus: _result != null && _active != null

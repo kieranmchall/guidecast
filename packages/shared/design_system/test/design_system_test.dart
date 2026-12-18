@@ -6,6 +6,33 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('prefill belongs to the draft and preserves typed corrections', (
+    tester,
+  ) async {
+    final edits = <String>[];
+    Future<void> show(String id, String value) => tester.pumpWidget(
+      GcApp(
+        home: GcPage(
+          title: 'Form',
+          body: GcTextField(
+            key: ValueKey(id),
+            label: 'Name',
+            initialValue: value,
+            onChanged: edits.add,
+          ),
+        ),
+      ),
+    );
+    await show('a', 'First');
+    expect(find.text('First'), findsOneWidget);
+    await tester.enterText(find.byType(EditableText), 'Edit');
+    await show('a', 'Updated');
+    expect(find.text('Edit'), findsOneWidget);
+    await show('b', 'Second');
+    expect(find.text('Second'), findsOneWidget);
+    expect(edits, ['Edit']);
+  });
+
   testWidgets('locked groups keep their label and announce their lock', (
     tester,
   ) async {

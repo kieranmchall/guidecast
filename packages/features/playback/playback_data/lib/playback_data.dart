@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:database_core/database_core.dart';
 import 'package:network_core/network_core.dart';
 import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_domain/subtitle_matching.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
@@ -103,7 +104,11 @@ Stream<void> _accessChanges(LocalDatabase db) => db.changes
 /// One app-scoped session. Subscription lifetime and generation both have to
 /// match before a driver event is allowed to update the viewer.
 final class XtreamOnDemandSession
-    implements OnDemandSession, SubtitleAdjustment, PlaybackAccess {
+    implements
+        OnDemandSession,
+        SubtitleAdjustment,
+        PlaybackAccess,
+        SubtitlePlaybackAccess {
   XtreamOnDemandSession(
     this._engine,
     this._db,
@@ -127,6 +132,15 @@ final class XtreamOnDemandSession
   final OriginPolicy _policy;
   @override
   Stream<void> get accessChanges => _accessChanges(_db);
+  @override
+  bool canSearchSubtitles(int generation) {
+    final tune = _tune;
+    return tune != null &&
+        tune.active &&
+        tune.generation == generation &&
+        _canControl?.call() == true;
+  }
+
   bool Function()? _canControl;
   StreamSubscription<DatabaseChange>? _library;
   StreamSubscription<PlayerEvent>? _events;

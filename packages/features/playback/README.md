@@ -22,6 +22,15 @@ when available. A check marks the current selection. Choose a track or
 restores the control. A new tune discards previous choices, including
 IDs that also occur in the new stream.
 
+Movies and episodes also offer **Search OpenSubtitles** when no tracks
+are present. The shipping build reports OS601 because it has no search
+adapter. Offline tests inject a local directory and a selection receiver
+into `WatchOnDemand`. A host can supply a preferred language (default
+`en`) and editorial metadata. Edits retire previous results. Search
+requires an explicit action, and only **Choose file** hands off an exact
+result. A receiver must recheck `current()` before acting after a delay.
+This checkpoint neither downloads nor attaches subtitles.
+
 A failed selection keeps the current track and position. The chooser
 shows recovery guidance and a stable code. TRACK-101–TRACK-103 identify a stale
 choice, loss of access or inactive playback. TRACK-104–TRACK-122 distinguish

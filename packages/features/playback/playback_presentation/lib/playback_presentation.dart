@@ -7,9 +7,11 @@ import 'package:flutter/widgets.dart'
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder, BlocConsumer;
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_domain/subtitle_matching.dart';
 
 part 'overlay.dart';
 part 'next_episode.dart';
+part 'subtitle_search.dart';
 
 String _displayError(VideoProblem problem) =>
     'Video output failed (${problem.code}). Retry playback or exit.';
@@ -231,6 +233,11 @@ Future<void> showOnDemand(
             information: progress.information,
             selectTrack: watch.selectTrack,
             timing: watch.timing,
+            search: message == null && progress.information != null
+                ? () => player._validate()
+                      ? watch.openSubtitleSearch(progress.information!)
+                      : null
+                : null,
             announceEveryTune: false,
             terminal: phase.terminal,
             controls: (primary) => [
