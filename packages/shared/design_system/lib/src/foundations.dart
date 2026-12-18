@@ -78,10 +78,17 @@ class Roles extends ThemeExtension<Roles> {
   String get clockZero => _zero;
   int get informationLines => _informationLines;
   int get timelineLines => _compactDivisions;
+  int get timelineSingleLine => _minimumColumns;
   int get logoPixels => _logoPixels;
   int timelineTicks(bool narrow) => narrow ? _compactDivisions : _timeDivisions;
-  double timelineLabel(double available, bool narrow) =>
-      narrow ? available * _labelFraction : _tileWidth;
+  double timelineLabel(double available, bool narrow, {bool metadata = false}) {
+    if (metadata) {
+      final width = tv ? _tileWidth + _jumbo : _tileWidth + _section;
+      return width.clamp(_none, available / _compactDivisions);
+    }
+    return narrow ? available * _labelFraction : _tileWidth;
+  }
+
   double timelineRow(BuildContext context) =>
       MediaQuery.textScalerOf(context).scale(target + controlGap);
   double get timelineInset => _unit;

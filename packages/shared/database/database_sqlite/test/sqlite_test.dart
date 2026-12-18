@@ -23,6 +23,33 @@ void main() {
   }
 
   group('file-backed SQLite', () => databaseContract(open));
+  test('v11 adds channel observations, persists across restart and isolates libraries', () {
+    final old = open();
+    old.beginSection(LibraryKind.live)
+      ..stage([ListingRow('1', 'Live')])
+      ..commit();
+    old.close();
+    final fixture = sqlite3.open(path)
+      ..execute('DROP TABLE channel_video')
+      ..userVersion = 11;
+    fixture.close();
+    const video = (
+      codec: ChannelCodec.hevc,
+      width: 3840,
+      height: 2160,
+      fps: 59.94,
+    );
+    final db = open();
+    db.observeChannel('1', video);
+    db.close();
+    expect(open().channelVideos({'1'})['1'], video);
+    final other = openLocalDatabase('$path.other');
+    addTearDown(other.close);
+    other.beginSection(LibraryKind.live)
+      ..stage([ListingRow('1', 'Live')])
+      ..commit();
+    expect(other.channelVideos({'1'}), isEmpty);
+  });
   test(
     'v9 guide survives upgrade and retains descriptions on refresh and restart',
     () {
@@ -63,7 +90,7 @@ void main() {
 
   for (final legacyShape in ['v9', 'v10 descriptions', 'v10 corrections']) {
     test(
-      '$legacyShape preserves stations and reopens mappings and descriptions at v11',
+      '$legacyShape preserves stations and reopens mappings and descriptions at v12',
       () {
         final labels = legacyShape == 'v10 corrections';
         final descriptions = legacyShape == 'v10 descriptions';
@@ -127,7 +154,7 @@ void main() {
         publish(db, 'Regional');
         db.close();
         final upgraded = sqlite3.open(path);
-        expect(upgraded.userVersion, 11);
+        expect(upgraded.userVersion, 12);
         upgraded.close();
         final restored = open();
         expect(restored.programmes(window).single.description, 'Summary');
@@ -584,11 +611,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 12;
+    final fixture = sqlite3.open(path)..userVersion = 13;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 12);
+    expect(original.userVersion, 13);
     original.close();
   });
 

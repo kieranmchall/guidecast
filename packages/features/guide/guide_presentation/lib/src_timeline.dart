@@ -381,6 +381,7 @@ class _BrowserState extends State<ScheduleBrowser> {
             for (final row in data.channels)
               GcTimeRow(
                 label: row.label,
+                quality: row.quality,
                 logo: state.logos[row.id],
                 cells: [
                   for (final slot in row.slots)

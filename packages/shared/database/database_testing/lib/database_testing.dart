@@ -304,6 +304,29 @@ final class MemoryDatabase implements LocalDatabase {
         .any((item) => item.id == key.id);
   }
 
+  final _video = <String, ChannelVideo>{};
+  @override
+  Map<String, ChannelVideo> channelVideos(Set<String> ids) {
+    _check();
+    if (ids.length > ChannelPage.maximum) throw DatabaseFailure.invalid;
+    return {
+      for (final id in ids)
+        if (_video.containsKey(id) &&
+            containsListing(LibraryKey(LibraryKind.live, id)))
+          id: _video[id]!,
+    };
+  }
+
+  @override
+  void observeChannel(String id, ChannelVideo video) {
+    validateChannelVideo(video);
+    if (!containsListing(LibraryKey(LibraryKind.live, id)) ||
+        _video[id] == video)
+      return;
+    _video[id] = video;
+    _events.add(DatabaseChange.guide);
+  }
+
   @override
   bool isSaved(LibraryKey key) {
     _check();
@@ -535,6 +558,7 @@ final class MemoryDatabase implements LocalDatabase {
     _groups.clear();
     _order.clear();
     _hidden.clear();
+    _video.clear();
     _favourites.clear();
     _events.add(DatabaseChange.reset);
   }
@@ -549,6 +573,53 @@ final class MemoryDatabase implements LocalDatabase {
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  test(
+    'channel video follows accessible stable IDs and clears on reset',
+    () async {
+      final db = open();
+      const live = LibraryKind.live;
+      final group = LibraryKey(live, '9');
+      void publish(String title) {
+        db.beginSection(live)
+          ..stage([
+            GroupRow('9', 'Group'),
+            ListingRow('1', title, groups: ['9']),
+            ListingRow('2', title),
+          ])
+          ..commit();
+      }
+
+      publish('Same');
+      const format = (
+        codec: ChannelCodec.hevc,
+        width: 3840,
+        height: 2160,
+        fps: 59.94,
+      );
+      final events = <DatabaseChange>[];
+      final sub = db.changes.listen(events.add);
+      db.observeChannel('1', format);
+      db.observeChannel('1', format);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, [DatabaseChange.guide]);
+      await sub.cancel();
+      publish('Changed');
+      db.save(LibraryKey(live, '1'), enabled: true);
+      expect(db.channelVideos({'1', '2'}), {'1': format});
+      db.setProtected(group, enabled: true);
+      expect(db.channelVideos({'1'}), isEmpty);
+      const partial = (codec: null, width: 1280, height: 720, fps: null);
+      db.observeChannel('1', partial);
+      db.unlockGroup(group);
+      expect(db.channelVideos({'1'})['1'], format);
+      db.observeChannel('1', partial);
+      expect(db.channelVideos({'1'})['1'], partial);
+      db.reset();
+      publish('Same');
+      expect(db.channelVideos({'1'}), isEmpty);
+    },
+  );
+
   test('mapping, paging, protection, source offsets and account reset', () {
     final db = open();
     const live = LibraryKind.live, feed = GuideSource.extra;

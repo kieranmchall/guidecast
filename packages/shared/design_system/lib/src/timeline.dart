@@ -58,8 +58,14 @@ final class GcTimeCell {
 }
 
 final class GcTimeRow {
-  const GcTimeRow({required this.label, required this.cells, this.logo});
+  const GcTimeRow({
+    required this.label,
+    required this.cells,
+    this.logo,
+    this.quality,
+  });
   final String label;
+  final String? quality;
   final Uint8List? logo;
   final List<GcTimeCell> cells;
 }
@@ -428,7 +434,11 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                 child: LayoutBuilder(
                   builder: (context, box) {
                     final narrow = roles.stackSections(context, box.maxWidth);
-                    final lane = roles.timelineLabel(box.maxWidth, narrow);
+                    final lane = roles.timelineLabel(
+                      box.maxWidth,
+                      narrow,
+                      metadata: widget.rows.any((row) => row.quality != null),
+                    );
                     final track = box.maxWidth - lane;
                     final height = roles.timelineRow(context);
                     final labels = roles.timelineTicks(narrow);
@@ -452,15 +462,38 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                       child: logo(row),
                                     ),
                                     Expanded(
-                                      child: Text(
-                                        row.label,
-                                        style: font.titleSmall?.copyWith(
-                                          color: active
-                                              ? roles.focus
-                                              : scheme.onSurface,
-                                        ),
-                                        overflow: TextOverflow.ellipsis,
-                                        maxLines: roles.timelineLines,
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            row.label,
+                                            style: font.titleSmall?.copyWith(
+                                              color: active
+                                                  ? roles.focus
+                                                  : scheme.onSurface,
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                            maxLines: row.quality == null
+                                                ? roles.timelineLines
+                                                : roles.timelineSingleLine,
+                                          ),
+                                          if (row.quality case final quality?)
+                                            Text(
+                                              quality,
+                                              style:
+                                                  (roles.tv
+                                                          ? font.bodyMedium
+                                                          : font.bodySmall)
+                                                      ?.copyWith(
+                                                        color: roles.muted,
+                                                      ),
+                                              maxLines:
+                                                  roles.timelineSingleLine,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                        ],
                                       ),
                                     ),
                                   ],
