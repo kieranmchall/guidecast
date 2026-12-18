@@ -160,6 +160,9 @@ const _chunk = 65536;
 const _switchedToSoftware = 2;
 const _poll = Duration(milliseconds: 8);
 
+bool matchesNativeSubtitle(TracksChanged expected, int status) =>
+    expected.subtitleKnown && status >= 0 && status == (expected.subtitle ?? 0);
+
 PlayerFailure? subtitleRetirementFailure(int result) => switch (result) {
   0 => null,
   -1 => PlayerFailure.subtitleOff,
@@ -272,17 +275,18 @@ final class _Engine extends SessionPlayer
     final playback = _currentPlayback!;
     // SessionPlayer may still hold the prior published capabilities between
     // invalidating a representation and observing the next native snapshot.
-    if (playback._attempted && playback._tracks == null)
-      throw PlayerFailure.cancelled;
+    if (playback._tracks == null) throw PlayerFailure.cancelled;
     if (kind == TrackKind.audio) return _send(2, id ?? 0);
-    if (playback._selected(3) == id) return;
-    playback.delays.switchTrack(
-      () => _send(3, id ?? 0),
-      () => playback._selected(3),
+    playback.delays.selectSubtitle(
+      id,
+      read: () => _status(playback.handle, 3),
+      command: (op, value) {
+        // Retire the snapshot before a change, even if Off is unconfirmed.
+        playback._invalidateTracks();
+        playback._resized = true;
+        return _command(playback.handle, op, value);
+      },
     );
-    // Invalidate even if Off and re-enable happen within one poll.
-    playback._tracks = null;
-    playback._lastTracks = null;
   }
 
   @override
@@ -293,8 +297,7 @@ final class _Engine extends SessionPlayer
     final playback = _currentPlayback;
     if (playback == null ||
         !playback.tune.active ||
-        !identical(expected, playback._tracks) ||
-        playback._selected(3) != expected.subtitle) {
+        !playback._matchesSubtitle(expected)) {
       throw SubtitleLoadFailure.stale;
     }
     if (playback.tune.kind != MediaKind.onDemand ||
@@ -317,9 +320,7 @@ final class _Engine extends SessionPlayer
 
   _Playback _checkTiming(TracksChanged expected) {
     final playback = _currentPlayback;
-    if (playback == null ||
-        !identical(expected, playback._tracks) ||
-        playback._selected(3) != expected.subtitle) {
+    if (playback == null || !playback._matchesSubtitle(expected)) {
       throw PlayerFailure.cancelled;
     }
     if (playback.tune.kind != MediaKind.onDemand ||
@@ -376,6 +377,30 @@ final class TrackDelays {
   void forgetFile() {
     _saved.clear();
     _failed = !_apply(Duration.zero);
+  }
+
+  void selectSubtitle(
+    int? target, {
+    required int Function() read,
+    required int Function(int, int) command,
+  }) {
+    if (target != null && target > 0 && read() == target) return;
+    switchTrack(
+      () {
+        if (target == null) {
+          final result = command(6, 0);
+          if (subtitleRetirementFailure(result) case final failure?)
+            throw failure;
+        } else if (command(3, target) < 0) {
+          throw PlayerFailure.unsupported;
+        }
+      },
+      () {
+        // Only a positively observed track may restore a saved delay.
+        final sid = read();
+        return sid > 0 ? sid : null;
+      },
+    );
   }
 
   void switchTrack(void Function() select, int? Function() read) {
@@ -600,8 +625,7 @@ final class _Playback {
                 sid != null &&
                 !_attached.containsKey(sid) &&
                 _tracks?.capabilities.subtitles.contains(sid) == true;
-            _tracks = null;
-            _lastTracks = null;
+            _invalidateTracks();
             if (_attempted && !embedded) {
               // If the old file cannot be detached, stop before a single
               // replacement byte enters the same decoder.
@@ -738,6 +762,18 @@ final class _Playback {
 
   String? _lastTracks;
   TracksChanged? _tracks;
+  void _invalidateTracks() {
+    _tracks = null;
+    _lastTracks = null;
+  }
+
+  bool _matchesSubtitle(TracksChanged expected) {
+    if (!identical(expected, _tracks)) return false;
+    if (matchesNativeSubtitle(expected, _status(handle, 3))) return true;
+    _invalidateTracks();
+    return false;
+  }
+
   late final delays = TrackDelays((value) {
     if (_command(handle, 5, value.inMilliseconds) < 0) return false;
     _resized = true;
@@ -835,8 +871,9 @@ final class _Playback {
       audio: List.unmodifiable(audio),
       subtitles: List.unmodifiable(subtitles),
     );
-    final aid = _selected(2), sid = _selected(3);
-    final fingerprint = '$caps/$aid/$sid/$audioLanguages/$subtitleLanguages';
+    final aid = _selected(2), status = _status(handle, 3);
+    final sid = status > 0 ? status : null;
+    final fingerprint = '$caps/$aid/$status/$audioLanguages/$subtitleLanguages';
     if (fingerprint != _lastTracks) {
       delays.observe(sid);
       _lastTracks = fingerprint;
@@ -848,6 +885,7 @@ final class _Playback {
           sid,
           audioLanguages: Map.unmodifiable(audioLanguages),
           subtitleLanguages: Map.unmodifiable(subtitleLanguages),
+          subtitleKnown: status >= 0,
           subtitleFingerprint:
               tune.kind == MediaKind.onDemand && subtitles.contains(sid)
               ? input.subtitles?.fingerprint(sid, external: _attached[sid])

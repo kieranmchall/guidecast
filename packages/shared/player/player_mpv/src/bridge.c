@@ -248,6 +248,13 @@ static int64_t number(Player *p, const char *name) {
     return mpv_get_property(p->mpv, name, MPV_FORMAT_INT64, &value) < 0 ? -1 : value;
 }
 
+static int subtitles_off(Player *p) {
+    char *sid = mpv_get_property_string(p->mpv, "sid");
+    int off = sid && !strcmp(sid, "no");
+    mpv_free(sid);
+    return off;
+}
+
 static int flag(Player *p, const char *name) {
     int value = 0;
     return mpv_get_property(p->mpv, name, MPV_FORMAT_FLAG, &value) >= 0 && value;
@@ -287,7 +294,12 @@ API int64_t gc_status(Player *p, int key) {
     }
     case 1: return flag(p, "pause") ? 1 : flag(p, "paused-for-cache") ? 2 : 0;
     case 2: return number(p, "aid");
-    case 3: return number(p, "sid");
+    case 3: {
+        int64_t sid = number(p, "sid");
+        // Zero is confirmed Off. A failed numeric read alone proves nothing.
+        if (sid > 0) return sid;
+        return subtitles_off(p) ? 0 : -1;
+    }
     case 4: return flag(p, "seekable");
     case 5: {
         char *s = mpv_get_property_string(p->mpv, "hwdec-current");
@@ -450,10 +462,7 @@ API int gc_command(Player *p, int op, int64_t value) {
     if (op == 6) {
         // A failed or ambiguous readback is not proof that cues are off.
         if (mpv_set_property_string(p->mpv, "sid", "no") < 0) return -1;
-        char *sid = mpv_get_property_string(p->mpv, "sid");
-        int off = sid && !strcmp(sid, "no");
-        mpv_free(sid);
-        return off ? 0 : -2;
+        return subtitles_off(p) ? 0 : -2;
     }
     if (op == 5) {
         double seconds = value / 1000.0;

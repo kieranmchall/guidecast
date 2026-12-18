@@ -38,7 +38,7 @@ final class _TrackBinding {
       _ids[PlaybackTrack(
             'Subtitles off',
             subtitle: true,
-            selected: event.subtitle == null,
+            selected: event.subtitleKnown && event.subtitle == null,
           )] =
           null;
       add(caps.subtitles, event.subtitle, event.subtitleLanguages, true);

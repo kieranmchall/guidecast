@@ -152,8 +152,10 @@ class _OverlayState extends State<PlaybackOverlay> {
       TrackResult.videoSurface ||
       TrackResult.videoDraw ||
       TrackResult.videoOutput => "Video output failed. Retry playback or exit.",
-      TrackResult.subtitleOff ||
-      TrackResult.subtitleOffUnconfirmed => _subtitleRetirement(_result),
+      TrackResult.subtitleOff =>
+        'Couldn’t turn off subtitles. Choose Subtitles off again.',
+      TrackResult.subtitleOffUnconfirmed =>
+        'Couldn’t confirm subtitles are off. Check the picture or try again.',
       TrackResult.timing =>
         'Cannot clear subtitle timing. Reset timing and try again.',
       TrackResult.unknown =>
@@ -267,7 +269,12 @@ class _OverlayState extends State<PlaybackOverlay> {
         _bloc.menu(false);
       } else if (_lookup == null &&
           widget.information?.tracks != oldWidget.information?.tracks) {
-        _result = TrackResult.accepted;
+        // A refreshed track snapshot follows a rejected or uncertain Off.
+        // Keep the recovery visible until the viewer acts.
+        if (_result != TrackResult.subtitleOff &&
+            _result != TrackResult.subtitleOffUnconfirmed) {
+          _result = TrackResult.accepted;
+        }
         GcFocus.afterLayout(_firstTrack);
       }
     }

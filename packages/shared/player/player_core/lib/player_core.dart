@@ -178,6 +178,7 @@ final class TracksChanged extends PlayerEvent {
     this.audioLanguages = const {},
     this.subtitleLanguages = const {},
     this.subtitleFingerprint,
+    this.subtitleKnown = true,
   });
 
   /// Optional opaque SHA-256 digest of the active subtitle within this
@@ -187,6 +188,9 @@ final class TracksChanged extends PlayerEvent {
   final PlayerCapabilities capabilities;
   final int? audio;
   final int? subtitle;
+
+  /// A missing selection can mean Off only after successful readback.
+  final bool subtitleKnown;
 }
 
 enum SubtitleTimingFailure { invalidOffset, rejected, restore }

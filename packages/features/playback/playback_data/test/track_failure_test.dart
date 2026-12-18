@@ -365,8 +365,24 @@ void main() {
     player.publish(PhaseChanged(generation, PlaybackPhase.buffering));
     await Future<void>.delayed(Duration.zero);
     expect(session.timing(selected, Duration.zero).problem?.code, 'TIME-102');
-    player.selectSubtitle(generation, null);
+    player.publish(
+      TracksChanged(
+        generation,
+        player.snapshot.capabilities,
+        1,
+        null,
+        subtitleKnown: false,
+      ),
+    );
     player.publish(PhaseChanged(generation, PlaybackPhase.playing));
+    await Future<void>.delayed(Duration.zero);
+    final uncertain = progress.last.information!.tracks!.where(
+      (track) => track.subtitle,
+    );
+    expect(uncertain, isNotEmpty);
+    expect(uncertain.any((track) => track.selected || track.canTime), isFalse);
+    expect(session.timing(selected, Duration.zero).problem?.code, 'TIME-101');
+    player.selectSubtitle(generation, null);
     await Future<void>.delayed(Duration.zero);
     expect(
       progress.last.information!.tracks!.where((track) => track.canTime),

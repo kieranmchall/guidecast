@@ -10,6 +10,7 @@ import 'package:player_mpv/src/engine.dart'
         framesFor,
         TrackDelays,
         attachmentFailure,
+        matchesNativeSubtitle,
         subtitleRetirementFailure;
 import 'package:test/test.dart';
 
@@ -135,6 +136,59 @@ void main() {
       throwsA(SubtitleTimingFailure.rejected),
     );
     expect(delays.offset, early);
+  });
+
+  test('explicit Off requires a command and positive confirmation even when sid cannot be read', () {
+    const caps = (
+      seek: true,
+      hardwareDecoding: false,
+      audio: [1],
+      subtitles: [1],
+    );
+    const off = TracksChanged(1, caps, 1, null);
+    const unknown = TracksChanged(1, caps, 1, null, subtitleKnown: false);
+    const active = TracksChanged(1, caps, 1, 1);
+    expect(matchesNativeSubtitle(off, 0), isTrue);
+    expect(matchesNativeSubtitle(off, -1), isFalse);
+    expect(matchesNativeSubtitle(unknown, 0), isFalse);
+    expect(matchesNativeSubtitle(unknown, -1), isFalse);
+    expect(matchesNativeSubtitle(active, -1), isFalse);
+    expect(matchesNativeSubtitle(active, 1), isTrue);
+
+    var delay = Duration.zero;
+    final delays = TrackDelays((value) {
+      delay = value;
+      return true;
+    });
+    const early = Duration(milliseconds: -500);
+    delays.observe(1);
+    delays.set(early);
+    int status = -1, result = -2;
+    final sent = <(int, int)>[];
+    void choose(int? id) => delays.selectSubtitle(
+      id,
+      read: () => status,
+      command: (op, value) {
+        sent.add((op, value));
+        return result;
+      },
+    );
+    expect(() => choose(null), throwsA(PlayerFailure.subtitleOffUnconfirmed));
+    expect(sent, [(6, 0)]);
+    expect(delay, Duration.zero);
+    expect(() => delays.set(early), throwsA(PlayerFailure.cancelled));
+    status = 1;
+    result = -1;
+    expect(() => choose(null), throwsA(PlayerFailure.subtitleOff));
+    expect(delay, early);
+    choose(1);
+    expect(sent, [(6, 0), (6, 0)]);
+    status = 0;
+    result = 0;
+    choose(null);
+    expect(sent, [(6, 0), (6, 0), (6, 0)]);
+    expect(delay, Duration.zero);
+    expect(() => delays.set(early), throwsA(PlayerFailure.cancelled));
   });
 
   final fixture = Fixtures();
@@ -296,7 +350,27 @@ void main() {
           expect(second.subtitleFingerprint, isNot(first.subtitleFingerprint));
         expect(timing.subtitleOffset(expected: second), Duration.zero);
         player.select(TrackKind.subtitle, null, expected: second);
-        await wait('off', () => tracks.last.subtitle == null && width == 0);
+        await wait(
+          'off',
+          () =>
+              tracks.last.subtitleKnown &&
+              tracks.last.subtitle == null &&
+              width == 0,
+        );
+        final bare = tracks.last;
+        player.select(TrackKind.subtitle, null, expected: bare);
+        expect(
+          () => cues.attachSubtitle(short, expected: bare),
+          throwsA(SubtitleLoadFailure.stale),
+        );
+        await wait(
+          'confirm Off',
+          () =>
+              tracks.last != bare &&
+              tracks.last.subtitleKnown &&
+              tracks.last.subtitle == null &&
+              width == 0,
+        );
         cues.attachSubtitle(file('AAA'), expected: tracks.last);
         await wait(
           'return',
