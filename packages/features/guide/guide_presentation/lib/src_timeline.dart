@@ -170,6 +170,8 @@ class ScheduleBrowser extends StatefulWidget {
   const ScheduleBrowser({
     super.key,
     required this.window,
+    this.initialSlot,
+    this.exitToSearch,
     this.preview,
     this.openPreview,
     this.corrections,
@@ -180,6 +182,8 @@ class ScheduleBrowser extends StatefulWidget {
     this.favourite,
   });
   final WatchGuideWindow window;
+  final void Function()? exitToSearch;
+  final ({String id, DateTime at})? initialSlot;
   final GcVideoSurface? preview;
   final ({Object generation, void Function() open})? openPreview;
   final CorrectSchedule? corrections;
@@ -195,6 +199,7 @@ class ScheduleBrowser extends StatefulWidget {
 
 class _BrowserState extends State<ScheduleBrowser> {
   final _grid = FocusNode();
+  bool _entered = false;
   late final _ScheduleBloc _bloc;
   final _closeDetails = FocusNode();
 
@@ -225,7 +230,12 @@ class _BrowserState extends State<ScheduleBrowser> {
   @override
   void initState() {
     super.initState();
-    widget.window.returnToNow();
+    final slot = widget.initialSlot;
+    if (slot == null) {
+      widget.window.returnToNow();
+    } else {
+      widget.window.startAt(slot.id, slot.at);
+    }
     widget.navigation._back = _back;
     _bloc = _ScheduleBloc(widget.window, _activate);
   }
@@ -281,6 +291,12 @@ class _BrowserState extends State<ScheduleBrowser> {
     return BlocConsumer<_ScheduleBloc, _GridState>(
       bloc: bloc,
       listener: (_, state) {
+        if (!_entered &&
+            widget.exitToSearch != null &&
+            state.view?.current != null) {
+          _entered = true;
+          GcFocus.afterLayout(_grid);
+        }
         if (_editing != state.view?.channel) _editing = null;
         if (_detailChannel != state.view?.channel) _detailChannel = null;
       },
@@ -292,6 +308,21 @@ class _BrowserState extends State<ScheduleBrowser> {
         }
 
         final current = view?.current;
+        final exit = widget.exitToSearch;
+        if (exit != null &&
+            view != null &&
+            (current == null || !widget.allowed(current.id))) {
+          return GcForm(
+            children: [
+              const GcStatus(message: 'This listing is no longer available.'),
+              GcButton(
+                label: 'Back to Search',
+                autofocus: true,
+                onPressed: exit,
+              ),
+            ],
+          );
+        }
         if (view != null &&
             view.channels.any((row) => !widget.allowed(row.id))) {
           return const GcStatus(message: 'Updating visible channels…');
@@ -386,7 +417,7 @@ class _BrowserState extends State<ScheduleBrowser> {
           ),
           detailsPanel: details,
           returnToNow: () => move(GuideDirection.now),
-          returnToGroups: _back,
+          returnToGroups: widget.exitToSearch ?? _back,
           details: () => bloc._send(_Activate(epoch, watch: false)),
           up: previous ? () => move(GuideDirection.up) : null,
           down: next ? () => move(GuideDirection.down) : null,

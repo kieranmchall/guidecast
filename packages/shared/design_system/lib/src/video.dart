@@ -509,7 +509,11 @@ class GcPlaybackInput extends StatefulWidget {
     super.key,
     required this.child,
     required this.activity,
+    this.stepChannel,
   });
+
+  /// Set only for a live picture without an open controls menu.
+  final void Function(bool forward)? stepChannel;
   final Widget child;
   final void Function(bool held) activity;
   @override
@@ -520,14 +524,34 @@ class _PlaybackInputState extends State<GcPlaybackInput> {
   final _focus = FocusNode(canRequestFocus: false);
   final _keys = <LogicalKeyboardKey>{};
   final _pointers = <int>{};
+  final _stepping = <LogicalKeyboardKey>{};
   void _notify() => widget.activity(_keys.isNotEmpty || _pointers.isNotEmpty);
   KeyEventResult _key(KeyEvent event) {
     final key = event.logicalKey;
     if (event is KeyUpEvent) {
+      _stepping.remove(key);
       if (_keys.remove(key)) _notify();
     } else if (_focus.hasFocus) {
       _keys.add(key);
       _notify();
+      final step = widget.stepChannel;
+      if (key == LogicalKeyboardKey.arrowUp ||
+          key == LogicalKeyboardKey.arrowDown) {
+        // A key held while moving focus must never become a tuning gesture
+        // when the menu disappears or another route returns focus.
+        if (event is KeyDownEvent) _stepping.remove(key);
+        if (step != null &&
+            (event is KeyDownEvent || _stepping.contains(key)) &&
+            !HardwareKeyboard.instance.isAltPressed &&
+            !HardwareKeyboard.instance.isControlPressed &&
+            !HardwareKeyboard.instance.isMetaPressed &&
+            !HardwareKeyboard.instance.isShiftPressed) {
+          _stepping.add(key);
+          step(key == LogicalKeyboardKey.arrowDown);
+          return KeyEventResult.handled;
+        }
+        _stepping.remove(key);
+      }
       if (event is KeyRepeatEvent &&
           {
             LogicalKeyboardKey.select,

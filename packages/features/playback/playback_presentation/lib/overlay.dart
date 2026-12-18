@@ -58,6 +58,7 @@ class PlaybackOverlay extends StatefulWidget {
     required this.controls,
     this.message,
     this.information,
+    this.switching,
     this.selectTrack,
     this.announceEveryTune = true,
     this.shape = GcPictureShape.automatic,
@@ -71,6 +72,7 @@ class PlaybackOverlay extends StatefulWidget {
   final List<Widget> Function(FocusNode primary) controls;
   final String? message;
   final PlaybackInformation? information;
+  final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
 
   /// Live switches announce each generation. A film or episode retry stays
@@ -257,6 +259,17 @@ class _OverlayState extends State<PlaybackOverlay> {
     super.dispose();
   }
 
+  String? _programme() {
+    final banner = widget.switching?.banner;
+    if (banner == null) return null;
+    final progress = banner.percentage;
+    return [
+      'Now · ${banner.current ?? 'No listing'}',
+      if (progress != null) '$progress%',
+      'Next · ${banner.next ?? 'No listing'}',
+    ].join('   ');
+  }
+
   void _back() {
     if (_choosing) {
       _closeTracks();
@@ -281,12 +294,24 @@ class _OverlayState extends State<PlaybackOverlay> {
           ? null
           : widget.information;
       final actions = widget.controls(_primary);
+      final programme = info == null ? null : _programme();
       final tracks = widget.message == null && widget.selectTrack != null
           ? widget.information?.tracks
           : null;
+      final switching = widget.switching;
+      final allowStep =
+          switching != null &&
+          !widget.terminal &&
+          widget.submenu == null &&
+          !_choosing;
       return GcBack(
         onBack: _back,
         child: GcPlaybackInput(
+          stepChannel: allowStep && !visible
+              ? (forward) {
+                  if (_picture.hasFocus) switching.step(forward: forward);
+                }
+              : null,
           activity: (held) =>
               _bloc.add(held ? _OverlayIntent.hold : _OverlayIntent.release),
           child: GcVideoSlot(
@@ -299,9 +324,11 @@ class _OverlayState extends State<PlaybackOverlay> {
             fullScreen: true,
             focusNode: _picture,
             controlFocus:
-                widget.terminal || (visible && widget.message == null),
+                widget.terminal ||
+                (visible && (widget.message == null || allowStep)),
             onPressed: () {
-              if (widget.message == null) _bloc.add(_OverlayIntent.reveal);
+              if (widget.message == null || allowStep)
+                _bloc.add(_OverlayIntent.reveal);
             },
             controls:
                 widget.submenu ??
@@ -309,11 +336,12 @@ class _OverlayState extends State<PlaybackOverlay> {
                 (visible || widget.message != null
                     ? GcTransportBar(
                         key: const ValueKey('transport-controls'),
-                        message: widget.message,
+                        message: widget.message ?? programme,
                         actions: [
                           ...actions,
                           if (tracks != null)
                             GcButton(
+                              key: const ValueKey('track-selector'),
                               label: 'Audio and subtitles',
                               kind: GcButtonKind.secondary,
                               focusNode: actions.isEmpty ? _primary : _launcher,
@@ -322,6 +350,7 @@ class _OverlayState extends State<PlaybackOverlay> {
                               ),
                             ),
                           GcButton(
+                            key: const ValueKey('exit-playback'),
                             label: 'Exit playback',
                             focusNode: actions.isEmpty && tracks == null
                                 ? _primary
@@ -331,7 +360,9 @@ class _OverlayState extends State<PlaybackOverlay> {
                           ),
                         ],
                       )
-                    : null),
+                    : programme == null
+                    ? null
+                    : GcTransportBar(message: programme, actions: const [])),
           ),
         ),
       );
@@ -359,6 +390,7 @@ class AspectPlayback extends StatefulWidget {
     required this.exit,
     this.message,
     this.information,
+    this.switching,
     this.selectTrack,
     this.announceEveryTune = true,
     this.terminal = false,
@@ -369,6 +401,7 @@ class AspectPlayback extends StatefulWidget {
   final void Function() exit;
   final String? message;
   final PlaybackInformation? information;
+  final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
   final bool announceEveryTune;
   final bool terminal;
@@ -410,6 +443,7 @@ class _AspectState extends State<AspectPlayback> {
           exit: widget.exit,
           message: widget.message,
           information: widget.information,
+          switching: widget.switching,
           selectTrack: widget.selectTrack,
           announceEveryTune: widget.announceEveryTune,
           terminal: widget.terminal,
@@ -420,6 +454,7 @@ class _AspectState extends State<AspectPlayback> {
               ...controls,
               if (widget.message == null)
                 GcButton(
+                  key: const ValueKey('aspect-selector'),
                   label: 'Aspect ratio · ${shape.label}',
                   kind: GcButtonKind.secondary,
                   autofocus: controls.isEmpty,

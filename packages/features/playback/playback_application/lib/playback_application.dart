@@ -2,16 +2,21 @@ import 'dart:async';
 
 import 'package:playback_domain/playback_domain.dart';
 
+part 'channel_switching.dart';
+part 'next_episode.dart';
+
 /// Detail retrieval is independent of playback eligibility.
 final class WatchOnDemand {
   WatchOnDemand(this._session);
   final OnDemandSession _session;
+  final episodes = EpisodeCountdown();
   static const skip = Duration(seconds: 10);
 
-  Stream<OnDemandProgress> start(
-    OnDemandTarget item,
-    bool Function() allowed,
-  ) => _session.play(item, allowed);
+  Stream<OnDemandProgress> start(OnDemandTarget item, bool Function() allowed) {
+    episodes.invalidate();
+    return _session.play(item, allowed);
+  }
+
   void toggle(OnDemandProgress progress) {
     if (progress.phase == OnDemandPhase.playing ||
         progress.phase == OnDemandPhase.paused) {
@@ -29,7 +34,10 @@ final class WatchOnDemand {
 
   TrackResult selectTrack(PlaybackTrack choice) => _session.selectTrack(choice);
 
-  void stop() => _session.stop();
+  void stop() {
+    episodes.invalidate();
+    _session.stop();
+  }
 }
 
 /// Resolve a current programme (including a gap) after the guide has checked
@@ -105,6 +113,28 @@ final class PlaybackSession {
   Timer? _timer;
   int _attempt = 0;
   Object _generation = Object();
+  Object _selection = Object();
+  String? _latest, _previous;
+
+  /// Capture before attaching the image callback. A playing clock alone
+  /// cannot establish that the requested channel ever displayed a picture.
+  Object get generation => _generation;
+  bool confirmPicture(Object generation) {
+    if (generation != _generation || _status != LiveStatus.playing)
+      return false;
+    final id = _channel!.id;
+    if (id != _latest) {
+      _previous = _latest;
+      _latest = id;
+    }
+    return true;
+  }
+
+  void _forgetChannels() {
+    _selection = Object();
+    _previous = _latest = null;
+    _channel = null;
+  }
 
   void _publish(LiveStatus status) {
     _status = status;
@@ -116,6 +146,7 @@ final class PlaybackSession {
     _release();
     _videoProblem = null;
     _issues.clear();
+    _selection = Object();
     _channel = channel;
     _format = LiveFormat.hls;
     _attempt = 0;
@@ -226,7 +257,7 @@ final class PlaybackSession {
 
   void stop() {
     if (_states.isClosed) return;
-    _channel = null;
+    _forgetChannels();
     _finish(LiveStatus.idle);
   }
 
@@ -234,7 +265,7 @@ final class PlaybackSession {
     if (_states.isClosed) return;
     _release();
     _issues.clear();
-    _channel = null;
+    _forgetChannels();
     unawaited(_states.close());
   }
 }

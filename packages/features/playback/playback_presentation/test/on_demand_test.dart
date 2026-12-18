@@ -60,6 +60,57 @@ void main() {
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
+      '$platform completion failures stay redacted and never advance',
+      (tester) async {
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: const GcPage(
+              title: 'Library',
+              body: GcStatus(message: 'Ready'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        for (final code in ['W602', 'W605', 'W600', 'E101', 'E102']) {
+          final session = _Refusal(OnDemandPhase.ended);
+          final closed = showOnDemand(
+            tester.element(find.text('Ready')),
+            WatchOnDemand(session),
+            const OnDemandTarget(
+              '42',
+              'private-fixture',
+              format: 'mp4',
+              episode: (id: '2', title: 'Part', number: 1, season: 1),
+            ),
+            (_) => const GcStatus(message: 'No picture'),
+            () => true,
+            episodes: (
+              recorded: (_) => switch (code) {
+                'W602' => const EpisodeCheckpoint.failed(ProgressCause.busy),
+                'W605' => const EpisodeCheckpoint.failed(ProgressCause.storage),
+                'W600' => throw StateError('private-fixture'),
+                'E101' => const EpisodeCheckpoint.stale(),
+                _ => const EpisodeCheckpoint.recorded(),
+              },
+              following: (_) => null,
+              advanced: (_) => fail('unexpected progression'),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.textContaining('($code)'), findsOneWidget);
+          expect(find.textContaining('private-fixture'), findsNothing);
+          expect(find.text('Series complete.'), findsNothing);
+          expect(find.text('Play now'), findsNothing);
+          await tester.pump(const Duration(seconds: 12));
+          expect(session.attempts, 1);
+          await tester.tap(find.text('Back to episodes'));
+          await tester.pumpAndSettle();
+          await closed;
+        }
+      },
+    );
+    testWidgets(
       '$platform resume failures offer explicit recovery without repeating a refused request',
       (tester) async {
         tester.view.devicePixelRatio = 1;

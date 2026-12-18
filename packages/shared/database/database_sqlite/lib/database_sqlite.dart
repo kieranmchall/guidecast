@@ -5,7 +5,10 @@ import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 part 'src/home.dart';
+part 'channel_switching.dart';
+
 part 'src/load.dart';
+part 'search.dart';
 
 /// The host supplies one file in application-private storage.
 LocalDatabase openLocalDatabase(String path) {
@@ -32,6 +35,11 @@ _SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
     );
     if (!writer) {
       _migrate(db);
+      db.createFunction(
+        functionName: 'fold_title',
+        deterministic: true,
+        function: (args) => (args.single as String).toLowerCase(),
+      );
       db.execute(
         'CREATE TEMP TABLE session_unlocks(kind TEXT,id TEXT,PRIMARY KEY(kind,id))',
       );
@@ -1319,6 +1327,13 @@ final class _SqliteStore implements LocalDatabase {
           as int;
     });
   }
+
+  @override
+  late final LibrarySearchIndex search = _SqlSearch(this);
+
+  @override
+  ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group}) =>
+      _liveChannel(this, id, lookup, group);
 
   @override
   List<ListingRow> listings(LibraryPage page) {

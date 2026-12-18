@@ -1,6 +1,8 @@
 import 'guide.dart';
+import 'search.dart';
 
 export 'guide.dart';
+export 'search.dart';
 
 part 'home.dart';
 part 'progress.dart';
@@ -13,6 +15,13 @@ enum DatabaseFailure implements Exception {
   storage,
   migration,
 }
+
+/// Neighbours use the same filtered provider order as the guide. An anchor
+/// outside the active group starts at the nearest edge (first or last).
+/// History alone may resolve an accessible row outside that group.
+enum LiveLookup { previous, next, inGroup, accessible }
+
+typedef ChannelLabel = ({String id, String title});
 
 enum GroupAccess { normal, locked, unlocked }
 
@@ -189,6 +198,11 @@ abstract interface class LocalDatabase {
   bool isSaved(LibraryKey key);
   void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);
+
+  /// Search includes hidden groups. Any locked membership still excludes the
+  /// entire listing and its associated programmes before paging.
+  LibrarySearchIndex get search;
+  ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group});
   bool visibleMovie(String id, String title);
   bool visibleSeries(String id, String title);
   SeriesCache? seriesDetails(String id, String title);

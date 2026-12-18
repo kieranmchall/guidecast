@@ -68,6 +68,90 @@ void main() {
       ProviderCredentials(base.toString(), 'user+', 'secret? &#'),
     );
   });
+  test('only a current search result may play a hidden channel and any locked membership revokes it', () async {
+    const live = LibraryKind.live;
+    final a = LibraryKey(live, 'a'), b = LibraryKey(live, 'b');
+    db.beginSection(live)
+      ..stage([
+        GroupRow('a', 'First'),
+        GroupRow('b', 'Second'),
+        ListingRow('1', 'Station', groups: ['a', 'b']),
+      ])
+      ..commit();
+    db.changeGroup(a, GroupChange.hide);
+    db.changeGroup(b, GroupChange.hide);
+    final key = LibraryKey(live, '1');
+    expect(db.isSaved(key), isFalse);
+    expect(db.containsListing(key), isFalse);
+    final player = ScriptedPlayer();
+    addTearDown(player.dispose);
+    final transport = XtreamLive(player, vault, policy, db);
+    addTearDown(transport.stop);
+    Future<LiveEvent> first(LiveChannel channel) =>
+        transport.start(channel, LiveFormat.hls).first;
+    expect(await first(LiveChannel('1', label: 'Station')), LiveEvent.blocked);
+    var current = true;
+    LiveChannel selected(String label) =>
+        LiveChannel.fromSearch('1', label: label, current: () => current);
+    expect(await first(selected('Renamed')), LiveEvent.blocked);
+    expect(player.commands, isEmpty);
+    final stream = StreamIterator(
+      transport.start(selected('Station'), LiveFormat.hls).distinct(),
+    );
+    addTearDown(stream.cancel);
+    expect(await stream.moveNext(), isTrue);
+    expect(stream.current, LiveEvent.playing);
+    expect(player.commands, ['open']);
+    db.setProtected(b, enabled: true);
+    expect(await stream.moveNext(), isTrue);
+    expect(stream.current, LiveEvent.blocked);
+    expect(player.commands, ['open', 'stop']);
+    expect(await first(selected('Station')), LiveEvent.blocked);
+    db.unlockGroup(b);
+    current = false;
+    expect(await first(selected('Station')), LiveEvent.blocked);
+    current = true;
+    expect(await first(selected('Station')), LiveEvent.playing);
+    db.relockGroups();
+    await Future<void>.delayed(Duration.zero);
+    expect(player.commands, ['open', 'stop', 'open', 'stop']);
+    expect(await first(selected('Station')), LiveEvent.blocked);
+    expect(db.isSaved(key), isFalse);
+  });
+
+  test(
+    'a withdrawn search slot cancels a pending hidden channel before load',
+    () async {
+      const live = LibraryKind.live;
+      final group = LibraryKey(live, 'a');
+      db.beginSection(live)
+        ..stage([
+          GroupRow('a', 'First'),
+          ListingRow('1', 'Station', groups: ['a']),
+        ])
+        ..commit();
+      db.changeGroup(group, GroupChange.hide);
+      final player = _Delayed();
+      addTearDown(player.dispose);
+      final transport = XtreamLive(player, vault, policy, db);
+      addTearDown(transport.stop);
+      var current = true;
+      final selection = LiveChannel.fromSearch(
+        '1',
+        label: 'Station',
+        current: () => current,
+      );
+      final first = transport.start(selection, LiveFormat.hls).first;
+      await Future<void>.delayed(Duration.zero);
+      current = false;
+      db.saveGuideSettings('1', const GuideSettings(channel: 5));
+      expect(await first, LiveEvent.blocked);
+      player.resolutions.single.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(player.opened, isEmpty);
+    },
+  );
+
   test(
     'renderer errors terminate live playback without requesting another format',
     () async {

@@ -49,9 +49,10 @@ final class OnDemandTarget {
 
   String get streamId => episode?.id ?? providerId;
   static final _id = RegExp(r'^[1-9][0-9]*$');
+  // The show ID is an opaque cache key, never part of a media path.
+  bool get validStreamId => _id.hasMatch(streamId);
   bool get supported =>
-      // The show ID is an opaque cache key, never part of a media path.
-      _id.hasMatch(streamId) &&
+      validStreamId &&
       const {'mp4', 'mkv'}.contains(format?.trim().toLowerCase());
 }
 
@@ -255,7 +256,18 @@ abstract interface class OnDemandSession implements TrackSelection {
 
 /// Local provider identity only. No address or account data crosses this API.
 final class LiveChannel {
-  LiveChannel(this.id, {this.label}) {
+  LiveChannel(String id, {String? label}) : this._(id, label, null);
+
+  /// Only an explicit choice in a still-current search may include a hidden
+  /// channel. This predicate cannot grant access to a protected listing.
+  LiveChannel.fromSearch(
+    String id, {
+    required String label,
+    required bool Function() current,
+  }) : this._(id, label, current);
+  final bool Function()? searchCurrent;
+
+  LiveChannel._(this.id, this.label, this.searchCurrent) {
     if (!RegExp(r'^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$').hasMatch(id)) {
       throw const FormatException('Invalid channel identity');
     }
