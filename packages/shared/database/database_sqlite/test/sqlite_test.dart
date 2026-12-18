@@ -135,6 +135,34 @@ void main() {
     },
   );
 
+  test('a stale episode cache cannot attach to a different parent title', () {
+    final db = open();
+    db.beginSection(LibraryKind.series)
+      ..stage([ListingRow('1', 'Original')])
+      ..commit();
+    db.cacheEpisodes('1', 'Original', [EpisodeRow('1', 'Former episode')]);
+    final id = ProgressKey.episode('1', '1');
+    db.progress
+        .begin(id)
+        .save(
+          WatchProgress.resume(const Duration(seconds: 21), DateTime.utc(2026)),
+        );
+    db.close();
+    final stale = sqlite3.open(path)
+      ..execute("UPDATE channels SET title='Replacement' WHERE kind='series'");
+    stale.close();
+    final reopened = open();
+    expect(reopened.unfinishedTitles(1), isEmpty);
+    expect(reopened.progress.read(id), isNull);
+    expect(
+      () => reopened.cacheEpisodes('1', 'Original', [
+        EpisodeRow('1', 'Stale response'),
+      ]),
+      throwsA(DatabaseFailure.invalid),
+    );
+    expect(reopened.seriesDetails('1', 'Replacement'), isNull);
+  });
+
   // The channel observations branch can set user_version before progress ships.
   void channelOnlyV12() {
     final seed = open();

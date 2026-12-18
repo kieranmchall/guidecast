@@ -327,7 +327,8 @@ final class _SqliteStore implements LocalDatabase {
   static const _progressListing =
       '''
     SELECT 1 FROM channels c WHERE c.kind=?1 AND c.id=?2 AND $_playable
-    AND (?3='' OR EXISTS (SELECT 1 FROM episodes e WHERE e.series=c.id AND e.id=?3))
+    AND (?3='' OR EXISTS (SELECT 1 FROM episodes e JOIN series_cache s ON s.id=e.series
+      WHERE e.series=c.id AND e.id=?3 AND s.title=c.title))
   ''';
 
   List<String> _progressIds(ProgressKey key) => [
@@ -604,11 +605,13 @@ final class _SqliteStore implements LocalDatabase {
     List<EpisodeRow> rows, {
     TitleExtras? extras,
   }) {
-    if (!visibleSeries(id, title) ||
-        rows.map((row) => row.id).toSet().length != rows.length)
+    _check();
+    if (rows.map((row) => row.id).toSet().length != rows.length)
       throw DatabaseFailure.invalid;
     _storage(
       () => _atomic(_db, () {
+        // The catalogue writer can replace this ID on another connection.
+        if (!visibleSeries(id, title)) throw DatabaseFailure.invalid;
         _db.execute(
           'INSERT OR REPLACE INTO series_cache(id,title,summary,year,rating) VALUES (?,?,?,?,?)',
           [id, title, extras?.summary, extras?.year, extras?.rating],
@@ -1339,9 +1342,15 @@ final class _SqliteStore implements LocalDatabase {
   List<ListingRow> listings(LibraryPage page) {
     _check();
     return _storage(() {
+      // Start with the saved keys. An empty or sparse favourites shelf
+      // must not walk the entire catalogue on every local invalidation.
+      final source = page.group == LibraryPage.favourites
+          ? '''favourites f CROSS JOIN channels c ON c.kind=f.kind AND c.id=f.id
+             WHERE f.kind=? AND $_allowed'''
+          : 'channels c WHERE c.kind=? AND ${_filter(page)}';
       final rows = _db.select(
         '''
-        WITH slice AS (SELECT * FROM channels c WHERE c.kind=? AND ${_filter(page)} ORDER BY position LIMIT ? OFFSET ?)
+        WITH slice AS (SELECT c.* FROM $source ORDER BY c.position LIMIT ? OFFSET ?)
         SELECT s.*,m.group_id FROM slice s LEFT JOIN memberships m
         ON s.kind=m.kind AND s.id=m.id ORDER BY s.position,m.position
       ''',

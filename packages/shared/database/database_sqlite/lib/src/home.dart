@@ -79,7 +79,8 @@ List<UnfinishedRow> _unfinished(Database db, int limit) {
     SELECT c.kind,c.id,c.title,e.id AS episode_id,e.title AS episode_title,p.position_us,
       CASE WHEN c.kind='movies' THEN c.format ELSE e.format END AS format
     FROM watch_progress p JOIN channels c ON c.kind=p.kind AND c.id=p.listing
-    LEFT JOIN episodes e ON c.kind='series' AND e.series=c.id AND e.id=p.episode
+    LEFT JOIN series_cache s ON c.kind='series' AND s.id=c.id AND s.title=c.title
+    LEFT JOIN episodes e ON e.series=s.id AND e.id=p.episode
     WHERE p.position_us IS NOT NULL AND (c.kind='movies' OR e.id IS NOT NULL)
       AND ${_SqliteStore._playable}
     ORDER BY p.updated_us DESC,p.kind,p.listing,p.episode LIMIT ?

@@ -20,11 +20,13 @@ final class MemoryDatabase implements LocalDatabase {
   bool _progressAllowed(ProgressKey key) {
     if (!containsListing(key.listing)) return false;
     if (key.episodeId == null) return true;
-    return _episodes.entries.any(
-      (entry) =>
-          entry.key.$1 == key.listing.id &&
-          entry.value.rows.any((episode) => episode.id == key.episodeId),
+    final row = _rows[LibraryKind.series]!.singleWhere(
+      (r) => r.id == key.listing.id,
     );
+    return _episodes[(row.id, row.title)]?.rows.any(
+          (episode) => episode.id == key.episodeId,
+        ) ??
+        false;
   }
 
   @override
