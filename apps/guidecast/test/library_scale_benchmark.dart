@@ -14,7 +14,16 @@ Future<void> main(List<String> args) async {
   if (args.isNotEmpty) {
     if (args.single != '--seed') throw ArgumentError('Expected --seed');
     // The release process reopens this disposable database across launches.
-    final file = File('library.sqlite')..createSync(exclusive: true);
+    for (final suffix in ['', '-wal', '-shm', '-journal', '.ready']) {
+      if (FileSystemEntity.typeSync(
+            '$scaleFileName$suffix',
+            followLinks: false,
+          ) !=
+          FileSystemEntityType.notFound) {
+        throw StateError('Seed needs a fresh temporary directory');
+      }
+    }
+    final file = File(scaleFileName)..createSync(exclusive: true);
     final seed = openLocalDatabase(file.absolute.path);
     try {
       await populateScale(seed);
@@ -22,6 +31,7 @@ Future<void> main(List<String> args) async {
     } finally {
       seed.close();
     }
+    File(scaleReadyName).createSync(exclusive: true);
     return;
   }
   final root = Directory.systemTemp.createTempSync('guidecast_scale_');

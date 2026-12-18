@@ -1,4 +1,27 @@
+import 'dart:io';
+
 import 'package:database_core/database_core.dart';
+
+const scaleFileName = 'guidecast-scale.synthetic.sqlite';
+const scaleReadyName = '$scaleFileName.ready';
+
+/// Only the completed synthetic seed can be refreshed by the release app.
+/// Never follow a symlink to another database or any of its sidecars.
+File? scaleFixture(Directory root, String? optIn) {
+  if (optIn != 'synthetic-only') return null;
+  FileSystemEntityType type(String name) =>
+      FileSystemEntity.typeSync('${root.path}/$name', followLinks: false);
+  if (type(scaleReadyName) != FileSystemEntityType.file ||
+      type(scaleFileName) != FileSystemEntityType.file)
+    return null;
+  for (final suffix in ['-wal', '-shm', '-journal']) {
+    final entry = type('$scaleFileName$suffix');
+    if (entry != FileSystemEntityType.notFound &&
+        entry != FileSystemEntityType.file)
+      return null;
+  }
+  return File('${root.path}/$scaleFileName');
+}
 
 final scaleNow = DateTime.utc(2027, 1, 10, 12, 15);
 const scaleCounts = {

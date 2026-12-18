@@ -286,13 +286,16 @@ Future<void> _live(
 }
 
 Future<void> main() async {
+  final database = scaleFixture(
+    Directory.current,
+    Platform.environment['BENCH_FIXTURE'],
+  );
+  if (database == null) _fail('unverified fixture');
   final start = int.parse(Platform.environment['BENCH_START']!);
   final tv = Platform.environment['BENCH_TV'] == '1';
   final count = int.parse(Platform.environment['BENCH_ACTIONS'] ?? '0');
   final live = Platform.environment['BENCH_LIVE'] == '1';
   final search = Platform.environment['BENCH_QUERY'] == 'yes';
-  final database = File('library.sqlite');
-  if (!database.existsSync()) _fail('fixture');
   FlutterError.onError = (_) => _fail('Flutter');
   _app.addTimingsCallback((timings) {
     for (final frame in timings) {

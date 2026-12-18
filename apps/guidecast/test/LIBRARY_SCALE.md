@@ -1,0 +1,199 @@
+# Library scale
+
+Run these checks explicitly on the [plan's synthetic dataset](../../../PLAN.md).
+Use the pinned SDK in a disposable checkout. Keep the database and media in a
+private temporary directory. The fixture generates all names, times and IDs.
+It uses the normal import workers, publishes 100 groups per section, and
+changes the titles while keeping IDs stable on refresh.
+
+## Storage and use cases
+
+From the repository root with locked dependencies installed, run
+
+```sh
+unset XTREAM_BASE_URL XTREAM_USERNAME XTREAM_PASSWORD
+dart build cli --target=apps/guidecast/test/library_scale_benchmark.dart --output=build/scale
+bench="$PWD/build/scale/bundle/bin/library_scale_benchmark"
+"$bench"
+(cd packages/shared/database/database_sqlite && dart test test/search_plan_test.dart)
+```
+
+The AOT command creates and deletes a temporary file, checks published counts
+and final pages, then reads all 20,000 station windows individually with room
+for one excess slot. It checks all counts again after refresh. Each series of
+100 searches mixes distributed programme matches, the last movie, the second
+page of a common term, an absent term and the last channel. The clock includes
+the search isolate, page materialisation and access rechecks. An invalidated
+snapshot costs time even if the result has to be discarded and read again.
+Only inputs dispatched before publication completes count toward the
+concurrent subset. Percentiles use nearest rank.
+
+### Cloud storage sample
+
+Guidecast `e1518963548043b075ffcb8f94cbb496662400fd` has no declared
+version in the app pubspec. The host ran Flutter 3.50.3 and Dart 3.14.3
+on Debian 13, Linux 6.18.64 x86-64, AMD EPYC 9V74, four shared CPU cores
+of quota and a 16 GiB memory limit. SQLite ran on tmpfs, excluding physical
+disk latency. Both snapshots contained 20,000 channels, 100,000 movies,
+20,000 series and 1,000,000 slots. Independent SQLite counts agreed.
+The later fixture safety patch changes opt-in, paths and preflight checks
+only. The queries, publication code, inputs and timing probes are unchanged.
+
+The shared host was busy during this AOT run. Import took 16.576 s and
+refresh took 22.039 s. The seeded file occupied 176,934,912 bytes. Peak
+process RSS was 68,915,200 bytes, excluding tmpfs.
+
+| Operation | Samples | Median ms | p95 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| Reopen database and read Home shelves | 5 | 3.81 | 5.63 | 5.63 |
+| Two-hour station window | 100 | 0.34 | 3.15 | 6.79 |
+| Search page | 100 | 234.42 | 434.22 | 655.67 |
+| Station window in refresh series | 100 | 0.31 | 0.65 | 3.76 |
+| Search page in refresh series, four retries included | 100 | 203.52 | 518.51 | 689.42 |
+| Search begun before refresh completed | 92 | 217.53 | 554.32 | 689.42 |
+
+A lower-contention pilot using the same SQLite adapter before the fixture
+clock correction measured 210.96 ms search p95 and 263.03 ms during refresh
+(100 queries each). This variation matters when interpreting the 500 ms
+target. These measurements exclude paint.
+
+### Query plans
+
+The plan test runs `EXPLAIN QUERY PLAN` against the actual adapter statements
+after a v13 upgrade. The earlier plan could scan all programme rows per live
+channel. On the full fixture a pilot query was still running after 62 seconds.
+
+| Query | Relevant plan steps with SQLite v14 schema |
+| --- | --- |
+| Listing substring | `SEARCH c USING INDEX sqlite_autoindex_channels_1 (kind=?)` in provider order, then page |
+| Programme candidates | `SEARCH z USING PRIMARY KEY (channel=?)`, `station_sources (channel=?)` |
+| Programme matches | `by_interval (source=? AND channel=?)`, duplicate guard on `(source,channel,start)` |
+| Visible windows | `by_interval (source=? AND channel=? AND start<?)`, `mapped_stations (source=? AND station=?)` |
+
+Search supports arbitrary substrings. Rare terms can still visit all titles
+in a section. Each station has folded title blocks of up to 128 entries to
+reject misses before reading its slots. The final per-title comparison,
+source precedence, access and duplicate checks all happen before paging.
+The projection adds storage and one streaming pass at upgrade or publication.
+Reset, extra-guide removal and failed publications cover it transactionally.
+
+## Signed-in app in release mode
+
+Use a Linux x86-64 Flutter SDK with release artifacts, GTK 3, OpenGL ES 2, a
+display, a C compiler, mpv and FFmpeg with x264. Set `FLUTTER_ROOT` to the
+pinned SDK. From the same shell build the test entrypoint, with its own GTK
+window and the real signed-in library, SQLite adapter and mpv surface.
+
+```sh
+set -eu
+umask 077
+work=$(mktemp -d)
+mkdir "$work/media" "$work/data" "$work/lib"
+(cd apps/guidecast && flutter assemble --no-version-check --output=build/out \
+  -dTargetPlatform=linux-x64 -dBuildMode=release -dTargetFile=test/library_scale_release.dart \
+  -dTreeShakeIcons=false -dDartObfuscation=false -dTrackWidgetCreation=false \
+  release_bundle_linux-x64_assets)
+out="$PWD/apps/guidecast/build/out"
+engine="$FLUTTER_ROOT/bin/cache/artifacts/engine"
+ln -s "$out/flutter_assets" "$work/data/flutter_assets"
+ln -s "$engine/linux-x64/icudtl.dat" "$work/data/icudtl.dat"
+ln -s "$engine/linux-x64-release/libflutter_linux_gtk.so" "$work/lib/"
+ln -s "$out/lib/libapp.so" "$out"/native_assets/linux/*.so "$work/lib/"
+cc apps/guidecast/test/library_scale_linux.c -o "$work/app" \
+  -L"$work/lib" -lflutter_linux_gtk -l:libgtk-3.so.0
+cd "$work"
+"$bench" --seed
+ffmpeg -v error -nostdin -f lavfi -i testsrc2=size=320x180:rate=25 \
+  -f lavfi -i sine=frequency=440:sample_rate=48000 -t 180 -c:v libx264 \
+  -threads 2 -preset ultrafast -b:v 560k -g 50 -sc_threshold 0 -c:a aac \
+  -b:a 64k -f hls -hls_time 2 -hls_list_size 0 -hls_segment_filename media/p%d.ts media/index.m3u8
+export LD_LIBRARY_PATH="$work/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+run_scale() (
+  if [ "$3" = 1 ]; then
+    cd "$(mktemp -d "$work/play.XXXXXXXX")"
+    cp "$work/guidecast-scale.synthetic.sqlite" "$work/guidecast-scale.synthetic.sqlite.ready" .
+    ln -s "$work/media" media
+  fi
+  BENCH_FIXTURE=synthetic-only BENCH_START=$(date +%s%6N) BENCH_TV="$1" BENCH_ACTIONS="$2" \
+    BENCH_LIVE="$3" BENCH_QUERY="$4" "$work/app"
+)
+for layout in 0 1; do
+  for pass in 1 2 3 4 5; do run_scale "$layout" 0 0 no; done
+  run_scale "$layout" 100 0 yes
+  run_scale "$layout" 100 1 no
+  run_scale "$layout" 0 1 yes
+done
+```
+
+Seeding refuses to replace existing files. Launch requires explicit fixture
+opt-in, a completed seed marker and a regular synthetic database. Keep the
+actual database and its sidecars in the working directory. Symlinks to
+them are rejected. Delete the private temporary directory after collecting
+the numeric summaries.
+Use a filesystem allowing executable files for `work`. To isolate storage on
+tmpfs, put the fixture and media there and launch the executable from its
+original directory by absolute path.
+
+The desktop window is 1024 × 768 and the TV layout is 1280 × 720. The host
+uses a fake vault, an offline catalogue transport and one loopback stream.
+The clock starts immediately before process launch. Readiness requires a
+rasterised first frame, Home tiles and active focus. Arrow inputs enter through
+Flutter key data. Search starts at the text field change callback. Each
+rendered sample pairs the observed transition with the corresponding Flutter
+frame’s raster finish time. Missing frames, incorrect guide selection or lost focus
+fail the run. Compare warm launches against 3 s desktop and 5 s TV. Compare
+100-action p95 against 100 ms and each local search against 500 ms.
+
+Leaving the guide disposes the live browser and stops its session. For that
+reason the final invocation keeps the guide visible and calls the app’s
+`SearchLibrary` with `StoredSearch` during playback and publication. Its
+`playing_search_us` values cover the first accessible results, excluding
+Search UI paint. The idle `search_us` series includes Search UI paint.
+The scrolling run reports how many of the 100 actions started before
+publication completed.
+
+Playback evidence covers the selected audio track, changing decoded video
+frames, player generations, playback position and request counts. Silent
+output cannot verify what a listener heard. The Linux TV layout does not
+measure an Android TV device. The primary Mac and a lower-end physical TV
+remain optional device checks using the same counts and targets.
+
+
+### Cloud release observations
+
+The host used Flutter release mode on a virtual Linux display with software
+rendering. The desktop and TV layouts ran on the same machine. Each launch
+started a new process with a populated file. Warm Home and guide motion
+were measured in a quieter period. The separate in-playback search series
+ran under heavier contention. Results below include the misses.
+
+| Metric | Desktop | TV layout |
+| --- | ---: | ---: |
+| Five launches, ms | 1448, 1029, 911, 838, 969 | 797, 698, 466, 417, 394 |
+| Home p95 / max, 100 arrows, ms | 67.500 / 139.305 | 80.376 / 160.396 |
+| Guide p95 / max, 100 arrows during playback and refresh, ms | **212.928** / 419.297 | 87.048 / 168.439 |
+| Guide actions over 100 ms | 9 | 1 |
+| Rendered Search range, five requests, ms | 109.854–195.351 | 107.397–164.648 |
+| In-playback search use case range, five requests, ms | 203.872–339.635 | 227.961–**717.044** |
+| Peak RSS while scrolling, bytes | 388,423,680 | 386,723,840 |
+| Peak RSS during in-playback search, bytes | 393,818,112 | 398,716,928 |
+
+All 100 moves per layout started during refresh and reached the intended
+channel with focus retained. No process exhausted memory. The desktop
+guide missed its focus target despite a 57.670 ms median. The slowest TV
+search while playing exceeded 500 ms. Under additional CPU contention,
+guide p95 reached 215.731 ms desktop and 173.387 ms TV. A further
+in-playback search series reached 909.871 ms.
+
+For desktop / TV scrolling respectively, refresh took 29.867 / 30.630 s,
+position advanced 30.920 / 31.760 s and 756 / 794 changed video frames were
+observed. The largest measured frame gaps were 265.663 / 165.738 ms. Each
+run used one playlist open, one player generation and 21 segment requests,
+with audio selected, no phase transitions during the measured interval
+and no player failure. Silent playback leaves audible continuity unverified.
+
+A separate synthetic SQL comparison of 100 paged offsets in one group
+measured live listing p95 of 24.02 ms and movie listing p95 of 143.18 ms.
+Starting from the group membership index yielded identical sample rows at
+4.20 ms and 28.50 ms respectively. This is a potential follow-up. The
+comparison does not establish the cause of the periodic desktop stalls.
