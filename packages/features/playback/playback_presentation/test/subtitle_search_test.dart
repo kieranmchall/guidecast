@@ -202,7 +202,14 @@ void main() {
             find.textContaining('unavailable in this build'),
             findsOneWidget,
           );
-          expect(find.textContaining('(OS601)'), findsOneWidget);
+          expect(find.textContaining('(OS601)').hitTestable(), findsOneWidget);
+          expect(find.text('Back to tracks').hitTestable(), findsOneWidget);
+          expect(
+            tester
+                .widgetList<GcTextField>(find.byType(GcTextField))
+                .every((field) => field.onChanged == null),
+            isTrue,
+          );
           await capture();
           await back();
           expect(find.text('No embedded subtitles'), findsOneWidget);
@@ -287,12 +294,33 @@ void main() {
         directory.replies.single.complete([]);
         await tester.pumpAndSettle();
         expect(find.textContaining('(OS607)'), findsOneWidget);
-        await tester.enterText(find.byType(GcTextField).first, 'Luma 8Q');
+        if (tv) {
+          await press(LogicalKeyboardKey.arrowDown);
+          expect(tester.testTextInput.editingState?['text'], 'Luma 7Q');
+          tester.testTextInput.enterText('Luma 8Q');
+        } else {
+          await tester.enterText(find.byType(GcTextField).first, 'Luma 8Q');
+        }
         session.tick(3);
         await tester.pumpAndSettle();
         expect(find.text('Luma 8Q'), findsOneWidget);
-        await tester.tap(find.text('Search'));
-        await tester.pumpAndSettle();
+        if (tv) {
+          for (final field in ['fr', '0', '2', 'Arc A7']) {
+            await press(LogicalKeyboardKey.arrowDown);
+            expect(tester.testTextInput.editingState?['text'], field);
+          }
+          for (final field in ['2', '0', 'fr', 'Luma 8Q']) {
+            await press(LogicalKeyboardKey.arrowUp);
+            expect(tester.testTextInput.editingState?['text'], field);
+          }
+          await press(LogicalKeyboardKey.arrowUp);
+          expect(find.text('Search').hitTestable(), findsOneWidget);
+          await press(activate);
+        } else {
+          await tester.tap(find.text('Search'));
+          await tester.pumpAndSettle();
+        }
+        expect(directory.queries, hasLength(2));
         final query = directory.queries.last;
         expect(query.title, 'Luma 8Q');
         expect(query.number, tv ? (0, 2) : null);

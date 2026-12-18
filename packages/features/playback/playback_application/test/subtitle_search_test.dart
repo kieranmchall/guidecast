@@ -60,6 +60,28 @@ void main() {
   final errors = SubtitleSearchProblem.values;
   test('search and handoff codes are unique', () {
     expect(errors.map((e) => e.code).toSet(), hasLength(errors.length));
+    expect(
+      {for (final error in errors) error: error.code},
+      {
+        SubtitleSearchProblem.unavailable: 'OS601',
+        SubtitleSearchProblem.title: 'OS602',
+        SubtitleSearchProblem.language: 'OS603',
+        SubtitleSearchProblem.year: 'OS604',
+        SubtitleSearchProblem.episode: 'OS605',
+        SubtitleSearchProblem.denied: 'OS606',
+        SubtitleSearchProblem.empty: 'OS607',
+        SubtitleSearchProblem.expired: 'OS608',
+        SubtitleSearchProblem.quota: 'OS609',
+        SubtitleSearchProblem.offline: 'OS610',
+        SubtitleSearchProblem.malformed: 'OS611',
+        SubtitleSearchProblem.timeout: 'OS612',
+        SubtitleSearchProblem.unknown: 'OS699',
+        SubtitleSearchProblem.stale: 'OS701',
+        SubtitleSearchProblem.noReceiver: 'OS702',
+        SubtitleSearchProblem.selectionDenied: 'OS703',
+        SubtitleSearchProblem.transfer: 'OS799',
+      },
+    );
   });
 
   final directory = _Directory();

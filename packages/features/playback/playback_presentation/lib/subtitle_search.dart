@@ -160,10 +160,12 @@ class _SubtitleSearchState extends State<_SubtitleSearch> {
       GcTextField(
         label: label,
         initialValue: value,
-        onChanged: (text) {
-          update(text);
-          _bloc.edit();
-        },
+        onChanged: !widget.lookup.available
+            ? null
+            : (text) {
+                update(text);
+                _bloc.edit();
+              },
       );
 
   @override
@@ -171,11 +173,21 @@ class _SubtitleSearchState extends State<_SubtitleSearch> {
     final tv = widget.lookup.initial.media == SubtitleMedia.episode;
     return GcPage(
       title: 'Search OpenSubtitles',
-      body: GcSections(
-        primary: GcPanel(
-          title: tv ? 'Episode details' : 'Movie details',
-          child: GcForm(
+      body: BlocConsumer<_SearchCubit, _SearchView>(
+        bloc: _bloc,
+        listener: (_, view) {
+          if (view.offers.isNotEmpty) GcFocus.afterLayout(_first);
+          if (view.problem != null) GcFocus.afterLayout(_search);
+        },
+        builder: (_, view) => GcSections(
+          primary: GcForm(
             children: [
+              if (widget.lookup.available)
+                GcButton(
+                  label: view.busy ? 'Cancel search' : 'Search',
+                  focusNode: _search,
+                  onPressed: view.busy ? _bloc.edit : _bloc.submit,
+                ),
               _field(
                 tv ? 'Series title' : 'Movie title',
                 _bloc.title,
@@ -198,23 +210,10 @@ class _SubtitleSearchState extends State<_SubtitleSearch> {
                 _field('Year (optional)', _bloc.year, (v) => _bloc.year = v),
             ],
           ),
-        ),
-        secondary: BlocConsumer<_SearchCubit, _SearchView>(
-          bloc: _bloc,
-          listener: (_, view) {
-            if (view.offers.isNotEmpty) GcFocus.afterLayout(_first);
-            if (view.problem != null) GcFocus.afterLayout(_search);
-          },
-          builder: (_, view) => GcPanel(
+          secondary: GcPanel(
             title: 'Subtitle files',
             child: GcForm(
               children: [
-                if (widget.lookup.available)
-                  GcButton(
-                    label: view.busy ? 'Cancel search' : 'Search',
-                    focusNode: _search,
-                    onPressed: view.busy ? _bloc.edit : _bloc.submit,
-                  ),
                 GcButton(
                   label: 'Back to tracks',
                   kind: GcButtonKind.secondary,
