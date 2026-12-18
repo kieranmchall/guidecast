@@ -3,7 +3,14 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, FocusNode, State, StatefulWidget, ValueKey, Widget;
+    show
+        BuildContext,
+        FocusNode,
+        State,
+        StatefulWidget,
+        UniqueKey,
+        ValueKey,
+        Widget;
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder;
 import 'package:library_application/search.dart';
 import 'package:library_domain/search.dart';
@@ -167,7 +174,7 @@ class _SearchState extends State<LibrarySearch> {
         final prior = _cards[hit];
         if (prior != null && prior.focus == focus) return prior.card;
         // Keep titles and station identifiers out of widget diagnostics.
-        final key = prior?.card.key ?? ValueKey(Object());
+        final key = prior?.card.key ?? UniqueKey();
         final query = view.query;
         void open() {
           final current = _bloc.state;
