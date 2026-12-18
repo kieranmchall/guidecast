@@ -310,9 +310,11 @@ class GcTile extends StatelessWidget {
     required this.onPressed,
     this.detail,
     this.focusNode,
+    this.inRow = false,
   });
   final String label;
   final String? detail;
+  final bool inRow;
   final GcSymbol symbol;
   final VoidCallback onPressed;
   final FocusNode? focusNode;
@@ -365,7 +367,14 @@ class GcTile extends StatelessWidget {
                             size: roles.symbolExtent,
                             color: scheme.primary,
                           ),
-                          Expanded(child: Text(label, style: text.titleMedium)),
+                          Expanded(
+                            child: Text(
+                              label,
+                              style: text.titleMedium,
+                              maxLines: inRow ? browse.labelLines : null,
+                              overflow: inRow ? TextOverflow.ellipsis : null,
+                            ),
+                          ),
                           Icon(Icons.chevron_right, color: roles.muted),
                         ],
                       )
@@ -385,10 +394,14 @@ class GcTile extends StatelessWidget {
                           Text(
                             label,
                             style: text.headlineSmall?.copyWith(color: ink),
+                            maxLines: inRow ? browse.labelLines : null,
+                            overflow: inRow ? TextOverflow.ellipsis : null,
                           ),
                           Text(
                             subtitle,
                             style: text.bodyLarge?.copyWith(color: ink),
+                            maxLines: inRow ? browse.labelLines : null,
+                            overflow: inRow ? TextOverflow.ellipsis : null,
                           ),
                         ],
                       ),

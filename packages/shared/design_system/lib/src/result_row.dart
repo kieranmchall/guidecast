@@ -113,11 +113,7 @@ class _ResultRowState extends State<GcResultRow> {
                         ? card
                         : Align(
                             alignment: AlignmentDirectional.topStart,
-                            child: DefaultTextStyle.merge(
-                              maxLines: browse.labelLines,
-                              overflow: TextOverflow.ellipsis,
-                              child: card,
-                            ),
+                            child: card,
                           ),
                   );
                 },

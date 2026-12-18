@@ -174,6 +174,7 @@ class _SearchState extends State<LibrarySearch> {
                 onPressed: open,
               )
             : GcTile(
+                inRow: true,
                 key: key,
                 focusNode: focus,
                 label: hit.title,

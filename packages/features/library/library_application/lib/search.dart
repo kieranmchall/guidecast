@@ -57,6 +57,7 @@ final class SearchLibrary {
 
   // Enough room on either side to traverse page boundaries during a read.
   static const _window = SearchQuery.limit * 8;
+  static const _readLimit = _window * 4;
 
   void start(void Function(SearchView) publish) {
     _publish = publish;
@@ -103,12 +104,15 @@ final class SearchLibrary {
         row.more && last >= row.offset + row.hits.length - SearchQuery.limit;
     if (!nearStart && !nearEnd) return;
     final visible = last - first + 1;
-    final size = (visible + SearchQuery.limit * 2).clamp(_window, 192);
-    final before = (size - visible) ~/ 2;
+    final requested = (visible + SearchQuery.limit * 2).clamp(
+      _window,
+      _readLimit,
+    );
+    final before = (requested - visible) ~/ 2;
     final offset = first > before ? first - before : 0;
-    if (offset == row.offset && size == row.hits.length) return;
+    if (offset == row.offset && requested == row.hits.length) return;
     _read(
-      SearchQuery(_query.text, offsets: {kind: offset}, size: size),
+      SearchQuery(_query.text, offsets: {kind: offset}, size: requested),
       only: kind,
     );
   }
