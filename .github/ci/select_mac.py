@@ -100,28 +100,47 @@ def widget_callback(source):
             or any(token in source for token in ("/*", "'''", '"""'))):
         return False
     callback = re.search(
-        r"^[ \t]*testWidgets\(\s*'[^'\\\n]*',\s*\(\s*tester,?\s*\) async \{\n", source, re.M,
+        r"^[ \t]*testWidgets\(\s*'[^'\\\n]*',\s*\(\s*tester,?\s*\) async (?P<open>\{)\n",
+        source, re.M,
     )
     if not callback:
         return False
     prefix = source[:callback.start()].rstrip()
-    if not prefix.endswith(("{", ";")) or re.search(r"\b(?:tester|device|part)\b", prefix):
+    # A line comment may conceal a qualified call. A type may inherit a
+    # different testWidgets implementation without declaring it here.
+    if (not prefix.endswith(("{", ";")) or "//" in prefix
+            or re.search(r"\b(?:tester|device|part|class|mixin|extension|enum)\b", prefix)):
         return False
-    body = source[callback.end():]
-    if re.search(r"\btester\b(?!\.)", body):
+    if re.search(r"\btester\b(?!\.)", source[callback.end():]):
         return False
-    # Only simple single-quoted strings and line comments can hide braces.
-    # The device must belong to the callback itself, not a nested scope.
-    depth = 1
-    for token in re.finditer(r"""//.*|'[^'\\\n]*'|[{}'"]|final device =""", body):
-        if token[0] in ("'", '"') or (token[0] == "final device =" and depth != 1):
-            return False
-        if token[0] == "{":
+    # Require a top-level main enclosing the callback and a device local
+    # to that callback. Skip only simple strings and line comments.
+    depth = 0
+    in_main = False
+    scope = None
+    for token in re.finditer(
+        r"""^void main\(\) \{$|//.*|'[^'\\\n]*'|[{}'"]|final device =""", source, re.M,
+    ):
+        if token[0] == "void main() {":
+            if depth:
+                return False
+            in_main = True
+            depth = 1
+        elif token[0] == "{":
             depth += 1
-        if token[0] == "}":
+            if token.start() == callback.start("open"):
+                if not in_main:
+                    return False
+                scope = depth
+        elif token[0] == "}":
+            if depth == scope:
+                tail = source[token.end():]
+                return bool(re.fullmatch(r",?\s*\);[\s}]*", tail) and tail.count("}") == depth - 1)
             depth -= 1
-            if not depth:
-                return bool(re.fullmatch(r",?\s*\);[\s}]*", body[token.end():]))
+            if depth < 0 or (in_main and not depth):
+                return False
+        elif token[0] in ("'", '"') or (token[0] == "final device =" and depth != scope):
+            return False
     return False
 
 
