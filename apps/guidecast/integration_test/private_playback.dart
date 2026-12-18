@@ -84,6 +84,7 @@ enum Outcome {
   videoOutput,
   subtitleOff,
   subtitleOffUnconfirmed,
+  subtitleTimeout,
   catalogueSetup,
   catalogueStorage,
   catalogueUnexpectedEmpty,
@@ -832,6 +833,7 @@ Outcome playbackFailure(
   PlayerFailure.videoOutput => Outcome.videoOutput,
   PlayerFailure.subtitleOff => Outcome.subtitleOff,
   PlayerFailure.subtitleOffUnconfirmed => Outcome.subtitleOffUnconfirmed,
+  PlayerFailure.subtitleTimeout => Outcome.subtitleTimeout,
   PlayerFailure.authentication => Outcome.playerAuthentication,
   // #101 adds a distinct refusal that is absent on standalone main.
   _ when failure.name == 'serverRejected' => Outcome.refused,

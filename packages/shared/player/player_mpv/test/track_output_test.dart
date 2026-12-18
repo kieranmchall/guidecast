@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -11,6 +12,7 @@ import 'package:player_mpv/src/engine.dart'
         TrackDelays,
         attachmentFailure,
         matchesNativeSubtitle,
+        embeddedSwitchFailure,
         subtitleRetirementFailure;
 import 'package:test/test.dart';
 
@@ -222,6 +224,25 @@ void main() {
       if (replacement) '/movie.mp4',
     ]);
   }
+
+  test('embedded switches require both accepted command and authoritative readback', () {
+    SubtitleSwitchFailure? result(
+      int status, {
+      bool rejected = false,
+      List<int> tracks = const [1, 2],
+    }) => embeddedSwitchFailure(
+      requested: 2,
+      rejected: rejected,
+      status: status,
+      available: tracks,
+    );
+    expect(result(2), isNull);
+    expect(result(2, rejected: true), SubtitleSwitchFailure.rejected);
+    for (final state in [-1, 0, 1]) {
+      expect(result(state), SubtitleSwitchFailure.unconfirmed);
+    }
+    expect(result(2, tracks: const [1]), SubtitleSwitchFailure.unconfirmed);
+  });
 
   test('native subtitle attachment results never lose the failure stage', () {
     expect(subtitleRetirementFailure(0), isNull);
@@ -765,29 +786,108 @@ void main() {
     verifyTimedStream();
   });
 
+  Future<void> extend() async {
+    final extended = await Process.run('ffmpeg', [
+      '-y',
+      '-loglevel',
+      'error',
+      '-stream_loop',
+      '3',
+      '-i',
+      'movie.mp4',
+      '-map',
+      '0',
+      '-c',
+      'copy',
+      '-movflags',
+      '+faststart',
+      'extended.mp4',
+    ], workingDirectory: fixture.directory.path);
+    expect(extended.exitCode, 0);
+  }
+
+  for (final cancel in [false, true]) {
+    test(
+      'paused embedded selection while a range is held keeps the pump responsive, cancel=$cancel',
+      () async {
+        await extend();
+        final player = createMpvPlayer(fixture.policy, silent: true);
+        addTearDown(player.dispose);
+        final waiting = Completer<void>(), release = Completer<void>();
+        addTearDown(() {
+          fixture.beforeExtendedRange = null;
+          if (!release.isCompleted) release.complete();
+        });
+        final events = <PlayerEvent>[];
+        final watch = player.events.listen(events.add);
+        addTearDown(watch.cancel);
+        final generation = await player.open(
+          MediaKind.onDemand,
+          fixture.source('/extended.mp4', StreamFormat.mp4),
+        );
+        final paused = player.events.firstWhere(
+          (event) =>
+              event is PhaseChanged && event.phase == PlaybackPhase.paused,
+        );
+        player.pause(true);
+        await paused.timeout(const Duration(seconds: 4));
+        fixture.beforeExtendedRange = () {
+          if (!waiting.isCompleted) waiting.complete();
+          return release.future;
+        };
+        player.seek(const Duration(seconds: 37));
+        await waiting.future.timeout(const Duration(seconds: 5));
+        final before = events.whereType<TracksChanged>().last;
+        player.select(TrackKind.subtitle, 1, expected: before);
+        // A pending command must retire the old snapshot synchronously.
+        expect(
+          () => player.select(TrackKind.subtitle, 2, expected: before),
+          throwsA(PlayerFailure.cancelled),
+        );
+        player.pause(false);
+        // This timer cannot run when a synchronous sid change is waiting on
+        // the same isolate that supplies its packets.
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (cancel) {
+          player.stop();
+          release.complete();
+          await Future<void>.delayed(Duration.zero);
+          expect(
+            events.whereType<PhaseChanged>().last.phase,
+            PlaybackPhase.stopped,
+          );
+          expect(events.whereType<PlaybackFailed>(), isEmpty);
+          return;
+        }
+        release.complete();
+        final deadline = Stopwatch()..start();
+        while (deadline.elapsed < const Duration(seconds: 5)) {
+          if (events.whereType<TracksChanged>().last.subtitle == 1 &&
+              events.whereType<PhaseChanged>().last.phase ==
+                  PlaybackPhase.playing)
+            break;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        final after = events.whereType<TracksChanged>().last;
+        expect(after.generation, generation);
+        expect(after.subtitle, 1);
+        expect(after.subtitleSwitchFailure, isNull);
+        expect(
+          events.whereType<PhaseChanged>().last.phase,
+          PlaybackPhase.playing,
+        );
+        expect(events.whereType<PlaybackFailed>(), isEmpty);
+      },
+    );
+  }
+
   for (final attached in [false, true]) {
     test(
       'a changed strong validator on a direct same-length range retires ${attached ? "attached" : "embedded"} timing bindings',
       () async {
         fixture.rangeTag = '"initial"';
         fixture.observedRanges.clear();
-        final extended = await Process.run('ffmpeg', [
-          '-y',
-          '-loglevel',
-          'error',
-          '-stream_loop',
-          '3',
-          '-i',
-          'movie.mp4',
-          '-map',
-          '0',
-          '-c',
-          'copy',
-          '-movflags',
-          '+faststart',
-          'extended.mp4',
-        ], workingDirectory: fixture.directory.path);
-        expect(extended.exitCode, 0);
+        await extend();
         final player = createMpvPlayer(fixture.policy, silent: true);
         addTearDown(player.dispose);
         final timing = player as SubtitleTiming;

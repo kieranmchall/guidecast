@@ -33,6 +33,7 @@ enum PlayerFailure {
   videoOutput,
   subtitleOff,
   subtitleOffUnconfirmed,
+  subtitleTimeout,
   source,
 }
 
@@ -169,6 +170,8 @@ enum TrackLanguage {
   final String label;
 }
 
+enum SubtitleSwitchFailure { rejected, unconfirmed }
+
 final class TracksChanged extends PlayerEvent {
   const TracksChanged(
     super.generation,
@@ -179,6 +182,7 @@ final class TracksChanged extends PlayerEvent {
     this.subtitleLanguages = const {},
     this.subtitleFingerprint,
     this.subtitleKnown = true,
+    this.subtitleSwitchFailure,
     this.videoFingerprint,
     this.attachedSubtitles = const {},
   });
@@ -193,6 +197,10 @@ final class TracksChanged extends PlayerEvent {
 
   /// A missing selection can mean Off only after successful readback.
   final bool subtitleKnown;
+
+  /// A submitted embedded switch failed. The snapshot still describes the
+  /// observed state and the prior preference must not be replaced.
+  final SubtitleSwitchFailure? subtitleSwitchFailure;
 
   /// Opaque SHA-256 of a strongly identified direct video representation.
   /// A weak, missing or invalidated validator cannot support restoration.

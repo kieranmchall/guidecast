@@ -50,6 +50,13 @@ subtitles** to search again. OS822 identifies changed bytes, OS823 a missing
 selection confirmation, OS824–OS825 failures restoring Off. OS900–OS907
 distinguish preference read failures and OS910–OS917 save failures.
 
+An embedded subtitle switch in a movie or episode can require more video
+packets while paused. The player keeps supplying bytes while it waits for
+the switch. Only an acknowledged change with matching track readback can
+replace a saved preference. OS826 identifies a rejected command and OS827
+an unconfirmed selection. A missing reply stops playback after 15 seconds
+with OS828. Retry starts a fresh tune.
+
 A failed selection keeps the current track and position. The chooser
 shows recovery guidance and a stable code. TRACK-101–TRACK-103 identify a stale
 choice, loss of access or inactive playback. TRACK-104–TRACK-122 distinguish

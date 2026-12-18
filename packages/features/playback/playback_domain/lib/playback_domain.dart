@@ -93,6 +93,7 @@ enum OnDemandPhase {
   videoOutput(VideoProblem.videoOutput),
   subtitleOff,
   subtitleOffUnconfirmed,
+  subtitleTimeout,
   ended;
 
   const OnDemandPhase([this.videoProblem]);
@@ -146,6 +147,9 @@ enum TrackResult {
   timing('TRACK-123'),
   subtitleOff('OS820'),
   subtitleOffUnconfirmed('OS821'),
+  subtitleRejected('OS826'),
+  subtitleUnconfirmed('OS827'),
+  subtitleTimeout('OS828'),
   unknown('TRACK-199');
 
   const TrackResult(this.code);
@@ -209,6 +213,7 @@ final class PlaybackInformation {
     this.identity, {
     this.tracks,
     this.savedSubtitleProblem,
+    this.trackProblem,
     this.codec,
     this.width,
     this.height,
@@ -218,14 +223,17 @@ final class PlaybackInformation {
   final String identity;
   final List<PlaybackTrack>? tracks;
   final SubtitleSearchProblem? savedSubtitleProblem;
+  final TrackResult? trackProblem;
   PlaybackInformation withTracks(
     List<PlaybackTrack> choices, {
     SubtitleSearchProblem? savedSubtitleProblem,
+    TrackResult? trackProblem,
   }) => PlaybackInformation(
     generation,
     identity,
     tracks: choices,
     savedSubtitleProblem: savedSubtitleProblem,
+    trackProblem: trackProblem,
     codec: codec,
     width: width,
     height: height,

@@ -37,7 +37,7 @@ final class _SavedSubtitles {
       digest: digest,
       explicit: true,
     );
-    if (_matches(event, pending)) {
+    if (event.subtitleSwitchFailure == null && _matches(event, pending)) {
       observe(event, binding.allowed);
       _report();
     }
@@ -61,6 +61,9 @@ final class _SavedSubtitles {
     final request = _pending;
     if (request == null) return;
     _pending = null;
+    // A rejected native command never establishes a deliberate choice,
+    // even if another actor happened to select the same numeric ID.
+    if (event.subtitleSwitchFailure != null) return;
     if (!_matches(event, request)) {
       problem = SubtitleSearchProblem.fileUnconfirmed;
       return;

@@ -55,22 +55,24 @@ final class _Delayed extends SessionPlayer
     publish(PhaseChanged(tune.generation, PlaybackPhase.playing));
   }
 
-  void tracks({bool known = true, int? id = 1}) => publish(
-    TracksChanged(
-      tune.generation,
-      (
-        seek: true,
-        hardwareDecoding: false,
-        audio: const [1],
-        subtitles: const [1, 2],
-      ),
-      1,
-      id,
-      subtitleKnown: known,
-      videoFingerprint: video,
-      attachedSubtitles: {2: digest},
-    ),
-  );
+  void tracks({bool known = true, int? id = 1, SubtitleSwitchFailure? issue}) =>
+      publish(
+        TracksChanged(
+          tune.generation,
+          (
+            seek: true,
+            hardwareDecoding: false,
+            audio: const [1],
+            subtitles: const [1, 2],
+          ),
+          1,
+          id,
+          subtitleKnown: known,
+          subtitleSwitchFailure: issue,
+          videoFingerprint: video,
+          attachedSubtitles: {2: digest},
+        ),
+      );
 
   @override
   void setPosition(Duration position) => seeks.add(position);
@@ -206,7 +208,7 @@ void main() {
     );
   }
 
-  _Delayed delayed({Duration? resume}) {
+  _Delayed delayed({Duration? resume, bool enabled = true}) {
     final driver = _Delayed(video, first);
     addTearDown(driver.dispose);
     session = XtreamOnDemandSession(
@@ -216,10 +218,12 @@ void main() {
       OriginPolicy(),
       beginHistory: (_) =>
           (resume: resume, observe: (_, _) {}, flush: () {}, finish: (_) {}),
-      resolveSubtitle: (digest) {
-        reads.add(digest);
-        return files[digest];
-      },
+      resolveSubtitle: !enabled
+          ? null
+          : (digest) {
+              reads.add(digest);
+              return files[digest];
+            },
     );
     addTearDown(session.stop);
     return driver;
@@ -455,6 +459,33 @@ void main() {
       expect(reads, isEmpty);
     },
   );
+
+  for (final enabled in [false, true]) {
+    test(
+      'rejected and unconfirmed embedded switches preserve preferences, resolver=$enabled',
+      () async {
+        final driver = delayed(enabled: enabled);
+        db.subtitleChoices.save(key, SubtitleChoice.file(first));
+        await play();
+        driver.tracks(id: 2);
+        await settle();
+        for (final (issue, result) in [
+          (SubtitleSwitchFailure.rejected, TrackResult.subtitleRejected),
+          (SubtitleSwitchFailure.unconfirmed, TrackResult.subtitleUnconfirmed),
+        ]) {
+          await select('Subtitle 1');
+          driver.tracks(id: 1, issue: issue);
+          await settle();
+          expect(info().trackProblem, result);
+          expect(db.subtitleChoices.read(key)?.digest, first);
+          expect(events.last.phase, OnDemandPhase.playing);
+          driver.tracks(id: 2);
+          await settle();
+          expect(info().trackProblem, isNull);
+        }
+      },
+    );
+  }
 
   test('an exception cannot mask a relock during file recovery', () async {
     db.subtitleChoices.save(key, SubtitleChoice.file(first));

@@ -25,6 +25,10 @@ void main() {
     }
     expect(playbackFailure(PlayerFailure.decode, false), Outcome.seekCommand);
     expect(
+      playbackFailure(PlayerFailure.subtitleTimeout, false),
+      Outcome.subtitleTimeout,
+    );
+    expect(
       playbackFailure(PlayerFailure.subtitleOff, false),
       Outcome.subtitleOff,
     );

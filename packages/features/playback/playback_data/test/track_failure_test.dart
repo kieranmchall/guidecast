@@ -448,6 +448,7 @@ void main() {
       PlayerFailure.videoOutput: 'TRACK-122',
       PlayerFailure.subtitleOff: 'OS820',
       PlayerFailure.subtitleOffUnconfirmed: 'OS821',
+      PlayerFailure.subtitleTimeout: 'OS828',
       StateError(marker): 'TRACK-199',
     };
     expect(

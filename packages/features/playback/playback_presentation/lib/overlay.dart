@@ -98,6 +98,7 @@ class _OverlayState extends State<PlaybackOverlay> {
   SubtitleLookup? _lookup;
   bool get _searchFirst =>
       widget.search != null &&
+      widget.information?.trackProblem == null &&
       (widget.information?.savedSubtitleProblem != null ||
           (widget.information?.tracks?.isEmpty ?? true));
   FocusNode get _firstTrack => _searchFirst ? _lookupButton : _choice;
@@ -121,12 +122,14 @@ class _OverlayState extends State<PlaybackOverlay> {
   TrackResult _result = TrackResult.accepted;
 
   String? get _subtitleMessage {
+    final track = widget.information?.trackProblem;
+    if (track != null) return _trackIssue(track);
     final problem = widget.information?.savedSubtitleProblem;
     return problem == null ? null : _searchIssue(problem);
   }
 
-  String? get _trackMessage {
-    final guidance = switch (_result) {
+  String? _trackIssue(TrackResult result) {
+    final guidance = switch (result) {
       TrackResult.accepted => null,
       TrackResult.stale => 'Tracks changed. Choose from the current list.',
       TrackResult.denied =>
@@ -159,6 +162,12 @@ class _OverlayState extends State<PlaybackOverlay> {
       TrackResult.videoSurface ||
       TrackResult.videoDraw ||
       TrackResult.videoOutput => "Video output failed. Retry playback or exit.",
+      TrackResult.subtitleRejected =>
+        'Subtitle switch rejected. Choose another track.',
+      TrackResult.subtitleUnconfirmed =>
+        'Subtitle switch not confirmed. Check the current track.',
+      TrackResult.subtitleTimeout =>
+        'Subtitle switch timed out. Retry playback or exit.',
       TrackResult.subtitleOff =>
         'Couldn’t turn off subtitles. Choose Subtitles off again.',
       TrackResult.subtitleOffUnconfirmed =>
@@ -168,7 +177,7 @@ class _OverlayState extends State<PlaybackOverlay> {
       TrackResult.unknown =>
         'Cannot change track. Keep the current selection or choose another.',
     };
-    return guidance == null ? null : '$guidance (${_result.code})';
+    return guidance == null ? null : '$guidance (${result.code})';
   }
 
   late FocusNode _returnTo;
@@ -200,7 +209,7 @@ class _OverlayState extends State<PlaybackOverlay> {
         tracks.firstOrNull;
     return GcTransportBar(
       key: ValueKey(tracks),
-      message: _trackMessage ?? _subtitleMessage,
+      message: _trackIssue(_result) ?? _subtitleMessage,
       actions: [
         if (!tracks.any((track) => !track.subtitle))
           const GcStatus(message: 'No embedded audio'),
@@ -285,9 +294,13 @@ class _OverlayState extends State<PlaybackOverlay> {
         GcFocus.afterLayout(_firstTrack);
       }
     }
-    if (widget.information?.savedSubtitleProblem != null &&
-        widget.information?.savedSubtitleProblem !=
-            oldWidget.information?.savedSubtitleProblem &&
+    final newWarning =
+        (widget.information?.savedSubtitleProblem != null &&
+            widget.information?.savedSubtitleProblem !=
+                oldWidget.information?.savedSubtitleProblem) ||
+        (widget.information?.trackProblem != null &&
+            widget.information?.tracks != oldWidget.information?.tracks);
+    if (newWarning &&
         _bloc.state == _Layer.hidden &&
         !_choosing &&
         widget.submenu == null) {

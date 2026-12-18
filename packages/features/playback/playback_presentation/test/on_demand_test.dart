@@ -375,6 +375,8 @@ void main() {
           OnDemandPhase.unsupported: 'Unsupported video format.',
           OnDemandPhase.videoDraw:
               'Video output failed (VIDEO-DRAW). Retry playback or exit.',
+          OnDemandPhase.subtitleTimeout:
+              'Subtitle switch timed out. Retry playback or exit. (OS828)',
           OnDemandPhase.subtitleOff: 'Couldn’t turn off the previous subtitles. Retry playback or exit. (OS820)',
           OnDemandPhase.subtitleOffUnconfirmed: 'Couldn’t confirm subtitles are off. Retry playback or exit. (OS821)',
           OnDemandPhase.cancelled: 'Playback stopped.',
@@ -398,7 +400,8 @@ void main() {
           expect(find.text(entry.value), findsOneWidget);
           final directory = Platform.environment['GUIDECAST_EVIDENCE'];
           if (directory != null &&
-              (entry.key == OnDemandPhase.subtitleOff ||
+              (entry.key == OnDemandPhase.subtitleTimeout ||
+                  entry.key == OnDemandPhase.subtitleOff ||
                   entry.key == OnDemandPhase.subtitleOffUnconfirmed)) {
             final shot = captureImage(tester.element(find.byType(GcApp)));
             await tester.runAsync(() async {
@@ -413,6 +416,7 @@ void main() {
             OnDemandPhase.videoDraw,
             OnDemandPhase.subtitleOff,
             OnDemandPhase.subtitleOffUnconfirmed,
+            OnDemandPhase.subtitleTimeout,
           }.contains(entry.key);
           expect(
             find.text('Retry'),

@@ -52,6 +52,11 @@ final class _TrackBinding {
     }
   }
   final TracksChanged event;
+  TrackResult? get problem => switch (event.subtitleSwitchFailure) {
+    SubtitleSwitchFailure.rejected => TrackResult.subtitleRejected,
+    SubtitleSwitchFailure.unconfirmed => TrackResult.subtitleUnconfirmed,
+    null => null,
+  };
   final bool Function() allowed, active;
   final _ids = Map<PlaybackTrack, int?>.identity();
   late final List<PlaybackTrack> choices = List.unmodifiable(_ids.keys);
@@ -93,6 +98,7 @@ final class _TrackBinding {
         PlayerFailure.subtitleOff => TrackResult.subtitleOff,
         PlayerFailure.subtitleOffUnconfirmed =>
           TrackResult.subtitleOffUnconfirmed,
+        PlayerFailure.subtitleTimeout => TrackResult.subtitleTimeout,
       };
     } catch (_) {
       return TrackResult.unknown;
@@ -270,6 +276,7 @@ final class XtreamOnDemandSession
           information = information?.withTracks(
             binding.choices,
             savedSubtitleProblem: saved.problem,
+            trackProblem: binding.problem,
           );
         }
       }
@@ -316,6 +323,7 @@ final class XtreamOnDemandSession
         PlayerFailure.subtitleOff => OnDemandPhase.subtitleOff,
         PlayerFailure.subtitleOffUnconfirmed =>
           OnDemandPhase.subtitleOffUnconfirmed,
+        PlayerFailure.subtitleTimeout => OnDemandPhase.subtitleTimeout,
         PlayerFailure.authentication => OnDemandPhase.rejected,
         PlayerFailure.refused ||
         PlayerFailure.redirectBlocked => OnDemandPhase.redirectBlocked,
@@ -422,6 +430,7 @@ final class XtreamOnDemandSession
             event.generation,
             item.identity,
             tracks: _tracks?.choices,
+            trackProblem: _tracks?.problem,
             codec: video.codec?.label,
             width: video.width,
             height: video.height,
@@ -442,7 +451,10 @@ final class XtreamOnDemandSession
             timing: _engine is SubtitleTiming,
             allowOff: saved != null && event.videoFingerprint != null,
           );
-          information = information?.withTracks(tracks.choices);
+          information = information?.withTracks(
+            tracks.choices,
+            trackProblem: tracks.problem,
+          );
           seek = capabilities.seek;
           resumeIfReady();
           if (!out.isClosed) report(phase);

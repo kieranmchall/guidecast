@@ -163,6 +163,21 @@ const _poll = Duration(milliseconds: 8);
 bool matchesNativeSubtitle(TracksChanged expected, int status) =>
     expected.subtitleKnown && status >= 0 && status == (expected.subtitle ?? 0);
 
+/// A property reply confirms processing only. The newly observed sid must
+/// identify the requested embedded track in the current track list.
+SubtitleSwitchFailure? embeddedSwitchFailure({
+  required int requested,
+  required bool rejected,
+  required int status,
+  required List<int> available,
+}) {
+  if (rejected) return SubtitleSwitchFailure.rejected;
+  if (status != requested || !available.contains(requested)) {
+    return SubtitleSwitchFailure.unconfirmed;
+  }
+  return null;
+}
+
 PlayerFailure? subtitleRetirementFailure(int result) => switch (result) {
   0 => null,
   -1 => PlayerFailure.subtitleOff,
@@ -264,7 +279,15 @@ final class _Engine extends SessionPlayer
   }
 
   @override
-  void setPaused(bool paused) => _send(0, paused ? 1 : 0);
+  void setPaused(bool paused) {
+    final playback = _currentPlayback!;
+    if (playback._switching != null) {
+      playback._pauseRequest = paused;
+      return;
+    }
+    _send(0, paused ? 1 : 0);
+  }
+
   @override
   void setPosition(Duration position) {
     _send(1, position.inMilliseconds);
@@ -280,14 +303,50 @@ final class _Engine extends SessionPlayer
     // invalidating a representation and observing the next native snapshot.
     if (playback._tracks == null) throw PlayerFailure.cancelled;
     if (kind == TrackKind.audio) return _send(2, id ?? 0);
+    final previous = playback._tracks!;
+    final embedded =
+        id != null &&
+        playback.tune.kind == MediaKind.onDemand &&
+        !playback._attached.containsKey(id);
+    var sid = -1;
+    int read() {
+      // switchTrack's immediate readback cannot wait on a queued switch.
+      // Observe the new selection and restore its delay only on reply.
+      if (playback._switching != null) return -1;
+      return sid = _status(playback.handle, 3);
+    }
+
+    if (id != null &&
+        playback.tune.kind == MediaKind.onDemand &&
+        previous.subtitle == id) {
+      // A matching display alone cannot confirm a deliberate re-selection.
+      if (!playback._matchesSubtitle(previous)) throw PlayerFailure.cancelled;
+      if (previous.subtitleSwitchFailure != null) playback._invalidateTracks();
+      return;
+    }
     playback.delays.selectSubtitle(
       id,
-      read: () => _status(playback.handle, 3),
+      read: read,
       command: (op, value) {
         // Retire the snapshot before a change, even if Off is unconfirmed.
         playback._invalidateTracks();
         playback._resized = true;
-        return _command(playback.handle, op, value);
+        if (!embedded) return _command(playback.handle, op, value);
+        final result = _command(playback.handle, 7, value);
+        if (result >= 0) {
+          playback._switching = value;
+          playback._externalPossible =
+              playback._attempted &&
+              sid != 0 &&
+              (playback._attached.containsKey(sid) ||
+                  !previous.capabilities.subtitles.contains(sid));
+          playback._switchDeadline = Timer(_timeout, () {
+            if (playback.tune.active && playback._switching != null) {
+              fail(playback.tune, PlayerFailure.subtitleTimeout);
+            }
+          });
+        }
+        return result;
       },
     );
   }
@@ -510,6 +569,10 @@ final class _Playback {
   int _captionPosition = _captionBottom;
   Timer? _clock, _deadline;
   bool _pumping = false, _started = false, _ready = false;
+  int? _switching;
+  bool _externalPossible = false;
+  bool? _pauseRequest;
+  Timer? _switchDeadline;
   int _offset = 0, _consumed = 0;
   List<int> _pending = const [];
   int get id => tune.generation;
@@ -621,15 +684,21 @@ final class _Playback {
           final delegated = await input.reposition(requested);
           if (!tune.active) return;
           if (!identical(file, input.subtitles)) {
-            // Retire held adjustments before feeding any replacement bytes.
-            // Republish even when the numeric IDs and languages did not change.
-            final sid = _selected(3);
+            // A queued embedded switch can itself be waiting on these
+            // bytes. Never synchronously query that core. If the previous
+            // selection might be external we cannot establish Off, so fail
+            // before feeding a single replacement byte.
+            final pending = _switching != null;
+            if (pending && _externalPossible) {
+              throw PlayerFailure.subtitleOffUnconfirmed;
+            }
+            final sid = pending ? null : _selected(3);
             final embedded =
                 sid != null &&
                 !_attached.containsKey(sid) &&
                 _tracks?.capabilities.subtitles.contains(sid) == true;
             _invalidateTracks();
-            if (_attempted && !embedded) {
+            if (!pending && _attempted && !embedded) {
               // If the old file cannot be detached, stop before a single
               // replacement byte enters the same decoder.
               final result = _command(handle, 6, 0);
@@ -639,6 +708,8 @@ final class _Playback {
               _resized = true;
             }
             _attached.clear();
+            // The switch cleared the global delay before submission.
+            // Pending switches only need to forget the prior track map.
             delays.forgetFile();
           }
           operation = MediaOperation.read;
@@ -694,6 +765,17 @@ final class _Playback {
             _ready = true;
             if (_observations.due(timer.tick)) _observe();
           }
+        } else if (event == 5 || event == -3) {
+          final requested = _switching;
+          if (requested == null) throw PlayerFailure.decode;
+          _switchDeadline?.cancel();
+          _switchDeadline = null;
+          _switching = null;
+          if (_pauseRequest case final paused?) {
+            _pauseRequest = null;
+            engine.setPaused(paused);
+          }
+          _observe(requested: requested, rejected: event == -3);
         } else if (event == 3) {
           if (_recovery.waiting) return _outputFailed();
           return engine.ended(tune);
@@ -703,7 +785,9 @@ final class _Playback {
           throw PlayerFailure.decode;
         }
       }
-      if (_ready) {
+      // Property reads and drawing can both synchronously wait on the
+      // player core. Only drain events and pump until it acknowledges sid.
+      if (_ready && _switching == null) {
         if (_observations.due(timer.tick)) _observe();
         _render();
       }
@@ -821,7 +905,7 @@ final class _Playback {
     throw PlayerFailure.unsupported;
   }
 
-  void _observe() {
+  void _observe({int? requested, bool rejected = false}) {
     _observeVideo();
     final count = _status(handle, 8);
     if (UnsupportedChecks.tracks(count) case final limit?) _limit(limit);
@@ -889,6 +973,14 @@ final class _Playback {
           audioLanguages: Map.unmodifiable(audioLanguages),
           subtitleLanguages: Map.unmodifiable(subtitleLanguages),
           subtitleKnown: status >= 0,
+          subtitleSwitchFailure: requested == null
+              ? null
+              : embeddedSwitchFailure(
+                  requested: requested,
+                  rejected: rejected,
+                  status: status,
+                  available: subtitles,
+                ),
           videoFingerprint: tune.kind == MediaKind.onDemand
               ? input.subtitles?.videoFingerprint
               : null,
@@ -1024,6 +1116,7 @@ final class _Playback {
 
   void close() {
     _recovery.cancel();
+    _switchDeadline?.cancel();
     _clock?.cancel();
     _deadline?.cancel();
     input.close();

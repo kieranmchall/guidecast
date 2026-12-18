@@ -14,6 +14,7 @@
 #define API __attribute__((visibility("default")))
 #define CAPACITY (512 * 1024)
 #define SEEK_REPLY 1u
+#define SUBTITLE_REPLY 2u
 #define SWITCHED_TO_SOFTWARE 2
 
 // One-shot private input for a validated plain SubRip document. The input
@@ -229,6 +230,9 @@ API int gc_event(Player *p) {
         if (event->event_id == MPV_EVENT_COMMAND_REPLY &&
             event->reply_userdata == SEEK_REPLY)
             return event->error < 0 ? -2 : 4;
+        if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY &&
+            event->reply_userdata == SUBTITLE_REPLY)
+            return event->error < 0 ? -3 : 5;
         if (event->error < 0) return -1;
         switch (event->event_id) {
         case MPV_EVENT_NONE: return 0;
@@ -458,6 +462,12 @@ API int gc_command(Player *p, int op, int64_t value) {
         snprintf(arg, sizeof(arg), "%.3f", value / 1000.0);
         const char *cmd[] = {"seek", arg, "absolute+exact", NULL};
         return mpv_command_async(p->mpv, SEEK_REPLY, cmd);
+    }
+    if (op == 7) {
+        // An embedded sid can wait for demuxed packets while paused.
+        // Let the Dart owner keep supplying the private stream until reply.
+        return mpv_set_property_async(p->mpv, SUBTITLE_REPLY, "sid",
+                                      MPV_FORMAT_INT64, &value);
     }
     if (op == 6) {
         // A failed or ambiguous readback is not proof that cues are off.

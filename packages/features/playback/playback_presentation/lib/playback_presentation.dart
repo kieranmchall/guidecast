@@ -221,6 +221,8 @@ Future<void> showOnDemand(
               : videoProblem != null
               ? _displayError(videoProblem)
               : switch (phase) {
+                  OnDemandPhase.subtitleTimeout =>
+                    'Subtitle switch timed out. Retry playback or exit. (${TrackResult.subtitleTimeout.code})',
                   OnDemandPhase.loading => 'Opening $kind…',
                   OnDemandPhase.buffering => 'Buffering…',
                   OnDemandPhase.failed =>
@@ -257,6 +259,7 @@ Future<void> showOnDemand(
               if (phase == OnDemandPhase.failed ||
                   phase == OnDemandPhase.ended ||
                   retirement != null ||
+                  phase == OnDemandPhase.subtitleTimeout ||
                   videoProblem != null ||
                   problem != null)
                 GcButton(

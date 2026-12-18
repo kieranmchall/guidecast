@@ -176,6 +176,7 @@ void main() {
       const item = OnDemandTarget('1', 'Item', format: 'mp4');
       for (final (failure, phase) in [
         (PlayerFailure.subtitleOff, OnDemandPhase.subtitleOff),
+        (PlayerFailure.subtitleTimeout, OnDemandPhase.subtitleTimeout),
         (
           PlayerFailure.subtitleOffUnconfirmed,
           OnDemandPhase.subtitleOffUnconfirmed,

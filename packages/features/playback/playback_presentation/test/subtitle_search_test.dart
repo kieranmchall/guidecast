@@ -19,6 +19,7 @@ final class _Playback implements OnDemandSession, PlaybackAccess {
   late OnDemandTarget target;
   var starts = 0;
   SubtitleSearchProblem? savedProblem;
+  TrackResult? trackProblem;
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
     target = item;
@@ -34,7 +35,14 @@ final class _Playback implements OnDemandSession, PlaybackAccess {
       target.identity,
       fps: 24,
       savedSubtitleProblem: savedProblem,
-      tracks: savedProblem != null
+      trackProblem: trackProblem,
+      tracks: trackProblem != null
+          ? const [
+              PlaybackTrack('Audio 1', subtitle: false, selected: true),
+              PlaybackTrack('Subtitles off', subtitle: true, selected: true),
+              PlaybackTrack('Subtitle 1', subtitle: true, selected: false),
+            ]
+          : savedProblem != null
           ? const [
               PlaybackTrack('Audio 1', subtitle: false, selected: true),
               PlaybackTrack('Subtitles off', subtitle: true, selected: true),
@@ -102,6 +110,7 @@ void main() {
       'retry',
       'empty-file',
       'saved-file',
+      'embedded-switch',
     ]) {
       testWidgets('$mode subtitle search without embedded tracks · $scenario', (
         tester,
@@ -113,6 +122,8 @@ void main() {
         addTearDown(tester.view.reset);
         final session = _Playback();
         final restoring = scenario == 'saved-file';
+        if (scenario == 'embedded-switch')
+          session.trackProblem = TrackResult.subtitleRejected;
         if (restoring) session.savedProblem = SubtitleSearchProblem.fileChanged;
         addTearDown(session.events.close);
         addTearDown(session.access.close);
@@ -219,6 +230,36 @@ void main() {
         await press(LogicalKeyboardKey.arrowRight);
         await press(LogicalKeyboardKey.arrowRight);
         await press(activate);
+        if (scenario == 'embedded-switch') {
+          expect(
+            find
+                .textContaining(
+                  'Subtitle switch rejected. Choose another track. (OS826)',
+                )
+                .hitTestable(),
+            findsOneWidget,
+          );
+          await capture('-rejected');
+          session.trackProblem = TrackResult.subtitleUnconfirmed;
+          session.tick(2);
+          await tester.pumpAndSettle();
+          expect(
+            find
+                .textContaining(
+                  'Subtitle switch not confirmed. Check the current track. (OS827)',
+                )
+                .hitTestable(),
+            findsOneWidget,
+          );
+          await press(LogicalKeyboardKey.arrowRight);
+          await capture('-unconfirmed');
+          expect(tester.element(find.text('Picture')), same(picture));
+          await back();
+          await back();
+          await back();
+          await closed;
+          return;
+        }
         if (restoring) {
           expect(find.text('Subtitles off'), findsOneWidget);
           expect(

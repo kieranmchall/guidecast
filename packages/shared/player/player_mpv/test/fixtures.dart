@@ -10,6 +10,7 @@ final class Fixtures {
   final requests = <String>[];
   String rangeTag = '"initial"';
   final observedRanges = <String>[];
+  Future<void> Function()? beforeExtendedRange;
   final timedReads = <({int offset, int length, bool ranged})>[];
   int _activeReads = 0, peakTimedReads = 0;
   final manifests = <String, String>{};
@@ -161,7 +162,10 @@ final class Fixtures {
         response.contentLength = length - offset;
         final bytes = file.openRead(offset);
         if (path == '/extended.mp4') {
-          if (offset > 0) observedRanges.add(rangeTag);
+          if (offset > 0) {
+            observedRanges.add(rangeTag);
+            await beforeExtendedRange?.call();
+          }
           response.headers.set(HttpHeaders.etagHeader, rangeTag);
           // Leave the end of the movie outside the initial read-ahead.
           await response.addStream(
