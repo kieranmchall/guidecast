@@ -1,0 +1,37 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:player_core/player_core.dart';
+
+/// Use only the representation already being played. A missing, weak,
+/// malformed or ambiguous validator cannot identify a file across sessions.
+/// The provider item is scoped separately by the private account database.
+final class EmbeddedSubtitles {
+  EmbeddedSubtitles._(this._file);
+  final String _file;
+
+  static final _strong = RegExp(r'^"[!#-~]{1,256}"$');
+
+  static EmbeddedSubtitles? identify(
+    StreamFormat format,
+    int bytes,
+    List<String>? tags,
+  ) {
+    if ((format != StreamFormat.mp4 && format != StreamFormat.mkv) ||
+        bytes <= 0 ||
+        tags == null ||
+        tags.length != 1 ||
+        !_strong.hasMatch(tags.single))
+      return null;
+    final container = format == StreamFormat.mp4 ? 'mp4' : 'mkv';
+    final digest = sha256.convert(
+      utf8.encode('embedded/v1/$container/$bytes/${tags.single}'),
+    );
+    return EmbeddedSubtitles._(digest.toString());
+  }
+
+  /// Ordinal within a specific embedded track list, never just the language.
+  String? fingerprint(int? id) => id == null || id <= 0
+      ? null
+      : sha256.convert(ascii.encode('$_file/$id')).toString();
+}

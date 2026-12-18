@@ -171,7 +171,12 @@ final class TracksChanged extends PlayerEvent {
     this.subtitle, {
     this.audioLanguages = const {},
     this.subtitleLanguages = const {},
+    this.subtitleFingerprint,
   });
+
+  /// Optional opaque SHA-256 digest of the active subtitle within this
+  /// exact file. Never substitute the tune-local track number or language.
+  final String? subtitleFingerprint;
   final Map<int, TrackLanguage> audioLanguages, subtitleLanguages;
   final PlayerCapabilities capabilities;
   final int? audio;

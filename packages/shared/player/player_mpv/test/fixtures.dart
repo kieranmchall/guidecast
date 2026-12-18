@@ -149,6 +149,7 @@ final class Fixtures {
           );
         }
         if (timed) {
+          response.headers.set(HttpHeaders.etagHeader, '"timed-version"');
           timedReads.add((
             offset: offset,
             length: length,

@@ -461,6 +461,7 @@ void main() {
       fixture.source('/timed.mp4', StreamFormat.mp4),
     );
     final first = await select(1);
+    expect(first.subtitleFingerprint, matches(RegExp(r'^[a-f0-9]{64}$')));
     expect(timing.subtitleOffset(expected: first), Duration.zero);
     for (final invalid in [
       const Duration(microseconds: 1),
@@ -480,9 +481,12 @@ void main() {
       throwsA(PlayerFailure.cancelled),
     );
     final second = await switching;
+    expect(second.subtitleFingerprint, isNotNull);
+    expect(second.subtitleFingerprint, isNot(first.subtitleFingerprint));
     expect(timing.subtitleOffset(expected: second), Duration.zero);
     timing.setSubtitleOffset(SubtitleTiming.limit, expected: second);
     final off = await select(null);
+    expect(off.subtitleFingerprint, isNull);
     expect(
       () => timing.setSubtitleOffset(earlier, expected: off),
       throwsA(PlayerFailure.unsupported),
@@ -492,6 +496,7 @@ void main() {
       () => timing.subtitleOffset(expected: first),
       throwsA(PlayerFailure.cancelled),
     );
+    expect(again.subtitleFingerprint, first.subtitleFingerprint);
     expect(timing.subtitleOffset(expected: again), earlier);
     timing.setSubtitleOffset(Duration.zero, expected: again);
     expect(
@@ -510,6 +515,7 @@ void main() {
       () => timing.setSubtitleOffset(earlier, expected: previous),
       throwsA(PlayerFailure.cancelled),
     );
+    expect(fresh.subtitleFingerprint, isNull);
     expect(timing.subtitleOffset(expected: fresh), Duration.zero);
     verifyTimedStream(replacement: true);
   });

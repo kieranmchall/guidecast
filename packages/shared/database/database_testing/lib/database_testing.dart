@@ -4,6 +4,7 @@ import 'package:database_core/database_core.dart';
 import 'package:test/test.dart';
 
 part 'home.dart';
+part 'subtitle_offsets.dart';
 part 'channel_switching.dart';
 part 'search.dart';
 
@@ -18,6 +19,22 @@ final class MemoryDatabase implements LocalDatabase {
     int limit, {
     bool Function(UnfinishedRow)? supported,
   }) => _unfinished(this, limit, supported);
+
+  final _offsets = <SubtitleKey, Duration>{};
+  @override
+  late final subtitleOffsets = SubtitleOffsets(
+    read: (key) =>
+        _progressAllowed(key.item) ? _offsets[key] ?? Duration.zero : null,
+    save: (key, value) {
+      if (!_progressAllowed(key.item)) return false;
+      if (value == Duration.zero) {
+        _offsets.remove(key);
+      } else {
+        _offsets[key] = value;
+      }
+      return true;
+    },
+  );
 
   final _progress = <ProgressKey, WatchProgress>{};
   bool _progressAllowed(ProgressKey key) {
@@ -627,6 +644,7 @@ final class MemoryDatabase implements LocalDatabase {
     _hidden.clear();
     progress.invalidate();
     _progress.clear();
+    _offsets.clear();
     _video.clear();
     _favourites.clear();
     _events.add(DatabaseChange.reset);
@@ -644,6 +662,7 @@ final class MemoryDatabase implements LocalDatabase {
 
 void databaseContract(LocalDatabase Function() open) {
   _homeContract(open);
+  _subtitleOffsetContract(open);
   _searchContract(open);
 
   _channelSwitchingContract(open);

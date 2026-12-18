@@ -48,7 +48,32 @@ final class _RejectingPlayer extends SessionPlayer {
   }
 }
 
+final class _Storage implements LocalDatabase {
+  Object? readError, saveError;
+  Duration stored = Duration.zero;
+  @override
+  Stream<DatabaseChange> get changes => const Stream.empty();
+  @override
+  bool visibleMovie(String id, String title) => true;
+  @override
+  late final subtitleOffsets = SubtitleOffsets(
+    read: (_) {
+      if (readError case final error?) throw error;
+      return stored;
+    },
+    save: (_, value) {
+      if (saveError case final error?) throw error;
+      stored = value;
+      return true;
+    },
+  );
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      fail('Unexpected storage call');
+}
+
 final class _TimedPlayer extends _RejectingPlayer implements SubtitleTiming {
+  String? fingerprint;
   Duration offset = Duration.zero;
   Object? problem;
   late TracksChanged snapshot;
@@ -69,6 +94,7 @@ final class _TimedPlayer extends _RejectingPlayer implements SubtitleTiming {
       ),
       1,
       id,
+      subtitleFingerprint: id == null ? null : fingerprint,
     );
     publish(snapshot);
   }
@@ -89,6 +115,67 @@ final class _TimedPlayer extends _RejectingPlayer implements SubtitleTiming {
 }
 
 void main() {
+  test('read and save failures preserve their stage without exposing data or stopping playback', () async {
+    final db = _Storage();
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+    );
+    final player = _TimedPlayer()..fingerprint = 'a' * 64;
+    addTearDown(player.dispose);
+    final session = XtreamOnDemandSession(player, db, vault, OriginPolicy());
+    addTearDown(session.stop);
+    final progress = <OnDemandProgress>[];
+    final subscription = session
+        .play(const OnDemandTarget('1', 'Movie', format: 'mp4'), () => true)
+        .listen(progress.add);
+    addTearDown(subscription.cancel);
+    await Future<void>.delayed(Duration.zero);
+    PlaybackTrack current() =>
+        progress.last.information!.tracks!.singleWhere((t) => t.canTime);
+    final generation = player.snapshot.generation;
+    Future<void> reselect() async {
+      player.selectSubtitle(generation, null);
+      player.selectSubtitle(generation, 1);
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    for (final (error, suffix) in [
+      (DatabaseFailure.invalid, '01'),
+      (DatabaseFailure.busy, '02'),
+      (DatabaseFailure.closed, '03'),
+      (DatabaseFailure.finished, '04'),
+      (DatabaseFailure.storage, '05'),
+      (DatabaseFailure.migration, '06'),
+      (StateError('synthetic-private-marker'), '00'),
+    ]) {
+      db.readError = error;
+      await reselect();
+      final read = session.timing(current(), null);
+      expect(read.problem?.code, 'TIME-2$suffix');
+      expect(read.toString(), isNot(contains('synthetic-private-marker')));
+      db.readError = null;
+      await reselect();
+      expect(session.timing(current(), null).problem, isNull);
+      db.saveError = error;
+      const applied = Duration(milliseconds: 100);
+      final saved = session.timing(current(), applied);
+      expect(saved.problem?.code, 'TIME-3$suffix');
+      expect(saved.toString(), isNot(contains('synthetic-private-marker')));
+      expect(player.offset, applied);
+      player.selectSubtitle(generation, 1);
+      await Future<void>.delayed(Duration.zero);
+      expect(session.timing(current(), null).problem?.code, 'TIME-3$suffix');
+      expect(player.offset, applied);
+      expect(db.stored, Duration.zero);
+      db.saveError = null;
+      expect(session.timing(current(), Duration.zero).problem, isNull);
+    }
+    expect(player.opens, 1);
+    expect(progress.last.phase, OnDemandPhase.paused);
+  });
+
   test('only the active authorised subtitle can change timing, with fixed failure codes', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);

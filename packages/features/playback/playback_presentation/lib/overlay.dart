@@ -454,10 +454,33 @@ class _AspectState extends State<AspectPlayback> {
         TimingProblem.rejected => 'Cannot adjust captions. Try again or reset.',
         TimingProblem.restore =>
           'Could not restore timing. Reset to try again.',
+        TimingProblem.readInvalid => 'Saved timing is invalid. Reset timing.',
+        TimingProblem.readBusy => 'Library busy. Re-enable subtitles later.',
+        TimingProblem.readClosed =>
+          'Library closed. Reopen the app to restore timing.',
+        TimingProblem.readFinished =>
+          'Timing read expired. Re-enable subtitles.',
+        TimingProblem.readStorage => 'Cannot read timing. Check local storage.',
+        TimingProblem.readMigration =>
+          'Cannot restore timing. Check the library update.',
+        TimingProblem.readUnknown =>
+          'Cannot restore timing. Re-enable subtitles.',
+        TimingProblem.saveInvalid => 'Timing not saved. Reset timing.',
+        TimingProblem.saveBusy =>
+          'Library busy. Timing not saved. Adjust again later.',
+        TimingProblem.saveClosed =>
+          'Library closed. Timing not saved. Reopen the app.',
+        TimingProblem.saveFinished => 'Save expired. Adjust timing again.',
+        TimingProblem.saveStorage => 'Timing not saved. Check local storage.',
+        TimingProblem.saveMigration =>
+          'Timing not saved. Check the library update.',
+        TimingProblem.saveUnknown => 'Timing not saved. Adjust again later.',
         TimingProblem.unknown =>
           'Cannot change timing. Reopen subtitle timing.',
       };
-      return '$guidance (${error.code})';
+      final offset = result.offset;
+      final applied = offset == null ? '' : '${signedSeconds(offset)} s · ';
+      return '$applied$guidance (${error.code})';
     }
     final offset = result.offset!;
     final direction = offset == Duration.zero

@@ -5,6 +5,7 @@ import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 part 'src/home.dart';
+part 'src/subtitle_offsets.dart';
 part 'channel_switching.dart';
 
 part 'src/load.dart';
@@ -275,6 +276,7 @@ void _migrate(Database db) {
     // Preparing the actual write validates both the columns and the unique
     // conflict target before the upgrade commits, without touching user data.
     db.prepare(_upsertProgress).close();
+    _migrateOffsets(db);
     // The parallel watch-progress migration may already have advanced
     // user_version. Never drop or recreate that branch's tables.
     db.execute('''CREATE TABLE IF NOT EXISTS channel_video(
@@ -346,6 +348,9 @@ final class _SqliteStore implements LocalDatabase {
       () => _db.select(_progressListing, _progressIds(key)).isNotEmpty,
     );
   }
+
+  @override
+  late final subtitleOffsets = _offsetStore(this);
 
   @override
   late final progress = ProgressStore(
@@ -1515,6 +1520,7 @@ final class _SqliteStore implements LocalDatabase {
           'episodes',
           'series_cache',
           'watch_progress',
+          'subtitle_offsets',
           'import_dates',
         ]) {
           _db.execute('DELETE FROM $table');

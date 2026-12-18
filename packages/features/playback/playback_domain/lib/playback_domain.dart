@@ -164,6 +164,20 @@ enum TimingProblem {
   invalid('TIME-104'),
   rejected('TIME-105'),
   restore('TIME-106'),
+  readUnknown('TIME-200'),
+  readInvalid('TIME-201'),
+  readBusy('TIME-202'),
+  readClosed('TIME-203'),
+  readFinished('TIME-204'),
+  readStorage('TIME-205'),
+  readMigration('TIME-206'),
+  saveUnknown('TIME-300'),
+  saveInvalid('TIME-301'),
+  saveBusy('TIME-302'),
+  saveClosed('TIME-303'),
+  saveFinished('TIME-304'),
+  saveStorage('TIME-305'),
+  saveMigration('TIME-306'),
   unknown('TIME-199');
 
   const TimingProblem(this.code);

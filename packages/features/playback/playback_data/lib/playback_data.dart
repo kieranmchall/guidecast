@@ -6,6 +6,8 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
+part 'src/subtitle_offsets.dart';
+
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
   _TrackBinding(this.event, this.allowed, this.active, {bool timing = false}) {
@@ -104,6 +106,7 @@ final class XtreamOnDemandSession
   });
   final PlaybackHistory Function(OnDemandTarget item)? beginHistory;
   PlaybackHistory? _history;
+  _Corrections? _corrections;
   Tune? _tune;
   Duration? _manualTarget;
   Timer? _manualDeadline;
@@ -140,10 +143,12 @@ final class XtreamOnDemandSession
       final timing = player as SubtitleTiming;
       if (value != null)
         timing.setSubtitleOffset(value, expected: binding.event);
-      return (
-        offset: timing.subtitleOffset(expected: binding.event),
-        problem: null,
-      );
+      final applied = timing.subtitleOffset(expected: binding.event);
+      if (value != null) {
+        if (value != applied) return failed(TimingProblem.rejected);
+        _corrections?.save(applied);
+      }
+      return (offset: applied, problem: _corrections?.problem);
     } on SubtitleTimingFailure catch (error) {
       return failed(switch (error) {
         SubtitleTimingFailure.invalidOffset => TimingProblem.invalid,
@@ -165,6 +170,7 @@ final class XtreamOnDemandSession
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
     stop();
     final out = _output = StreamController<OnDemandProgress>();
+    final corrections = _corrections = _Corrections(_db, item);
     bool permitted() {
       try {
         if (out.isClosed || !allowed() || !item.supported) return false;
@@ -343,6 +349,10 @@ final class XtreamOnDemandSession
           );
           report(phase);
         case TracksChanged(:final capabilities):
+          if (_engine case SubtitleTiming timing) {
+            if (!permitted()) return report(OnDemandPhase.denied);
+            corrections.observe(event, timing);
+          }
           final tracks = _tracks = _TrackBinding(
             event,
             permitted,
@@ -469,6 +479,7 @@ final class XtreamOnDemandSession
     _resumeDeadline = null;
     _history?.finish(ended);
     _history = null;
+    _corrections = null;
     _clearManualSeek();
     _tracks = null;
     _output?.close();

@@ -10,6 +10,7 @@ import 'package:network_core/network_core.dart';
 import 'package:player_core/player_core.dart';
 
 import 'destination.dart';
+import 'subtitle_identity.dart';
 import 'unsupported.dart';
 
 part 'native.dart';
@@ -709,6 +710,10 @@ final class _Playback {
           sid,
           audioLanguages: Map.unmodifiable(audioLanguages),
           subtitleLanguages: Map.unmodifiable(subtitleLanguages),
+          subtitleFingerprint:
+              tune.kind == MediaKind.onDemand && subtitles.contains(sid)
+              ? input.subtitles?.fingerprint(sid)
+              : null,
         ),
       );
     }

@@ -47,6 +47,7 @@ final class _MediaInput {
   // A replacement is usable for one range only, never as a new trust root.
   String? _rangeOrigin;
   String? _strongTag;
+  EmbeddedSubtitles? subtitles;
   bool _openedDirect = false;
   HttpClient? _mediaClient;
 
@@ -377,6 +378,15 @@ final class _MediaInput {
               'bytes' &&
           reply.response.contentLength > 0) {
         length = reply.response.contentLength;
+      }
+      // Validators are scoped to the resource. A redirect target may change
+      // independently of the provider item, and its path is not a safe key.
+      if (reply.uri == source.uri) {
+        subtitles = EmbeddedSubtitles.identify(
+          source.format,
+          length > 0 ? length : reply.response.contentLength,
+          reply.response.headers[HttpHeaders.etagHeader],
+        );
       }
       if (_interactiveFile && length > 0) {
         _openedDirect = _mediaOrigin == null;
