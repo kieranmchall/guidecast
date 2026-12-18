@@ -183,7 +183,7 @@ void main() {
     fixture.close();
   }
 
-  void checkChannel(Database db, {int version = 13}) {
+  void checkChannel(Database db, {int version = 14}) {
     expect(db.userVersion, version);
     expect(db.select('SELECT * FROM channel_video').single.values, [
       '1',
@@ -459,7 +459,7 @@ void main() {
       upgraded.observeChannel('1', video);
       upgraded.close();
       final saved = sqlite3.open(path);
-      expect(saved.userVersion, 13);
+      expect(saved.userVersion, 14);
       expect(saved.select('SELECT * FROM watch_progress').single.values, [
         'movies',
         '1',
@@ -553,7 +553,7 @@ void main() {
 
   for (final legacyShape in ['v9', 'v10 descriptions', 'v10 corrections']) {
     test(
-      '$legacyShape preserves stations and reopens mappings and descriptions at v13',
+      '$legacyShape preserves stations and reopens mappings and descriptions at v14',
       () {
         final labels = legacyShape == 'v10 corrections';
         final descriptions = legacyShape == 'v10 descriptions';
@@ -617,7 +617,7 @@ void main() {
         publish(db, 'Regional');
         db.close();
         final upgraded = sqlite3.open(path);
-        expect(upgraded.userVersion, 13);
+        expect(upgraded.userVersion, 14);
         upgraded.close();
         final restored = open();
         expect(restored.programmes(window).single.description, 'Summary');
@@ -1074,11 +1074,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 14;
+    final fixture = sqlite3.open(path)..userVersion = 15;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 14);
+    expect(original.userVersion, 15);
     original.close();
   });
 

@@ -45,6 +45,14 @@ void main() {
 
     final first = Object(), next = Object();
     await render(first, 'First');
+    final previewLayer = find.descendant(
+      of: find.byType(GcTimeline),
+      matching: find.ancestor(
+        of: find.text('First'),
+        matching: find.byType(RepaintBoundary),
+      ),
+    );
+    expect(previewLayer, findsOneWidget);
     final location = tester.getCenter(find.text('First'));
     final stale = await tester.startGesture(location);
     await render(next, 'Next');

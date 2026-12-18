@@ -280,6 +280,19 @@ bool handleSeekReply(
   return true;
 }
 
+/// Periodic timers report the number of elapsed intervals, including ticks
+/// that were not delivered while the isolate was busy. Sample at the first
+/// available callback after ten intervals, without a catch-up burst.
+final class ObservationCadence {
+  int? _last;
+  bool due(int tick) {
+    final last = _last;
+    if (last != null && tick - last < 10) return false;
+    _last = tick;
+    return true;
+  }
+}
+
 final class _Playback {
   _Playback(this.engine, this.tune, this.input);
   final _Engine engine;
@@ -306,6 +319,7 @@ final class _Playback {
   }
 
   final _pictures = FrameSequence();
+  final _observations = ObservationCadence();
   bool _resized = false;
   int _captionPosition = _captionBottom;
   Timer? _clock, _deadline;
@@ -470,7 +484,7 @@ final class _Playback {
         } else if (event == 2) {
           if (!_ready) {
             _ready = true;
-            _observe();
+            if (_observations.due(timer.tick)) _observe();
           }
         } else if (event == 3) {
           if (_recovery.waiting) return _outputFailed();
@@ -482,7 +496,7 @@ final class _Playback {
         }
       }
       if (_ready) {
-        if (timer.tick % 10 == 0) _observe();
+        if (_observations.due(timer.tick)) _observe();
         _render();
       }
     } catch (error) {
