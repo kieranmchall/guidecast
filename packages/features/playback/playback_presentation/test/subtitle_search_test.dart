@@ -374,6 +374,25 @@ void main() {
             find.textContaining('Check storage and select again. (OS915)'),
             findsOneWidget,
           );
+          for (final (issue, stage, guidance) in [
+            (
+              SubtitleSearchProblem.archiveCleanup,
+              'cleanup',
+              'Selection saved. Could not remove the old file. Check storage. (OS920)',
+            ),
+            (
+              SubtitleSearchProblem.archiveWrite,
+              'write',
+              'Selection saved. Could not keep the file. Check storage and search again. (OS921)',
+            ),
+          ]) {
+            session.savedProblem = issue;
+            session.tick(4);
+            await tester.pumpAndSettle();
+            expect(find.textContaining(guidance).hitTestable(), findsOneWidget);
+            expect(find.textContaining('preference not saved'), findsNothing);
+            await capture('-$stage');
+          }
           session.savedProblem = null;
         } else {
           expect(find.text('No embedded subtitles'), findsOneWidget);
@@ -508,6 +527,14 @@ void main() {
               'Cannot check OpenSubtitles sign-in. Try again later. (OS629)',
             ),
             (
+              SubtitleSearchProblem.archiveCheckBusy,
+              'Subtitle storage is busy. Search again shortly. (OS632)',
+            ),
+            (
+              SubtitleSearchProblem.archiveCheckStorage,
+              'Cannot check saved subtitle access. Reopen Guidecast and retry. (OS635)',
+            ),
+            (
               SubtitleSearchProblem.offline,
               'Check your connection and try again. (OS610)',
             ),
@@ -520,6 +547,13 @@ void main() {
             directory.replies.last.completeError(error);
             await tester.pumpAndSettle();
             expect(find.textContaining(guidance), findsOneWidget);
+            if (error == SubtitleSearchProblem.archiveCheckStorage) {
+              expect(
+                find.textContaining(guidance).hitTestable(),
+                findsOneWidget,
+              );
+              await capture('-archive');
+            }
             expect(
               find.textContaining('synthetic internal detail'),
               findsNothing,

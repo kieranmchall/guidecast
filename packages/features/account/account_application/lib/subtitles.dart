@@ -58,7 +58,14 @@ final class ManageSubtitleAccount {
     void begin() {
       guard();
       _committing = true;
-      _onCommit?.call(true);
+      final step = login == null ? SubtitleStep.remove : SubtitleStep.save;
+      try {
+        _onCommit?.call(true);
+      } on SubtitleCause catch (cause) {
+        throw SubtitleFailure(step, cause);
+      } catch (_) {
+        throw SubtitleFailure(step, SubtitleCause.archiveUnknown);
+      }
       committing();
     }
 

@@ -282,7 +282,10 @@ final class XtreamOnDemandSession
     void report(OnDemandPhase next, [ResumeFailure? problem]) {
       if (out.isClosed) return;
       phase = next;
-      if (next == OnDemandPhase.denied) _replay?._forget();
+      if (next == OnDemandPhase.denied) {
+        _replay?._forget();
+        if (out.isClosed || !identical(out, _output)) return;
+      }
       final active =
           phase == OnDemandPhase.playing || phase == OnDemandPhase.paused;
       if (active && resume != null) return;
@@ -465,6 +468,8 @@ final class XtreamOnDemandSession
             corrections.observe(event, timing);
           }
           saved?.observe(event, permitted);
+          // Either archive callback may have stopped or replaced this tune.
+          if (out.isClosed || !identical(out, _output)) return;
           final tracks = _tracks = _TrackBinding(
             event,
             permitted,
@@ -601,6 +606,7 @@ final class XtreamOnDemandSession
     _history?.finish(ended);
     _history = null;
     _corrections = null;
+    _saved?.revokeDownload();
     _saved = null;
     _clearManualSeek();
     _tracks = null;

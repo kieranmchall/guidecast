@@ -413,6 +413,14 @@ String _subtitleMessage(SubtitleFailure issue, {bool configured = false}) {
           : 'Invalid saved sign-in. Disconnect to remove it.',
     SubtitleCause.missing || SubtitleCause.cleanup || SubtitleCause.invalid =>
       'Check secure storage and reopen Guidecast for recovery.',
+    SubtitleCause.archiveBusy =>
+      'Subtitle storage is busy. Account unchanged. Try again shortly.',
+    SubtitleCause.archiveUnknown ||
+    SubtitleCause.archiveInvalid ||
+    SubtitleCause.archiveClosed ||
+    SubtitleCause.archiveFinished ||
+    SubtitleCause.archiveStorage ||
+    SubtitleCause.archiveMigration => 'Could not revoke saved subtitles. Account unchanged. Reopen Guidecast and retry.',
     SubtitleCause.unknown =>
       'Unable to complete this step. Reopen Settings and try again.',
   };

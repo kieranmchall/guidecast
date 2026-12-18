@@ -1032,10 +1032,18 @@ final class _Playback {
     };
     if (phase == PlaybackPhase.playing) _deadline?.cancel();
     _recovery.pause(phase == PlaybackPhase.paused);
+    // The pause flag and the last displayed frame can both change in the
+    // same observation. Report that frame before acknowledging the pause.
+    // Continue sampling while paused so seeks and any drift remain visible.
+    if (phase == PlaybackPhase.paused) _publishPosition();
     if (_phase != phase) {
       _phase = phase;
       engine.publish(PhaseChanged(id, phase));
     }
+    if (phase != PlaybackPhase.paused) _publishPosition();
+  }
+
+  void _publishPosition() {
     final position = _status(handle, 0);
     if (position >= 0 && position != _lastPosition) {
       _lastPosition = position;

@@ -69,23 +69,29 @@ extension _Archive on SessionSubtitleDirectory {
     final archive = _archive;
     if (archive == null || old?.binding == choice.binding) return;
     final epoch = _account;
-    void change(void Function() operation) {
+    void change(SubtitleSearchProblem problem, void Function() operation) {
       try {
         operation();
       } catch (_) {
         // Even an adapter that failed after writing must not publish a link.
         if (epoch == _account) _forget();
-        throw DatabaseFailure.storage;
+        throw problem;
       }
     }
 
     if (old?.binding case final link?) {
-      change(() => archive.remove(_slot(key, old!.digest!, link)));
+      change(
+        SubtitleSearchProblem.archiveCleanup,
+        () => archive.remove(_slot(key, old!.digest!, link)),
+      );
     }
     if (file != null && choice.binding != null) {
       final link = choice.binding!;
       _check(file);
-      change(() => archive.write(_slot(key, choice.digest!, link), file.bytes));
+      change(
+        SubtitleSearchProblem.archiveWrite,
+        () => archive.write(_slot(key, choice.digest!, link), file.bytes),
+      );
       _check(file);
     }
   }

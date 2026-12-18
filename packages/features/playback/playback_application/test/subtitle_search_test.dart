@@ -97,6 +97,13 @@ void main() {
         SubtitleSearchProblem.sessionCleanup: 'OS625',
         SubtitleSearchProblem.sessionClosed: 'OS626',
         SubtitleSearchProblem.sessionUnknown: 'OS629',
+        SubtitleSearchProblem.archiveCheckUnknown: 'OS630',
+        SubtitleSearchProblem.archiveCheckInvalid: 'OS631',
+        SubtitleSearchProblem.archiveCheckBusy: 'OS632',
+        SubtitleSearchProblem.archiveCheckClosed: 'OS633',
+        SubtitleSearchProblem.archiveCheckFinished: 'OS634',
+        SubtitleSearchProblem.archiveCheckStorage: 'OS635',
+        SubtitleSearchProblem.archiveCheckMigration: 'OS636',
         SubtitleSearchProblem.unknown: 'OS699',
         SubtitleSearchProblem.stale: 'OS701',
         SubtitleSearchProblem.noReceiver: 'OS702',
@@ -154,6 +161,8 @@ void main() {
         SubtitleSearchProblem.saveChoiceStorage: 'OS915',
         SubtitleSearchProblem.saveChoiceMigration: 'OS916',
         SubtitleSearchProblem.saveChoiceDenied: 'OS917',
+        SubtitleSearchProblem.archiveCleanup: 'OS920',
+        SubtitleSearchProblem.archiveWrite: 'OS921',
       },
     );
   });

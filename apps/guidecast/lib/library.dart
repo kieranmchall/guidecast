@@ -255,9 +255,12 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         ManageProtection(
           SecureProtection(session.database, session.vault),
           stop: () {
-            directory?.revokeAccess();
-            session.playback.stop();
-            session.player.stop();
+            try {
+              session.revokeSubtitleAccess();
+            } finally {
+              session.playback.stop();
+              session.player.stop();
+            }
           },
           now: widget.now,
         ),

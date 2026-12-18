@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:account_application/account_application.dart';
+import 'package:account_application/subtitles.dart';
 import 'package:account_data/account_data.dart';
 import 'package:account_data/subtitles.dart';
 import 'package:account_domain/subtitles.dart';
@@ -23,6 +24,22 @@ import 'package:player_core/player_core.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
+
+final class _ArchiveFailure implements LocalDatabase {
+  Object error = DatabaseFailure.storage;
+  @override
+  late final subtitleChoices = SubtitleChoices(
+    read: (_) => null,
+    save: (_, _) => false,
+    archiveSample: () => null,
+    revokeArchive: () => throw error,
+  );
+  @override
+  void close() {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      fail('Unexpected database call');
+}
 
 final class _Service implements SubtitleAuthenticator {
   _Service(this.grant);
@@ -105,7 +122,7 @@ void main() {
   });
 
   GuidecastSession localSession(
-    MemoryDatabase db,
+    LocalDatabase db,
     _Prepared source,
     FakeVaultStore store, {
     SubtitleArchive? archive,
@@ -123,6 +140,97 @@ void main() {
       policy,
       NetworkLimits(maxRetries: 0),
     ),
+  );
+
+  test(
+    'relock without a directory revokes prior archive access across launches',
+    () {
+      final temp = Directory.systemTemp.createTempSync('subtitle-relock-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final store = FakeVaultStore(), account = VaultAccount.generate();
+      GuidecastSession open() => GuidecastSession(
+        OriginPolicy(),
+        account: account,
+        databasePath: '${temp.path}/library.sqlite',
+        openVault: store.open,
+        createPlayer: (_) => ScriptedPlayer(),
+        connect: (policy) => ScopedNetworkClient(
+          FakeNetworkTransport((_, _) => throw NetworkFailure.offline),
+          policy,
+          NetworkLimits(),
+        ),
+      );
+      final first = open();
+      _seed(first.database, DateTime.utc(2030));
+      final key = (item: ProgressKey.movie('1'), fingerprint: 'a' * 64);
+      final link = (nonce: 'b' * 64, proof: 'c' * 64);
+      first.database.subtitleChoices.save(
+        key,
+        SubtitleChoice.file(_digest, binding: link),
+      );
+      first.close();
+      final second = open();
+      expect(second.database.subtitleChoices.read(key)?.binding, link);
+      second.revokeSubtitleAccess();
+      second.close();
+      final third = open();
+      expect(third.database.subtitleChoices.read(key)?.binding, isNull);
+      third.close();
+    },
+  );
+
+  test(
+    'archive revocation failures retain save or disconnect stage and cause',
+    () async {
+      final db = _ArchiveFailure();
+      final session = localSession(db, _Prepared(), FakeVaultStore());
+      addTearDown(session.close);
+      final grant = OpenSubtitlesSession('synthetic-grant', DateTime.utc(2031));
+      await session.vault.replace(grant);
+      DateTime now() => DateTime.utc(2030);
+      final manager = ManageSubtitleAccount(
+        StoredSubtitleAccount(
+          session.vault,
+          now,
+          authenticator: _Service(grant),
+        ),
+        now,
+        onCommit: session.subtitleAccountChanging,
+      );
+      addTearDown(manager.close);
+      for (final (cause, suffix) in <(Object, String)>[
+        (DatabaseFailure.invalid, '31'),
+        (DatabaseFailure.busy, '32'),
+        (DatabaseFailure.closed, '33'),
+        (DatabaseFailure.finished, '34'),
+        (DatabaseFailure.storage, '35'),
+        (DatabaseFailure.migration, '36'),
+        (StateError('private-marker'), '30'),
+      ]) {
+        db.error = cause;
+        for (final disconnect in [false, true]) {
+          final prefix = disconnect ? 'OS5' : 'OS4';
+          await expectLater(
+            manager.change(
+              login: disconnect
+                  ? null
+                  : const SubtitleLogin('synthetic-viewer', 'synthetic-input'),
+              authorize: () async => null,
+              current: () => true,
+              committing: () => fail('vault mutation attempted'),
+            ),
+            throwsA(
+              isA<SubtitleFailure>().having(
+                (e) => e.toString(),
+                'redacted diagnostic',
+                '$prefix$suffix',
+              ),
+            ),
+          );
+          expect(await session.vault.read(VaultKey.openSubtitles), same(grant));
+        }
+      }
+    },
   );
 
   testWidgets('an interrupted vault reset cannot reuse prepared subtitles', (
@@ -186,6 +294,88 @@ void main() {
 
   for (final tv in [false, true]) {
     final mode = tv ? 'tv' : 'desktop';
+    for (final disconnect in [false, true]) {
+      final stage = disconnect ? 'disconnect' : 'save';
+      testWidgets(
+        '$mode archive failure before $stage keeps the account unchanged',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = tv
+              ? const Size(1280, 720)
+              : const Size(1024, 768);
+          addTearDown(tester.view.reset);
+          final controls = _Controls(tester, tv);
+          final db = _ArchiveFailure()
+            ..error = disconnect
+                ? DatabaseFailure.busy
+                : StateError('private-marker');
+          final session = localSession(db, _Prepared(), FakeVaultStore());
+          addTearDown(session.close);
+          final grant = OpenSubtitlesSession(
+            'synthetic-grant',
+            DateTime.utc(2031),
+          );
+          if (disconnect) await session.vault.replace(grant);
+          DateTime now() => DateTime.utc(2030);
+          final manager = ManageSubtitleAccount(
+            StoredSubtitleAccount(
+              session.vault,
+              now,
+              authenticator: _Service(grant),
+            ),
+            now,
+            onCommit: session.subtitleAccountChanging,
+          );
+          addTearDown(manager.close);
+          await tester.pumpWidget(
+            GcApp(
+              tv: tv,
+              home: GcPage(
+                title: 'Settings',
+                body: SubtitleSettings(
+                  account: manager,
+                  guard: () =>
+                      () => true,
+                  authorize: (_) async => null,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await controls.tap('OpenSubtitles account');
+          await controls.tap(
+            disconnect ? 'Disconnect' : 'Connect OpenSubtitles',
+          );
+          if (!disconnect) {
+            await tester.enterText(
+              find.byType(GcTextField).first,
+              'synthetic-viewer',
+            );
+            await tester.enterText(
+              find.byType(GcPasswordField).first,
+              'synthetic-input',
+            );
+            await tester.pump();
+          }
+          await controls.tap(disconnect ? 'Remove session' : 'Connect');
+          final message = disconnect
+              ? 'Account unchanged. Try again shortly. (OS532)'
+              : 'Account unchanged. Reopen Guidecast and retry. (OS430)';
+          expect(find.textContaining(message).hitTestable(), findsOneWidget);
+          final first = disconnect
+              ? tester
+                    .widget<GcPasswordField>(find.byType(GcPasswordField).first)
+                    .focusNode
+              : tester
+                    .widget<GcTextField>(find.byType(GcTextField).first)
+                    .focusNode;
+          expect(first!.hasFocus, isTrue);
+          await controls.capture('archive-$stage', null);
+          await controls.back();
+          expect(await manager.inspect(), disconnect ? grant.expiresAt : null);
+        },
+      );
+    }
     testWidgets(
       '$mode signed-in replay restores the exact confirmed download after restart',
       (tester) => _replay(tester, tv),
@@ -542,10 +732,13 @@ final class _Controls {
     await tester.pumpAndSettle();
   }
 
-  Future<void> capture(String stage, String focused) async {
-    final button = find.widgetWithText(GcButton, focused);
-    expect(tester.widget<GcButton>(button).focusNode!.hasFocus, isTrue);
+  Future<void> capture(String stage, String? focused) async {
+    if (focused != null) {
+      final button = find.widgetWithText(GcButton, focused);
+      expect(tester.widget<GcButton>(button).focusNode!.hasFocus, isTrue);
+    }
     for (final marker in [
+      'private-marker',
       'provider-name',
       'provider-input',
       'fixture.invalid',
@@ -669,7 +862,8 @@ final class _Player extends SessionPlayer
     implements SubtitleTiming, SubtitleAttachment, SubtitleIdentity {
   late Tune tune;
   late TracksChanged snapshot;
-  String? attached;
+  final files = <int, String>{};
+  String? get attached => files[snapshot.subtitle];
   String video = 'a' * 64;
   Duration offset = Duration.zero;
   final seeks = <Duration>[];
@@ -679,7 +873,7 @@ final class _Player extends SessionPlayer
   void load(Tune tune, MediaSource source) {
     this.tune = tune;
     opens++;
-    attached = null;
+    files.clear();
     publish(
       VideoChanged(tune.generation, (
         codec: VideoEncoding.h264,
@@ -702,13 +896,13 @@ final class _Player extends SessionPlayer
           seek: true,
           hardwareDecoding: false,
           audio: const [1],
-          subtitles: [1, if (attached != null) 2],
+          subtitles: [1, ...files.keys],
         ),
         1,
         id,
         videoFingerprint: video,
-        subtitleFingerprint: id == 2 ? attached : null,
-        attachedSubtitles: {if (attached case final digest?) 2: digest},
+        subtitleFingerprint: files[id],
+        attachedSubtitles: Map.unmodifiable(files),
       ),
     );
   }
@@ -727,8 +921,15 @@ final class _Player extends SessionPlayer
     required TracksChanged expected,
   }) {
     expect(expected, same(snapshot));
-    attached = subtitleFileDigest(file);
-    setTrack(TrackKind.subtitle, 2);
+    final digest = subtitleFileDigest(file);
+    final id =
+        files.entries
+            .where((entry) => entry.value == digest)
+            .firstOrNull
+            ?.key ??
+        files.length + 2;
+    files[id] = digest;
+    setTrack(TrackKind.subtitle, id);
   }
 
   @override
@@ -988,6 +1189,37 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   await leave();
   player.video = 'a' * 64;
 
+  // A remains listed after selecting B or Off. Reselecting A must issue
+  // a fresh link and recover A’s timing both now and on a new launch.
+  await replay(play);
+  final oldSlot = archive!.files.keys.single;
+  if (tv) {
+    await choose(_other);
+    expect(player.offset, Duration.zero);
+    await tracks('Subtitle 3', 'before-reselect');
+  } else {
+    await tracks('Subtitle 2', 'before-off');
+    await tap('Subtitles off');
+    expect(player.offset, Duration.zero);
+    if (find.text('Subtitle 2').evaluate().isEmpty) {
+      await tracks('Subtitles off', 'before-reselect');
+    }
+  }
+  expect(archive!.files.containsKey(oldSlot), isFalse);
+  await tap('Subtitle 2');
+  expect(player.attached, _digest);
+  expect(player.offset, earlier);
+  expect(archive!.files.keys.single, isNot(oldSlot));
+  await leave();
+  await close();
+  await open(reuseDownloads: true);
+  await tap(play);
+  expect(player.attached, _digest);
+  expect(player.offset, earlier);
+  expect(archive!.files.values.single, _caption.codeUnits);
+  await tracks('Subtitle 2', 'reselected');
+  await leave();
+  final transfers = tv ? 2 : 1;
   // Replacing even an identical grant retires the old prepared files.
   await change(const SubtitleLogin('synthetic-viewer', 'synthetic-input'));
   expect(prepared.files, isEmpty);
@@ -1039,8 +1271,8 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   await tracks('Subtitle 1', 'revoked-lookup', focus: 'Search OpenSubtitles');
   await leave();
   prepared.beforeReturn = null;
-  expect(service.queries, hasLength(1));
-  expect(service.chosen, hasLength(1));
+  expect(service.queries, hasLength(transfers));
+  expect(service.chosen, hasLength(transfers));
 
   prepared.files[_digest] = _caption.codeUnits;
   await replay(play);
@@ -1060,8 +1292,8 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   expect(player.snapshot.subtitle, isNull);
   expect(prepared.reads, hasLength(count));
   await tracks('Subtitles off', 'off');
-  expect(service.queries, hasLength(2));
-  expect(service.chosen, hasLength(2));
+  expect(service.queries, hasLength(transfers + 1));
+  expect(service.chosen, hasLength(transfers + 1));
   expect(network.requests, 0);
   await leave();
 
@@ -1088,8 +1320,8 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
     findsOneWidget,
   );
   await tracks('Subtitle 1', 'retired-source', focus: 'Search OpenSubtitles');
-  expect(service.queries, hasLength(3));
-  expect(service.chosen, hasLength(3));
+  expect(service.queries, hasLength(transfers + 2));
+  expect(service.chosen, hasLength(transfers + 2));
   expect(network.requests, 0);
   await leave();
   await close();

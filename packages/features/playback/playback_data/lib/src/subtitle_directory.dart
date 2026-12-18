@@ -124,8 +124,10 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
   /// Retire access on a protection change, including between tunes.
   void revokeAccess() {
     if (_closed) return;
-    _forget();
+    _forget(retire: false);
     _abort?.call(SubtitleSearchProblem.denied);
+    // An earlier launch may have granted reuse with another configuration.
+    _retireArchive();
   }
 
   /// Settings may replace a grant with the same token and expiry. Retire
@@ -170,7 +172,24 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     if (identical(_session._replay, this)) {
       final stamp = _stamp(grant);
       if (_lastGrant == null && _archive != null) {
-        final sample = _session._db.subtitleChoices.archiveSample();
+        final SubtitleBinding? sample;
+        try {
+          sample = _session._db.subtitleChoices.archiveSample();
+        } catch (error) {
+          throw switch (error) {
+            DatabaseFailure.invalid =>
+              SubtitleSearchProblem.archiveCheckInvalid,
+            DatabaseFailure.busy => SubtitleSearchProblem.archiveCheckBusy,
+            DatabaseFailure.closed => SubtitleSearchProblem.archiveCheckClosed,
+            DatabaseFailure.finished =>
+              SubtitleSearchProblem.archiveCheckFinished,
+            DatabaseFailure.storage =>
+              SubtitleSearchProblem.archiveCheckStorage,
+            DatabaseFailure.migration =>
+              SubtitleSearchProblem.archiveCheckMigration,
+            _ => SubtitleSearchProblem.archiveCheckUnknown,
+          };
+        }
         if (sample != null && sample.proof != _proof(stamp, sample.nonce)) {
           _forget();
         }

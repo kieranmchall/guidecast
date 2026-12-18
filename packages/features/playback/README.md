@@ -32,7 +32,8 @@ write begins. Expiry, editing and leaving playback also retire the request.
 
 OS608 means the grant expired, OS613 means no grant is saved and OS614
 means the session changed. OS621–OS626 and OS629 distinguish secure storage
-failures. Search alone cannot attach a file. Without delivery a choice
+failures. OS630–OS636 identify local archive access checks that failed
+before a search. Search alone cannot attach a file. Without delivery a choice
 reports OS702.
 
 A trusted test host can also supply `GuidecastSession.subtitleDelivery`.
@@ -65,8 +66,15 @@ SHA-256 independently of the player's result. A valid restore uses the
 existing timing correction for that item and track. Off, replacement
 or an embedded track retires the previous file link. Settings changes,
 grant loss or rotation, expiry, relock and reset revoke access before
-a stale snapshot can restore anything. Missing or damaged files leave
-the picture running and allow another explicit search.
+a stale snapshot can restore anything. Relock also revokes access when
+the current host has no archive or subtitle service. Missing or damaged
+files leave the picture running and allow another explicit search.
+
+While a video is playing, the archive host can keep exact bytes for up
+to eight attached tracks in memory. Reselecting a listed file after Off
+or another choice requires a fresh grant check and native confirmation
+before saving a new link. Changing video or revoking access discards
+these copies.
 
 When opening a search the host uses the primary system
 language, without script or region, falling back to `en` if unavailable.
@@ -119,6 +127,8 @@ Missing, invalid or changed bytes leave playback running. Open **Audio and
 subtitles** to search again. OS822 identifies changed bytes, OS823 a missing
 selection confirmation, OS824–OS825 failures restoring Off. OS900–OS907
 distinguish preference read failures and OS910–OS917 save failures.
+OS920 means the choice was saved but archive cleanup failed. OS921
+means the choice was saved but the file could not be stored for replay.
 
 An embedded subtitle switch in a movie or episode can require more video
 packets while paused. The player keeps supplying bytes while it waits for

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:account_data/subtitles.dart' show SubtitleAuthenticator;
+import 'package:account_domain/subtitles.dart' show SubtitleCause;
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:network_core/network_core.dart';
@@ -107,7 +108,7 @@ final class GuidecastSession {
   final SubtitleArchive? _subtitleArchive;
   SessionSubtitleDirectory? _directory;
   PreparedSubtitleSource? _preparedSubtitles;
-  bool _changingSubtitles = false;
+  bool _changingSubtitles = false, _retiredSubtitles = false;
   Object _subtitleRevision = Object();
 
   SessionSubtitleDirectory? openSubtitleDirectory(
@@ -155,11 +156,29 @@ final class GuidecastSession {
 
   void subtitleAccountChanging(bool changing) {
     _changingSubtitles = changing;
-    _directory?.accountChanging(changing);
-    if (!changing) return;
-    // A previous launch may have had permission to retain selected files.
-    if (_directory == null) database.subtitleChoices.revokeArchive();
-    _invalidatePrepared();
+    if (!changing) {
+      _directory?.accountChanging(false);
+      return;
+    }
+    try {
+      if (_directory case final directory?) {
+        directory.accountChanging(true);
+      } else {
+        _revokeWithoutDirectory();
+      }
+    } catch (error) {
+      throw switch (error) {
+        DatabaseFailure.invalid => SubtitleCause.archiveInvalid,
+        DatabaseFailure.busy => SubtitleCause.archiveBusy,
+        DatabaseFailure.closed => SubtitleCause.archiveClosed,
+        DatabaseFailure.finished => SubtitleCause.archiveFinished,
+        DatabaseFailure.storage => SubtitleCause.archiveStorage,
+        DatabaseFailure.migration => SubtitleCause.archiveMigration,
+        _ => SubtitleCause.archiveUnknown,
+      };
+    } finally {
+      _invalidatePrepared();
+    }
   }
 
   void _invalidatePrepared() {
@@ -172,10 +191,33 @@ final class GuidecastSession {
     }
   }
 
+  void revokeSubtitleAccess() {
+    if (_retiredSubtitles) return;
+    if (_directory case final directory?) {
+      directory.revokeAccess();
+    } else {
+      _revokeWithoutDirectory();
+    }
+  }
+
+  // A previous launch may have approved reuse with a different configuration.
+  void _revokeWithoutDirectory() {
+    try {
+      database.subtitleChoices.revokeArchive();
+    } finally {
+      try {
+        _subtitleArchive?.clear();
+      } catch (_) {
+        // Durable revocation blocks any copy left by an interrupted flush.
+      }
+    }
+  }
+
   void clearSubtitleArchive() => _subtitleArchive?.clear();
 
   void retirePreparedSubtitles() {
     // Ordinary shutdown releases only the in-memory playback scope.
+    _retiredSubtitles = true;
     _changingSubtitles = true;
     _directory?.close();
     _directory = null;

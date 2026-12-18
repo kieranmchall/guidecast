@@ -35,6 +35,15 @@ String _searchIssue(SubtitleSearchProblem error) {
       'Secure storage closed. Reopen Guidecast and try again.',
     SubtitleSearchProblem.sessionUnknown =>
       'Cannot check OpenSubtitles sign-in. Try again later.',
+    SubtitleSearchProblem.archiveCheckBusy =>
+      'Subtitle storage is busy. Search again shortly.',
+    SubtitleSearchProblem.archiveCheckUnknown ||
+    SubtitleSearchProblem.archiveCheckInvalid ||
+    SubtitleSearchProblem.archiveCheckClosed ||
+    SubtitleSearchProblem.archiveCheckFinished ||
+    SubtitleSearchProblem.archiveCheckStorage ||
+    SubtitleSearchProblem.archiveCheckMigration =>
+      'Cannot check saved subtitle access. Reopen Guidecast and retry.',
     SubtitleSearchProblem.unknown => 'Search failed. Try again later.',
     SubtitleSearchProblem.stale => 'Results changed. Search again.',
     SubtitleSearchProblem.noReceiver =>
@@ -127,6 +136,9 @@ String _searchIssue(SubtitleSearchProblem error) {
     SubtitleSearchProblem.saveChoiceStorage ||
     SubtitleSearchProblem.saveChoiceUnknown =>
       'Subtitle preference not saved. Check storage and select again.',
+    SubtitleSearchProblem.archiveCleanup =>
+      'Selection saved. Could not remove the old file. Check storage.',
+    SubtitleSearchProblem.archiveWrite => 'Selection saved. Could not keep the file. Check storage and search again.',
     SubtitleSearchProblem.lookupRevoked =>
       'Subtitle account changed. Check Settings and search again.',
     SubtitleSearchProblem.sourceRetired => 'Saved subtitles disabled. Reopen Guidecast and check OpenSubtitles in Settings.',

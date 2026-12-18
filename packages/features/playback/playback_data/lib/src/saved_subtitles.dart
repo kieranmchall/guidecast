@@ -30,12 +30,17 @@ final class _SavedSubtitles {
   bool _attempted = false;
   int revision = 0;
   _Request? _pending;
+  // At most eight external loads per tune. A listed track can be chosen
+  // again after Off or replacement without reviving its old archive link.
+  final _confirmed =
+      <int, ({SubtitleKey key, String digest, _ReplayFile file})>{};
   SubtitleSearchProblem? problem;
 
   SubtitleKey _key(String video) =>
       (item: _progressKey(_item), fingerprint: video);
 
   void revokeDownload() {
+    _confirmed.clear();
     if (_pending?.download != null) _pending = null;
   }
 
@@ -75,12 +80,19 @@ final class _SavedSubtitles {
       return false;
     if (request.digest != null) {
       return active != null &&
+          (request.id == null || request.id == active) &&
           event.attachedSubtitles[active] == request.digest;
     }
     return request.id == active && !event.attachedSubtitles.containsKey(active);
   }
 
   void observe(TracksChanged event, bool Function() permitted) {
+    _confirmed.removeWhere(
+      (id, track) =>
+          track.key.fingerprint != event.videoFingerprint ||
+          !event.capabilities.subtitles.contains(id) ||
+          event.attachedSubtitles[id] != track.digest,
+    );
     final request = _pending;
     if (request == null) return;
     _pending = null;
@@ -92,10 +104,74 @@ final class _SavedSubtitles {
       return;
     }
     problem = null;
-    if (!request.explicit) return;
+    final replay = _replay;
+    final file = request.download;
+    final digest = request.digest;
+    if (replay?._archive != null && digest != null) {
+      if (file != null && event.subtitle != null) {
+        // Both delivery and restoration supply the parser's immutable copy.
+        if (_confirmed.length < 8 || _confirmed.containsKey(event.subtitle)) {
+          _confirmed[event.subtitle!] = (
+            key: request.key,
+            digest: digest,
+            file: file,
+          );
+        }
+      } else if (request.explicit) {
+        final track = _confirmed[request.id];
+        if (track == null ||
+            track.key != request.key ||
+            track.digest != digest) {
+          problem = SubtitleSearchProblem.fileMissing;
+          return;
+        }
+        unawaited(_reselect(replay!, request, track.file, permitted));
+        return;
+      }
+    }
+    if (request.explicit) _save(request, file, permitted);
+  }
+
+  Future<void> _reselect(
+    SessionSubtitleDirectory replay,
+    _Request request,
+    _ReplayFile file,
+    bool Function() permitted,
+  ) async {
+    final start = revision;
+    final session = replay._session;
+    bool current() => start == revision && identical(session._saved, this);
+    void validate() {
+      if (!current() || !identical(_confirmed[request.id]?.file, file)) {
+        throw SubtitleSearchProblem.fileStale;
+      }
+      if (!permitted()) throw SubtitleSearchProblem.selectionDenied;
+      replay._check(file);
+    }
+
+    try {
+      await replay._authorize(file, validate);
+      validate();
+      final tracks = session._tracks;
+      if (tracks == null || !_matches(tracks.event, request)) {
+        throw SubtitleSearchProblem.fileStale;
+      }
+      _save(request, file, permitted);
+    } on SubtitleSearchProblem catch (error) {
+      if (current()) problem = error;
+    } catch (_) {
+      if (current()) problem = SubtitleSearchProblem.fileUnknown;
+    }
+    if (current() && problem != null) _report();
+  }
+
+  void _save(
+    _Request request,
+    _ReplayFile? download,
+    bool Function() permitted,
+  ) {
     final digest = request.digest;
     try {
-      final download = request.download;
       final replay = _replay;
       if (download != null) replay?._check(download);
       if (!permitted()) throw SubtitleSearchProblem.saveChoiceDenied;
@@ -188,7 +264,7 @@ final class _SavedSubtitles {
         } else if (replay?._archive != null) {
           throw SubtitleSearchProblem.fileMissing;
         }
-        _attachPrepared(
+        final (_, document) = _attachPrepared(
           session._engine,
           () => pending?.bytes ?? _resolve?.call(digest),
           validate,
@@ -197,13 +273,16 @@ final class _SavedSubtitles {
           expectedDigest: digest,
           verifyBytes: choice.binding != null,
         );
+        if (choice.binding != null && pending != null) {
+          pending = _ReplayFile(pending.grant, pending.account, document.bytes);
+        }
       }
       final request = (
         key: key,
         id: null,
         digest: digest,
         explicit: false,
-        download: null,
+        download: pending,
       );
       if (!_matches(event, request)) _pending = request;
     } on SubtitleSearchProblem catch (error) {

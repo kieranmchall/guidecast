@@ -38,7 +38,7 @@ final class _Archive implements SubtitleArchive {
   final files = <String, List<int>>{};
   int reads = 0;
   bool interrupted = false;
-  void Function()? onRead;
+  void Function()? onRead, onWrite, onClear;
 
   @override
   List<int>? read(String slot) {
@@ -51,6 +51,7 @@ final class _Archive implements SubtitleArchive {
   @override
   void write(String slot, List<int> bytes) {
     files[slot] = bytes;
+    onWrite?.call();
     if (interrupted) throw StateError('private-marker');
   }
 
@@ -62,13 +63,14 @@ final class _Archive implements SubtitleArchive {
 
   @override
   void clear() {
+    onClear?.call();
     if (interrupted) throw StateError('private-marker');
     files.clear();
   }
 }
 
 final class _Faults implements LocalDatabase {
-  Object? readError, saveError;
+  Object? readError, saveError, archiveError;
   bool denied = false;
   int reads = 0, writes = 0;
   @override
@@ -78,7 +80,8 @@ final class _Faults implements LocalDatabase {
   @override
   late final subtitleChoices = SubtitleChoices(
     revokeArchive: () => fail('Unexpected archive revocation'),
-    archiveSample: () => fail('Unexpected archive access'),
+    archiveSample: () =>
+        throw archiveError ?? StateError('Unexpected archive access'),
     read: (key) {
       reads++;
       if (readError case final error?) throw error;
@@ -709,6 +712,43 @@ void main() {
       await play();
     });
 
+    test(
+      'search preserves the cause of an archive permission check failure',
+      () async {
+        directory.close();
+        session.stop();
+        final faults = _Faults();
+        await start(enabled: false, database: faults);
+        connect(archive: _Archive());
+        await play();
+        for (final (cause, code) in <(Object, String)>[
+          (DatabaseFailure.invalid, 'OS631'),
+          (DatabaseFailure.busy, 'OS632'),
+          (DatabaseFailure.closed, 'OS633'),
+          (DatabaseFailure.finished, 'OS634'),
+          (DatabaseFailure.storage, 'OS635'),
+          (DatabaseFailure.migration, 'OS636'),
+          (StateError('private-marker'), 'OS630'),
+        ]) {
+          faults.archiveError = cause;
+          await expectLater(
+            download(),
+            throwsA(
+              isA<SubtitleSearchProblem>()
+                  .having((error) => error.code, 'archive check', code)
+                  .having(
+                    (error) => error.toString(),
+                    'safe output',
+                    isNot(contains('private-marker')),
+                  ),
+            ),
+          );
+        }
+        expect(transfers, 0);
+        expect(events.last.phase, OnDemandPhase.playing);
+      },
+    );
+
     group('approved restart archive', () {
       late _Archive archive;
       final account = VaultAccount.generate();
@@ -739,6 +779,82 @@ void main() {
         expect(db.subtitleChoices.read(key)?.binding, isNotNull);
       });
 
+      for (final off in [false, true]) {
+        for (final restored in [false, true]) {
+          test(
+            'reselect A after ${off ? "Off" : "B"}, restored=$restored',
+            () async {
+              if (restored) await reopen();
+              final original = archive.files.keys.single;
+              if (off) {
+                await select('Subtitles off');
+              } else {
+                payload = bytes('Second');
+                await download();
+              }
+              expect(archive.files.containsKey(original), isFalse);
+              await select('Subtitle 2');
+              expect(selected(), 'Subtitle 2');
+              await reopen();
+              expect(selected(), 'Subtitle 2');
+              expect(info().savedSubtitleProblem, isNull);
+              expect(archive.files.keys.single, isNot(original));
+              expect(archive.files.values.single, bytes('First'));
+              expect(transfers, off ? 1 : 2);
+            },
+          );
+        }
+      }
+
+      test('same-grant revocation cannot republish a listed file', () async {
+        await select('Subtitles off');
+        directory.accountChanging(true);
+        directory.accountChanging(false);
+        await select('Subtitle 2');
+        expect(archive.files, isEmpty);
+        await reopen();
+        expect(selected(), 'Subtitles off');
+      });
+
+      test(
+        'vault rotation before reselect cannot publish the old file',
+        () async {
+          await select('Subtitles off');
+          await vault.replace(OpenSubtitlesSession('changed', expiry));
+          await select('Subtitle 2');
+          expect(archive.files, isEmpty);
+          await vault.replace(grant);
+          await reopen();
+          expect(selected(), 'Subtitles off');
+        },
+      );
+
+      test('a stop from clear cannot publish on a closed controller', () async {
+        archive.onClear = session.stop;
+        allowed = false;
+        expect(session.canSearchSubtitles(info().generation), isFalse);
+        await settle();
+        expect(events.last.phase, OnDemandPhase.cancelled);
+      });
+
+      test('a write that stops playback cannot rebind an old track', () async {
+        final stale = track('Subtitles off');
+        archive.onWrite = session.stop;
+        payload = bytes('Second');
+        await download();
+        expect(events.last.phase, OnDemandPhase.cancelled);
+        expect(session.selectTrack(stale), TrackResult.stale);
+      });
+
+      test('relock without reuse revokes existing permissions', () async {
+        await reopen(reuse: false);
+        session.stop();
+        directory.revokeAccess();
+        await reopen();
+        expect(selected(), 'Subtitle 1');
+        expect(archive.reads, 0);
+      });
+
       test('an interrupted Off cleanup still revokes the old file', () async {
         await reopen();
         expect(selected(), 'Subtitle 2');
@@ -748,7 +864,7 @@ void main() {
         expect(archive.files, hasLength(1));
         expect(
           info().savedSubtitleProblem,
-          SubtitleSearchProblem.saveChoiceStorage,
+          SubtitleSearchProblem.archiveCleanup,
         );
         await reopen();
         expect(selected(), 'Subtitles off');
@@ -789,10 +905,7 @@ void main() {
         await select('Subtitles off');
         archive.interrupted = true;
         await download();
-        expect(
-          info().savedSubtitleProblem,
-          SubtitleSearchProblem.saveChoiceStorage,
-        );
+        expect(info().savedSubtitleProblem, SubtitleSearchProblem.archiveWrite);
         expect(archive.files, hasLength(1));
         expect(db.subtitleChoices.archiveSample(), isNull);
         await reopen();

@@ -497,6 +497,7 @@ void main() {
           expect(events.skip(started).whereType<PhaseChanged>(), isEmpty);
           // Explicit pause comes after the uninterrupted switching checks.
           // A stopped frame must redraw even without a decoder update.
+          final requestedPause = events.length;
           player.pause(true);
           Future<void> waitFor(bool Function() condition) async {
             for (var i = 0; i < 80 && !condition(); i++) {
@@ -513,10 +514,18 @@ void main() {
                 events.whereType<PhaseChanged>().last.phase ==
                 PlaybackPhase.paused,
           );
-          final position = events.whereType<PositionChanged>().last.position;
-          final pausedAt = events.length;
-          // Retain the exact position at the first pause notification.
-          // A final position alone could hide an advance followed by a seek.
+          // Include events delivered in the same pump after the first pause
+          // acknowledgement. Merely sampling the last position misses those.
+          final pausedAt = events.indexWhere(
+            (e) => e is PhaseChanged && e.phase == PlaybackPhase.paused,
+            requestedPause,
+          );
+          expect(pausedAt, greaterThanOrEqualTo(requestedPause));
+          final position = events
+              .take(pausedAt)
+              .whereType<PositionChanged>()
+              .last
+              .position;
           void stillPaused(String stage) {
             final changes = events.skip(pausedAt);
             expect(

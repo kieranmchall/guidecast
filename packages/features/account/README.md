@@ -31,6 +31,10 @@ when available. Both operations use the same PIN check. Denied or inaccessible
 storage does not enable either action. Account replacement, sign-out and full
 reset clear the entire vault.
 
+Settings revokes saved subtitle access before changing a grant. OS430–OS436
+when connecting and OS530–OS536 when disconnecting identify a failure
+at this local step. The saved account remains unchanged.
+
 The shipped host has no OpenSubtitles authenticator. It reports OS301 and
 offers no credential fields. The connection form is exercised with a
 synthetic authenticator in tests. No service request, application key or

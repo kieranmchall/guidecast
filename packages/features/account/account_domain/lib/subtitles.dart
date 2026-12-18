@@ -49,6 +49,13 @@ enum SubtitleCause implements Exception {
   invalid('24'),
   cleanup('25'),
   vaultClosed('26'),
+  archiveUnknown('30'),
+  archiveInvalid('31'),
+  archiveBusy('32'),
+  archiveClosed('33'),
+  archiveFinished('34'),
+  archiveStorage('35'),
+  archiveMigration('36'),
   unknown('99');
 
   const SubtitleCause(this.suffix);

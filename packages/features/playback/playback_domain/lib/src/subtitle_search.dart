@@ -62,6 +62,13 @@ enum SubtitleSearchProblem implements Exception {
   sessionCleanup('OS625'),
   sessionClosed('OS626'),
   sessionUnknown('OS629'),
+  archiveCheckUnknown('OS630'),
+  archiveCheckInvalid('OS631'),
+  archiveCheckBusy('OS632'),
+  archiveCheckClosed('OS633'),
+  archiveCheckFinished('OS634'),
+  archiveCheckStorage('OS635'),
+  archiveCheckMigration('OS636'),
   unknown('OS699'),
   stale('OS701'),
   noReceiver('OS702'),
@@ -118,7 +125,9 @@ enum SubtitleSearchProblem implements Exception {
   saveChoiceFinished('OS914'),
   saveChoiceStorage('OS915'),
   saveChoiceMigration('OS916'),
-  saveChoiceDenied('OS917');
+  saveChoiceDenied('OS917'),
+  archiveCleanup('OS920'),
+  archiveWrite('OS921');
 
   const SubtitleSearchProblem(this.code);
   final String code;
