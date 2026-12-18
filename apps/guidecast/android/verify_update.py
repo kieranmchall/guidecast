@@ -4,8 +4,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
-import zipfile
 
 from check import NS, TARGETS, checksum, inspect_apk, require
 
@@ -93,7 +91,9 @@ def main(args):
     require(len(args) == 4, "Usage: verify_update.py DIRECTORY PREVIOUS_BUILD BUILD CERTIFICATE_SHA256")
     try:
         lines = verify_update(Path(args[0]), *args[1:])
-    except (OSError, ValueError, subprocess.SubprocessError, ET.ParseError, zipfile.BadZipFile):
+    except Exception:
+        # ZIP codecs, XML parsers and SDK tools can embed input details in
+        # errors. Only deliberate SystemExit messages may cross the CLI boundary.
         raise SystemExit("Cannot inspect the APK pair with the configured Android SDK") from None
     print("\n".join(lines))
 

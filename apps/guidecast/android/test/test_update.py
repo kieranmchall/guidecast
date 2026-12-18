@@ -3,12 +3,14 @@ from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import BytesIO, StringIO
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 import check
 from test_backup import TABLE, TREE
@@ -74,6 +76,7 @@ class UpdateChecks(unittest.TestCase):
             verify_update.main(args or self.args)
         self.assertFalse(output.getvalue())
         self.assertFalse(any(value in str(error.exception).lower() for value in (MARKER, PIN)))
+        return str(error.exception)
 
     def test_both_final_hashes_only_after_verification_on_26_and_26_plus(self):
         expected = "".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name + "\n"
@@ -146,6 +149,33 @@ class UpdateChecks(unittest.TestCase):
             self.rejected()
         self.paths[1].write_bytes(self.paths[0].read_bytes())
         self.rejected()
+
+    def test_malformed_native_entries_withhold_both_hashes_and_member_names(self):
+        path = self.paths[1]
+        name = f"lib/arm64-v8a/{MARKER}.so"
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.writestr(name, b"\xff")  # Invalid DEFLATE block type.
+        data = bytearray(path.read_bytes())
+        # Set the flags and compression method on the last local and central headers.
+        local = data.rindex(b"PK\x03\x04") + 6
+        central = data.rindex(b"PK\x01\x02") + 8
+        for flags, method, failure in (
+            (1, zipfile.ZIP_STORED, RuntimeError),
+            (0, 255, NotImplementedError),
+            (0, zipfile.ZIP_DEFLATED, zlib.error),
+        ):
+            with self.subTest(method=method):
+                for offset in (local, central):
+                    struct.pack_into("<HH", data, offset, flags, method)
+                path.write_bytes(data)
+                with zipfile.ZipFile(path) as archive, self.assertRaises(failure):
+                    archive.read(name)
+                self.assertEqual(self.rejected(),
+                                 "Cannot inspect the APK pair with the configured Android SDK")
+
+    def test_unknown_resource_encoding_is_redacted(self):
+        self.rules = f'<?xml version="1.0" encoding="{MARKER}"?><rules/>'.encode()
+        self.assertEqual(self.rejected(), "Cannot inspect the APK pair with the configured Android SDK")
 
     def test_unsigned_checks_still_exclude_signature_entries(self):
         path = self.paths[0]
