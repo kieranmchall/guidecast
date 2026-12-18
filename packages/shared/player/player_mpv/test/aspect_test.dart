@@ -514,6 +514,31 @@ void main() {
                 PlaybackPhase.paused,
           );
           final position = events.whereType<PositionChanged>().last.position;
+          final pausedAt = events.length;
+          // Retain the exact position at the first pause notification.
+          // A final position alone could hide an advance followed by a seek.
+          void stillPaused(String stage) {
+            final changes = events.skip(pausedAt);
+            expect(
+              changes.whereType<PositionChanged>().map((e) => e.position),
+              everyElement(position),
+              reason: 'position changed during $stage',
+            );
+            expect(
+              changes.whereType<PhaseChanged>().map((e) => e.phase),
+              everyElement(PlaybackPhase.paused),
+              reason: 'playback resumed during $stage',
+            );
+            expect(events.whereType<PlaybackFailed>(), isEmpty);
+            expect(events.every((e) => e.generation == id), isTrue);
+          }
+
+          // Observe the paused player before any overlay or aspect change.
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 300)),
+          );
+          await tester.pump();
+          stillPaused('pause before redraw');
           // Check the initial unoccluded position as well as repeated
           // dismissals. The native startup option and Dart's restored value
           // must agree, including when no new decoder frame is arriving.
@@ -548,8 +573,11 @@ void main() {
           }
 
           expect(await pausedBottom(false), initialBottom);
+          stillPaused('initial caption placement');
           expect(await pausedBottom(true), inExclusiveRange(0, initialBottom!));
+          stillPaused('showing controls');
           expect(await pausedBottom(false), initialBottom);
+          stillPaused('hiding controls');
           final decoded = diagnostics.decodedFrames;
           expect(decoded, greaterThan(0));
           await show(GcPictureShape.cinema);
@@ -558,6 +586,7 @@ void main() {
           );
           expect(premature, isFalse);
           expect(diagnostics.decodedFrames, decoded);
+          stillPaused('cinema aspect redraw');
           expect(events.whereType<PositionChanged>().last.position, position);
           expect(
             events.whereType<PhaseChanged>().last.phase,
