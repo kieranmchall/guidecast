@@ -40,6 +40,8 @@ export 'src/video.dart'
         GcTransportBar,
         GcPlaybackInput,
         GcVideoSlot,
+        GcPictureShape,
         GcVideoSurface,
         GcVideoPicture,
+        GcVideoComposer,
         GcVideoFeed;

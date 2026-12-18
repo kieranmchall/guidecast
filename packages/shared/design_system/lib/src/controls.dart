@@ -262,21 +262,30 @@ abstract final class GcDetails {
   static Future<void> open(BuildContext context, Widget content) =>
       showDialog<void>(
         context: context,
-        builder: (context) => Dialog(
-          constraints: BoxConstraints(maxWidth: Roles.of(context).dialogLimit),
-          child: SingleChildScrollView(
-            padding: EdgeInsets.all(Roles.of(context).panelInset),
-            child: GcForm(
-              children: [
-                content,
-                GcButton(
-                  label: 'Close',
-                  autofocus: true,
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
+        useSafeArea: false,
+        builder: (context) => Stack(
+          children: [
+            // Native Back unwinds the series selection. A pointer outside
+            // dismisses the complete dialog even on a nested episode page.
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onTap: () => Navigator.of(context).pop(),
+              ),
             ),
-          ),
+            SafeArea(
+              child: Dialog(
+                constraints: BoxConstraints(
+                  maxWidth: Roles.of(context).dialogLimit,
+                ),
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.all(Roles.of(context).panelInset),
+                  child: content,
+                ),
+              ),
+            ),
+          ],
         ),
       );
 }

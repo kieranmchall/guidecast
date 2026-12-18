@@ -17,6 +17,19 @@ part 'transport.dart';
 /// Only fixed categories may leave the transport, never response data.
 enum MediaStage { connection, headers, response, stream }
 
+/// Operation in progress when a request started. An in-flight read can
+/// finish after a seek command without belonging to that seek.
+enum MediaOperation { open, read, reposition, seekRead }
+
+/// Facts about the refused target, never an address or a new permission.
+enum RedirectDetail {
+  providerHostChange,
+  providerPortChange,
+  providerSchemeChange,
+  onwardRedirect,
+  unsafeReference,
+}
+
 /// Fixed reasons only. No origin, credentials, HTTP values or exception text.
 enum MediaRefusal {
   localPolicy,
@@ -34,8 +47,26 @@ enum MediaRefusal {
 
 /// Optional per-engine observation for the trusted single-tune smoke check.
 final class MpvDiagnostics {
+  // Per tune. A redraw, repeat or metadata update is not a decoded picture.
+  int _frames = 0, _seek = 0;
+  bool _delegatedOpen = false;
+  bool? _delegatedRange;
+  // The single-seek verifier must await the native command reply.
+  bool? _seekAccepted;
+  bool? get seekAccepted => _seekAccepted;
+  bool get delegatedOpen => _delegatedOpen;
+  // Null until a validated range request initiated after the last seek.
+  // False if even one such response came from the original provider.
+  bool? get delegatedRange => _delegatedRange;
+  int get decodedFrames => _frames;
   MediaRefusal? _refusal;
   MediaRefusal? get refusal => _refusal;
+  RedirectDetail? _redirectDetail;
+  RedirectDetail? get redirectDetail => _redirectDetail;
+  MediaOperation? _failureOperation;
+  MediaOperation? get failureOperation => _failureOperation;
+  bool? _delegatedResponse;
+  bool? get delegatedResponse => _delegatedResponse;
   MediaStage? _failureStage;
   MediaStage? get failureStage => _failureStage;
 }
@@ -47,7 +78,32 @@ PlayerEngine createMpvPlayer(
   bool useEnvironmentProxy = false,
 }) => _Engine(policy, silent, diagnostics, useEnvironmentProxy);
 
-typedef Frame = ({Uint8List rgba, int columns, int rows});
+typedef Frame = ({
+  Uint8List rgba,
+  int columns,
+  int rows,
+  int sourceColumns,
+  int sourceRows,
+});
+
+/// Change only the software render target. Keep the same decoder and its
+/// unmodified display size (including the source pixel aspect).
+void composeFor(PlayerEngine player, double? ratio) {
+  final engine = player as _Engine;
+  if (engine._ratio == ratio) return;
+  engine._ratio = ratio;
+  engine._currentPlayback?._resized = true;
+}
+
+// Match the sub-pos option in gc_create. Keep the default TV clearance on
+// the first frame, then move higher if wrapping or insets require more room.
+const _captionBottom = 78;
+
+void positionCaptionsFor(PlayerEngine player, double? bottom) {
+  (player as _Engine)._captionPosition = bottom == null
+      ? _captionBottom
+      : (bottom * 100).floor().clamp(0, _captionBottom);
+}
 
 /// Private to this package. Only the Flutter bridge subscribes to frames.
 Stream<Frame?> framesFor(PlayerEngine player) {
@@ -78,10 +134,20 @@ final class _Engine extends SessionPlayer {
   final bool _silent;
   final _frames = StreamController<Frame?>.broadcast();
   Frame? _latest;
+  double? _ratio;
+  int _captionPosition = _captionBottom;
   _Playback? _currentPlayback;
 
   @override
   void load(Tune tune, MediaSource source) {
+    _diagnostics?._frames = 0;
+    _diagnostics?._seek = 0;
+    _diagnostics?._delegatedOpen = false;
+    _diagnostics?._delegatedRange = null;
+    _diagnostics?._seekAccepted = null;
+    _diagnostics?._redirectDetail = null;
+    _diagnostics?._failureOperation = null;
+    _diagnostics?._delegatedResponse = null;
     _diagnostics?._failureStage = null;
     _diagnostics?._refusal = null;
     if (!_policy.allows(source.uri)) {
@@ -123,10 +189,28 @@ final class _Engine extends SessionPlayer {
   @override
   void setPaused(bool paused) => _send(0, paused ? 1 : 0);
   @override
-  void setPosition(Duration position) => _send(1, position.inMilliseconds);
+  void setPosition(Duration position) {
+    _send(1, position.inMilliseconds);
+    _diagnostics?._seek++;
+    _diagnostics?._delegatedRange = null;
+    _diagnostics?._seekAccepted = null;
+  }
+
   @override
   void setTrack(TrackKind kind, int? id) =>
       _send(kind == TrackKind.audio ? 2 : 3, id ?? 0);
+}
+
+/// A successful software draw can be a resize or caption redraw before
+/// the decoder has supplied any picture. Reset with each playback.
+final class FrameSequence {
+  int _decoded = 0;
+  int get decoded => _decoded;
+
+  bool present({required bool fresh}) {
+    if (fresh) _decoded++;
+    return _decoded > 0;
+  }
 }
 
 final class _Playback {
@@ -137,6 +221,9 @@ final class _Playback {
   Pointer<Void> handle = nullptr;
   Pointer<Uint8> _buffer = nullptr, _pixels = nullptr;
   int _pixelBytes = 0;
+  final _pictures = FrameSequence();
+  bool _resized = false;
+  int _captionPosition = _captionBottom;
   Timer? _clock, _deadline;
   bool _pumping = false, _started = false, _ready = false;
   int _offset = 0, _consumed = 0;
@@ -147,6 +234,7 @@ final class _Playback {
     try {
       await input.start().timeout(_timeout);
       if (!tune.active) return;
+      engine._diagnostics?._delegatedOpen = input.delegatedOpen;
       _buffer = malloc<Uint8>(_chunk);
       handle = _create(
         switch (input.source.format) {
@@ -164,12 +252,17 @@ final class _Playback {
       );
       _clock = Timer.periodic(_poll, _tick);
     } catch (error) {
-      _failure(error);
+      _failure(error, MediaOperation.open);
     }
   }
 
-  void _failure(Object error) {
+  void _failure(Object error, MediaOperation operation) {
     if (!tune.active) return;
+    engine._diagnostics?._redirectDetail = input.redirectDetail;
+    engine._diagnostics?._failureOperation = operation;
+    engine._diagnostics?._delegatedResponse = input.stage == MediaStage.response
+        ? input.delegatedResponse
+        : null;
     engine._diagnostics?._failureStage = input.stage;
     if (error is TlsException || error == PlayerFailure.refused) {
       engine._diagnostics?._refusal = error is TlsException
@@ -190,6 +283,7 @@ final class _Playback {
 
   Future<void> _pump() async {
     _pumping = true;
+    var operation = MediaOperation.read;
     try {
       while (tune.active) {
         final requested = _want(handle);
@@ -199,7 +293,21 @@ final class _Playback {
           return;
         }
         if (requested != _offset) {
-          await input.reposition(requested);
+          final diagnostics = engine._diagnostics;
+          final seek = diagnostics?._seek;
+          operation = (seek ?? 0) > 0
+              ? MediaOperation.seekRead
+              : MediaOperation.reposition;
+          final delegated = await input.reposition(requested);
+          operation = MediaOperation.read;
+          if (!tune.active) return;
+          if (diagnostics != null &&
+              requested > 0 &&
+              seek != 0 &&
+              seek == diagnostics._seek) {
+            diagnostics._delegatedRange =
+                delegated && (diagnostics._delegatedRange ?? true);
+          }
           _pending = const [];
           _offset = requested;
           _consumed = 0;
@@ -224,7 +332,7 @@ final class _Playback {
         _consumed += accepted;
       }
     } catch (error) {
-      _failure(error);
+      _failure(error, operation);
     } finally {
       _pumping = false;
     }
@@ -247,6 +355,9 @@ final class _Playback {
           }
         } else if (event == 3) {
           return engine.ended(tune);
+        } else if (event == 4 || event == -2) {
+          engine._diagnostics?._seekAccepted = event == 4;
+          if (event == -2) throw PlayerFailure.decode;
         } else {
           throw PlayerFailure.decode;
         }
@@ -338,10 +449,19 @@ final class _Playback {
   }
 
   void _render() {
-    final w = _status(handle, 6), h = _status(handle, 7);
-    if (w <= 0 || h <= 0) return;
-    if (w > 8192 || h > 8192 || w * h > 4096 * 2160)
+    final sourceW = _status(handle, 6), sourceH = _status(handle, 7);
+    if (sourceW <= 0 || sourceH <= 0) return;
+    const pixelLimit = 4096 * 2160;
+    if (sourceW > 8192 || sourceH > 8192 || sourceW * sourceH > pixelLimit)
       throw PlayerFailure.unsupported;
+    // Preserve vertical resolution and subtitle metrics whenever the existing
+    // pixel budget permits. Never modify mpv's source dimension properties.
+    final ratio = engine._ratio;
+    final h = ratio == null
+        ? sourceH
+        : min(sourceH, sqrt(pixelLimit / ratio).floor());
+    final w = ratio == null ? sourceW : (h * ratio).round();
+    if (w * h > pixelLimit || w > 8192) throw PlayerFailure.unsupported;
     final length = w * h * 4;
     if (length != _pixelBytes) {
       if (_pixels != nullptr) malloc.free(_pixels);
@@ -349,11 +469,21 @@ final class _Playback {
       _pixels = malloc<Uint8>(length);
       _pixelBytes = length;
     }
-    final result = _draw(handle, w, h, _pixels);
+    if (_captionPosition != engine._captionPosition) {
+      _captionPosition = engine._captionPosition;
+      // Subtitle placement must never interrupt the active playback session.
+      if (_command(handle, 4, _captionPosition) >= 0) _resized = true;
+    }
+    final result = _draw(handle, w, h, _pixels, _resized ? 1 : 0);
+    _resized = false;
     if (result < 0) throw PlayerFailure.decode;
     if (result == 1) {
+      if (!_pictures.present(fresh: _status(handle, 12) == 1)) return;
+      engine._diagnostics?._frames = _pictures.decoded;
       engine._latest = (
         rgba: Uint8List.fromList(_pixels.asTypedList(length)),
+        sourceColumns: sourceW,
+        sourceRows: sourceH,
         columns: w,
         rows: h,
       );

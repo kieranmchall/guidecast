@@ -23,9 +23,15 @@ external int _status(Pointer<Void> handle, int key);
 external int _track(Pointer<Void> handle, int index);
 @Native<Int Function(Pointer<Void>, Int, Int64)>(symbol: 'gc_command')
 external int _command(Pointer<Void> handle, int op, int value);
-@Native<Int Function(Pointer<Void>, Int, Int, Pointer<Uint8>)>(
+@Native<Int Function(Pointer<Void>, Int, Int, Pointer<Uint8>, Int)>(
   symbol: 'gc_draw',
 )
-external int _draw(Pointer<Void> handle, int w, int h, Pointer<Uint8> pixels);
+external int _draw(
+  Pointer<Void> handle,
+  int w,
+  int h,
+  Pointer<Uint8> pixels,
+  int resized,
+);
 @Native<Double Function(Pointer<Void>)>(symbol: 'gc_frame_rate')
 external double _frameRate(Pointer<Void> handle);

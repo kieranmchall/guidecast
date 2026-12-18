@@ -96,6 +96,9 @@ final class XtreamTitles implements TitleRepository {
     _active.add(call);
     try {
       final response = await call.response;
+      if (response.status == 401 || response.status == 403) {
+        throw ImportFailure.denied;
+      }
       if (response.status != 200) throw ImportFailure.unreachable;
       final result = BytesBuilder(copy: false);
       await for (final chunk in response.bytes) {
@@ -226,8 +229,8 @@ final class XtreamTitles implements TitleRepository {
         year: extras.year,
         rating: extras.rating,
       );
-    } catch (_) {
-      throw ImportFailure.unreachable;
+    } catch (error) {
+      throw _importFailure(error);
     }
   }
 
