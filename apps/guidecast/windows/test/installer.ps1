@@ -124,9 +124,20 @@ function Test-GuidecastInUse([string]$FilePath) {
     return $false
 }
 
+# A release failure must fail an otherwise successful check, but must not
+# replace the original diagnostic on a disposable runner.
+function Invoke-GuidecastTeardown([bool]$Completed, [string]$Failure, [scriptblock]$Release) {
+    try {
+        & $Release
+    } catch {
+        if ($Completed) { throw $Failure }
+    }
+}
+
 function Invoke-GuidecastFixture([string]$Step) {
     Assert-GuidecastProfile
     if (Test-GuidecastInUse $lockFile) { throw 'Profile is still in use.' }
+    $checked = $false
     Push-Location -LiteralPath $AppRoot
     try {
         $env:GUIDECAST_INSTALLER_STEP = $Step
@@ -139,12 +150,15 @@ function Invoke-GuidecastFixture([string]$Step) {
         if ((Test-Path -LiteralPath $claim -PathType Leaf) -ne ($Step -ne 'cleanup')) {
             throw 'Unexpected installer profile ownership state.'
         }
+        $checked = $true
     } finally {
-        $env:GUIDECAST_INSTALLER_STEP = $null
-        $env:GUIDECAST_INSTALLER_ACCOUNT = $null
-        $env:GUIDECAST_INSTALLER_MARKER = $null
-        $env:GUIDECAST_INSTALLER_PORT = $null
-        Pop-Location
+        Invoke-GuidecastTeardown $checked 'Could not release the fixture context.' {
+            $env:GUIDECAST_INSTALLER_STEP = $null
+            $env:GUIDECAST_INSTALLER_ACCOUNT = $null
+            $env:GUIDECAST_INSTALLER_MARKER = $null
+            $env:GUIDECAST_INSTALLER_PORT = $null
+            Pop-Location
+        }
     }
 }
 
@@ -197,6 +211,7 @@ function Test-InstalledGuidecast([switch]$SignedIn) {
     # Drain both streams without logging or saving application output.
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    $closed = $false
     $app = [Diagnostics.Process]::Start($start)
     try {
         $app.BeginOutputReadLine()
@@ -237,13 +252,19 @@ function Test-InstalledGuidecast([switch]$SignedIn) {
         if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
             throw 'The installed host did not close cleanly.'
         }
+        $closed = $true
     } finally {
-        # Only clean up the process we started, and only after a failure.
-        if (!$app.HasExited) {
-            $app.Kill()
-            $null = $app.WaitForExit(5000)
+        Invoke-GuidecastTeardown $closed 'Could not release the installed host.' {
+            try {
+                # The host can exit between checking its state and stopping it.
+                if (!$closed -and !$app.HasExited) {
+                    $app.Kill()
+                    $null = $app.WaitForExit(5000)
+                }
+            } finally {
+                $app.Dispose()
+            }
         }
-        $app.Dispose()
     }
     if (Test-GuidecastInUse $lockFile) { throw 'Profile still locked after exit.' }
     if ($SignedIn -and ((Test-GuidecastInUse $database) -or $listener.Pending())) {
@@ -251,6 +272,7 @@ function Test-InstalledGuidecast([switch]$SignedIn) {
     }
 }
 
+$passed = $false
 $null = New-Item -Path $work -ItemType Directory
 try {
     # Use check.ps1's release build and compile one adjacent file version.
@@ -291,8 +313,9 @@ try {
     # synthetic login. Never serve or accept a request, even on loopback.
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.ExclusiveAddressUse = $true
-    $listener.Start()
+    $offline = $false
     try {
+        $listener.Start()
         Invoke-GuidecastFixture seed
         Test-InstalledGuidecast -SignedIn
         Assert-GuidecastProfile
@@ -328,21 +351,24 @@ try {
             throw 'Uninstall did not remove the host and registration.'
         }
         Assert-GuidecastProfile
+        # Only a verified reset leaves an empty vault. On failure leave
+        # the profile to runner teardown and preserve the failing stage.
         Invoke-GuidecastFixture verify
+        Invoke-GuidecastFixture cleanup
+        if ($listener.Pending()) { throw 'Unexpected synthetic connection.' }
+        $offline = $true
     } finally {
-        try {
-            if (Test-Path -LiteralPath $claim) { Invoke-GuidecastFixture cleanup }
-            if ($listener.Pending()) { throw 'Unexpected synthetic connection.' }
-        } finally {
-            $listener.Stop()
-        }
+        Invoke-GuidecastTeardown $offline 'Could not stop the offline check.' { $listener.Stop() }
     }
     Assert-GuidecastProfile
     [IO.File]::Delete($lockFile)
     [IO.File]::Delete($accountFile)
     [IO.File]::Delete($marker)
     [IO.Directory]::Delete($profileDir)
-    Write-Host 'Uninstall preserved the library and settings. Offline PIN and storage reset checks passed.'
+    $passed = $true
 } finally {
-    Remove-Item -LiteralPath $work -Recurse -Force
+    Invoke-GuidecastTeardown $passed 'Could not remove the installer test directory.' {
+        Remove-Item -LiteralPath $work -Recurse -Force
+    }
 }
+Write-Host 'Uninstall preserved the library and settings. Offline PIN and storage reset checks passed.'
