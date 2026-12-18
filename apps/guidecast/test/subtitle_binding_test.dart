@@ -725,7 +725,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   late GuidecastSession session;
   late SubtitleSettings settings;
 
-  Future<void> open() async {
+  Future<void> open({bool reuseDownloads = false}) async {
     player = _Player();
     prepared = _Prepared();
     session = GuidecastSession(
@@ -737,6 +737,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
       subtitleSearch: service.search,
       subtitleDelivery: service.deliver,
       preparedSubtitles: prepared,
+      reuseSubtitleDownloads: reuseDownloads,
       createPlayer: (_) => player,
       connect: (policy) =>
           ScopedNetworkClient(network, policy, NetworkLimits(maxRetries: 0)),
@@ -838,7 +839,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
     );
   }
 
-  await open();
+  await open(reuseDownloads: true);
   await tap(play);
   await choose(_caption);
   expect(player.attached, _digest);
@@ -851,8 +852,19 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   player.advance(position);
   await tester.pumpAndSettle();
   await leave();
+  // No fixture file is prepared for a same-session resume. Only the
+  // original, confirmed download can supply the selected caption.
+  expect(prepared.files, isEmpty);
+  await tap(tv ? 'Episode 2 · Eclipse' : 'Orbit');
+  await tap('Resume from 00:24');
+  expect(player.opens, 2);
+  expect(player.seeks, [position]);
+  expect(player.attached, _digest);
+  expect(player.offset, earlier);
   expect(prepared.reads, isEmpty);
-  prepared.files[_digest] = _caption.codeUnits;
+  expect(service.chosen, hasLength(1));
+  await tracks('Subtitle 2', 'session-replay');
+  await leave();
   final oldResolver = session.resolveSubtitle!;
   await close();
   expect(prepared.files, isEmpty);

@@ -13,6 +13,26 @@ import 'package:test/test.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
+final class _DelayedGrant implements CredentialVault {
+  _DelayedGrant(this.vault);
+  final CredentialVault vault;
+  Completer<void>? next;
+
+  @override
+  Future<T> read<T extends VaultSecret>(VaultKey<T> key) async {
+    final result = await vault.read(key);
+    if (key == VaultKey.openSubtitles && next != null) {
+      final pending = next!;
+      next = null;
+      await pending.future;
+    }
+    return result;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => fail('Unexpected vault call');
+}
+
 final class _Faults implements LocalDatabase {
   Object? readError, saveError;
   bool denied = false;
@@ -166,19 +186,23 @@ void main() {
     bool weak = false,
     bool enabled = true,
     LocalDatabase? database,
+    CredentialVault? reader,
+    void Function(List<int>)? inspect,
     int? initial = 1,
   }) async {
     player = ScriptedPlayer(
       initialSubtitle: initial,
       videoFingerprint: weak ? null : fingerprint ?? video,
-      fileDigest: (file) =>
-          utf8.decode(file.bytes).contains('First') ? first : second,
+      fileDigest: (file) {
+        inspect?.call(file.bytes);
+        return utf8.decode(file.bytes).contains('First') ? first : second;
+      },
     );
     addTearDown(player.dispose);
     session = XtreamOnDemandSession(
       player,
       database ?? db,
-      vault,
+      reader ?? vault,
       OriginPolicy(),
       resolveSubtitle: enabled
           ? (digest) {
@@ -573,6 +597,244 @@ void main() {
       choose(first);
       await settle();
       expect(info().savedSubtitleProblem, isNull);
+    }
+  });
+
+  group('library download reuse', () {
+    const query = SubtitleMetadata(
+      SubtitleMedia.movie,
+      'Movie',
+      language: 'en',
+    );
+    final expiry = DateTime.utc(2031);
+    final grant = OpenSubtitlesSession('synthetic', expiry);
+    late DateTime now;
+    late List<int> payload;
+    late int transfers;
+    String? expiredBy;
+    late SessionSubtitleDirectory directory;
+    late _DelayedGrant reader;
+    final inspected = <List<int>>[];
+
+    void connect({bool reuse = true}) {
+      directory = SessionSubtitleDirectory(
+        session,
+        () => now,
+        (_, query, {required cancelled}) async {
+          if (expiredBy == 'search') throw SubtitleSearchProblem.expired;
+          return [SubtitleFile(query)];
+        },
+        delivery: (_, _, {required cancelled}) {
+          transfers++;
+          if (expiredBy == 'delivery') throw SubtitleFetchFailure.expired;
+          return Stream.value(payload);
+        },
+        reuseDownloads: reuse,
+      );
+      addTearDown(directory.close);
+    }
+
+    Future<void> download() async {
+      final stop = Completer<void>();
+      final offer = (await directory.search(
+        query,
+        cancelled: stop.future,
+      )).single;
+      final attach = await directory.downloadSubtitle!(
+        offer,
+        selection: target.selectionToken,
+        generation: info().generation,
+        current: () => true,
+        cancelled: stop.future,
+      );
+      attach();
+      await settle();
+    }
+
+    setUp(() async {
+      now = DateTime.utc(2030);
+      transfers = 0;
+      expiredBy = null;
+      payload = bytes('First');
+      inspected.clear();
+      await vault.replace(grant);
+      reader = _DelayedGrant(vault);
+      await start(enabled: false, reader: reader, inspect: inspected.add);
+      connect();
+      await play();
+    });
+
+    test(
+      'only confirmed exact bytes replay, including replacement and Off',
+      () async {
+        await download();
+        expect(db.subtitleChoices.read(key)?.digest, first);
+        payload.fillRange(0, payload.length, 0);
+        inspected.clear();
+        await play();
+        expect(inspected, isNotEmpty);
+        expect(inspected, everyElement(orderedEquals(bytes('First'))));
+        expect(selected(), 'Subtitle 2');
+        expect(transfers, 1);
+        payload = bytes('Second');
+        await download();
+        expect(db.subtitleChoices.read(key)?.digest, second);
+        inspected.clear();
+        await play();
+        expect(selected(), 'Subtitle 2');
+        expect(inspected, everyElement(orderedEquals(bytes('Second'))));
+        await select('Subtitles off');
+        await play();
+        expect(selected(), 'Subtitles off');
+        expect(transfers, 2);
+      },
+    );
+
+    test('rejected and revoked native requests cannot prime replay', () async {
+      session.stop();
+      final driver = delayed(enabled: false);
+      connect();
+      await play();
+      driver.tracks();
+      await settle();
+      await download();
+      driver.tracks(id: 2, issue: SubtitleSwitchFailure.rejected);
+      await settle();
+      await download();
+      directory.accountChanging(true);
+      directory.accountChanging(false);
+      driver.tracks(id: 2);
+      await settle();
+      expect(db.subtitleChoices.read(key)?.selected, isFalse);
+      db.subtitleChoices.save(key, SubtitleChoice.file(first));
+      await play();
+      driver.tracks();
+      await settle();
+      expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileMissing);
+      expect(driver.requests, 2);
+    });
+
+    test(
+      'reuse is opt-in and limited to four confirmed files per library',
+      () async {
+        db.beginSection(LibraryKind.movies)
+          ..stage([for (var id = 1; id <= 5; id++) ListingRow('$id', 'Movie')])
+          ..commit();
+        for (var id = 1; id <= 5; id++) {
+          await play(OnDemandTarget('$id', 'Movie', format: 'mp4'));
+          await download();
+        }
+        await play();
+        expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileMissing);
+        const last = OnDemandTarget('5', 'Movie', format: 'mp4');
+        await play(last);
+        expect(selected(), 'Subtitle 2');
+        directory.close();
+        connect();
+        await play(last);
+        expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileMissing);
+        directory.close();
+        connect(reuse: false);
+        await play(last);
+        await download();
+        await play(last);
+        expect(selected(), 'Subtitle 1');
+        expect(info().savedSubtitleProblem, isNull);
+        expect(transfers, 6);
+      },
+    );
+
+    for (final (stage, error) in [
+      ('search', SubtitleSearchProblem.expired),
+      ('delivery', SubtitleSearchProblem.downloadExpired),
+    ]) {
+      test('early expiry reported by $stage retires confirmed bytes', () async {
+        await download();
+        expiredBy = stage;
+        await expectLater(download(), throwsA(error));
+        await play();
+        expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileMissing);
+        expect(selected(), 'Subtitle 1');
+      });
+    }
+
+    for (final (action, expected) in [
+      ('expiry', SubtitleSearchProblem.expired),
+      ('rotation', SubtitleSearchProblem.sessionChanged),
+      ('removal', SubtitleSearchProblem.notConnected),
+      ('settings', SubtitleSearchProblem.fileMissing),
+    ]) {
+      test('$action retires bytes even if the same grant returns', () async {
+        await download();
+        switch (action) {
+          case 'expiry':
+            now = expiry;
+          case 'rotation':
+            await vault.replace(OpenSubtitlesSession('changed', expiry));
+          case 'removal':
+            await vault.delete(VaultKey.openSubtitles);
+          case 'settings':
+            directory.accountChanging(true);
+            directory.accountChanging(false);
+        }
+        await play();
+        expect(info().savedSubtitleProblem, expected);
+        expect(selected(), 'Subtitle 1');
+        now = DateTime.utc(2030);
+        await vault.replace(grant);
+        await play();
+        expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileMissing);
+        expect(selected(), 'Subtitle 1');
+        expect(transfers, 1);
+      });
+    }
+
+    for (final action in ['off', 'replace', 'relock', 'settings', 'stop']) {
+      test('$action wins while replay awaits secure storage', () async {
+        await download();
+        final gate = reader.next = Completer<void>();
+        await play();
+        expect(reader.next, isNull);
+        expect(events.last.phase, OnDemandPhase.playing);
+        expect(selected(), 'Subtitle 1');
+        switch (action) {
+          case 'off':
+            await select('Subtitles off');
+          case 'replace':
+            payload = bytes('Second');
+            await download();
+          case 'relock':
+            allowed = false;
+          case 'settings':
+            directory.accountChanging(true);
+            directory.accountChanging(false);
+          case 'stop':
+            session.stop();
+        }
+        inspected.clear();
+        gate.complete();
+        await settle();
+        expect(inspected, isEmpty);
+        switch (action) {
+          case 'off':
+            expect(selected(), 'Subtitles off');
+            expect(info().savedSubtitleProblem, isNull);
+          case 'replace':
+            expect(db.subtitleChoices.read(key)?.digest, second);
+            expect(info().savedSubtitleProblem, isNull);
+            await play();
+            expect(selected(), 'Subtitle 2');
+          case 'relock':
+            expect(events.last.phase, OnDemandPhase.denied);
+          case 'settings':
+            expect(
+              info().savedSubtitleProblem,
+              SubtitleSearchProblem.lookupRevoked,
+            );
+          case 'stop':
+            expect(events.last.phase, OnDemandPhase.cancelled);
+        }
+      });
     }
   });
 

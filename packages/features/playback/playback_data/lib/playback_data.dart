@@ -149,8 +149,10 @@ final class XtreamOnDemandSession
   final PlaybackHistory Function(OnDemandTarget item)? beginHistory;
 
   /// Trusted synchronous lookup in a prepared, private local cache by digest.
-  /// Never perform I/O here. Omit to disable all choice reads and writes.
+  /// Never perform I/O here. Choice storage is enabled by this resolver or
+  /// a [SessionSubtitleDirectory] that explicitly allows download reuse.
   final List<int>? Function(String digest)? resolveSubtitle;
+  SessionSubtitleDirectory? _replay;
   _SavedSubtitles? _saved;
   PlaybackHistory? _history;
   _Corrections? _corrections;
@@ -283,7 +285,7 @@ final class XtreamOnDemandSession
       if (active && resume != null) return;
       final binding = _tracks;
       if (active && saved != null && binding != null) {
-        saved.restore(this, binding);
+        if (!saved._attempted) unawaited(saved.restore(this, binding));
         if (out.isClosed) return;
         if (information?.savedSubtitleProblem != saved.problem) {
           information = information?.withTracks(
@@ -305,9 +307,9 @@ final class XtreamOnDemandSession
       if (phase.terminal) _release(ended: phase == OnDemandPhase.ended);
     }
 
-    saved = _saved = resolver == null
+    saved = _saved = resolver == null && _replay == null
         ? null
-        : _SavedSubtitles(_db, item, resolver, () => report(phase));
+        : _SavedSubtitles(_db, item, resolver, _replay, () => report(phase));
 
     void resumeFailed(ResumeFailure problem) {
       if (!permitted()) return report(OnDemandPhase.denied);

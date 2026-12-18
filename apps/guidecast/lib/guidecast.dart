@@ -39,6 +39,7 @@ final class GuidecastSession {
     SubtitleSearchAdapter? subtitleSearch,
     SubtitleDeliveryAdapter? subtitleDelivery,
     PreparedSubtitleSource? preparedSubtitles,
+    bool reuseSubtitleDownloads = false,
     NetworkClient Function(OriginPolicy) connect = createNetworkClient,
   }) {
     final database = openDatabase(databasePath);
@@ -54,6 +55,7 @@ final class GuidecastSession {
             subtitleSearch,
             subtitleDelivery,
             preparedSubtitles,
+            reuseSubtitleDownloads,
             network,
             vault,
             database,
@@ -84,6 +86,7 @@ final class GuidecastSession {
     this.subtitleSearch,
     this.subtitleDelivery,
     this._preparedSubtitles,
+    this.reuseSubtitleDownloads,
     this.network,
     this.vault,
     this.database,
@@ -94,9 +97,27 @@ final class GuidecastSession {
   final SubtitleAuthenticator? subtitleAuthenticator;
   final SubtitleSearchAdapter? subtitleSearch;
   final SubtitleDeliveryAdapter? subtitleDelivery;
+  final bool reuseSubtitleDownloads;
+  SessionSubtitleDirectory? _directory;
   PreparedSubtitleSource? _preparedSubtitles;
   bool _changingSubtitles = false;
   Object _subtitleRevision = Object();
+
+  SessionSubtitleDirectory? openSubtitleDirectory(
+    XtreamOnDemandSession onDemand,
+    DateTime Function() now,
+  ) {
+    final search = subtitleSearch;
+    if (search == null || subtitleAuthenticator == null) return null;
+    _directory?.close();
+    return _directory = SessionSubtitleDirectory(
+      onDemand,
+      now,
+      search,
+      delivery: subtitleDelivery,
+      reuseDownloads: reuseSubtitleDownloads,
+    );
+  }
 
   List<int>? Function(String digest)? get resolveSubtitle =>
       _preparedSubtitles == null ? null : _resolveSubtitle;
@@ -125,6 +146,7 @@ final class GuidecastSession {
 
   void subtitleAccountChanging(bool changing) {
     _changingSubtitles = changing;
+    _directory?.accountChanging(changing);
     if (!changing) return;
     _subtitleRevision = Object();
     try {
@@ -137,6 +159,8 @@ final class GuidecastSession {
 
   void retirePreparedSubtitles() {
     subtitleAccountChanging(true);
+    _directory?.close();
+    _directory = null;
     _preparedSubtitles = null;
   }
 

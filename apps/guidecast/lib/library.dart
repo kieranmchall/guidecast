@@ -176,7 +176,6 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   ExtraGuideBloc? _extra;
   ProtectionBloc? _protection;
   ManageSubtitleAccount? _subtitles;
-  SessionSubtitleDirectory? _directory;
   bool _resetting = false, _failed = false, _lockedOut = false;
   Future<void>? _resetJob;
   String? _interrupted;
@@ -235,15 +234,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           );
         },
       );
-      final search = session.subtitleSearch;
-      if (search != null && session.subtitleAuthenticator != null) {
-        _directory = SessionSubtitleDirectory(
-          onDemand,
-          widget.now,
-          search,
-          delivery: session.subtitleDelivery,
-        );
-      }
+      final directory = session.openSubtitleDirectory(onDemand, widget.now);
       _subtitles = ManageSubtitleAccount(
         StoredSubtitleAccount(
           session.vault,
@@ -251,15 +242,12 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           authenticator: session.subtitleAuthenticator,
         ),
         widget.now,
-        onCommit: (changing) {
-          _directory?.accountChanging(changing);
-          session.subtitleAccountChanging(changing);
-        },
+        onCommit: session.subtitleAccountChanging,
       );
       _watch = WatchOnDemand(
         onDemand,
-        subtitles: _directory,
-        downloadSubtitle: _directory?.downloadSubtitle,
+        subtitles: directory,
+        downloadSubtitle: directory?.downloadSubtitle,
         deviceLanguage: widget.deviceLanguage,
       );
       _video = widget.video ?? GuidecastVideo(session).surface;
@@ -515,7 +503,6 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     // may remain attached until the reset frame unmounts the library.
     pin?.close();
     _session?.retirePreparedSubtitles();
-    _directory?.close();
     _subtitles?.close();
     _window?.dispose();
     _extra?.close();

@@ -33,6 +33,15 @@ typedef _IssuedSubtitle = ({
   int search,
 });
 
+/// A validated download awaiting acknowledgement or available for replay.
+/// Keep only a grant fingerprint and the exact bytes, never the service token.
+final class _ReplayFile {
+  _ReplayFile(this.grant, this.account, this.bytes);
+  final _SubtitleGrant grant;
+  final int account;
+  final List<int> bytes;
+}
+
 /// One directory per signed-in library. Never retain a grant across requests.
 final class SessionSubtitleDirectory implements SubtitleDirectory {
   SessionSubtitleDirectory(
@@ -40,7 +49,14 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     this._now,
     this._search, {
     SubtitleDeliveryAdapter? delivery,
-  }) : _delivery = delivery;
+    bool reuseDownloads = false,
+  }) : _delivery = delivery {
+    // Opt in only when the service explicitly permits in-memory reuse.
+    if (reuseDownloads && delivery != null) {
+      _session._replay?.close();
+      _session._replay = this;
+    }
+  }
 
   final XtreamOnDemandSession _session;
   final DateTime Function() _now;
@@ -51,25 +67,70 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
   void Function(SubtitleSearchProblem)? _abort;
   bool _changing = false, _closed = false;
 
+  // Four confirmed files (at most 1 MiB), plus one pending selection.
+  // A digest alone is insufficient. Check the item and video as well.
+  final _files = <(SubtitleKey, String), _ReplayFile>{};
+
+  _SubtitleGrant? _lastGrant;
+
+  void _forget() {
+    _account++;
+    _lastGrant = null;
+    _files.clear();
+    if (identical(_session._replay, this)) _session._saved?.revokeDownload();
+  }
+
+  void _check(_ReplayFile file) {
+    final now = _now();
+    if (_closed || _changing || file.account != _account) {
+      throw SubtitleSearchProblem.lookupRevoked;
+    }
+    if (!now.isBefore(file.grant.expiry)) {
+      _forget();
+      throw SubtitleSearchProblem.expired;
+    }
+  }
+
+  void _remember(SubtitleKey key, String digest, _ReplayFile file) {
+    _check(file);
+    final slot = (key, digest);
+    _files.remove(slot);
+    if (_files.length == 4) _files.remove(_files.keys.first);
+    _files[slot] = file;
+  }
+
+  // A different vault handle can revoke the grant between tunes. Never
+  // delay video startup or authorize replay from the digest alone.
+  Future<void> _authorize(_ReplayFile file, void Function() validate) async {
+    validate();
+    final current = _stamp(await _read(validate));
+    if (current != file.grant) throw SubtitleSearchProblem.sessionChanged;
+  }
+
   /// Settings may replace a grant with the same token and expiry. Retire
   /// lookups before the write, even if the OS later rejects the change.
   void accountChanging(bool changing) {
     _changing = changing;
     if (changing) {
-      _account++;
+      _forget();
       _abort?.call(SubtitleSearchProblem.sessionChanged);
     }
   }
 
   void close() {
     _closed = true;
+    _forget();
+    if (identical(_session._replay, this)) _session._replay = null;
     _abort?.call(SubtitleSearchProblem.denied);
   }
 
-  Future<OpenSubtitlesSession> _read() async {
+  Future<OpenSubtitlesSession> _read(void Function() check) async {
+    final OpenSubtitlesSession grant;
     try {
-      return await _session._vault.read(VaultKey.openSubtitles);
+      grant = await _session._vault.read(VaultKey.openSubtitles);
     } catch (error) {
+      check();
+      if (_lastGrant != null) _forget();
       throw switch (error) {
         VaultFailure.missing => SubtitleSearchProblem.notConnected,
         VaultFailure.inaccessible => SubtitleSearchProblem.sessionInaccessible,
@@ -81,6 +142,15 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
         _ => SubtitleSearchProblem.sessionUnknown,
       };
     }
+    // Only a current request may retire old bytes. This also catches a
+    // rotation observed by search between two visits to the same video.
+    check();
+    if (identical(_session._replay, this)) {
+      final stamp = _stamp(grant);
+      if (_lastGrant != null && stamp != _lastGrant) _forget();
+      _lastGrant = stamp;
+    }
+    return grant;
   }
 
   @override
@@ -164,32 +234,29 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
         throw SubtitleSearchProblem.stale;
       }
       if (!_now().isBefore(issued.grant.expiry)) {
+        if (_lastGrant == issued.grant) _forget();
         throw SubtitleSearchProblem.downloadExpired;
       }
       binding.validate();
     }
 
     validate();
-    final attach = await _request(issued.tune, cancelled, (grant, stop) {
+    final bytes = await _request(issued.tune, cancelled, (grant, stop) {
       // Track selection may have changed during the first secure read.
       validate();
-      final prepare = _session.downloadedSubtitles(
-        (original, {required cancelled}) =>
-            _delivery!(grant, original, cancelled: cancelled),
-      );
-      return prepare(
-        issued.original,
-        selection: selection,
-        generation: generation,
-        current: current,
-        cancelled: stop,
+      return binding.receive(
+        () => _delivery!(grant, issued.original, cancelled: stop),
+        stop,
       );
     }, expected: issued.grant);
     return () {
       // Settings can still revoke the result in the final await gap.
       validate();
       _revision++;
-      attach();
+      binding.attach(
+        () => bytes,
+        download: identical(_session._replay, this) ? issued : null,
+      );
     };
   }
 
@@ -231,29 +298,45 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
 
     Future<T> run() async {
       check();
-      final grant = await _read();
+      final grant = await _read(check);
       check();
       final stamp = _stamp(grant);
       if (expected != null && expected != stamp) {
         throw SubtitleSearchProblem.sessionChanged;
       }
+      void expire() {
+        if (_lastGrant == stamp && stopped == null) _forget();
+      }
+
       final remaining = grant.expiresAt.difference(_now());
-      if (remaining <= Duration.zero) throw expired;
-      expiry = Timer(remaining, () => abort(expired));
+      if (remaining <= Duration.zero) {
+        expire();
+        throw expired;
+      }
+      expiry = Timer(remaining, () {
+        expire();
+        abort(expired);
+      });
 
       late final T result;
       SubtitleSearchProblem? failure;
       try {
         result = await dispatch(grant, stop.future);
       } on SubtitleSearchProblem catch (error) {
+        // A service may retire a grant before the saved expiry. Revoke
+        // replay immediately, even if the final vault read stalls.
+        if (error == expired) expire();
         failure = error;
       }
       // A different vault handle can also remove or rotate the saved grant.
       check();
-      final saved = await _read();
+      final saved = await _read(check);
       check();
       if (_stamp(saved) != stamp) throw SubtitleSearchProblem.sessionChanged;
-      if (!saved.isValidAt(_now())) throw expired;
+      if (!saved.isValidAt(_now())) {
+        expire();
+        throw expired;
+      }
       if (failure != null) throw failure;
       return result;
     }

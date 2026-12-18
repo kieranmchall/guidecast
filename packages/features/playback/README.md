@@ -42,7 +42,17 @@ without keeping the token between requests, playback data uses the existing
 `crypto` package for a private in-memory SHA-256 fingerprint, plus the
 expiry. A Settings write retires even identical grants. A second read
 checks the grant after transfer and before attachment. OS710 means the
-grant expired during selection or transfer. The host does not cache files.
+grant expired during selection or transfer.
+
+Where reuse is permitted, a trusted host can explicitly set
+`GuidecastSession(reuseSubtitleDownloads: true)` for its injected service.
+After native selection confirmation and a successful choice save, the
+library keeps up to four files (1 MiB total) in memory, plus one pending
+selection. Replay checks the item, video, digest, current access and a
+fresh secure read of the same unexpired grant without another download.
+Settings changes, observed grant loss or rotation, expiry, reset and
+shutdown retire those files. No subtitle bytes are written to disk.
+A restart still needs a separate prepared source.
 
 When opening a search the host uses the primary system
 language, without script or region, falling back to `en` if unavailable.
@@ -83,7 +93,7 @@ check the OpenSubtitles account in Settings. A reopened library needs a
 newly prepared source scoped to the same account.
 
 The shipping app supplies neither a prepared source nor a download service.
-Omitting the resolver disables both reading and recording subtitle choices.
+Without a resolver or explicit download reuse, choice storage stays disabled.
 
 A confirmed external file or explicit **Subtitles off** applies to one movie
 or individual episode and one strongly identified direct video. A new file

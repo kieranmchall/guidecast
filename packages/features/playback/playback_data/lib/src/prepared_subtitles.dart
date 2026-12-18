@@ -42,8 +42,19 @@ final class _SubtitleTransfer {
     }
   }
 
-  void attach(List<int>? Function() read) {
-    final digest = _attachPrepared(
+  Future<List<int>> receive(
+    Stream<List<int>> Function() open,
+    Future<void> cancelled,
+  ) async {
+    validate();
+    _requireAttachment(session._engine, identify);
+    final bytes = await _downloadBytes(open, cancelled, validate);
+    validate();
+    return bytes;
+  }
+
+  void attach(List<int>? Function() read, {_IssuedSubtitle? download}) {
+    final (digest, document) = _attachPrepared(
       session._engine,
       read,
       validate,
@@ -51,7 +62,14 @@ final class _SubtitleTransfer {
       identify: identify,
     );
     if (digest != null && identical(binding, session._tracks)) {
-      session._saved?.selected(binding!, digest: digest);
+      session._saved?.selected(
+        binding!,
+        digest: digest,
+        // Keep the parser's immutable copy, never an adapter's buffer.
+        download: download == null
+            ? null
+            : _ReplayFile(download.grant, download.account, document.bytes),
+      );
     }
   }
 }
@@ -79,14 +97,10 @@ extension PreparedSubtitles on XtreamOnDemandSession {
           generation,
           current,
         );
-        transfer.validate();
-        _requireAttachment(_engine, transfer.identify);
-        final bytes = await _downloadBytes(
+        final bytes = await transfer.receive(
           () => fetch(file, cancelled: cancelled),
           cancelled,
-          transfer.validate,
         );
-        transfer.validate();
         return () => transfer.attach(() => bytes);
       };
 
@@ -184,7 +198,7 @@ void _requireAttachment(PlayerEngine engine, bool identify) {
   }
 }
 
-String? _attachPrepared(
+(String?, SubtitleDocument) _attachPrepared(
   PlayerEngine engine,
   List<int>? Function() read,
   void Function() validate, {
@@ -221,7 +235,7 @@ String? _attachPrepared(
       throw SubtitleSearchProblem.fileChanged;
     }
     (engine as SubtitleAttachment).attachSubtitle(document, expected: expected);
-    return digest;
+    return (digest, document);
   } on SubtitleSearchProblem {
     rethrow;
   } on SubtitleLoadFailure catch (error) {
