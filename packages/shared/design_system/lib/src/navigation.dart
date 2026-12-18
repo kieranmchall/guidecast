@@ -270,7 +270,14 @@ class _ShelfState extends State<GcShelf> {
         ),
         LayoutBuilder(
           builder: (context, constraints) {
-            final width = roles.shelfWidth(context, constraints.maxWidth);
+            final available = constraints.maxWidth;
+            final width = widget.children.firstOrNull is GcPosterCard
+                ? _posterWidth(
+                    available,
+                    roles,
+                    _posterColumns(available, roles),
+                  )
+                : roles.shelfWidth(context, available);
             return Wrap(
               spacing: roles.cardGap,
               runSpacing: roles.cardGap,

@@ -77,6 +77,37 @@ final class XtreamCatalogue implements CatalogueRepository {
   @override
   Stream<void> get changes => _database.changes.map<void>((_) {});
 
+  Listing _project(Shelf shelf, ListingRow row) {
+    final item = Listing(
+      (shelf: shelf, providerId: row.id),
+      row.title,
+      groups: row.groups,
+      summary: row.summary,
+      format: row.format,
+      year: row.year,
+      rating: row.rating,
+    );
+    if (shelf != Shelf.live) titles?._remember(item, row.artwork);
+    return item;
+  }
+
+  /// An off-page shortcut can request the same projection as a grid cell.
+  /// Resolve its current identity through the filtered index. Never transfer
+  /// an artwork path into the view or fall back to a title-only lookup.
+  Listing? resolvePoster(ListingId id, String title) {
+    if (_closed || id.shelf == Shelf.live) return null;
+    try {
+      final row = _database.search.listing(
+        LibraryKey(_kind(id.shelf), id.providerId),
+      );
+      if (row == null || row.title != title) return null;
+      return _project(id.shelf, row);
+    } on DatabaseFailure {
+      // Match the existing missing-poster fallback on local read failures.
+      return null;
+    }
+  }
+
   @override
   ListingPage read(Shelf shelf, int offset, int limit, {String? group}) {
     try {
@@ -91,19 +122,7 @@ final class XtreamCatalogue implements CatalogueRepository {
         shelf,
         start,
         total,
-        rows.map((row) {
-          final item = Listing(
-            (shelf: shelf, providerId: row.id),
-            row.title,
-            groups: row.groups,
-            summary: row.summary,
-            format: row.format,
-            year: row.year,
-            rating: row.rating,
-          );
-          if (shelf != Shelf.live) titles?._remember(item, row.artwork);
-          return item;
-        }),
+        rows.map((row) => _project(shelf, row)),
         savedTotal: _database.count(kind),
         lastSuccess: _database.lastSuccess(kind),
       );

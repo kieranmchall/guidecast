@@ -408,6 +408,7 @@ class DesignRules extends GeneralizingAstVisitor<void> {
         {
           'GcGroupFeed',
           'GcListingFeed',
+          'GcPosterLoader',
           'GcBrowseMemory',
         }.contains(element.name))
       return true;

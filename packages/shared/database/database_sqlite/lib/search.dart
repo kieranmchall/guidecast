@@ -58,6 +58,7 @@ final class _SqlSearch implements LibrarySearchIndex {
           for (final r in rows)
             if (r['group_id'] case final String id) id,
         ],
+        artwork: row['artwork'] as String?,
         summary: row['summary'] as String?,
         rating: row['rating'] as String?,
         year: row['year'] as String?,

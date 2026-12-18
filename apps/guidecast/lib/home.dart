@@ -1,4 +1,7 @@
+import 'dart:typed_data';
+
 import 'package:database_core/database_core.dart';
+import 'package:design_system/design_system.dart';
 import 'package:library_application/home.dart';
 import 'package:library_data/home.dart';
 import 'package:library_domain/home.dart';
@@ -36,3 +39,12 @@ SearchHit homeDestination(HomeCard card) => (
   start: null,
   slot: null,
 );
+
+/// The title and image projection shared by Home and Search.
+final class LocalPoster implements GcPosterLoader {
+  const LocalPoster(this.detail, this.load);
+  @override
+  final String? detail;
+  @override
+  final Future<Uint8List?> Function(Future<void>) load;
+}

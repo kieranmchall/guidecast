@@ -152,6 +152,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   late ManageFavourites _favourites;
   late ManageHistory _history;
   late StoredSearch _search;
+  late XtreamCatalogue _catalogue;
   late ObserveHome _home;
   late ProviderGuide _providerGuide;
   GuideBloc? _guide;
@@ -270,7 +271,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         session.vault,
         session.origins,
       );
-      final repository = XtreamCatalogue(
+      _catalogue = XtreamCatalogue(
         session.database,
         session.network,
         session.vault,
@@ -278,7 +279,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         now: widget.now,
       );
       final catalogue = _bloc = CatalogueBloc(
-        RefreshCatalogue(ImportCatalogue(repository), now: widget.now),
+        RefreshCatalogue(ImportCatalogue(_catalogue), now: widget.now),
         titles: BrowseTitles(titles),
       );
       final guide = _providerGuide = ProviderGuide(
@@ -733,6 +734,28 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     Widget Function(FocusNode) section(Shelf shelf) =>
         (back) => groups(shelf, back, catalogue(shelf, back));
     bool current() => mounted && !_resetting && !_lockedOut;
+    GcPosterLoader loadPoster(SearchHit hit) {
+      bool active() => current() && identical(bloc, _bloc);
+      final shelf = switch (hit.kind) {
+        SearchKind.movie => Shelf.movies,
+        SearchKind.series => Shelf.series,
+        _ => null,
+      };
+      final item = shelf == null || !active()
+          ? null
+          : _catalogue.resolvePoster((
+              shelf: shelf,
+              providerId: hit.id,
+            ), hit.title);
+      if (item == null || !allowed(item))
+        return LocalPoster(null, (_) async => null);
+      return LocalPoster(item.subtitle, (released) async {
+        if (!active() || !allowed(item)) return null;
+        final bytes = await bloc.titles?.poster(item, released: released);
+        return active() && allowed(item) ? bytes : null;
+      });
+    }
+
     Future<void> openLocal(
       BuildContext context,
       SearchHit hit,
@@ -817,6 +840,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         ),
         home: (fallback, shortcuts) => HomeShelves(
           feed: _home,
+          poster: (card) => loadPoster(homeDestination(card)),
           fallback: fallback,
           shortcuts: shortcuts,
           open: (context, card) => openLocal(
