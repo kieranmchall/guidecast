@@ -31,6 +31,11 @@ HOST = {
     "test/sign_in_test.dart": {"host", "vault"},
     "test/session_test.dart": ALL,
 }
+DEVICE = "final device = tv ? 'android' : 'macos';"
+INLINE_KEY = re.compile(
+    r"await tester\.sendKeyEvent\((?:key|code), platform: tv \? 'android' : 'macos'\);"
+)
+DEVICE_KEY = re.compile(r"await tester\.sendKey(?:Down|Repeat|Up)?Event\(\w+, platform: device\);")
 
 
 def suites(path):
@@ -87,6 +92,35 @@ def git(*args):
     return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
 
 
+def native_mac_reference(path, delta, ancestor, head):
+    # Only exact synthetic keyboard statements in ordinary widget tests are
+    # exempt. Check removals against the old blob, additions against the new.
+    for marker, revision in (("-", ancestor), ("+", head)):
+        lines = re.findall(rf"^[{marker}](.*\bmacOS\b.*)$", delta, re.M | re.I)
+        if not lines:
+            continue
+        if not re.fullmatch(
+            r"(?:apps/guidecast|examples/gallery|packages/shared/design_system|"
+            r"packages/features/\w+/\w+_presentation)/test/\w+_test\.dart", path,
+        ):
+            return True
+        statements = [line.strip() for line in lines]
+        if any(line != DEVICE and not INLINE_KEY.fullmatch(line) for line in statements):
+            return True
+        source = git("cat-file", "blob", f"{revision}:{path}").decode()
+        if ("import 'package:flutter_test/flutter_test.dart';" not in source.split("\n")
+                or not re.search(r"^[ \t]*testWidgets\(", source, re.M)):
+            return True
+        if DEVICE in statements:
+            # Include unchanged uses too. Sharing the value with anything
+            # other than tester key events makes the assignment ambiguous.
+            uses = [line.strip() for line in source.split("\n") if re.search(r"\bdevice\b", line)]
+            if (len(uses) < 2 or uses[0] != DEVICE
+                    or not all(DEVICE_KEY.fullmatch(line) for line in uses[1:])):
+                return True
+    return False
+
+
 def plan(base, head):
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head)):
         return ALL, {"missing PR context"}
@@ -107,20 +141,22 @@ def plan(base, head):
         # Catch native code moving into an otherwise cross-platform source.
         # Inspect both added and removed lines without invoking textconv.
         ordinary = [path for path in paths if path.endswith(".dart") and not suites(path)[0]]
-        for production in (False, True):
-            group = [path for path in ordinary if ("/lib/" in path) == production]
-            if not group:
-                continue
+        for path in ordinary:
             delta = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-                        "-U0", ancestor, head, "--", *group).decode()
-            if re.search(r"^Binary files |^(?:old|new(?: file)?|deleted file) mode 1[26]0000|"
-                         r"^[+-].*(?:dart:ffi|package:ffi/|DynamicLibrary|MethodChannel|"
-                         r"EventChannel|@Native\b|\bisMacOS\b|\boperatingSystem(?:Version)?\b|"
-                         r"\bmacOS\b|package:(?:vault_platform|player_mpv)/)", delta, re.M | re.I):
+                        "-U0", ancestor, head, "--", path).decode()
+            if not delta:
+                return ALL, {"incomplete diff"}
+            native = re.search(
+                r"^Binary files |^(?:old|new(?: file)?|deleted file) mode 1[26]0000|"
+                r"^[+-].*(?:dart:ffi|package:ffi/|DynamicLibrary|MethodChannel|"
+                r"EventChannel|@Native\b|\bisMacOS\b|\boperatingSystem(?:Version)?\b|"
+                r"package:(?:vault_platform|player_mpv)/)", delta, re.M | re.I,
+            )
+            if native or native_mac_reference(path, delta, ancestor, head):
                 return ALL, {"native dependency outside a known adapter"}
             # Host tests deliberately exercise temporary SQLite on Linux.
             # A production adapter dependency outside normal wiring is ambiguous.
-            if production and re.search(r"^[+-].*package:(?:database_sqlite|sqlite3)/", delta, re.M):
+            if "/lib/" in path and re.search(r"^[+-].*package:(?:database_sqlite|sqlite3)/", delta, re.M):
                 return ALL, {"native database dependency outside normal wiring"}
         return selected, reasons
     except (ValueError, OSError, subprocess.CalledProcessError):
