@@ -106,6 +106,8 @@ void main() {
       addTearDown(driver.dispose);
       final session = XtreamOnDemandSession(driver, db, vault, OriginPolicy());
       addTearDown(session.stop);
+      // Separate selections of the same film must have distinct identity.
+      // ignore: prefer_const_constructors
       OnDemandTarget select() => OnDemandTarget('1', 'Film', format: 'mp4');
       final item = select();
       for (final target in [
