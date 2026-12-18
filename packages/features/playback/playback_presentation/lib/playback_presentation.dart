@@ -152,17 +152,29 @@ bool _terminal(LiveStatus status) => switch (status) {
 };
 
 final class _LiveBloc extends Cubit<_LiveState> {
-  _LiveBloc(this.session)
-    : super((status: session.status, information: session.information)) {
+  _LiveBloc(this.session) : super((status: session.status, information: null)) {
     _states = session.states.listen((status) {
       if (status == session.status && !isClosed) {
-        emit((status: status, information: session.information));
+        if (status != LiveStatus.playing) hasPicture = false;
+        emit((
+          status: status,
+          information: hasPicture ? session.information : null,
+        ));
       }
     });
   }
 
   final PlaybackSession session;
   late final StreamSubscription<LiveStatus> _states;
+  bool hasPicture = false;
+
+  // Starting the audio clock does not mean a picture has arrived. Do not
+  // announce information (which consumes Back) before that first picture.
+  void firstPicture() {
+    if (isClosed || hasPicture || session.status != LiveStatus.playing) return;
+    hasPicture = true;
+    emit((status: session.status, information: session.information));
+  }
 
   @override
   Future<void> close() async {
@@ -195,6 +207,7 @@ class _BrowserState extends State<LiveBrowser> {
   late final _bloc = _LiveBloc(widget.session);
   PlaybackAspect _aspect = PlaybackAspect();
   bool _presenting = false;
+  bool _dismissedPending = false;
 
   @override
   void dispose() {
@@ -205,6 +218,7 @@ class _BrowserState extends State<LiveBrowser> {
 
   void _select(String id, String label) {
     if (_presenting || !mounted) return;
+    _dismissedPending = false;
     final session = widget.session;
     if (session.channelId == id && session.status != LiveStatus.idle) {
       unawaited(_expand());
@@ -217,9 +231,43 @@ class _BrowserState extends State<LiveBrowser> {
     }
   }
 
+  Widget _picture(BuildContext context) {
+    final session = widget.session;
+    final channel = session.channelLabel ?? 'Live TV';
+    if (session.status == LiveStatus.loading ||
+        session.status == LiveStatus.reconnecting) {
+      return GcVideoPicture.placeholder(channel);
+    }
+    final surface = widget.surface(context);
+    if (session.status != LiveStatus.playing || _bloc.hasPicture)
+      return surface;
+    final id = session.channelId;
+    void ready() {
+      if (!mounted ||
+          session.channelId != id ||
+          session.status != LiveStatus.playing)
+        return;
+      _dismissedPending = false;
+      _bloc.firstPicture();
+    }
+
+    if (surface is GcVideoPicture) {
+      return GcVideoPicture(
+        key: surface.key,
+        feed: surface.feed,
+        waiting: 'Waiting for picture… $channel',
+        onFirstImage: ready,
+      );
+    }
+    // Fixed surfaces are available as soon as the host supplies them.
+    scheduleMicrotask(ready);
+    return surface;
+  }
+
   Future<void> _expand() async {
     if (_presenting || !mounted || widget.session.status == LiveStatus.idle)
       return;
+    _dismissedPending = false;
     setState(() => _presenting = true);
     var settings = false;
     final session = widget.session;
@@ -240,8 +288,12 @@ class _BrowserState extends State<LiveBrowser> {
             return AspectPlayback(
               aspect: _aspect,
               information: state.information,
-              surface: widget.surface,
-              exit: close,
+              surface: _picture,
+              exit: () {
+                _dismissedPending =
+                    !_bloc.hasPicture && !_terminal(session.status);
+                close();
+              },
               message: switch (status) {
                 LiveStatus.loading => 'Connecting to channel…',
                 LiveStatus.playing || LiveStatus.idle => null,
@@ -279,7 +331,7 @@ class _BrowserState extends State<LiveBrowser> {
         ),
       );
     } finally {
-      if (_terminal(session.status)) session.stop();
+      if (!_dismissedPending && _terminal(session.status)) session.stop();
       if (mounted) setState(() => _presenting = false);
     }
     if (settings && mounted) widget.openSettings();
@@ -289,20 +341,30 @@ class _BrowserState extends State<LiveBrowser> {
   Widget build(BuildContext context) => BlocConsumer<_LiveBloc, _LiveState>(
     bloc: _bloc,
     listener: (_, state) {
-      if (_terminal(state.status)) unawaited(_expand());
+      // A failure after Back belongs to the preview. Selecting the same
+      // channel again opens the usual recovery actions without retuning.
+      if (!_dismissedPending &&
+          state.status == widget.session.status &&
+          _terminal(state.status)) {
+        unawaited(_expand());
+      }
     },
     builder: (_, state) => widget.channels(
       _select,
       _presenting
           ? null
           : switch (state.status) {
-              LiveStatus.playing => _aspect.state.preview(widget.surface),
+              LiveStatus.playing => _aspect.state.preview(_picture),
               LiveStatus.loading => (_) => const GcStatus(
                 message: 'Connecting to channel…',
               ),
               LiveStatus.reconnecting => (_) => const GcStatus(
                 message: 'Reconnecting…',
               ),
+              _ when _dismissedPending && _terminal(state.status) =>
+                (_) => const GcStatus(
+                  message: 'Playback stopped. Select the channel for options.',
+                ),
               _ => null,
             },
     ),

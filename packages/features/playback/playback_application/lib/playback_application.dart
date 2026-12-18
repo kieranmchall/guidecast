@@ -53,6 +53,7 @@ final class PlaybackSession {
   LiveStatus get status => _status;
   LiveChannel? _channel;
   String? get channelId => _channel?.id;
+  String? get channelLabel => _channel?.label;
   PlaybackInformation? get information =>
       _status == LiveStatus.playing ? _transport.information : null;
   LiveFormat _format = LiveFormat.hls;
