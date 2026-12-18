@@ -32,8 +32,14 @@ For an installed check, play a generated movie with two audio tones
 and embedded captions. Switch from the lower tone to the higher one,
 turn subtitles on and off, and confirm the picture keeps advancing from
 the same position. Then switch to a single-track item and verify that
-no old choices remain. The native test uses a silent sink. It verifies
-selected stream IDs separately from speaker and display checks.
+no old choices remain.
+
+From `packages/shared/player/player_mpv`, run
+`flutter test --no-pub test/track_output_test.dart test/aspect_test.dart`
+for the generated output checks. A test-only libmpv filter measures decoded
+tones at 330 Hz, 660 Hz and back at 330 Hz before silent output. The adapter
+test checks for moving frames and visible caption pixels switching off, on
+and off again on one advancing timeline. These checks use no audio device.
 
 ## Verification
 
