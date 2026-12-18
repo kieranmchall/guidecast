@@ -42,16 +42,35 @@ void main() {
     final oversized = GuideAddress('https://example.invalid/${'a' * 70000}');
     await expectLater(vault.replace(oversized), throwsA(VaultFailure.invalid));
     expect((await vault.read(VaultKey.guide)).url == original.url, isTrue);
-    final malformed = Uint8List.fromList('synthetic-marker'.codeUnits);
-    final corrupt = createAndroidVault(
+    for (final malformed in [
+      Uint8List.fromList([0xff]),
+      Uint8List.fromList('synthetic-marker'.codeUnits),
+      Uint8List.fromList('["wrong-slot"]'.codeUnits),
+      Uint8List.fromList(
+        '["https://example.invalid","user","value","bad-id"]'.codeUnits,
+      ),
+      Uint8List.fromList('["https://example.invalid","","value"]'.codeUnits),
+      Uint8List(64 * 1024 + 1)..fillRange(0, 64 * 1024 + 1, 1),
+    ]) {
+      final corrupt = createAndroidVault(
+        account,
+        (_, _, _, _) async => malformed,
+      );
+      addTearDown(corrupt.close);
+      await expectLater(
+        corrupt.read(VaultKey.login),
+        throwsA(VaultFailure.invalid),
+      );
+      expect(malformed.every((byte) => byte == 0), isTrue);
+    }
+    final failed = createAndroidVault(
       account,
-      (_, _, _, _) async => malformed,
+      (_, _, _, _) async => throw VaultFailure.failed,
     );
-    addTearDown(corrupt.close);
+    addTearDown(failed.close);
     await expectLater(
-      corrupt.read(VaultKey.login),
+      failed.read(VaultKey.login),
       throwsA(VaultFailure.failed),
     );
-    expect(malformed.every((byte) => byte == 0), isTrue);
   });
 }

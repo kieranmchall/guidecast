@@ -17,7 +17,18 @@ if [[ -z "$sdk" || ! -x "$analyzer" || ! -d "$sdk/platforms/android-36" ||
   exit 69
 fi
 flutter pub get --offline --enforce-lockfile
-flutter build apk --no-pub --release --split-per-abi \
+# Flutter regenerates the native plugin registrant for release only when
+# the build runs with pub enabled. The debug registrant loads integration_test,
+# which Gradle correctly excludes from the release classpath.
+lock_digest() {
+  python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("../../pubspec.lock").read_bytes()).hexdigest())'
+}
+lock_before="$(lock_digest)"
+flutter build apk --pub --release --split-per-abi \
   --target=lib/main_android.dart --target-platform=android-arm,android-arm64 \
   --build-name="0.0.$build" --build-number="$build"
+if [[ "$(lock_digest)" != "$lock_before" ]]; then
+  echo 'Release dependency resolution changed the locked workspace.' >&2
+  exit 1
+fi
 python3 android/check.py --apkanalyzer "$analyzer" --build "$build"

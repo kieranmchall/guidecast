@@ -55,7 +55,11 @@ List<Object> _fields(VaultSecret value) => switch (value) {
   PinVerifier() => [value.salt, value.digest, value.iterations],
 };
 
-VaultSecret _decode(String slot, List<int> bytes) {
+VaultSecret _decode(
+  String slot,
+  List<int> bytes, {
+  VaultFailure malformed = VaultFailure.failed,
+}) {
   try {
     return switch ((slot, jsonDecode(utf8.decode(bytes)))) {
       ('login', [String server, String user, String password]) =>
@@ -76,7 +80,7 @@ VaultSecret _decode(String slot, List<int> bytes) {
       _ => throw VaultFailure.failed,
     };
   } catch (_) {
-    throw VaultFailure.failed;
+    throw malformed;
   }
 }
 
@@ -100,8 +104,10 @@ Future<VaultSecret?> _android(
   Uint8List? response;
   try {
     response = await transport(action.name, id, slot, record);
-    if (response.length > _capacity) throw VaultFailure.failed;
-    if (action == _Action.read) return _decode(slot, response);
+    if (action == _Action.read) {
+      if (response.length > _capacity) throw VaultFailure.invalid;
+      return _decode(slot, response, malformed: VaultFailure.invalid);
+    }
     if (response.isNotEmpty) throw VaultFailure.failed;
     return null;
   } finally {

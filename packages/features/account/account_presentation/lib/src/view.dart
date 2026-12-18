@@ -114,7 +114,7 @@ class _SignInPageState extends State<SignInPage> {
 
   String _message(AccountState state) {
     final reason = state.failure ?? SignInFailure.storage;
-    if (widget.usesKeychain ||
+    if ((widget.usesKeychain && state.storage == null) ||
         (reason != SignInFailure.accessDenied &&
             reason != SignInFailure.storage)) {
       return _signInMessage(reason);
@@ -136,6 +136,14 @@ class _SignInPageState extends State<SignInPage> {
       LoginStorageStep.cleanup => 'finish clearing your saved login',
     };
     final guidance = switch (problem.cause) {
+      LoginStorageCause.denied
+          when widget.usesKeychain &&
+              problem.step == LoginStorageStep.restore =>
+        'Allow Keychain access and try again, or sign in again with your TV provider. Your library is still saved.',
+      LoginStorageCause.denied when widget.usesKeychain =>
+        'Allow Keychain access and try again.',
+      LoginStorageCause.unavailable when widget.usesKeychain =>
+        'Unlock your login keychain and try again.',
       LoginStorageCause.denied when problem.step == LoginStorageStep.restore => 'Allow access and try again, or sign in again with your TV provider. Your library is still saved.',
       LoginStorageCause.denied =>
         'Allow access to secure storage and try again.',
