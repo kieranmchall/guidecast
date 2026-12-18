@@ -33,6 +33,21 @@ function Expand-GuidecastMedia([string]$MediaArchive, [string]$MediaSha256, [str
     Assert-GuidecastX64 "$Destination/libmpv-2.dll"
 }
 
+# Use the same checked source declarations when generating the linker input
+# and when validating the compiled DLL. Never load the module for inspection.
+function Invoke-GuidecastExports(
+    [string]$Bindings, [string]$Bridge, [string]$Definition, [string[]]$Table
+) {
+    $tool = "$AppRoot/windows/bridge_exports.dart"
+    if ($PSBoundParameters.ContainsKey('Table')) {
+        $Table | dart $tool $Bindings $Bridge $Definition --verify 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'Windows media bridge exports do not match.' }
+    } else {
+        dart $tool $Bindings $Bridge $Definition 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid Windows media bridge declarations.' }
+    }
+}
+
 # Flutter 3.50.3 emits bare Windows DLL names as absolute paths. Dart's
 # absolute loader uses LOAD_WITH_ALTERED_SEARCH_PATH, which requires a full
 # path. Only for these two modules pinned by the runner, ask LoadLibraryW

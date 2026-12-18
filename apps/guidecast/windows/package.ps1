@@ -24,18 +24,26 @@ try {
 
     # Compile the repository bridge, preserving the private stream, allowlist
     # and redaction policy. Export only its Dart entry points.
-    $bridge = "$RepoRoot/packages/shared/player/player_mpv/src/bridge.c"
-    & "$MinGWBin/gcc.exe" -std=c11 -O2 -shared -static-libgcc -Wno-attributes "-I$Work/media/include" $bridge "$PSScriptRoot/exports.def" "$Stage/libmpv-2.dll" '-Wl,-Bstatic' -lwinpthread '-Wl,-Bdynamic' -o "$Stage/guidecast_mpv.dll"
+    $player = "$RepoRoot/packages/shared/player/player_mpv"
+    $bindings = "$player/lib/src/native.dart"
+    $bridge = "$player/src/bridge.c"
+    $definition = "$Work/exports.def"
+    Invoke-GuidecastExports $bindings $bridge $definition
+    & "$MinGWBin/gcc.exe" -std=c11 -O2 -shared -static-libgcc -Wno-attributes "-I$Work/media/include" $bridge $definition "$Stage/libmpv-2.dll" '-Wl,-Bstatic' -lwinpthread '-Wl,-Bdynamic' -o "$Stage/guidecast_mpv.dll"
     if ($LASTEXITCODE -ne 0) { throw 'Windows media bridge compilation failed.' }
     Assert-GuidecastX64 "$Stage/guidecast_mpv.dll"
+    $bridgeTable = $null
     foreach ($binary in (Get-ChildItem -LiteralPath $Stage -File)) {
         if ($binary.Extension -in '.dll', '.exe') {
             $table = & "$MinGWBin/objdump.exe" -p $binary.FullName
             if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect native imports.' }
             Assert-GuidecastImports -Path $binary.FullName -Stage $Stage -Table $table
+            if ($binary.Name -ceq 'guidecast_mpv.dll') { $bridgeTable = $table }
         }
     }
 
+    if (!$bridgeTable) { throw 'Missing Windows media bridge export table.' }
+    Invoke-GuidecastExports $bindings $bridge $definition -Table $bridgeTable
     New-GuidecastInstaller $InnoCompiler $Stage $Version $FileVersion "$Work/output" $Output
     Write-Host "Built $Installer and its SHA-256 file. No signing or publication performed."
 } finally {

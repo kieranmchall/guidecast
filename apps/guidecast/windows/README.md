@@ -15,7 +15,7 @@ The helper runs all network, database and vault suites, including real SQLite mi
 
 The host test uses the Windows vault and a loopback server that shuts down before offline restore. It reopens the same data directory to simulate replacement of the app and exercises extra guide removal and database rollback. The helper checks the version, architecture and unsigned status of a release runner built from `lib/main_windows.dart`. That runner alone lacks the decoder. Do not distribute it.
 
-[Packaging fixtures](test/packaging.ps1) use the same [validation and staging code](packaging.ps1) as the installer. They check SHA-256 verification, ZIP entries and traversal, AMD64 headers, staging in a new directory, rejection of unbundled DLLs and sidecar contents using inert files. No decoder is loaded or installer generated during this check.
+[Packaging fixtures](test/packaging.ps1) use the same [validation and staging code](packaging.ps1) as the installer. They check SHA-256 verification, ZIP entries and traversal, AMD64 headers, staging in a new directory, bridge declarations and export tables, rejection of unbundled DLLs and sidecar contents using inert files. No decoder is loaded or installer generated during this check.
 
 The separate [installer test](test/installer.ps1) runs only on a fresh GitHub-hosted Windows runner in the owner's pull request job. It uses Inno Setup 6.7.3 and the production installer script to package two versions of the unsigned x64 host. It checks both checksums, a clean per-user install, the Start shortcut, file hashes, an in-place upgrade, refusal of the older installer in both the same and a different folder, and uninstall. The test refuses any existing profile or installation.
 
@@ -39,7 +39,9 @@ include/mpv/stream_cb.h
 NOTICES.txt
 ```
 
-Use matching libmpv client API 2 headers and a Windows x64 DLL with FFmpeg, codecs and other non-system media libraries linked in. Include all applicable notices and source information in NOTICES.txt. The packaging script checks the input hash, architecture and import tables, builds the [existing bridge](../../../packages/shared/player/player_mpv/src/bridge.c), stages only the app, runtime, media and notices, and calls Inno Setup. Every imported DLL must be staged or explicitly listed as a supported Windows system DLL or API contract. A runtime installed into System32 on the build PC does not establish availability on a clean machine. Verify a newly encountered dependency against Windows 10 and 11 before extending the allowlist. The installer requires no system mpv installation. It has no signing or upload step.
+Use matching libmpv client API 2 headers and a Windows x64 DLL with FFmpeg, codecs and other non-system media libraries linked in. Include all applicable notices and source information in NOTICES.txt. The packaging script checks the input hash, architecture and import tables, builds the [existing bridge](../../../packages/shared/player/player_mpv/src/bridge.c), stages only the app, runtime, media and notices, and calls Inno Setup. [The export check](bridge_exports.dart) generates a temporary linker definition only when the [Dart native declarations](../../../packages/shared/player/player_mpv/lib/src/native.dart) and C `API` definitions agree on names and supported native types. It checks the compiled bridge’s GNU objdump address and name tables before packaging. Missing, extra, unnamed or forwarded exports stop the build.
+
+Every imported DLL must be staged or explicitly listed as a supported Windows system DLL or API contract. A runtime installed into System32 on the build PC does not establish availability on a clean machine. Verify a newly encountered dependency against Windows 10 and 11 before extending the allowlist. The installer requires no system mpv installation. It has no signing or upload step.
 
 ```powershell
 ./apps/guidecast/windows/package.ps1 `

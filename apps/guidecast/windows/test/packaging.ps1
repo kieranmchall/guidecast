@@ -124,6 +124,75 @@ try {
         if (-not (Test-Path -LiteralPath "$stage/$name" -PathType Leaf)) { throw 'Missing staged file.' }
     }
 
+    # First check the actual checkout, including any new @Native entry points.
+    $player = "$RepoRoot/packages/shared/player/player_mpv"
+    Invoke-GuidecastExports "$player/lib/src/native.dart" "$player/src/bridge.c" "$root/actual.def"
+
+    # Two inert declarations, deliberately in different orders. No compilation.
+    $bindings = @"
+part of 'engine.dart';
+@Native<Int Function(Pointer<Void>, Int)>(symbol: 'gc_external')
+external int _external(Pointer<Void> handle, int index);
+@Native<Int Function(Pointer<Void>, Pointer<Uint8>, Int)>(symbol: 'gc_attach')
+external int _attach(Pointer<Void> handle, Pointer<Uint8> bytes, int size);
+"@
+    $bridge = @'
+API int gc_attach(Player *p, const uint8_t *data, int length) {
+}
+API int gc_external(Player *p, int index) {
+}
+'@
+    $definition = "$root/fixture.def"
+    [IO.File]::WriteAllText("$root/native.dart", $bindings)
+    [IO.File]::WriteAllText("$root/bridge.c", $bridge)
+    Invoke-GuidecastExports "$root/native.dart" "$root/bridge.c" $definition
+    if ([IO.File]::ReadAllText($definition) -cne "LIBRARY guidecast_mpv`nEXPORTS`n    gc_attach`n    gc_external`n") {
+        throw 'Unexpected media bridge export list.'
+    }
+    foreach ($bad in 'duplicate', 'syntax', 'invalid-name', 'missing', 'signature', 'extra-c') {
+        $dart = $bindings
+        $c = $bridge
+        switch ($bad) {
+            'duplicate' { $dart = $bindings.Replace('gc_attach', 'gc_external') }
+            'syntax' { $dart = $bindings.Replace('symbol:', 'other:') }
+            'invalid-name' { $dart = $bindings.Replace('gc_attach', 'gc_attach=other') }
+            'missing' { $c = $bridge.Replace('gc_attach', 'gc_unexpected') }
+            'signature' { $c = $bridge.Replace('int index', 'int64_t index') }
+            'extra-c' { $c += "`nAPI int gc_unknown(Player *p) {`n}" }
+        }
+        [IO.File]::WriteAllText("$root/bad.dart", $dart)
+        [IO.File]::WriteAllText("$root/bad.c", $c)
+        Assert-Refused 'Invalid Windows media bridge declarations.' {
+            Invoke-GuidecastExports "$root/bad.dart" "$root/bad.c" "$root/$bad.def"
+        }
+        if (Test-Path -LiteralPath "$root/$bad.def") { throw 'Invalid linker input was written.' }
+    }
+
+    # GNU objdump -p export table format from a two-function inert PE stub.
+    $exports = @(
+        'Number in:', '  Export Address Table 00000002', '  [Name Pointer/Ordinal] Table 00000002',
+        '', 'Export Address Table -- Ordinal Base 1', '  Ordinal Address Type',
+        '  [   0] +base[   1] 00001000 Export RVA', '  [   1] +base[   2] 00001001 Export RVA',
+        '', '[Ordinal/Name Pointer] Table -- Ordinal Base 1', '  Ordinal Hint Name',
+        '  [   0] +base[   1] 0000 gc_attach', '  [   1] +base[   2] 0001 gc_external'
+    )
+    Invoke-GuidecastExports "$root/native.dart" "$root/bridge.c" $definition -Table $exports
+    foreach ($bad in 'missing', 'extra', 'wrong-case', 'unnamed', 'forwarder', 'malformed', 'alias') {
+        $invalid = $exports.Clone()
+        switch ($bad) {
+            'missing' { $invalid[-1] = '' }
+            'extra' { $invalid += '  [   2] +base[   3] 0002 gc_other' }
+            'wrong-case' { $invalid[-1] = $invalid[-1].Replace('gc_external', 'gc_External') }
+            'unnamed' { $invalid[1] = '  Export Address Table 00000003' }
+            'forwarder' { $invalid[6] = '  [   0] +base[   1] 00001000 Forwarder RVA' }
+            'malformed' { $invalid[-1] = 'gc_external' }
+            'alias' { $invalid[7] = $invalid[7].Replace('00001001', '00001000') }
+        }
+        Assert-Refused 'Windows media bridge exports do not match.' {
+            Invoke-GuidecastExports "$root/native.dart" "$root/bridge.c" $definition -Table $invalid
+        }
+    }
+
     $table = @('  DLL Name: KERNEL32.dll', ' DLL Name: api-ms-win-crt-runtime-l1-1-0.dll')
     $table += 'DLL Name: api-ms-win-core-path-l1-1-0.dll'
     $engine = $table + @('DLL Name: MSVCP140.dll', 'DLL Name: OLEACC.dll', 'DLL Name: UIAutomationCore.dll')
@@ -153,4 +222,4 @@ try {
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }
-Write-Host 'Synthetic media validation, staging, native imports and checksums passed.'
+Write-Host 'Synthetic media validation, staging, bridge exports, native imports and checksums passed.'
