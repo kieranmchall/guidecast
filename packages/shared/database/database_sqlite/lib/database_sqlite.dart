@@ -248,15 +248,14 @@ void _migrate(Database db) {
       );
       db.userVersion = 11;
     }
-    if (version < 12) {
-      // Like favourites, progress outlives a temporary catalogue omission.
-      // A movie uses the empty episode sentinel, never a valid episode ID.
-      db.execute('''CREATE TABLE IF NOT EXISTS watch_progress(
-        kind TEXT NOT NULL, listing TEXT NOT NULL, episode TEXT NOT NULL,
-        position_us INTEGER CHECK (position_us > 0), updated_us INTEGER NOT NULL,
-        CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
-        PRIMARY KEY(kind,listing,episode))''');
-    }
+    // Channel observations can already have set v12 without this table.
+    // Like favourites, progress outlives a temporary catalogue omission.
+    // A movie uses the empty episode sentinel, never a valid episode ID.
+    db.execute('''CREATE TABLE IF NOT EXISTS watch_progress(
+      kind TEXT NOT NULL, listing TEXT NOT NULL, episode TEXT NOT NULL,
+      position_us INTEGER CHECK (position_us > 0), updated_us INTEGER NOT NULL,
+      CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
+      PRIMARY KEY(kind,listing,episode))''');
     // Preparing the actual write validates both the columns and the unique
     // conflict target before the upgrade commits, without touching user data.
     db.prepare(_upsertProgress).close();

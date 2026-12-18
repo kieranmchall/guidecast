@@ -77,6 +77,124 @@ void main() {
     expect(open().progress.read(episode), isNull);
   });
 
+  // The channel observations branch can set user_version before progress ships.
+  void channelOnlyV12() {
+    final seed = open();
+    for (final kind in LibraryKind.values) {
+      seed.beginSection(kind)
+        ..stage([ListingRow('1', 'Same')])
+        ..commit();
+    }
+    seed.cacheEpisodes('1', 'Same', [EpisodeRow('1', 'Pilot')]);
+    seed.close();
+    final fixture = sqlite3.open(path)
+      ..execute('DROP TABLE watch_progress')
+      ..execute('''CREATE TABLE IF NOT EXISTS channel_video(
+        id TEXT PRIMARY KEY NOT NULL, codec TEXT, width INTEGER,
+        height INTEGER, fps REAL)''')
+      ..execute("INSERT INTO channel_video VALUES('1','hevc',3840,2160,59.94)")
+      ..userVersion = 12;
+    fixture.close();
+  }
+
+  void checkChannel(Database db) {
+    expect(db.userVersion, 12);
+    expect(db.select('SELECT * FROM channel_video').single.values, [
+      '1',
+      'hevc',
+      3840,
+      2160,
+      59.94,
+    ]);
+  }
+
+  test('channel-only v12 gains progress without losing video observations', () {
+    channelOnlyV12();
+    final db = open();
+    final movie = ProgressKey.movie('1');
+    final episode = ProgressKey.episode('1', '1');
+    final at = DateTime.utc(2027);
+    const position = Duration(seconds: 42);
+    expect(db.progress.read(movie), isNull);
+    final writer = db.progress.begin(movie);
+    expect(writer.save(WatchProgress.resume(position, at)), isTrue);
+    expect(writer.save(WatchProgress.watched(at)), isTrue);
+    expect(
+      db.progress.begin(episode).save(WatchProgress.resume(position, at)),
+      isTrue,
+    );
+    db.close();
+
+    final reopened = open();
+    expect(reopened.progress.read(movie)!.watched, isTrue);
+    expect(reopened.progress.read(episode)!.position, position);
+    expect(reopened.progress.markWatched(movie, null), isTrue);
+    reopened.close();
+    final persisted = sqlite3.open(path);
+    checkChannel(persisted);
+    expect(
+      persisted.select('SELECT kind FROM watch_progress').single['kind'],
+      'series',
+    );
+    persisted.close();
+  });
+
+  test(
+    'v12 rejects an invalid progress conflict target and preserves both tables',
+    () {
+      channelOnlyV12();
+      final broken = sqlite3.open(path)
+        ..execute(
+          '''CREATE TABLE watch_progress(
+        kind TEXT, listing TEXT, episode TEXT, position_us INTEGER, updated_us INTEGER)''',
+        )
+        ..execute(
+          "INSERT INTO watch_progress VALUES('movies','1','',5000000,10)",
+        );
+      broken.close();
+      expect(open, throwsA(DatabaseFailure.migration));
+      final retry = sqlite3.open(path);
+      checkChannel(retry);
+      expect(retry.select('SELECT * FROM watch_progress').single.values, [
+        'movies',
+        '1',
+        '',
+        5000000,
+        10,
+      ]);
+      retry.execute(
+        'CREATE UNIQUE INDEX ids ON watch_progress(kind,listing,episode)',
+      );
+      retry.close();
+      expect(
+        open().progress.read(ProgressKey.movie('1'))!.position,
+        const Duration(seconds: 5),
+      );
+    },
+  );
+
+  test(
+    'v12 rolls back progress creation when later schema validation fails',
+    () {
+      channelOnlyV12();
+      final broken = sqlite3.open(path)
+        ..execute('ALTER TABLE favourites RENAME TO saved_favourites');
+      broken.close();
+      expect(open, throwsA(DatabaseFailure.migration));
+      final retry = sqlite3.open(path);
+      checkChannel(retry);
+      expect(
+        retry.select(
+          "SELECT name FROM sqlite_master WHERE name='watch_progress'",
+        ),
+        isEmpty,
+      );
+      retry.execute('ALTER TABLE saved_favourites RENAME TO favourites');
+      retry.close();
+      expect(open().progress.read(ProgressKey.movie('1')), isNull);
+    },
+  );
+
   test(
     'an interrupted writer leaves its last committed checkpoint readable',
     () async {
