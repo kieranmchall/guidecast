@@ -43,7 +43,7 @@ void main() {
     await expectLater(vault.replace(oversized), throwsA(VaultFailure.invalid));
     expect((await vault.read(VaultKey.guide)).url == original.url, isTrue);
     for (final malformed in [
-      Uint8List.fromList([0xff]),
+      Uint8List.fromList([255]),
       Uint8List.fromList('synthetic-marker'.codeUnits),
       Uint8List.fromList('["wrong-slot"]'.codeUnits),
       Uint8List.fromList(
