@@ -107,9 +107,10 @@ final class PlaybackTrack {
     this.label, {
     required this.subtitle,
     required this.selected,
+    this.canTime = false,
   });
   final String label;
-  final bool subtitle, selected;
+  final bool subtitle, selected, canTime;
 }
 
 /// Selection only submits a command. The next track event confirms the change.
@@ -138,10 +139,41 @@ enum TrackResult {
   videoSurface('TRACK-120'),
   videoDraw('TRACK-121'),
   videoOutput('TRACK-122'),
+  timing('TRACK-123'),
   unknown('TRACK-199');
 
   const TrackResult(this.code);
   final String? code;
+}
+
+String signedSeconds(Duration offset) {
+  final value = offset.inMilliseconds;
+  final sign = value > 0 ? '+' : '';
+  final seconds = (value / Duration.millisecondsPerSecond)
+      .toStringAsFixed(3)
+      .replaceFirst(RegExp(r'0{1,2}$'), '');
+  return '$sign$seconds';
+}
+
+enum TimingAction { read, earlier, later, reset }
+
+enum TimingProblem {
+  stale('TIME-101'),
+  inactive('TIME-102'),
+  denied('TIME-103'),
+  invalid('TIME-104'),
+  rejected('TIME-105'),
+  restore('TIME-106'),
+  unknown('TIME-199');
+
+  const TimingProblem(this.code);
+  final String code;
+}
+
+typedef TimingResult = ({Duration? offset, TimingProblem? problem});
+
+abstract interface class SubtitleAdjustment {
+  TimingResult timing(PlaybackTrack track, Duration? value);
 }
 
 abstract interface class TrackSelection {

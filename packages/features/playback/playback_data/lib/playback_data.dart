@@ -8,7 +8,7 @@ import 'package:vault_core/vault_core.dart';
 
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
-  _TrackBinding(this.event, this.allowed, this.active) {
+  _TrackBinding(this.event, this.allowed, this.active, {bool timing = false}) {
     final caps = event.capabilities;
     void add(
       List<int> ids,
@@ -23,6 +23,7 @@ final class _TrackBinding {
           ['$name ${index + 1}', if (language != null) language].join(' · '),
           subtitle: subtitle,
           selected: id == active,
+          canTime: timing && subtitle && id == active,
         );
         _ids[choice] = id;
       }
@@ -55,6 +56,8 @@ final class _TrackBinding {
         expected: event,
       );
       return TrackResult.accepted;
+    } on SubtitleTimingFailure {
+      return TrackResult.timing;
     } on PlayerFailure catch (failure) {
       return switch (failure) {
         PlayerFailure.cancelled => TrackResult.cancelled,
@@ -90,7 +93,8 @@ Object _outputKey(Object selection) => _outputKeys[selection] ??= Object();
 
 /// One app-scoped session. Subscription lifetime and generation both have to
 /// match before a driver event is allowed to update the viewer.
-final class XtreamOnDemandSession implements OnDemandSession {
+final class XtreamOnDemandSession
+    implements OnDemandSession, SubtitleAdjustment {
   XtreamOnDemandSession(
     this._engine,
     this._db,
@@ -118,6 +122,44 @@ final class XtreamOnDemandSession implements OnDemandSession {
   @override
   TrackResult selectTrack(PlaybackTrack choice) =>
       _tracks?.send(_engine, choice) ?? TrackResult.stale;
+
+  @override
+  TimingResult timing(PlaybackTrack track, Duration? value) {
+    TimingResult failed(TimingProblem cause) => (offset: null, problem: cause);
+    final binding = _tracks;
+    final player = _engine;
+    if (binding == null ||
+        !binding._ids.containsKey(track) ||
+        !track.canTime ||
+        player is! SubtitleTiming) {
+      return failed(TimingProblem.stale);
+    }
+    if (!binding.active()) return failed(TimingProblem.inactive);
+    if (!binding.allowed()) return failed(TimingProblem.denied);
+    try {
+      final timing = player as SubtitleTiming;
+      if (value != null)
+        timing.setSubtitleOffset(value, expected: binding.event);
+      return (
+        offset: timing.subtitleOffset(expected: binding.event),
+        problem: null,
+      );
+    } on SubtitleTimingFailure catch (error) {
+      return failed(switch (error) {
+        SubtitleTimingFailure.invalidOffset => TimingProblem.invalid,
+        SubtitleTimingFailure.rejected => TimingProblem.rejected,
+        SubtitleTimingFailure.restore => TimingProblem.restore,
+      });
+    } on PlayerFailure catch (error) {
+      return failed(
+        error == PlayerFailure.cancelled
+            ? TimingProblem.stale
+            : TimingProblem.inactive,
+      );
+    } catch (_) {
+      return failed(TimingProblem.unknown);
+    }
+  }
 
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
@@ -306,6 +348,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
             permitted,
             () =>
                 phase == OnDemandPhase.playing || phase == OnDemandPhase.paused,
+            timing: _engine is SubtitleTiming,
           );
           information = information?.withTracks(tracks.choices);
           seek = capabilities.seek;

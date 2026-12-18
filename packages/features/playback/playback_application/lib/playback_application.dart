@@ -34,6 +34,24 @@ final class WatchOnDemand {
 
   TrackResult selectTrack(PlaybackTrack choice) => _session.selectTrack(choice);
 
+  TimingResult timing(PlaybackTrack track, TimingAction action) {
+    final session = _session;
+    if (session is! SubtitleAdjustment || !track.canTime) {
+      return (offset: null, problem: TimingProblem.stale);
+    }
+    final control = session as SubtitleAdjustment;
+    if (action == TimingAction.reset)
+      return control.timing(track, Duration.zero);
+    final current = control.timing(track, null);
+    final offset = current.offset;
+    if (action == TimingAction.read || offset == null) return current;
+    const step = Duration(milliseconds: 100);
+    return control.timing(
+      track,
+      action == TimingAction.earlier ? offset - step : offset + step,
+    );
+  }
+
   void stop() {
     episodes.invalidate();
     _session.stop();

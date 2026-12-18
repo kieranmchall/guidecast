@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -39,6 +40,51 @@ final class _Refusal implements OnDemandSession {
   void stop() {}
 }
 
+final class _Timing extends _Refusal implements SubtitleAdjustment {
+  _Timing() : super(OnDemandPhase.playing);
+  final progress = StreamController<OnDemandProgress>();
+  Duration offset = Duration.zero;
+  TimingProblem? problem;
+  final writes = <Duration>[];
+
+  void active(bool enabled) => progress.add((
+    information: PlaybackInformation(
+      1,
+      'Fixture',
+      tracks: [
+        PlaybackTrack(
+          'Subtitle 1',
+          subtitle: true,
+          selected: true,
+          canTime: enabled,
+        ),
+      ],
+    ),
+    resumeFailure: null,
+    phase: phase,
+    position: const Duration(seconds: 12),
+    seek: true,
+  ));
+
+  @override
+  Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
+    attempts++;
+    active(true);
+    return progress.stream;
+  }
+
+  @override
+  TimingResult timing(PlaybackTrack track, Duration? value) {
+    expect(track.canTime, isTrue);
+    if (problem != null) return (offset: null, problem: problem);
+    if (value != null) {
+      writes.add(value);
+      offset = value;
+    }
+    return (offset: offset, problem: null);
+  }
+}
+
 void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -59,6 +105,112 @@ void main() {
   });
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets('$platform subtitle timing adjusts only the current track', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      final session = _Timing();
+      addTearDown(session.progress.close);
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: const GcPage(
+            title: 'Library',
+            body: GcStatus(message: 'Ready'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final closed = showOnDemand(
+        tester.element(find.text('Ready')),
+        WatchOnDemand(session),
+        OnDemandTarget(
+          '1',
+          'Fixture',
+          format: 'mp4',
+          episode: tv ? (id: '2', title: 'Part', number: 1, season: 1) : null,
+        ),
+        (_) => const GcStatus(message: 'Picture'),
+        () => true,
+      );
+      await tester.pumpAndSettle();
+      final picture = tester.element(find.text('Picture'));
+      final activate = tv
+          ? LogicalKeyboardKey.select
+          : LogicalKeyboardKey.enter;
+      Future<void> press(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> back() async {
+        if (tv) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await press(activate);
+      expect(find.text('Subtitle timing').hitTestable(), findsOneWidget);
+      for (var i = 0; i < 3; i++) {
+        await press(LogicalKeyboardKey.arrowRight);
+      }
+      await press(activate);
+      expect(find.textContaining('0.0 s · Original'), findsOneWidget);
+      await press(activate);
+      expect(find.textContaining('-0.1 s · Earlier'), findsOneWidget);
+      await press(LogicalKeyboardKey.arrowRight);
+      await press(activate);
+      await press(activate);
+      expect(find.textContaining('+0.1 s · Later'), findsOneWidget);
+      final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+      if (directory != null) {
+        final shot = captureImage(tester.element(find.byType(GcApp)));
+        await tester.runAsync(() async {
+          final image = await shot;
+          final bytes = await image.toByteData();
+          image.dispose();
+          await File('$directory/$platform-timing.rgba')
+              .writeAsBytes(bytes!.buffer.asUint8List());
+        });
+      }
+      await tester.pump(GcVideoSlot.inactivity + const Duration(seconds: 1));
+      await tester.tap(find.text('Reset'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('0.0 s · Original'), findsOneWidget);
+      expect(session.writes.map((d) => d.inMilliseconds), [-100, 0, 100, 0]);
+      await back();
+      expect(find.text('Subtitle timing'), findsOneWidget);
+      await press(activate);
+      for (final problem in TimingProblem.values) {
+        session.problem = problem;
+        await tester.tap(find.text('Later'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('(${problem.code})'), findsOneWidget);
+      }
+      session.problem = null;
+      final held = await tester.startGesture(
+        tester.getCenter(find.text('Earlier')),
+      );
+      session.active(false);
+      await tester.pumpAndSettle();
+      await held.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Earlier'), findsNothing);
+      expect(find.text('Subtitle timing'), findsNothing);
+      expect(session.writes, hasLength(4));
+      expect(session.attempts, 1);
+      expect(tester.element(find.text('Picture')), same(picture));
+      await back();
+      await back();
+      await closed;
+    });
     testWidgets(
       '$platform completion failures stay redacted and never advance',
       (tester) async {

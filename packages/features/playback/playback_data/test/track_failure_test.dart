@@ -48,7 +48,115 @@ final class _RejectingPlayer extends SessionPlayer {
   }
 }
 
+final class _TimedPlayer extends _RejectingPlayer implements SubtitleTiming {
+  Duration offset = Duration.zero;
+  Object? problem;
+  late TracksChanged snapshot;
+  @override
+  void load(Tune tune, MediaSource source) {
+    super.load(tune, source);
+    selectSubtitle(tune.generation, 1);
+  }
+
+  void selectSubtitle(int generation, int? id) {
+    snapshot = TracksChanged(
+      generation,
+      (
+        seek: true,
+        hardwareDecoding: false,
+        audio: const [1],
+        subtitles: const [1, 2],
+      ),
+      1,
+      id,
+    );
+    publish(snapshot);
+  }
+
+  @override
+  Duration subtitleOffset({required TracksChanged expected}) {
+    expect(expected, same(snapshot));
+    if (problem case final error?) throw error;
+    return offset;
+  }
+
+  @override
+  void setSubtitleOffset(Duration value, {required TracksChanged expected}) {
+    expect(expected, same(snapshot));
+    if (problem case final error?) throw error;
+    offset = value;
+  }
+}
+
 void main() {
+  test('only the active authorised subtitle can change timing, with fixed failure codes', () async {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    db.beginSection(LibraryKind.movies)
+      ..stage([ListingRow('1', 'Movie')])
+      ..commit();
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+    );
+    final player = _TimedPlayer();
+    addTearDown(player.dispose);
+    final session = XtreamOnDemandSession(player, db, vault, OriginPolicy());
+    addTearDown(session.stop);
+    var allowed = true;
+    final progress = <OnDemandProgress>[];
+    final subscription = session
+        .play(const OnDemandTarget('1', 'Movie', format: 'mp4'), () => allowed)
+        .listen(progress.add);
+    addTearDown(subscription.cancel);
+    await Future<void>.delayed(Duration.zero);
+    final tracks = progress.last.information!.tracks!;
+    final selected = tracks.singleWhere((track) => track.canTime);
+    const correction = Duration(milliseconds: 100);
+    expect(session.timing(selected, correction).offset, correction);
+    expect(
+      session.timing(tracks.last, Duration.zero).problem?.code,
+      'TIME-101',
+    );
+    for (final entry in <Object, String>{
+      SubtitleTimingFailure.invalidOffset: 'TIME-104',
+      SubtitleTimingFailure.rejected: 'TIME-105',
+      SubtitleTimingFailure.restore: 'TIME-106',
+      PlayerFailure.cancelled: 'TIME-101',
+      PlayerFailure.unsupported: 'TIME-102',
+      StateError('synthetic-private-marker'): 'TIME-199',
+    }.entries) {
+      player.problem = entry.key;
+      final write =
+          entry.key == SubtitleTimingFailure.invalidOffset ||
+          entry.key == SubtitleTimingFailure.rejected;
+      final failure = session.timing(selected, write ? Duration.zero : null);
+      expect(failure.problem?.code, entry.value);
+      expect(failure.toString(), isNot(contains('synthetic-private-marker')));
+    }
+    player.problem = null;
+    player.failure = SubtitleTimingFailure.rejected;
+    expect(session.selectTrack(tracks.last).code, 'TRACK-123');
+    allowed = false;
+    expect(session.timing(selected, Duration.zero).problem?.code, 'TIME-103');
+    allowed = true;
+    final generation = player.snapshot.generation;
+    player.publish(PhaseChanged(generation, PlaybackPhase.buffering));
+    await Future<void>.delayed(Duration.zero);
+    expect(session.timing(selected, Duration.zero).problem?.code, 'TIME-102');
+    player.selectSubtitle(generation, null);
+    player.publish(PhaseChanged(generation, PlaybackPhase.playing));
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      progress.last.information!.tracks!.where((track) => track.canTime),
+      isEmpty,
+    );
+    expect(session.timing(selected, Duration.zero).problem?.code, 'TIME-101');
+    expect(player.offset, correction);
+    expect(player.opens, 1);
+  });
+
   test('track failure codes preserve cause without exception text or optimistic progress', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);

@@ -130,6 +130,8 @@ class _OverlayState extends State<PlaybackOverlay> {
       TrackResult.videoSurface ||
       TrackResult.videoDraw ||
       TrackResult.videoOutput => "Video output failed. Retry playback or exit.",
+      TrackResult.timing =>
+        'Cannot clear subtitle timing. Reset timing and try again.',
       TrackResult.unknown =>
         'Cannot change track. Keep the current selection or choose another.',
     };
@@ -392,6 +394,7 @@ class AspectPlayback extends StatefulWidget {
     this.information,
     this.switching,
     this.selectTrack,
+    this.timing,
     this.announceEveryTune = true,
     this.terminal = false,
   });
@@ -403,6 +406,7 @@ class AspectPlayback extends StatefulWidget {
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
+  final TimingResult Function(PlaybackTrack, TimingAction)? timing;
   final bool announceEveryTune;
   final bool terminal;
   @override
@@ -412,25 +416,109 @@ class AspectPlayback extends StatefulWidget {
 class _AspectState extends State<AspectPlayback> {
   bool _choosing = false;
   final _launcher = FocusNode(), _chosen = FocusNode();
+  final _timingLauncher = FocusNode(), _earlier = FocusNode();
+  PlaybackTrack? _adjusting;
+  TimingResult? _result;
+
+  PlaybackTrack? get _active => widget.timing == null
+      ? null
+      : widget.information?.tracks
+            ?.where(
+              (track) => track.selected && track.subtitle && track.canTime,
+            )
+            .firstOrNull;
+
+  void _adjust(PlaybackTrack track, TimingAction action) {
+    if (!mounted ||
+        !identical(track, _active) ||
+        (action != TimingAction.read && !identical(track, _adjusting)))
+      return;
+    final result = widget.timing!(track, action);
+    setState(() {
+      _adjusting = track;
+      _result = result;
+    });
+    if (action == TimingAction.read) GcFocus.afterLayout(_earlier);
+  }
+
+  String get _timingMessage {
+    final result = _result!;
+    final error = result.problem;
+    if (error != null) {
+      final guidance = switch (error) {
+        TimingProblem.stale => 'Tracks changed. Reopen subtitle timing.',
+        TimingProblem.inactive => 'Wait for playback to resume.',
+        TimingProblem.denied => 'Access changed. Return to the library.',
+        TimingProblem.invalid =>
+          'Timing limit reached. Adjust toward zero or reset.',
+        TimingProblem.rejected => 'Cannot adjust captions. Try again or reset.',
+        TimingProblem.restore =>
+          'Could not restore timing. Reset to try again.',
+        TimingProblem.unknown =>
+          'Cannot change timing. Reopen subtitle timing.',
+      };
+      return '$guidance (${error.code})';
+    }
+    final offset = result.offset!;
+    final direction = offset == Duration.zero
+        ? 'Original'
+        : offset.isNegative
+        ? 'Earlier'
+        : 'Later';
+    return 'Subtitle timing · ${signedSeconds(offset)} s · $direction';
+  }
+
+  Widget _timingMenu(PlaybackTrack track) => GcTransportBar(
+    key: const ValueKey('timing-options'),
+    message: _timingMessage,
+    actions: [
+      for (final (action, label) in const [
+        (TimingAction.earlier, 'Earlier'),
+        (TimingAction.later, 'Later'),
+        (TimingAction.reset, 'Reset'),
+      ])
+        GcButton(
+          label: label,
+          focusNode: action == TimingAction.earlier ? _earlier : null,
+          kind: GcButtonKind.secondary,
+          onPressed: () => _adjust(track, action),
+        ),
+      GcButton(label: 'Done', onPressed: _close),
+    ],
+  );
 
   @override
   void dispose() {
+    _timingLauncher.dispose();
+    _earlier.dispose();
     _launcher.dispose();
     _chosen.dispose();
     super.dispose();
   }
 
   void _open() {
-    setState(() => _choosing = true);
+    setState(() {
+      _choosing = true;
+      _result = null;
+    });
     GcFocus.afterLayout(_chosen);
   }
 
-  void _close() => setState(() => _choosing = false);
+  void _close() => setState(() {
+    _choosing = false;
+    _adjusting = null;
+  });
   @override
   void didUpdateWidget(AspectPlayback oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.message != null || oldWidget.aspect != widget.aspect)
+    if (widget.message != null || oldWidget.aspect != widget.aspect) {
       _choosing = false;
+      _adjusting = null;
+    }
+    if (!identical(_adjusting, _active) ||
+        widget.information?.generation != oldWidget.information?.generation) {
+      _adjusting = null;
+    }
   }
 
   @override
@@ -447,11 +535,21 @@ class _AspectState extends State<AspectPlayback> {
           selectTrack: widget.selectTrack,
           announceEveryTune: widget.announceEveryTune,
           terminal: widget.terminal,
-          returnFocus: _launcher,
+          returnFocus: _result != null && _active != null
+              ? _timingLauncher
+              : _launcher,
           controls: (primary) {
             final controls = widget.controls(primary);
             return [
               ...controls,
+              if (widget.message == null)
+                if (_active case final track?)
+                  GcButton(
+                    label: 'Subtitle timing',
+                    kind: GcButtonKind.secondary,
+                    focusNode: _timingLauncher,
+                    onPressed: () => _adjust(track, TimingAction.read),
+                  ),
               if (widget.message == null)
                 GcButton(
                   key: const ValueKey('aspect-selector'),
@@ -463,7 +561,9 @@ class _AspectState extends State<AspectPlayback> {
                 ),
             ];
           },
-          submenu: _choosing
+          submenu: _adjusting != null
+              ? _timingMenu(_adjusting!)
+              : _choosing
               ? GcTransportBar(
                   key: const ValueKey('aspect-options'),
                   actions: [

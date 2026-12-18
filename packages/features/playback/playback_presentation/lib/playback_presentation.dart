@@ -174,6 +174,7 @@ Future<void> showOnDemand(
             message: message,
             information: progress.information,
             selectTrack: watch.selectTrack,
+            timing: watch.timing,
             announceEveryTune: false,
             terminal: phase.terminal,
             controls: (primary) => [
