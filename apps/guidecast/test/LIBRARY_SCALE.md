@@ -211,3 +211,68 @@ cause of the periodic desktop stalls.
 A follow-up instrumented guide run still measured 121.08 ms p95. Of the
 15 inputs over 100 ms, 13 coincided with CPU throttling and one coincided
 with a media segment request. These correlations do not identify a cause.
+
+### Cloud release measurements at `6abe6f4`
+
+The app version is commit `6abe6f4e5e9569eb038fb18893455b5eea47e3e0`.
+This run used the same pinned SDK, AMD host, Linux kernel, architecture and
+resource limits as the storage sample above, with Debian 13.7, a virtual
+Linux display, software rendering and SQLite on tmpfs. Both snapshots
+verified 20,000 channels, 100,000 movies, 20,000 series and 1,000,000 slots.
+
+The AOT storage check imported in 8.168 s and refreshed in 10.944 s.
+The file occupied 176,934,912 bytes. Peak process RSS was 65,519,616 bytes.
+For 100 reads before and 100 during refresh, station window p95 was
+0.33 / 0.27 ms and search p95 was 107.92 / 145.51 ms. Search maxima were
+199.28 / 224.54 ms. All 100 concurrent searches began before publication
+finished and included the cost of three invalidations.
+
+| Release measurement | Desktop | TV layout |
+| --- | ---: | ---: |
+| Five focused launches, ms | 387.736, 450.553, 450.053, 372.231, 568.683 | 450.564, 369.203, 410.378, 460.575, 481.300 |
+| Home p95 / max, 100 arrows, ms | **110.963** / 163.992 | **101.067** / 143.147 |
+| Guide p95 / max, 100 arrows during playback and refresh, ms | **194.515** / 416.446 | 65.860 / 220.322 |
+| Home / guide actions over 100 ms | 6 / 9 | 6 / 2 |
+| Five rendered searches, min–max, ms | 104.674–274.972 | 109.360–165.867 |
+| Five in-playback searches during refresh, min–max, ms | 103.041–162.699 | 135.297–179.224 |
+| Peak RSS while scrolling, bytes | 381,784,064 | 385,708,032 |
+| Peak RSS during in-playback search, bytes | 386,146,304 | 384,233,472 |
+
+**Both Home runs and the desktop guide missed the focus target.**
+All guide actions overlapped refresh and retained the expected selection
+and focus. Across both layouts the two scrolling and two search runs each
+passed the stricter continuity probe with one open, one generation, active
+audio selection and no phase changes. The longest mounted image gap was
+474.074 ms and the longest position gap was 418.295 ms. These observations
+leave audible playback and physical device performance unverified.
+
+#### Diagnostic traces
+
+Separate instrumented desktop runs measured Home / guide p95 of
+159.884 / 200.139 ms during parallel builds and 91.695 / 65.232 ms in a
+quieter window. With three software raster workers and no parallel builds
+the trace measured 72.965 / 86.766 ms. Periodic delays also appeared on
+Home without playback and in an independent host timer. The traces do
+not identify a single cause or supersede the release misses.
+
+#### Repeatable Cloud comparison
+
+Use the same four-CPU quota and 16 GiB limit with Mesa 25.0.7-2+deb13u1,
+llvmpipe (LLVM 19.1.7, 256 bits). Confirm the renderer on the test display.
+Set `export LP_NUM_THREADS=3` before launching. Three raster workers leave
+capacity for the app, importer and player within the quota. Build both
+binaries first and avoid concurrent compilers or other benchmarks. Keep
+the release app, fixture counts, input cadence and probes unchanged.
+
+Run **two complete passes** at one revision. For each pass run the AOT
+storage check, seed a fresh private tmpfs directory and execute the full
+two-layout loop above with a separate database copy for each playback run.
+Keep the executable on a filesystem that permits execution. Record every
+result by pass and layout, including missing samples, failures, maxima,
+peak RSS and overlap counts. Inspect the numeric output even on a clean exit.
+
+Apply the targets separately to each pass. Check all five launches against
+3 s desktop and 5 s TV, each 100-arrow series against p95 below 100 ms
+and each search against 500 ms. Retain the one-second continuity limit
+and all selection, focus, count and publication checks. Never pool passes
+or replace a miss with a faster run.
