@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -248,6 +249,13 @@ API int64_t gc_status(Player *p, int key) {
     case 10: return number(p, "height");
     case 11: return video_codec(p);
     case 12: return p->fresh_frame;
+    case 13: {
+        double duration;
+        if (mpv_get_property(p->mpv, "duration", MPV_FORMAT_DOUBLE, &duration) < 0 ||
+            !isfinite(duration) || duration <= 0 || duration >= (double)INT64_MAX / 1000.0)
+            return -1;
+        return (int64_t)(duration * 1000);
+    }
     default: return -1;
     }
 }

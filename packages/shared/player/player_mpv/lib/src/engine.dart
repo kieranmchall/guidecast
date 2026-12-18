@@ -230,6 +230,23 @@ final class FrameSequence {
   }
 }
 
+/// The native bridge distinguishes a rejected command from a decoder error.
+/// Keep the existing broad failure and verifier result for older consumers.
+bool handleSeekReply(
+  int event,
+  SessionPlayer player,
+  Tune tune,
+  MpvDiagnostics? diagnostics,
+) {
+  if (event != 4 && event != -2) return false;
+  if (!tune.active) return true;
+  diagnostics?._seekAccepted = event == 4;
+  if (event == -2) {
+    player.fail(tune, PlayerFailure.decode, seekFailure: SeekFailure.rejected);
+  }
+  return true;
+}
+
 final class _Playback {
   _Playback(this.engine, this.tune, this.input);
   final _Engine engine;
@@ -378,9 +395,8 @@ final class _Playback {
           }
         } else if (event == 3) {
           return engine.ended(tune);
-        } else if (event == 4 || event == -2) {
-          engine._diagnostics?._seekAccepted = event == 4;
-          if (event == -2) throw PlayerFailure.decode;
+        } else if (handleSeekReply(event, engine, tune, engine._diagnostics)) {
+          if (!tune.active) return;
         } else {
           throw PlayerFailure.decode;
         }
@@ -484,7 +500,14 @@ final class _Playback {
     final position = _status(handle, 0);
     if (position >= 0 && position != _lastPosition) {
       _lastPosition = position;
-      engine.publish(PositionChanged(id, Duration(milliseconds: position)));
+      final total = tune.kind == MediaKind.onDemand ? _status(handle, 13) : -1;
+      engine.publish(
+        PositionChanged(
+          id,
+          Duration(milliseconds: position),
+          duration: total > 0 ? Duration(milliseconds: total) : null,
+        ),
+      );
     }
   }
 

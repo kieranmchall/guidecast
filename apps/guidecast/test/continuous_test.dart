@@ -417,6 +417,12 @@ void main() {
             expect(find.textContaining('1 h 38 min'), findsOneWidget);
             expect(find.text('Retry details'), findsNothing);
             await capture('movie_details');
+            await tester.tap(find.text('Mark watched'));
+            await tester.pumpAndSettle();
+            expect(db.progress.read(ProgressKey.movie('440'))!.watched, isTrue);
+            await tester.tap(find.text('Mark unwatched'));
+            await tester.pumpAndSettle();
+            expect(db.progress.read(ProgressKey.movie('440')), isNull);
             if (tv) {
               await tester.binding.handlePopRoute();
             } else {
@@ -495,6 +501,23 @@ void main() {
             expect(tester.getCenter(selected), prior);
             await press(choose);
             expect(find.text('A day beside the sea.'), findsOneWidget);
+            expect(focused('Resume from 00:10'), isTrue);
+            expect(find.text('Start over'), findsOneWidget);
+            await press(choose);
+            expect(player.seeks.last, const Duration(seconds: 10));
+            await press(back);
+            await press(back);
+            expect(focused('Episode 10 · Journey'), isTrue);
+            await press(choose);
+            await tester.tap(find.text('Start over'));
+            await tester.pumpAndSettle();
+            expect(player.seeks, hasLength(2));
+            expect(player.commands.last, 'open');
+            await press(back);
+            await press(back);
+            player.commands.clear();
+            await press(choose);
+            expect(focused('Play episode'), isTrue);
             await press(back);
             await press(back);
             await press(choose);
@@ -702,11 +725,17 @@ void main() {
         await tester.pumpAndSettle();
         expect(player.commands, ['open', 'stop', 'open', 'stop', 'open']);
         if (tv) {
+          player.advance(const Duration(seconds: 12));
+          await tester.pumpAndSettle();
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.hidden,
           );
           await tester.pump();
           expect(player.commands.last, 'stop');
+          expect(
+            db.progress.read(ProgressKey.movie('438'))!.position,
+            const Duration(seconds: 12),
+          );
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.resumed,
           );
