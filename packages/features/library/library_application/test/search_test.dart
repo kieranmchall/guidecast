@@ -35,6 +35,7 @@ void main() {
         title: 'Movie',
         channel: null,
         start: null,
+        slot: null,
       );
       final page = SearchPage(true, hits: [hit], more: true);
       data.requests.last.add(page);
@@ -97,6 +98,7 @@ void main() {
         title: 'Abc',
         channel: null,
         start: null,
+        slot: null,
       );
       data.requests.last.add(SearchPage(true, hits: [hit]));
       final prior = views.last;

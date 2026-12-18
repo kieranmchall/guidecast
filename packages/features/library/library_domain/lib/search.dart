@@ -7,6 +7,7 @@ typedef SearchHit = ({
   String title,
   String? channel,
   DateTime? start,
+  ({String source, String station, DateTime from, DateTime until})? slot,
 });
 
 enum SearchFailure implements Exception {

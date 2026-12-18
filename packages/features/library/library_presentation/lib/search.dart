@@ -64,6 +64,9 @@ class _SearchState extends State<LibrarySearch> {
   late _SearchBloc _bloc;
   late StreamSubscription<SearchHit> _opens;
   bool _opening = false;
+  final _opener = FocusNode();
+  SearchHit? _anchor;
+  bool _restore = false;
 
   @override
   void initState() {
@@ -81,6 +84,8 @@ class _SearchState extends State<LibrarySearch> {
 
   void _attach() {
     _opening = false;
+    _anchor = null;
+    _restore = false;
     final owner = _bloc = _SearchBloc(SearchLibrary(widget.source));
     _opens = _bloc._open.stream.listen((hit) async {
       if (_opening || !mounted) return;
@@ -88,7 +93,13 @@ class _SearchState extends State<LibrarySearch> {
       try {
         await widget.open(context, hit);
       } finally {
-        if (identical(_bloc, owner)) _opening = false;
+        if (mounted && identical(_bloc, owner)) {
+          setState(() {
+            _opening = false;
+            _anchor = hit;
+            _restore = true;
+          });
+        }
       }
     });
   }
@@ -101,6 +112,7 @@ class _SearchState extends State<LibrarySearch> {
   @override
   void dispose() {
     _detach();
+    _opener.dispose();
     super.dispose();
   }
 
@@ -123,6 +135,7 @@ class _SearchState extends State<LibrarySearch> {
               ))
                 GcTile(
                   key: ValueKey(hit),
+                  focusNode: hit == _anchor ? _opener : null,
                   label: hit.title,
                   detail: hit.start == null
                       ? null
@@ -155,45 +168,56 @@ class _SearchState extends State<LibrarySearch> {
       ),
       BlocBuilder<_SearchBloc, SearchView>(
         bloc: _bloc,
-        builder: (_, view) => GcForm(
-          children: [
-            if (view.page != null && view.previous)
-              GcButton(
-                label: 'Previous results',
-                onPressed: () => _bloc.search.previous(view),
-              ),
-            switch (view.phase) {
-              SearchPhase.loading => const GcStatus(
-                kind: GcStatusKind.loading,
-                message: 'Searching your library…',
-              ),
-              SearchPhase.empty => const GcStatus(
-                message: 'No titles are visible in your library.',
-              ),
-              SearchPhase.prompt => const GcStatus(
-                message: 'Type a title or channel name to search saved listings, even offline.',
-              ),
-              SearchPhase.noMatches when view.previous => const GcStatus(
-                message:
-                    'No more matches on this page. Return to previous results.',
-              ),
-              SearchPhase.noMatches => const GcStatus(
-                message: 'No matches. Try a different name.',
-              ),
-              SearchPhase.unavailable => GcForm(
-                children: [
-                  GcStatus(
-                    kind: GcStatusKind.error,
-                    message:
-                        'Search is unavailable. Check local storage and try again. (${view.failure!.code})',
-                  ),
-                  GcButton(label: 'Try again', onPressed: _bloc.search.refresh),
-                ],
-              ),
-              SearchPhase.results => _results(view),
-            },
-          ],
-        ),
+        builder: (_, view) {
+          if (view.phase != SearchPhase.loading) {
+            if (view.page?.hits.contains(_anchor) != true) _anchor = null;
+            if (_restore) {
+              _restore = false;
+              GcFocus.afterLayout(_anchor == null ? widget.field : _opener);
+            }
+          }
+          return GcForm(
+            children: [
+              if (view.page != null && view.previous)
+                GcButton(
+                  label: 'Previous results',
+                  onPressed: () => _bloc.search.previous(view),
+                ),
+              switch (view.phase) {
+                SearchPhase.loading => const GcStatus(
+                  kind: GcStatusKind.loading,
+                  message: 'Searching your library…',
+                ),
+                SearchPhase.empty => const GcStatus(
+                  message: 'No titles are visible in your library.',
+                ),
+                SearchPhase.prompt => const GcStatus(
+                  message: 'Type a title or channel name to search saved listings, even offline.',
+                ),
+                SearchPhase.noMatches when view.previous => const GcStatus(
+                  message: 'No more matches on this page. Return to previous results.',
+                ),
+                SearchPhase.noMatches => const GcStatus(
+                  message: 'No matches. Try a different name.',
+                ),
+                SearchPhase.unavailable => GcForm(
+                  children: [
+                    GcStatus(
+                      kind: GcStatusKind.error,
+                      message:
+                          'Search is unavailable. Check local storage and try again. (${view.failure!.code})',
+                    ),
+                    GcButton(
+                      label: 'Try again',
+                      onPressed: _bloc.search.refresh,
+                    ),
+                  ],
+                ),
+                SearchPhase.results => _results(view),
+              },
+            ],
+          );
+        },
       ),
       GcButton(
         label: 'Back to Home',

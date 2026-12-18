@@ -189,11 +189,7 @@ abstract interface class LocalDatabase {
 
   /// Search includes hidden groups. Any locked membership still excludes the
   /// entire listing and its associated programmes before paging.
-  List<LibraryMatch> searchTitles(
-    LibraryPage page,
-    String query, {
-    bool programmes = false,
-  });
+  LibrarySearchIndex get search;
   bool visibleMovie(String id, String title);
   bool visibleSeries(String id, String title);
   SeriesCache? seriesDetails(String id, String title);

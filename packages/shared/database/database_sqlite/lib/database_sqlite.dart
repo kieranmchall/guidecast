@@ -5,6 +5,7 @@ import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 part 'src/load.dart';
+part 'search.dart';
 
 /// The host supplies one file in application-private storage.
 LocalDatabase openLocalDatabase(String path) {
@@ -1296,83 +1297,7 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
-  List<LibraryMatch> searchTitles(
-    LibraryPage page,
-    String query, {
-    bool programmes = false,
-  }) {
-    _check();
-    if (page.group != null ||
-        query.length > 1024 ||
-        (programmes && page.kind != LibraryKind.live))
-      throw DatabaseFailure.invalid;
-    return _storage(() {
-      final term = query.toLowerCase();
-      // SQLite lower() handles ASCII only. Keep the fast path for ASCII
-      // searches and use the same Unicode folding as the in-memory adapter.
-      final fold = term.codeUnits.every((c) => c < 128)
-          ? 'lower'
-          : 'fold_title';
-      if (!programmes) {
-        final rows = _db.select(
-          '''
-          SELECT c.id,c.title FROM channels c
-          WHERE c.kind=? AND instr($fold(c.title),?)>0 AND $_allowed
-          ORDER BY c.position LIMIT ? OFFSET ?
-        ''',
-          [page.kind.name, term, page.limit, page.offset],
-        );
-        return List<LibraryMatch>.unmodifiable(
-          rows.map(
-            (row) => (
-              id: row['id'] as String,
-              title: row['title'] as String,
-              channel: null,
-              start: null,
-            ),
-          ),
-        );
-      }
-      // Resolve the same unique station as the guide. A vanished manual
-      // station cannot fall back to automatic mapping. Never mix two feeds.
-      final rows = _db.select(
-        '''
-        WITH stations AS (
-          SELECT s.source,s.channel FROM guide_stations s
-          WHERE s.occurrences=1 AND $_visibleStation
-        )
-        SELECT c.id,c.title AS channel,p.title,p.start,
-          COALESCE(m.minutes,0)+COALESCE(o.minutes,0) AS correction
-        FROM channels c
-        LEFT JOIN guide_mapping m ON m.live=c.id
-        JOIN stations a ON a.channel=COALESCE(m.station,c.guide_id)
-        JOIN guide_entries p ON p.channel=a.channel AND p.source=a.source
-        LEFT JOIN guide_offsets o ON o.source=a.source
-        WHERE c.kind='live' AND $_allowed AND instr($fold(p.title),?)>0
-        AND (a.source=m.source OR (
-          m.source IS NULL AND NOT EXISTS (
-            SELECT 1 FROM channels x WHERE x.kind='live' AND x.guide_id=c.guide_id AND x.id<>c.id
-          ) AND (a.source='provider' OR NOT EXISTS (
-            SELECT 1 FROM stations b WHERE b.source='provider' AND b.channel=a.channel
-          ))
-        ))
-        ORDER BY c.position,p.start,p.rowid LIMIT ? OFFSET ?
-      ''',
-        [term, page.limit, page.offset],
-      );
-      return List<LibraryMatch>.unmodifiable(
-        rows.map(
-          (row) => (
-            id: row['id'] as String,
-            title: row['title'] as String,
-            channel: row['channel'] as String,
-            start: _instant(row['start'])
-                .add(Duration(minutes: row['correction'] as int)),
-          ),
-        ),
-      );
-    });
-  }
+  late final LibrarySearchIndex search = _SqlSearch(this);
 
   @override
   List<ListingRow> listings(LibraryPage page) {

@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
+import 'package:navigation_presentation/navigation_presentation.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
 import 'package:player_testing/player_testing.dart';
@@ -38,6 +39,50 @@ void main() {
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform no search binding retains the unavailable fallback',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GuidecastNavigation(
+              movies: (back) => GcButton(
+                focusNode: back,
+                label: 'Local movies',
+                onPressed: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(GcTile, 'Find a title'));
+        await tester.pumpAndSettle();
+        if (tv) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Movies').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Search'));
+        await tester.pumpAndSettle();
+        expect(find.text('Search isn’t available yet.'), findsOneWidget);
+        final back = find.widgetWithText(GcButton, 'Back to Home');
+        expect(tester.widget<GcButton>(back).focusNode!.hasFocus, isTrue);
+        if (Platform.isLinux) {
+          await expectLater(
+            find.byType(GcApp),
+            matchesGoldenFile('goldens/search_$platform.png'),
+          );
+        }
+      },
+    );
     for (final state in _Library.values) {
       testWidgets(
         '$platform ${state.name} search from Home and the rail is local',
@@ -59,7 +104,21 @@ void main() {
               ..stage([
                 GroupRow('1', 'Featured'),
                 GroupRow('2', 'Protected'),
-                ListingRow('1', 'Visible ${shelf.name}', groups: ['1']),
+                ListingRow(
+                  '1',
+                  'Visible ${shelf.name}',
+                  groups: ['1'],
+                  guideId: 'a',
+                  summary: 'Saved ${shelf.name}',
+                ),
+                if (state == _Library.offline && shelf == LibraryKind.movies)
+                  for (var i = 2; i <= 8; i++)
+                    ListingRow(
+                      '$i',
+                      'Visible movie $i',
+                      groups: ['1'],
+                      summary: 'Saved title $i',
+                    ),
                 if (state == _Library.restricted)
                   ListingRow('2', 'Hidden fixture', groups: ['2']),
               ])
@@ -67,17 +126,27 @@ void main() {
             if (state == _Library.restricted)
               db.setProtected(LibraryKey(shelf, '2'), enabled: true);
           }
-          db.beginGuide(GuideSource.provider)
-            ..stage([
-              GuideStation('a'),
-              GuideInterval(
-                'a',
-                now,
-                now.add(const Duration(hours: 1)),
-                'Fixture',
-              ),
-            ])
-            ..commit(now);
+          void publish() {
+            db.beginGuide(GuideSource.provider)
+              ..stage([
+                GuideStation('a'),
+                GuideInterval(
+                  'a',
+                  now,
+                  now.add(const Duration(hours: 1)),
+                  'Current fixture',
+                ),
+                GuideInterval(
+                  'a',
+                  now.add(const Duration(hours: 4)),
+                  now.add(const Duration(hours: 5)),
+                  'Visible future',
+                ),
+              ])
+              ..commit(now);
+          }
+
+          publish();
           final account = VaultAccount.generate();
           final vault = FakeVaultStore();
           final handle = vault.open(account);
@@ -92,6 +161,7 @@ void main() {
           final network = FakeNetworkTransport(
             (_, _) => throw NetworkFailure.offline,
           );
+          final player = ScriptedPlayer();
           await tester.pumpWidget(
             GcApp(
               tv: tv,
@@ -103,7 +173,7 @@ void main() {
                   account: account,
                   databasePath: 'unused',
                   openVault: vault.open,
-                  createPlayer: (_) => ScriptedPlayer(),
+                  createPlayer: (_) => player,
                   openDatabase: (_) => db,
                   connect: (policy) => ScopedNetworkClient(
                     network,
@@ -134,18 +204,92 @@ void main() {
 
           final shortcut = find.widgetWithText(GcTile, 'Find a title');
           for (final fromHome in [true, false]) {
+            final before = player.commands.length;
             await choose(fromHome ? shortcut : find.byTooltip('Search'));
-            expect(find.text('Search isn’t available yet.'), findsOneWidget);
+            final field = find.byType(GcTextField);
+            expect(
+              tester.widget<GcTextField>(field).focusNode!.hasFocus,
+              isTrue,
+            );
+            expect(find.textContaining('Type a title'), findsOneWidget);
             expect(find.textContaining('library is empty'), findsNothing);
             expect(find.textContaining('Hidden fixture'), findsNothing);
             expect(find.text('Refresh library'), findsNothing);
-            final back = find.widgetWithText(GcButton, 'Back to Home');
-            expect(tester.widget<GcButton>(back).focusNode!.hasFocus, isTrue);
-            if (!fromHome && state == _Library.populated && Platform.isLinux) {
-              await expectLater(
-                find.byType(GcApp),
-                matchesGoldenFile('goldens/search_$platform.png'),
-              );
+            await tester.enterText(field, 'ViSiBle');
+            await tester.pumpAndSettle();
+            expect(find.text('Visible live'), findsOneWidget);
+            if (state == _Library.offline) {
+              Future<void> goBack(String label) async {
+                if (tv) {
+                  await tester.binding.handlePopRoute();
+                } else {
+                  await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+                }
+                await tester.pumpAndSettle();
+                expect(find.text('ViSiBle'), findsOneWidget);
+                final opener = find.widgetWithText(GcTile, label);
+                expect(
+                  tester.widget<GcTile>(opener).focusNode?.hasFocus,
+                  isTrue,
+                  reason: label,
+                );
+              }
+
+              if (fromHome) {
+                await choose(find.text('Visible future'));
+                final group = LibraryKey(LibraryKind.live, '1');
+                db.setProtected(group, enabled: true);
+                await tester.pumpAndSettle();
+                expect(find.byType(GcTimeline), findsNothing);
+                expect(find.text('Visible future'), findsNothing);
+                expect(find.text('Visible live'), findsNothing);
+                await choose(find.widgetWithText(GcButton, 'Back to Search'));
+                expect(
+                  tester.widget<GcTextField>(field).focusNode!.hasFocus,
+                  isTrue,
+                );
+                db.setProtected(group, enabled: false);
+                await tester.pumpAndSettle();
+              }
+              for (final name in ['Visible future', 'Visible live']) {
+                await choose(find.text(name));
+                final grid = tester.widget<GcTimeline>(find.byType(GcTimeline));
+                expect(grid.rows.single.label, 'Visible live');
+                expect(
+                  grid.description,
+                  contains(
+                    name == 'Visible live'
+                        ? 'Current fixture'
+                        : 'Visible future',
+                  ),
+                );
+                expect(grid.focusNode.hasPrimaryFocus, isTrue);
+                expect(player.commands.length, before);
+                if (name == 'Visible live') {
+                  await tester.sendKeyEvent(
+                    tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+                  );
+                  await tester.pumpAndSettle();
+                  expect(player.commands.skip(before), ['open']);
+                  expect(find.text('Synthetic'), findsOneWidget);
+                }
+                await goBack(name);
+                expect(find.byType(GcTimeline), findsNothing);
+              }
+              for (final type in ['movies', 'series']) {
+                await choose(find.text('Visible $type'));
+                expect(find.text('Saved $type'), findsOneWidget);
+                await goBack('Visible $type');
+              }
+              await choose(find.text('More results'));
+              await choose(find.text('Visible movie 8'));
+              expect(find.text('Saved title 8'), findsOneWidget);
+              publish();
+              await tester.pumpAndSettle();
+              await goBack('Visible movie 8');
+              expect(find.text('Previous results'), findsOneWidget);
+              expect(player.commands.skip(before), ['open', 'stop']);
+              expect(network.requests, requests);
             }
             if (tv) {
               await tester.binding.handlePopRoute();

@@ -5,6 +5,70 @@ import 'package:library_domain/search.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test(
+    'a stale slot cannot authorize a replacement feed, title or membership',
+    () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      final search = StoredSearch(db);
+      const live = LibraryKind.live;
+      final now = DateTime.utc(2027);
+      db.beginSection(live)
+        ..stage([
+          GroupRow('a', 'Visible'),
+          GroupRow('b', 'Restricted'),
+          ListingRow('1', 'Station', groups: ['a', 'b'], guideId: 'station'),
+        ])
+        ..commit();
+      void publish(GuideSource source, String title) {
+        db.beginGuide(source)
+          ..stage([
+            GuideStation('station'),
+            GuideInterval(
+              'station',
+              now,
+              now.add(const Duration(hours: 1)),
+              title,
+            ),
+            GuideInterval(
+              'station',
+              now,
+              now.add(const Duration(hours: 1)),
+              'Conflicting title',
+            ),
+          ])
+          ..commit(now);
+      }
+
+      for (final feed in GuideSource.values) {
+        publish(feed, 'Shared title');
+      }
+      Future<SearchHit> lookup() async =>
+          (await search.read(SearchQuery('title')).single).hits.single;
+      final first = await lookup();
+      expect(search.allows(first), isTrue);
+      db.saveGuideSettings(
+        '1',
+        const GuideSettings(manual: (source: GuideSource.extra, id: 'station')),
+      );
+      expect(search.allows(first), isFalse);
+      final next = await lookup();
+      expect(next.title, first.title);
+      expect(search.allows(next), isTrue);
+      publish(GuideSource.extra, 'New title');
+      expect(search.allows(next), isFalse);
+      final current = await lookup();
+      final key = LibraryKey(live, 'b');
+      db.setProtected(key, enabled: true);
+      expect(search.allows(current), isFalse);
+      db.unlockGroup(key);
+      expect(search.allows(current), isTrue);
+      db.relockGroups();
+      expect(search.allows(current), isFalse);
+      expect((await search.read(SearchQuery('title')).single).visible, isFalse);
+    },
+  );
+
   test('case folding, hidden groups, mixed locks, bounded per-type results and guide privacy', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);

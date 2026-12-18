@@ -8,8 +8,12 @@ final class LocalSchedule implements ScheduleSource {
     this._guide,
     this._network,
     this._vault,
-    this._policy,
-  );
+    this._policy, {
+    this.onlyChannel,
+  });
+
+  /// Search destinations show one authorised channel without fetching logos.
+  final String? onlyChannel;
   final LocalDatabase _db;
   final GuideRepository _guide;
   final NetworkClient _network;
@@ -47,14 +51,22 @@ final class LocalSchedule implements ScheduleSource {
     DateTime until,
   ) {
     try {
-      final rows = _db.listings(
-        LibraryPage(
-          LibraryKind.live,
-          group: group,
-          offset: offset,
-          limit: limit,
-        ),
-      );
+      final id = onlyChannel;
+      final rows = id == null
+          ? _db.listings(
+              LibraryPage(
+                LibraryKind.live,
+                group: group,
+                offset: offset,
+                limit: limit,
+              ),
+            )
+          : <ListingRow>[
+              if (offset == 0 && limit > 0)
+                if (_db.search.listing(LibraryKey(LibraryKind.live, id))
+                    case final row?)
+                  row,
+            ];
       final current = {for (final row in rows) row.id: row.artwork};
       // A catalogue refresh can replace or remove an image without
       // changing the channel ID. Cancel before exposing the new window.
@@ -156,6 +168,7 @@ final class LocalSchedule implements ScheduleSource {
 
   @override
   Future<Uint8List?> logo(String id) async {
+    if (onlyChannel != null) return null;
     bool allowed() => _db.canAccessListing(LibraryKey(LibraryKind.live, id));
     if (!allowed()) return null;
     final reference = _references[id];
