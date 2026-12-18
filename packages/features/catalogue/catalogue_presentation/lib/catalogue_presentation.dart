@@ -360,6 +360,8 @@ class CatalogueList extends StatelessWidget {
     Episode,
     bool Function(),
     bool restart,
+    EpisodeWindow? Function(String currentId) following,
+    void Function(String selectedId) advanced,
   )?
   playEpisode;
   final String? Function(String)? localDetail;
@@ -491,7 +493,7 @@ class CatalogueList extends StatelessWidget {
                             canPlayEpisode?.call(item, episode) == true,
                         viewingActions: viewingActions,
                         allowed: allowed,
-                        play: (episode, fromStart) async {
+                        play: (episode, fromStart, advanced) async {
                           if (allowed() && episode.id.series == item.id) {
                             await playEpisode?.call(
                               dialog,
@@ -499,6 +501,16 @@ class CatalogueList extends StatelessWidget {
                               episode,
                               allowed,
                               fromStart,
+                              (id) {
+                                if (!dialog.mounted || !allowed()) return null;
+                                final seasons = titles.cached(item)?.seasons;
+                                if (seasons == null) return null;
+                                return nextRegularEpisode(seasons, (
+                                  series: item.id,
+                                  providerId: id,
+                                ));
+                              },
+                              advanced,
                             );
                           }
                         },
