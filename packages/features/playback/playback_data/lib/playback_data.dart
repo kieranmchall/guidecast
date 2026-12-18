@@ -347,6 +347,10 @@ final class XtreamLive implements LiveTransport {
     this.interactive = false,
   });
   final bool interactive;
+  LiveIncompatibility? _incompatibility;
+  @override
+  LiveIncompatibility? get incompatibility => _incompatibility;
+
   PlaybackInformation? _information;
   @override
   PlaybackInformation? get information => _information;
@@ -363,7 +367,17 @@ final class XtreamLive implements LiveTransport {
     stop();
     final events = _events = StreamController<LiveEvent>();
     int? generation;
-    var playing = false;
+    var playing = false, started = false;
+    Tune? opening;
+    void failed(Object error, UnsupportedMedia? detail) {
+      if (events.isClosed) return;
+      final event = _failure(error);
+      _incompatibility = event == LiveEvent.incompatible
+          ? _incompatible(format, detail, started)
+          : null;
+      events.add(event);
+    }
+
     final key = LibraryKey(LibraryKind.live, channel.id);
     bool permitted() {
       try {
@@ -387,9 +401,10 @@ final class XtreamLive implements LiveTransport {
     _subscription = _engine.events.listen((event) {
       if (events.isClosed || event.generation != generation) return;
       switch (event) {
-        case PlaybackFailed(:final failure):
-          events.add(_failure(failure));
+        case PlaybackFailed(:final failure, :final unsupported):
+          failed(failure, unsupported);
         case PhaseChanged(phase: PlaybackPhase.playing):
+          started = true;
           playing = true;
           events.add(LiveEvent.playing);
         case VideoChanged(:final video):
@@ -417,6 +432,7 @@ final class XtreamLive implements LiveTransport {
     Future<void> open() async {
       try {
         generation = await _engine.open(MediaKind.live, (tune) async {
+          opening = tune;
           final credentials = await _vault.read(VaultKey.login);
           generation = tune.generation;
           if (!tune.active || events.isClosed) throw PlayerFailure.cancelled;
@@ -468,12 +484,58 @@ final class XtreamLive implements LiveTransport {
         });
         if (!events.isClosed) events.add(LiveEvent.playing);
       } catch (error) {
-        if (!events.isClosed) events.add(_failure(error));
+        failed(error, opening?.unsupported);
       }
     }
 
     unawaited(open());
     return events.stream;
+  }
+
+  LiveIncompatibility _incompatible(
+    LiveFormat format,
+    UnsupportedMedia? detail,
+    bool started,
+  ) {
+    final expected = format == LiveFormat.hls
+        ? StreamFormat.hls
+        : StreamFormat.transportStream;
+    if (detail == null || detail.format != expected) {
+      return LiveIncompatibility(
+        format,
+        started ? LiveOperation.player : LiveOperation.open,
+        LiveCause.unknown,
+      );
+    }
+    final operation = switch (detail.operation) {
+      UnsupportedOperation.open => LiveOperation.open,
+      UnsupportedOperation.refresh => LiveOperation.refresh,
+      UnsupportedOperation.player => LiveOperation.player,
+    };
+    final cause = switch (detail.cause) {
+      UnsupportedCause.missing => LiveCause.missing,
+      UnsupportedCause.mediaType => LiveCause.mediaType,
+      UnsupportedCause.masterPlaylist => LiveCause.masterPlaylist,
+      UnsupportedCause.oversized => LiveCause.oversized,
+      UnsupportedCause.invalidEncoding => LiveCause.invalidEncoding,
+      UnsupportedCause.invalidHeader => LiveCause.invalidHeader,
+      UnsupportedCause.invalidSequence => LiveCause.invalidSequence,
+      UnsupportedCause.invalidTargetDuration => LiveCause.invalidTargetDuration,
+      UnsupportedCause.targetLimit => LiveCause.targetLimit,
+      UnsupportedCause.missingDuration => LiveCause.missingDuration,
+      UnsupportedCause.missingSegment => LiveCause.missingSegment,
+      UnsupportedCause.afterEnd => LiveCause.afterEnd,
+      UnsupportedCause.empty => LiveCause.empty,
+      UnsupportedCause.alternateRendition => LiveCause.alternateRendition,
+      UnsupportedCause.key => LiveCause.key,
+      UnsupportedCause.byteRange => LiveCause.byteRange,
+      UnsupportedCause.discontinuity => LiveCause.discontinuity,
+      UnsupportedCause.initMap => LiveCause.initMap,
+      UnsupportedCause.unknownFeature => LiveCause.unknownFeature,
+      UnsupportedCause.trackLimit => LiveCause.trackLimit,
+      UnsupportedCause.frameLimit => LiveCause.frameLimit,
+    };
+    return LiveIncompatibility(format, operation, cause);
   }
 
   LiveEvent _failure(Object error) => switch (error) {
@@ -489,6 +551,7 @@ final class XtreamLive implements LiveTransport {
   @override
   void stop() {
     _information = null;
+    _incompatibility = null;
     unawaited(_membership?.cancel());
     _membership = null;
     unawaited(_subscription?.cancel());

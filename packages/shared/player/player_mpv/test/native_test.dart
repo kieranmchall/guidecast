@@ -6,6 +6,7 @@ import 'package:network_core/network_core.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
 import 'package:player_mpv/src/destination.dart';
+import 'package:player_mpv/src/unsupported.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:test/test.dart';
 
@@ -682,6 +683,200 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     await player.open(MediaKind.onDemand, movie);
     await cancelled;
+  });
+
+  group('incompatible live input', () {
+    late HttpServer server;
+    late Uri address;
+    late PlayerEngine player;
+    late MpvDiagnostics diagnostics;
+    late List<String> requests;
+    late Object reply;
+    late bool refresh;
+    late String segment;
+
+    setUp(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      address = Uri.http('127.0.0.1:${server.port}', '/marker');
+      diagnostics = MpvDiagnostics();
+      player = createMpvPlayer(
+        OriginPolicy(consentedHttp: [address]),
+        silent: true,
+        diagnostics: diagnostics,
+      );
+      addTearDown(player.dispose);
+      requests = [];
+      refresh = false;
+      segment = 'part0.ts';
+      server.listen((request) async {
+        requests.add(request.uri.path);
+        final response = request.response;
+        try {
+          if (request.uri.path == '/part.ts') {
+            await response.addStream(
+              File('${fixtures.directory.path}/$segment').openRead(),
+            );
+          } else if (refresh && requests.length == 1) {
+            response.write(
+              '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:2,\npart.ts\n',
+            );
+          } else if (reply case final int status) {
+            response.statusCode = status;
+          } else if (reply case final List<int> bytes) {
+            response.add(bytes);
+          } else {
+            response.write(reply);
+          }
+          await response.close();
+        } on IOException {
+          // The player closes rejected and oversized responses.
+        }
+      });
+    });
+
+    Future<void> check(
+      String code, {
+      StreamFormat format = StreamFormat.hls,
+      PlayerFailure expected = PlayerFailure.unsupported,
+    }) async {
+      final failure = player.events
+          .where((event) => event is PlaybackFailed)
+          .cast<PlaybackFailed>()
+          .first;
+      late Tune opening;
+      try {
+        await player.open(MediaKind.live, (tune) async {
+          opening = tune;
+          return MediaSource(address, format);
+        });
+      } on PlayerFailure catch (error) {
+        // A refresh may fail after playback started, when only the event fires.
+        expect(error, expected);
+        expect(opening.unsupported?.result, 'unsupported.$code');
+      }
+      final event = await failure.timeout(const Duration(seconds: 5));
+      expect(event.failure, expected);
+      expect(event.unsupported, same(opening.unsupported));
+      expect(event.unsupported?.result, 'unsupported.$code');
+      expect(diagnostics.unsupportedResult, 'unsupported.$code');
+      expect(diagnostics.unsupportedResult, isNot(contains('marker')));
+      expect(diagnostics.refusal, isNull);
+      expect(requests, [
+        '/marker',
+        if (refresh || expected == PlayerFailure.decode) '/part.ts',
+        if (refresh) '/marker',
+      ]);
+    }
+
+    for (final status in [404, 415]) {
+      test('initial HLS HTTP $status', () async {
+        reply = status;
+        await check('hls.open.response.http$status');
+        await expectLater(
+          player.open(MediaKind.live, (_) async => throw PlayerFailure.refused),
+          throwsA(PlayerFailure.refused),
+        );
+        expect(diagnostics.unsupportedResult, isNull);
+        expect(requests, ['/marker']);
+      });
+      test('initial TS HTTP $status', () async {
+        reply = status;
+        await check(
+          'ts.open.response.http$status',
+          format: StreamFormat.transportStream,
+        );
+      });
+      test('refreshed HLS HTTP $status', () async {
+        reply = status;
+        refresh = true;
+        await check('hls.refresh.response.http$status');
+      });
+    }
+
+    test('native frame limit preserves the existing decode event', () async {
+      segment = 'wide.ts';
+      final generated = await Process.run('ffmpeg', [
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=8256x32:rate=24:duration=1',
+        '-c:v',
+        'mpeg2video',
+        '-f',
+        'mpegts',
+        segment,
+      ], workingDirectory: fixtures.directory.path);
+      expect(generated.exitCode, 0);
+      reply = '#EXTM3U\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST\n';
+      await check(
+        'hls.player.render.frameLimit',
+        expected: PlayerFailure.decode,
+      );
+    });
+    test('non-UTF8 manifest', () async {
+      reply = [255, 254];
+      await check('hls.open.manifest.invalidEncoding');
+    });
+    test('oversized manifest', () async {
+      reply = Uint8List(1024 * 1024 + 1);
+      await check('hls.open.manifest.oversized');
+    });
+    test('new unrecognised feature during refresh', () async {
+      reply = '#EXTM3U\n#EXT-X-marker:marker\n';
+      refresh = true;
+      await check('hls.refresh.manifest.unknownFeature');
+    });
+    for (final (index, (body, code)) in [
+      ('marker', 'invalidHeader'),
+      ('#EXTM3U\n', 'empty'),
+      ('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:marker', 'invalidSequence'),
+      ('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:-1', 'invalidSequence'),
+      ('#EXTM3U\n#EXT-X-TARGETDURATION:marker', 'invalidTargetDuration'),
+      ('#EXTM3U\n#EXT-X-TARGETDURATION:0', 'invalidTargetDuration'),
+      ('#EXTM3U\n#EXT-X-TARGETDURATION:121', 'targetLimit'),
+      ('#EXTM3U\npart.ts', 'missingDuration'),
+      ('#EXTM3U\n#EXTINF:1,', 'missingSegment'),
+      ('#EXTM3U\n#EXTINF:1,\n#EXTINF:1,', 'missingSegment'),
+      ('#EXTM3U\n#EXT-X-ENDLIST\npart.ts', 'afterEnd'),
+      ('#EXTM3U\n#EXT-X-STREAM-INF:marker', 'masterPlaylist'),
+      ('#EXTM3U\n#EXT-X-MEDIA:marker', 'alternateRendition'),
+      ('#EXTM3U\n#EXT-X-KEY:URI="marker"', 'key'),
+      ('#EXTM3U\n#EXT-X-BYTERANGE:marker', 'byteRange'),
+      ('#EXTM3U\n#EXT-X-DISCONTINUITY', 'discontinuity'),
+      ('#EXTM3U\n#EXT-X-MAP:marker', 'initMap'),
+      ('#EXTM3U\n#EXTINF:2,\npart.ts\n#EXT-X-marker', 'unknownFeature'),
+    ].indexed) {
+      test('manifest $index $code', () async {
+        reply = body;
+        await check('hls.open.manifest.$code');
+      });
+    }
+  });
+
+  test('player limits report only fixed causes at unchanged boundaries', () {
+    String? result(UnsupportedCause? cause) => cause == null
+        ? null
+        : UnsupportedMedia(
+            StreamFormat.hls,
+            UnsupportedOperation.player,
+            cause,
+          ).result;
+    expect(result(UnsupportedChecks.tracks(256)), isNull);
+    expect(
+      result(UnsupportedChecks.tracks(257)),
+      'unsupported.hls.player.tracks.trackLimit',
+    );
+    expect(result(UnsupportedChecks.frame(4096, 2160)), isNull);
+    expect(result(UnsupportedChecks.frame(8192, 32)), isNull);
+    for (final (width, height) in [(4096, 2161), (8193, 32), (32, 8193)]) {
+      expect(
+        result(UnsupportedChecks.frame(width, height)),
+        'unsupported.hls.player.render.frameLimit',
+      );
+    }
   });
 
   test('direct TS decodes after a same-origin redirect', () async {

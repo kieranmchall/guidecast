@@ -433,6 +433,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     );
     bool available(String id) =>
         protection.policy.mayOpen(key(Shelf.live, id), const []);
+    final selection = SelectProgramme(_session!.playback, available);
     OnDemandTarget target(Listing item) =>
         OnDemandTarget(item.id.providerId, item.title, format: item.format);
     OnDemandTarget episodeTarget(Listing show, Episode episode) =>
@@ -560,20 +561,16 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 ),
                 child: ScheduleBrowser(
                   preview: widget.livePreview ?? preview,
+                  openPreview: widget.livePreview == null && preview != null
+                      ? selection.preview(play)
+                      : null,
                   navigation: _navigation,
                   window: _window!,
                   corrections: _corrections,
                   favourite: (id, title, {required compact}) =>
                       favourite(Shelf.live, back, id, title, compact: compact),
-                  onTune: (id, label) {
-                    if (!available(id)) return;
-                    final onTune = widget.onTune;
-                    if (onTune != null) {
-                      onTune(id, label);
-                    } else {
-                      play(id, label);
-                    }
-                  },
+                  onTune: (id, label) =>
+                      selection.activate(id, label, widget.onTune ?? play),
                   allowed: available,
                   notice: notice,
                 ),

@@ -268,8 +268,30 @@ abstract interface class GcVideoComposer implements GcVideoFeed {
 
 /// The adapter supplies pixels. Sizing and aspect preservation live here.
 final class GcVideoPicture extends StatefulWidget {
-  const GcVideoPicture({super.key, required this.feed});
+  const GcVideoPicture({
+    super.key,
+    required this.feed,
+    this.waiting,
+    this.onFirstImage,
+  });
   final GcVideoFeed feed;
+  final String? waiting;
+  final VoidCallback? onFirstImage;
+
+  static Widget placeholder(String message) => Builder(
+    builder: (context) => SafeArea(
+      minimum: Roles.of(context).pageInsets,
+      child: Center(
+        child: Text(
+          message,
+          maxLines: Roles.of(context).informationLines,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+      ),
+    ),
+  );
+
   @override
   State<GcVideoPicture> createState() => _PictureState();
 }
@@ -364,6 +386,7 @@ final class _PictureState extends State<GcVideoPicture> {
             image.dispose();
             return;
           }
+          final first = _image == null;
           final resized =
               image.width != _image?.width || image.height != _image?.height;
           setState(() {
@@ -371,6 +394,7 @@ final class _PictureState extends State<GcVideoPicture> {
             _image = image;
           });
           if (resized) _place();
+          if (first) widget.onFirstImage?.call();
         },
       );
     }, onDone: () => setState(_clear));
@@ -384,8 +408,13 @@ final class _PictureState extends State<GcVideoPicture> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      RawImage(image: _image, fit: BoxFit.contain);
+  Widget build(BuildContext context) {
+    if (_image == null) {
+      if (widget.waiting case final message?)
+        return GcVideoPicture.placeholder(message);
+    }
+    return RawImage(image: _image, fit: BoxFit.contain);
+  }
 }
 
 /// A modal surface above the existing route. The caller retains the sole

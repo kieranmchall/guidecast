@@ -108,6 +108,24 @@ void main() {
     ]);
   }
 
+  test('one reset clears both video and progress after upgrades', () {
+    channelOnlyV12();
+    final db = open();
+    final key = ProgressKey.movie('1');
+    expect(
+      db.progress.begin(key).save(WatchProgress.watched(DateTime.utc(2027))),
+      isTrue,
+    );
+    expect(db.channelVideos({'1'}), isNotEmpty);
+    expect(db.progress.read(key), isNotNull);
+    db.reset();
+    db.close();
+    final reopened = sqlite3.open(path);
+    expect(reopened.select('SELECT * FROM channel_video'), isEmpty);
+    expect(reopened.select('SELECT * FROM watch_progress'), isEmpty);
+    reopened.close();
+  });
+
   test('channel-only v12 gains progress without losing video observations', () {
     channelOnlyV12();
     final db = open();
@@ -297,6 +315,117 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(events, isEmpty);
   });
+
+  test('v11 adds channel observations, persists across restart and isolates libraries', () {
+    final old = open();
+    old.beginSection(LibraryKind.live)
+      ..stage([ListingRow('1', 'Live')])
+      ..commit();
+    old.close();
+    final fixture = sqlite3.open(path)
+      ..execute('DROP TABLE channel_video')
+      ..userVersion = 11;
+    fixture.close();
+    const video = (
+      codec: ChannelCodec.hevc,
+      width: 3840,
+      height: 2160,
+      fps: 59.94,
+    );
+    final db = open();
+    db.observeChannel('1', video);
+    db.close();
+    expect(open().channelVideos({'1'})['1'], video);
+    final other = openLocalDatabase('$path.other');
+    addTearDown(other.close);
+    other.beginSection(LibraryKind.live)
+      ..stage([ListingRow('1', 'Live')])
+      ..commit();
+    expect(other.channelVideos({'1'}), isEmpty);
+  });
+  test(
+    'watch-progress v12 gains channel observations without losing progress',
+    () {
+      final seed = open();
+      seed.beginSection(LibraryKind.live)
+        ..stage([ListingRow('1', 'Live')])
+        ..commit();
+      seed.close();
+      final fixture = sqlite3.open(path)
+        ..execute('DROP TABLE channel_video')
+        ..execute('''CREATE TABLE IF NOT EXISTS watch_progress(
+        kind TEXT NOT NULL, listing TEXT NOT NULL, episode TEXT NOT NULL,
+        position_us INTEGER CHECK (position_us > 0), updated_us INTEGER NOT NULL,
+        CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
+        PRIMARY KEY(kind,listing,episode))''')
+        ..execute(
+          "INSERT INTO watch_progress VALUES('movies','1','',5000000,10)",
+        )
+        ..userVersion = 12;
+      fixture.close();
+      const video = (
+        codec: ChannelCodec.av1,
+        width: 1920,
+        height: 1080,
+        fps: 50.0,
+      );
+      final upgraded = open();
+      upgraded.observeChannel('1', video);
+      upgraded.close();
+      final saved = sqlite3.open(path);
+      expect(saved.userVersion, 12);
+      expect(saved.select('SELECT * FROM watch_progress').single.values, [
+        'movies',
+        '1',
+        '',
+        5000000,
+        10,
+      ]);
+      saved.close();
+      expect(open().channelVideos({'1'})['1'], video);
+    },
+  );
+
+  for (final version in [10, 12]) {
+    test(
+      'v$version refuses missing channel conflict target and rolls back',
+      () {
+        open().close();
+        final fixture = sqlite3.open(path)
+          ..execute('DROP TABLE channel_video')
+          ..execute(
+            'CREATE TABLE channel_video(id TEXT,codec TEXT,width INTEGER,height INTEGER,fps REAL)',
+          )
+          ..execute("INSERT INTO channel_video VALUES('1','av1',1920,1080,50)")
+          ..userVersion = version;
+        if (version == 10) fixture.execute('DROP TABLE guide_offsets');
+        fixture.close();
+        expect(open, throwsA(DatabaseFailure.migration));
+        final original = sqlite3.open(path);
+        expect(original.userVersion, version);
+        expect(original.select('SELECT * FROM channel_video').single.values, [
+          '1',
+          'av1',
+          1920,
+          1080,
+          50.0,
+        ]);
+        if (version == 10) {
+          expect(
+            original.select(
+              "SELECT name FROM sqlite_master WHERE name='guide_offsets'",
+            ),
+            isEmpty,
+          );
+        }
+        original.execute(
+          'CREATE UNIQUE INDEX observation_id ON channel_video(id)',
+        );
+        original.close();
+        open().close();
+      },
+    );
+  }
 
   test(
     'v9 guide survives upgrade and retains descriptions on refresh and restart',

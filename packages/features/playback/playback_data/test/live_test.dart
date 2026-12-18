@@ -14,6 +14,8 @@ import 'package:vault_testing/vault_testing.dart';
 final class _Delayed extends SessionPlayer {
   final resolutions = <Completer<void>>[];
   final opened = <MediaSource>[];
+  late Tune current;
+  UnsupportedMedia? reject;
   @override
   Future<int> open(MediaKind kind, ResolveSource resolve) {
     final gate = Completer<void>();
@@ -27,6 +29,11 @@ final class _Delayed extends SessionPlayer {
 
   @override
   void load(Tune tune, MediaSource source) {
+    current = tune;
+    if (reject case final detail?) {
+      this.fail(tune, PlayerFailure.unsupported, unsupported: detail);
+      return;
+    }
     opened.add(source);
     publish(PhaseChanged(tune.generation, PlaybackPhase.playing));
   }
@@ -149,6 +156,50 @@ void main() {
     player.interrupt(PlayerFailure.authentication);
     await next(LiveEvent.rejected);
   });
+  test(
+    'opening errors and later native failures retain typed details',
+    () async {
+      final player = _Delayed();
+      addTearDown(player.dispose);
+      final transport = XtreamLive(player, vault, policy, db);
+      addTearDown(transport.stop);
+      for (final cause in UnsupportedCause.values) {
+        player.reject = UnsupportedMedia(
+          StreamFormat.hls,
+          UnsupportedOperation.open,
+          cause,
+        );
+        final pending = transport.start(LiveChannel('1'), LiveFormat.hls).first;
+        player.resolutions.last.complete();
+        expect(await pending, LiveEvent.incompatible);
+        expect(transport.incompatibility?.cause.name, cause.name);
+        expect(transport.incompatibility?.cause.stage.name, cause.stage.name);
+      }
+      player.reject = null;
+      final stream = StreamIterator(
+        transport.start(LiveChannel('2'), LiveFormat.hls).distinct(),
+      );
+      addTearDown(stream.cancel);
+      player.resolutions.last.complete();
+      expect(await stream.moveNext(), isTrue);
+      expect(stream.current, LiveEvent.playing);
+      expect(transport.incompatibility, isNull);
+      player.fail(
+        player.current,
+        PlayerFailure.unsupported,
+        unsupported: const UnsupportedMedia(
+          StreamFormat.hls,
+          UnsupportedOperation.refresh,
+          UnsupportedCause.missing,
+        ),
+      );
+      expect(await stream.moveNext(), isTrue);
+      expect(stream.current, LiveEvent.incompatible);
+      expect(transport.incompatibility?.code, 'H201');
+      transport.stop();
+      expect(transport.incompatibility, isNull);
+    },
+  );
   test('refuses unapproved plaintext before dispatch', () async {
     final player = ScriptedPlayer();
     addTearDown(player.dispose);
