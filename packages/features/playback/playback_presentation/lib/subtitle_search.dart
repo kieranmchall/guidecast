@@ -62,6 +62,35 @@ String _searchIssue(SubtitleSearchProblem error) {
       'Could not load subtitles. Return to tracks.',
     SubtitleSearchProblem.fileMissing =>
       'The selected subtitle file is unavailable. Search again.',
+    SubtitleSearchProblem.fileChanged =>
+      'Saved subtitles changed. Search again.',
+    SubtitleSearchProblem.fileUnconfirmed =>
+      'Subtitle change not confirmed. Check the selected track.',
+    SubtitleSearchProblem.restoreOff =>
+      'Couldn’t restore Subtitles off. Choose it again.',
+    SubtitleSearchProblem.restoreOffUnconfirmed =>
+      'Check the picture and choose Subtitles off again.',
+    SubtitleSearchProblem.readChoiceDenied ||
+    SubtitleSearchProblem.saveChoiceDenied =>
+      'Subtitle access changed. Return to the library.',
+    SubtitleSearchProblem.readChoiceBusy =>
+      'Subtitle preferences busy. Search again or retry later.',
+    SubtitleSearchProblem.saveChoiceBusy =>
+      'Subtitle preferences busy. Select the track again later.',
+    SubtitleSearchProblem.readChoiceInvalid ||
+    SubtitleSearchProblem.readChoiceClosed ||
+    SubtitleSearchProblem.readChoiceFinished ||
+    SubtitleSearchProblem.readChoiceMigration ||
+    SubtitleSearchProblem.readChoiceStorage ||
+    SubtitleSearchProblem.readChoiceUnknown =>
+      'Cannot read subtitle preference. Search again.',
+    SubtitleSearchProblem.saveChoiceInvalid ||
+    SubtitleSearchProblem.saveChoiceClosed ||
+    SubtitleSearchProblem.saveChoiceFinished ||
+    SubtitleSearchProblem.saveChoiceMigration ||
+    SubtitleSearchProblem.saveChoiceStorage ||
+    SubtitleSearchProblem.saveChoiceUnknown =>
+      'Subtitle preference not saved. Check storage and select again.',
     SubtitleSearchProblem.fileRead =>
       'Could not retrieve the selected file. Search again.',
   };

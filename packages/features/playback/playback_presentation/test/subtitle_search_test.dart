@@ -18,6 +18,7 @@ final class _Playback implements OnDemandSession, PlaybackAccess {
   final events = StreamController<OnDemandProgress>();
   late OnDemandTarget target;
   var starts = 0;
+  SubtitleSearchProblem? savedProblem;
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
     target = item;
@@ -32,7 +33,15 @@ final class _Playback implements OnDemandSession, PlaybackAccess {
       7,
       target.identity,
       fps: 24,
-      tracks: target.episode == null ? null : const [],
+      savedSubtitleProblem: savedProblem,
+      tracks: savedProblem != null
+          ? const [
+              PlaybackTrack('Audio 1', subtitle: false, selected: true),
+              PlaybackTrack('Subtitles off', subtitle: true, selected: true),
+            ]
+          : target.episode == null
+          ? null
+          : const [],
     ),
     position: Duration(seconds: second),
     seek: false,
@@ -92,6 +101,7 @@ void main() {
       'relock',
       'retry',
       'empty-file',
+      'saved-file',
     ]) {
       testWidgets('$mode subtitle search without embedded tracks · $scenario', (
         tester,
@@ -102,6 +112,8 @@ void main() {
             : const Size(1024, 768);
         addTearDown(tester.view.reset);
         final session = _Playback();
+        final restoring = scenario == 'saved-file';
+        if (restoring) session.savedProblem = SubtitleSearchProblem.fileChanged;
         addTearDown(session.events.close);
         addTearDown(session.access.close);
         final directory = _Directory();
@@ -189,11 +201,46 @@ void main() {
           });
         }
 
+        if (restoring) {
+          expect(
+            find
+                .textContaining(
+                  'Saved subtitles changed. Search again. (OS822)',
+                )
+                .hitTestable(),
+            findsOneWidget,
+          );
+          await capture('-notice');
+          session.savedProblem = SubtitleSearchProblem.fileMissing;
+          session.tick(2);
+          await tester.pumpAndSettle();
+        }
         await press(activate);
         await press(LogicalKeyboardKey.arrowRight);
         await press(LogicalKeyboardKey.arrowRight);
         await press(activate);
-        expect(find.text('No embedded subtitles'), findsOneWidget);
+        if (restoring) {
+          expect(find.text('Subtitles off'), findsOneWidget);
+          expect(
+            find.textContaining('Search again. (OS818)').hitTestable(),
+            findsOneWidget,
+          );
+          expect(
+            find.text('Search OpenSubtitles').hitTestable(),
+            findsOneWidget,
+          );
+          await capture('-recover');
+          session.savedProblem = SubtitleSearchProblem.saveChoiceStorage;
+          session.tick(3);
+          await tester.pumpAndSettle();
+          expect(
+            find.textContaining('Check storage and select again. (OS915)'),
+            findsOneWidget,
+          );
+          session.savedProblem = null;
+        } else {
+          expect(find.text('No embedded subtitles'), findsOneWidget);
+        }
         await press(activate);
         expect(find.text('Luma 7Q'), findsOneWidget);
         expect(find.text('fr'), findsOneWidget);

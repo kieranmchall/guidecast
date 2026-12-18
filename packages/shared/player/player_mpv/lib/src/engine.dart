@@ -183,7 +183,10 @@ SubtitleLoadFailure attachmentFailure(int code) => switch (code) {
 };
 
 final class _Engine extends SessionPlayer
-    implements SubtitleTiming, SubtitleAttachment {
+    implements SubtitleTiming, SubtitleAttachment, SubtitleIdentity {
+  @override
+  String subtitleFileDigest(SubtitleDocument file) => subtitleDigest(file);
+
   _Engine(
     this._policy,
     this._silent,
@@ -886,6 +889,10 @@ final class _Playback {
           audioLanguages: Map.unmodifiable(audioLanguages),
           subtitleLanguages: Map.unmodifiable(subtitleLanguages),
           subtitleKnown: status >= 0,
+          videoFingerprint: tune.kind == MediaKind.onDemand
+              ? input.subtitles?.videoFingerprint
+              : null,
+          attachedSubtitles: Map.unmodifiable(_attached),
           subtitleFingerprint:
               tune.kind == MediaKind.onDemand && subtitles.contains(sid)
               ? input.subtitles?.fingerprint(sid, external: _attached[sid])

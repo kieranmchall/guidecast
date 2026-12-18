@@ -329,6 +329,12 @@ void main() {
         expect(first.subtitle, mkv ? 1 : 3);
         final narrow = width;
         expect(first.subtitleFingerprint, mkv ? isNull : isNotNull);
+        expect(initial.videoFingerprint, mkv ? isNull : isNotNull);
+        expect(first.videoFingerprint, initial.videoFingerprint);
+        final identity = player as SubtitleIdentity;
+        expect(first.attachedSubtitles, {
+          first.subtitle: identity.subtitleFileDigest(short),
+        });
         expect(
           () => cues.attachSubtitle(long, expected: initial),
           throwsA(SubtitleLoadFailure.stale),
@@ -358,6 +364,12 @@ void main() {
               width == 0,
         );
         final bare = tracks.last;
+        expect(bare.videoFingerprint, initial.videoFingerprint);
+        expect(bare.attachedSubtitles, {
+          first.subtitle: identity.subtitleFileDigest(short),
+          second.subtitle: identity.subtitleFileDigest(long),
+        });
+        expect(first.attachedSubtitles, hasLength(1));
         player.select(TrackKind.subtitle, null, expected: bare);
         expect(
           () => cues.attachSubtitle(short, expected: bare),
@@ -830,6 +842,8 @@ void main() {
         player.seek(const Duration(seconds: 37));
         final current = await changed.timeout(const Duration(seconds: 8));
         expect(fixture.observedRanges, contains(fixture.rangeTag));
+        expect(current.videoFingerprint, isNull);
+        expect(current.attachedSubtitles, isEmpty);
         expect(current.generation, generation);
         expect(
           () => timing.setSubtitleOffset(Duration.zero, expected: held),

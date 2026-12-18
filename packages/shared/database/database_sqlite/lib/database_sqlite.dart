@@ -373,6 +373,8 @@ final class _SqliteStore implements LocalDatabase {
 
   @override
   late final subtitleOffsets = _offsetStore(this);
+  @override
+  late final subtitleChoices = _choiceStore(this);
 
   @override
   late final progress = ProgressStore(
@@ -1549,6 +1551,7 @@ final class _SqliteStore implements LocalDatabase {
           'series_cache',
           'watch_progress',
           'subtitle_offsets',
+          'subtitle_choices',
           'import_dates',
         ]) {
           _db.execute('DELETE FROM $table');

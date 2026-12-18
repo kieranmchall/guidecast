@@ -1,0 +1,505 @@
+import 'dart:convert';
+
+import 'package:database_core/database_core.dart';
+import 'package:database_testing/database_testing.dart';
+import 'package:network_core/network_core.dart';
+import 'package:playback_data/playback_data.dart';
+import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_domain/subtitle_matching.dart';
+import 'package:player_core/player_core.dart';
+import 'package:player_testing/player_testing.dart';
+import 'package:test/test.dart';
+import 'package:vault_core/vault_core.dart';
+import 'package:vault_testing/vault_testing.dart';
+
+final class _Faults implements LocalDatabase {
+  Object? readError, saveError;
+  bool denied = false;
+  int reads = 0, writes = 0;
+  @override
+  Stream<DatabaseChange> get changes => const Stream.empty();
+  @override
+  bool visibleMovie(String id, String title) => true;
+  @override
+  late final subtitleChoices = SubtitleChoices(
+    read: (key) {
+      reads++;
+      if (readError case final error?) throw error;
+      return denied ? null : const SubtitleChoice.none();
+    },
+    save: (key, choice) {
+      writes++;
+      if (saveError case final error?) throw error;
+      return !denied;
+    },
+  );
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      fail('Unexpected storage call');
+}
+
+/// Explicit control over command acknowledgement and initially unknown sid.
+final class _Delayed extends SessionPlayer
+    implements SubtitleAttachment, SubtitleIdentity {
+  _Delayed(this.video, this.digest);
+  final String video, digest;
+  late Tune tune;
+  int requests = 0;
+  Object? failure;
+  final seeks = <Duration>[];
+
+  @override
+  void load(Tune tune, MediaSource source) {
+    this.tune = tune;
+    tracks(known: false);
+    publish(PhaseChanged(tune.generation, PlaybackPhase.playing));
+  }
+
+  void tracks({bool known = true, int? id = 1}) => publish(
+    TracksChanged(
+      tune.generation,
+      (
+        seek: true,
+        hardwareDecoding: false,
+        audio: const [1],
+        subtitles: const [1, 2],
+      ),
+      1,
+      id,
+      subtitleKnown: known,
+      videoFingerprint: video,
+      attachedSubtitles: {2: digest},
+    ),
+  );
+
+  @override
+  void setPosition(Duration position) => seeks.add(position);
+  @override
+  void setTrack(TrackKind kind, int? id) {
+    if (failure case final error?) throw error;
+    requests++;
+  }
+
+  @override
+  String subtitleFileDigest(SubtitleDocument file) => digest;
+  @override
+  void attachSubtitle(
+    SubtitleDocument file, {
+    required TracksChanged expected,
+  }) {
+    requests++;
+  }
+
+  @override
+  void release() {}
+  @override
+  void setPaused(bool value) {}
+}
+
+void main() {
+  const movie = OnDemandTarget('1', 'Movie', format: 'mp4');
+  OnDemandTarget episode(String id) => OnDemandTarget(
+    '1',
+    'Movie',
+    format: 'mkv',
+    episode: (id: id, title: 'Part', season: null, number: null),
+  );
+  final video = 'a' * 64, first = 'b' * 64, second = 'c' * 64;
+  final key = (item: ProgressKey.movie('1'), fingerprint: video);
+  List<int> bytes(String text) =>
+      utf8.encode('1\n00:00:01,000 --> 00:00:02,000\n$text\n');
+  final files = {first: bytes('First'), second: bytes('Second')};
+  late MemoryDatabase db;
+  late CredentialVault vault;
+  late ScriptedPlayer player;
+  late XtreamOnDemandSession session;
+  late List<OnDemandProgress> events;
+  late List<String> reads;
+  late bool allowed;
+  late OnDemandTarget target;
+  late List<int>? Function(String) resolve;
+
+  void refresh([String title = 'Movie']) {
+    for (final kind in [LibraryKind.movies, LibraryKind.series]) {
+      db.beginSection(kind)
+        ..stage([ListingRow('1', title)])
+        ..commit();
+    }
+    db.cacheEpisodes('1', title, [
+      for (final id in ['1', '2']) EpisodeRow(id, 'Part', format: 'mkv'),
+    ]);
+  }
+
+  setUp(() async {
+    db = MemoryDatabase();
+    addTearDown(db.close);
+    refresh();
+    vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials('https://fixture.invalid', 'test', 'synthetic'),
+    );
+    reads = [];
+    resolve = (digest) => files[digest];
+    allowed = true;
+  });
+
+  Future<void> settle() => Future<void>.delayed(Duration.zero);
+  Future<void> play([OnDemandTarget item = movie]) async {
+    target = item;
+    events = [];
+    final subscription = session.play(item, () => allowed).listen(events.add);
+    addTearDown(subscription.cancel);
+    await settle();
+  }
+
+  Future<void> start({
+    String? fingerprint,
+    bool weak = false,
+    bool enabled = true,
+    LocalDatabase? database,
+    int? initial = 1,
+  }) async {
+    player = ScriptedPlayer(
+      initialSubtitle: initial,
+      videoFingerprint: weak ? null : fingerprint ?? video,
+      fileDigest: (file) =>
+          utf8.decode(file.bytes).contains('First') ? first : second,
+    );
+    addTearDown(player.dispose);
+    session = XtreamOnDemandSession(
+      player,
+      database ?? db,
+      vault,
+      OriginPolicy(),
+      resolveSubtitle: enabled
+          ? (digest) {
+              reads.add(digest);
+              return resolve(digest);
+            }
+          : null,
+    );
+    addTearDown(session.stop);
+    await play();
+  }
+
+  PlaybackInformation info() => events.last.information!;
+  PlaybackTrack track(String name) =>
+      info().tracks!.singleWhere((t) => t.label == name);
+  String selected() =>
+      info().tracks!.singleWhere((t) => t.subtitle && t.selected).label;
+  Future<void> select(String name) async {
+    expect(session.selectTrack(track(name)), TrackResult.accepted);
+    await settle();
+  }
+
+  void choose(String digest, {List<int>? Function()? retrieve}) {
+    session.preparedSubtitles(
+      (_) => retrieve == null ? files[digest] : retrieve(),
+    )(
+      SubtitleFile(
+        const SubtitleMetadata(SubtitleMedia.movie, 'Movie', language: 'en'),
+      ),
+      selection: target.selectionToken,
+      generation: info().generation,
+      current: () => true,
+    );
+  }
+
+  _Delayed delayed({Duration? resume}) {
+    final driver = _Delayed(video, first);
+    addTearDown(driver.dispose);
+    session = XtreamOnDemandSession(
+      driver,
+      db,
+      vault,
+      OriginPolicy(),
+      beginHistory: (_) =>
+          (resume: resume, observe: (_, _) {}, flush: () {}, finish: (_) {}),
+      resolveSubtitle: (digest) {
+        reads.add(digest);
+        return files[digest];
+      },
+    );
+    addTearDown(session.stop);
+    return driver;
+  }
+
+  test('wait for resume and known tracks, then confirm actual selection before changing the preference', () async {
+    const position = Duration(seconds: 30);
+    final driver = delayed(resume: position);
+    db.subtitleChoices.save(key, SubtitleChoice.file(first));
+    await play();
+    expect(driver.seeks, [position]);
+    expect(reads, isEmpty);
+    driver.publish(PositionChanged(driver.tune.generation, position));
+    await settle();
+    expect(reads, isEmpty);
+    driver.tracks();
+    await settle();
+    expect(reads, [first]);
+    expect(driver.requests, 1);
+    driver.tracks(id: 2);
+    await settle();
+    expect(selected(), 'Subtitle 2');
+    await select('Subtitles off');
+    expect(db.subtitleChoices.read(key)?.digest, first);
+    driver.tracks(id: 1);
+    await settle();
+    expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileUnconfirmed);
+    expect(db.subtitleChoices.read(key)?.digest, first);
+    driver.tracks(id: null);
+    await settle();
+    expect(db.subtitleChoices.read(key)?.digest, first);
+    expect(reads, [first]);
+  });
+
+  test('failed Off restoration has a specific code without interrupting the picture', () async {
+    final driver = delayed();
+    db.subtitleChoices.save(key, const SubtitleChoice.off());
+    for (final (failure, expected) in [
+      (PlayerFailure.subtitleOff, SubtitleSearchProblem.restoreOff),
+      (
+        PlayerFailure.subtitleOffUnconfirmed,
+        SubtitleSearchProblem.restoreOffUnconfirmed,
+      ),
+      (PlayerFailure.cancelled, SubtitleSearchProblem.fileStale),
+      (SubtitleTimingFailure.rejected, SubtitleSearchProblem.fileDelay),
+    ]) {
+      driver.failure = failure;
+      await play();
+      driver.tracks();
+      await settle();
+      expect(info().savedSubtitleProblem, expected);
+      expect(events.last.phase, OnDemandPhase.playing);
+      expect(selected(), 'Subtitle 1');
+      expect(reads, isEmpty);
+      expect(db.subtitleChoices.read(key)?.selected, isTrue);
+    }
+  });
+
+  test('only explicit confirmation persists, including replacement, Off and embedded', () async {
+    await start();
+    expect(selected(), 'Subtitle 1');
+    expect(db.subtitleChoices.read(key)?.selected, isFalse);
+    final old = track('Subtitles off');
+    choose(first);
+    expect(db.subtitleChoices.read(key)?.selected, isFalse);
+    await settle();
+    expect(selected(), 'Subtitle 2');
+    expect(db.subtitleChoices.read(key)?.digest, first);
+    expect(session.selectTrack(old), TrackResult.stale);
+    choose(second);
+    await settle();
+    expect(selected(), 'Subtitle 3');
+    expect(db.subtitleChoices.read(key)?.digest, second);
+    await select('Subtitle 2');
+    expect(db.subtitleChoices.read(key)?.digest, first);
+    await select('Audio 2');
+    player.tracks(subtitle: null);
+    await settle();
+    expect(db.subtitleChoices.read(key)?.digest, first);
+    await play(movie.fromStart());
+    expect(selected(), 'Subtitle 2');
+    expect(reads, [first]);
+    await select('Subtitles off');
+    expect(db.subtitleChoices.read(key)?.digest, isNull);
+    expect(db.subtitleChoices.read(key)?.selected, isTrue);
+    await play();
+    expect(selected(), 'Subtitles off');
+    expect(reads, [first]);
+    await select('Subtitle 1');
+    expect(db.subtitleChoices.read(key)?.selected, isFalse);
+    await play();
+    expect(selected(), 'Subtitle 1');
+    expect(reads, [first]);
+  });
+
+  test('new sessions, renamed movie, individual episodes and changed video identities are isolated', () async {
+    await start();
+    choose(first);
+    await settle();
+    await play(episode('1'));
+    expect(selected(), 'Subtitle 1');
+    choose(second);
+    await settle();
+    await play(episode('2'));
+    expect(selected(), 'Subtitle 1');
+    session.stop();
+    refresh();
+    await start(fingerprint: 'd' * 64);
+    expect(selected(), 'Subtitle 1');
+    session.stop();
+    await start(weak: true);
+    choose(second);
+    await settle();
+    await select('Subtitles off');
+    expect(reads, isEmpty);
+    expect(db.subtitleChoices.read(key)?.digest, first);
+    session.stop();
+    await start(initial: null);
+    expect(selected(), 'Subtitle 2');
+    await play(episode('1'));
+    expect(selected(), 'Subtitle 2');
+    session.stop();
+    refresh('Renamed');
+    await play(const OnDemandTarget('1', 'Renamed', format: 'mp4'));
+    expect(selected(), 'Subtitle 2');
+    expect(reads, [first, second, first]);
+  });
+
+  test(
+    'a missing resolver does not read, clear, or replace remembered choices',
+    () async {
+      final faults = _Faults();
+      await start(enabled: false, database: faults);
+      choose(first);
+      await settle();
+      await select('Subtitles off');
+      await select('Subtitle 1');
+      await play();
+      expect(faults.reads, 0);
+      expect(faults.writes, 0);
+      expect(reads, isEmpty);
+    },
+  );
+
+  test('missing, replaced, invalid or inaccessible bytes leave the player running and the preference intact', () async {
+    await start();
+    choose(first);
+    await settle();
+    for (final (supply, issue)
+        in <(List<int>? Function(String), SubtitleSearchProblem)>[
+          ((_) => null, SubtitleSearchProblem.fileMissing),
+          ((_) => files[second], SubtitleSearchProblem.fileChanged),
+          ((_) => [255], SubtitleSearchProblem.fileEncoding),
+          (
+            (_) => utf8.encode('private-marker'),
+            SubtitleSearchProblem.fileSyntax,
+          ),
+          (
+            (_) => throw StateError('private-marker'),
+            SubtitleSearchProblem.fileRead,
+          ),
+        ]) {
+      resolve = supply;
+      reads.clear();
+      await play();
+      player.advance(const Duration(seconds: 16));
+      player.tracks(subtitle: 1);
+      await settle();
+      expect(events.last.phase, OnDemandPhase.playing);
+      expect(events.last.position, const Duration(seconds: 16));
+      expect(info().savedSubtitleProblem, issue);
+      expect(
+        info().savedSubtitleProblem.toString(),
+        isNot(contains('private-marker')),
+      );
+      expect(selected(), 'Subtitle 1');
+      expect(reads, [first]);
+      expect(db.subtitleChoices.read(key)?.digest, first);
+    }
+    choose(second);
+    await settle();
+    expect(info().savedSubtitleProblem, isNull);
+    expect(selected(), 'Subtitle 2');
+    expect(db.subtitleChoices.read(key)?.digest, second);
+  });
+
+  test('a stopped tune, changed native track or revoked access during lookup prevents attachment', () async {
+    db.subtitleChoices.save(key, SubtitleChoice.file(first));
+    resolve = (digest) {
+      session.stop();
+      return files[digest];
+    };
+    await start();
+    expect(events.last.phase, OnDemandPhase.cancelled);
+    resolve = (digest) {
+      player.tracks(subtitle: null);
+      return files[digest];
+    };
+    await play();
+    expect(selected(), 'Subtitles off');
+    expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileStale);
+    expect(info().tracks!.any((track) => track.label == 'Subtitle 2'), isFalse);
+    resolve = (digest) {
+      allowed = false;
+      return files[digest];
+    };
+    await play();
+    expect(events.last.phase, OnDemandPhase.denied);
+    expect(db.subtitleChoices.read(key)?.digest, first);
+  });
+
+  test(
+    'a later deliberate action wins over a nested lookup and stale commands',
+    () async {
+      await start();
+      choose(first);
+      await settle();
+      final stale = track('Subtitle 1');
+      expect(
+        () => choose(
+          second,
+          retrieve: () {
+            session.selectTrack(track('Subtitles off'));
+            return files[second];
+          },
+        ),
+        throwsA(SubtitleSearchProblem.fileStale),
+      );
+      await settle();
+      expect(session.selectTrack(stale), TrackResult.stale);
+      await play();
+      expect(selected(), 'Subtitles off');
+      expect(reads, isEmpty);
+    },
+  );
+
+  test('an exception cannot mask a relock during file recovery', () async {
+    db.subtitleChoices.save(key, SubtitleChoice.file(first));
+    resolve = (_) {
+      allowed = false;
+      throw StateError('private-marker');
+    };
+    await start();
+    expect(events.last.phase, OnDemandPhase.denied);
+    expect(events.last.information, isNull);
+    expect(db.subtitleChoices.read(key)?.digest, first);
+  });
+
+  test('database causes retain operation, remain redacted and do not block playback', () async {
+    final faults = _Faults();
+    await start(database: faults);
+    for (final (cause, suffix) in <(Object?, int)>[
+      (StateError('private-marker'), 0),
+      (DatabaseFailure.invalid, 1),
+      (DatabaseFailure.busy, 2),
+      (DatabaseFailure.closed, 3),
+      (DatabaseFailure.finished, 4),
+      (DatabaseFailure.storage, 5),
+      (DatabaseFailure.migration, 6),
+      (null, 7),
+    ]) {
+      faults.denied = cause == null;
+      faults.readError = cause;
+      faults.saveError = cause;
+      await play();
+      expect(info().savedSubtitleProblem?.code, 'OS90$suffix');
+      choose(first);
+      await settle();
+      expect(info().savedSubtitleProblem?.code, 'OS91$suffix');
+      expect(
+        info().savedSubtitleProblem.toString(),
+        isNot(contains('private-marker')),
+      );
+      expect(selected(), 'Subtitle 2');
+      expect(events.last.phase, OnDemandPhase.playing);
+      faults.denied = false;
+      faults.saveError = null;
+      choose(first);
+      await settle();
+      expect(info().savedSubtitleProblem, isNull);
+    }
+  });
+}

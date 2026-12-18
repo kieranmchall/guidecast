@@ -34,6 +34,12 @@ void _subtitleOffsetContract(LocalDatabase Function() open) {
       final other = (item: movie.item, fingerprint: 'b' * 64);
       const early = Duration(milliseconds: -300),
           late = Duration(milliseconds: 500);
+      final choices = db.subtitleChoices;
+      final file = SubtitleChoice.file('e' * 64);
+      expect(choices.read(movie)?.selected, isFalse);
+      expect(choices.save(movie, file), isTrue);
+      expect(choices.save(episode, const SubtitleChoice.off()), isTrue);
+      expect(choices.read(other)?.selected, isFalse);
       expect(offsets.save(movie, early), isTrue);
       expect(offsets.save(episode, late), isTrue);
       expect(offsets.save(other, late), isTrue);
@@ -44,21 +50,40 @@ void _subtitleOffsetContract(LocalDatabase Function() open) {
         ProgressKey.episode('2', '1'),
       ]) {
         expect(
+          choices.read((item: item, fingerprint: movie.fingerprint))?.selected,
+          isFalse,
+        );
+        expect(
           offsets.read((item: item, fingerprint: movie.fingerprint)),
           Duration.zero,
         );
       }
       final group = LibraryKey(LibraryKind.movies, 'g');
       db.setProtected(group, enabled: true);
+      expect(choices.read(movie), isNull);
+      expect(choices.save(movie, const SubtitleChoice.none()), isFalse);
       expect(offsets.read(movie), isNull);
       expect(offsets.save(movie, Duration.zero), isFalse);
       db.unlockGroup(group);
+      expect(choices.read(movie)?.digest, file.digest);
+      expect(choices.read(episode)?.selected, isTrue);
+      expect(choices.read(episode)?.digest, isNull);
+      expect(choices.save(movie, const SubtitleChoice.none()), isTrue);
+      expect(choices.read(movie)?.selected, isFalse);
       expect(offsets.read(movie), early);
       expect(offsets.save(movie, Duration.zero), isTrue);
       expect(offsets.read(movie), Duration.zero);
       expect(offsets.read(episode), late);
       expect(offsets.read(other), late);
       for (final bad in ['private-fixture', 'x' * 64, '0' * 65]) {
+        expect(
+          () => choices.save(movie, SubtitleChoice.file(bad)),
+          throwsA(DatabaseFailure.invalid),
+        );
+        expect(
+          () => choices.read((item: movie.item, fingerprint: bad)),
+          throwsA(DatabaseFailure.invalid),
+        );
         expect(
           () => offsets.save((item: movie.item, fingerprint: bad), late),
           throwsA(DatabaseFailure.invalid),
@@ -74,13 +99,17 @@ void _subtitleOffsetContract(LocalDatabase Function() open) {
         );
       }
       db.markResetPending();
+      expect(choices.read(episode), isNull);
+      expect(choices.save(episode, file), isFalse);
       expect(offsets.read(episode), isNull);
       expect(offsets.save(other, early), isFalse);
       db.reset();
       publish();
       expect(offsets.read(episode), Duration.zero);
       expect(offsets.read(other), Duration.zero);
+      expect(choices.read(episode)?.selected, isFalse);
       db.close();
+      expect(() => choices.read(movie), throwsA(DatabaseFailure.closed));
       expect(() => offsets.read(movie), throwsA(DatabaseFailure.closed));
     },
   );

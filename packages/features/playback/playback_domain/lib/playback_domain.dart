@@ -1,3 +1,5 @@
+import 'subtitle_matching.dart';
+
 /// The provider's episode ID is independent of list order and display number.
 typedef EpisodeSelection = ({
   String id,
@@ -206,6 +208,7 @@ final class PlaybackInformation {
     this.generation,
     this.identity, {
     this.tracks,
+    this.savedSubtitleProblem,
     this.codec,
     this.width,
     this.height,
@@ -214,16 +217,20 @@ final class PlaybackInformation {
   final int generation;
   final String identity;
   final List<PlaybackTrack>? tracks;
-  PlaybackInformation withTracks(List<PlaybackTrack> choices) =>
-      PlaybackInformation(
-        generation,
-        identity,
-        tracks: choices,
-        codec: codec,
-        width: width,
-        height: height,
-        fps: fps,
-      );
+  final SubtitleSearchProblem? savedSubtitleProblem;
+  PlaybackInformation withTracks(
+    List<PlaybackTrack> choices, {
+    SubtitleSearchProblem? savedSubtitleProblem,
+  }) => PlaybackInformation(
+    generation,
+    identity,
+    tracks: choices,
+    savedSubtitleProblem: savedSubtitleProblem,
+    codec: codec,
+    width: width,
+    height: height,
+    fps: fps,
+  );
   final String? codec;
   final int? width, height;
   final double? fps;

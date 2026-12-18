@@ -97,7 +97,9 @@ class _OverlayState extends State<PlaybackOverlay> {
   final _choice = FocusNode(), _lookupButton = FocusNode();
   SubtitleLookup? _lookup;
   bool get _searchFirst =>
-      widget.search != null && (widget.information?.tracks?.isEmpty ?? true);
+      widget.search != null &&
+      (widget.information?.savedSubtitleProblem != null ||
+          (widget.information?.tracks?.isEmpty ?? true));
   FocusNode get _firstTrack => _searchFirst ? _lookupButton : _choice;
 
   void _openSearch() {
@@ -117,6 +119,11 @@ class _OverlayState extends State<PlaybackOverlay> {
 
   bool _choosing = false;
   TrackResult _result = TrackResult.accepted;
+
+  String? get _subtitleMessage {
+    final problem = widget.information?.savedSubtitleProblem;
+    return problem == null ? null : _searchIssue(problem);
+  }
 
   String? get _trackMessage {
     final guidance = switch (_result) {
@@ -193,7 +200,7 @@ class _OverlayState extends State<PlaybackOverlay> {
         tracks.firstOrNull;
     return GcTransportBar(
       key: ValueKey(tracks),
-      message: _trackMessage,
+      message: _trackMessage ?? _subtitleMessage,
       actions: [
         if (!tracks.any((track) => !track.subtitle))
           const GcStatus(message: 'No embedded audio'),
@@ -278,6 +285,14 @@ class _OverlayState extends State<PlaybackOverlay> {
         GcFocus.afterLayout(_firstTrack);
       }
     }
+    if (widget.information?.savedSubtitleProblem != null &&
+        widget.information?.savedSubtitleProblem !=
+            oldWidget.information?.savedSubtitleProblem &&
+        _bloc.state == _Layer.hidden &&
+        !_choosing &&
+        widget.submenu == null) {
+      _bloc.add(_OverlayIntent.enter);
+    }
     if (widget.information?.generation != oldWidget.information?.generation) {
       if (widget.information == null) {
         _bloc.add(_OverlayIntent.dismiss);
@@ -345,7 +360,7 @@ class _OverlayState extends State<PlaybackOverlay> {
           ? null
           : widget.information;
       final actions = widget.controls(_primary);
-      final programme = info == null ? null : _programme();
+      final programme = info == null ? null : _subtitleMessage ?? _programme();
       final tracks = widget.message == null && widget.selectTrack != null
           ? widget.information?.tracks ??
                 (widget.search != null ? const <PlaybackTrack>[] : null)

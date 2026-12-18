@@ -59,7 +59,14 @@ Future<List<SubtitleOffer>?> submit(SubtitleLookup lookup) =>
 void main() {
   final errors = SubtitleSearchProblem.values;
   test('search and handoff codes are unique', () {
-    expect(errors.map((e) => e.code).toSet(), hasLength(errors.length));
+    final codes = errors.map((e) => e.code).toSet();
+    expect(codes, hasLength(errors.length));
+    expect(
+      codes.intersection(
+        TrackResult.values.map((e) => e.code).whereType<String>().toSet(),
+      ),
+      isEmpty,
+    );
     expect(
       {for (final error in errors) error: error.code},
       {
@@ -100,6 +107,26 @@ void main() {
         SubtitleSearchProblem.fileUnknown: 'OS899',
         SubtitleSearchProblem.fileMissing: 'OS818',
         SubtitleSearchProblem.fileRead: 'OS819',
+        SubtitleSearchProblem.fileChanged: 'OS822',
+        SubtitleSearchProblem.fileUnconfirmed: 'OS823',
+        SubtitleSearchProblem.restoreOff: 'OS824',
+        SubtitleSearchProblem.restoreOffUnconfirmed: 'OS825',
+        SubtitleSearchProblem.readChoiceUnknown: 'OS900',
+        SubtitleSearchProblem.readChoiceInvalid: 'OS901',
+        SubtitleSearchProblem.readChoiceBusy: 'OS902',
+        SubtitleSearchProblem.readChoiceClosed: 'OS903',
+        SubtitleSearchProblem.readChoiceFinished: 'OS904',
+        SubtitleSearchProblem.readChoiceStorage: 'OS905',
+        SubtitleSearchProblem.readChoiceMigration: 'OS906',
+        SubtitleSearchProblem.readChoiceDenied: 'OS907',
+        SubtitleSearchProblem.saveChoiceUnknown: 'OS910',
+        SubtitleSearchProblem.saveChoiceInvalid: 'OS911',
+        SubtitleSearchProblem.saveChoiceBusy: 'OS912',
+        SubtitleSearchProblem.saveChoiceClosed: 'OS913',
+        SubtitleSearchProblem.saveChoiceFinished: 'OS914',
+        SubtitleSearchProblem.saveChoiceStorage: 'OS915',
+        SubtitleSearchProblem.saveChoiceMigration: 'OS916',
+        SubtitleSearchProblem.saveChoiceDenied: 'OS917',
       },
     );
   });

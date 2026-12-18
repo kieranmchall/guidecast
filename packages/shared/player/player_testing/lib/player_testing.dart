@@ -5,7 +5,23 @@ import 'dart:typed_data';
 import 'package:player_core/player_core.dart';
 import 'package:test/test.dart';
 
-final class ScriptedPlayer extends SessionPlayer implements SubtitleAttachment {
+final class ScriptedPlayer extends SessionPlayer
+    implements SubtitleAttachment, SubtitleIdentity {
+  ScriptedPlayer({
+    this.videoFingerprint,
+    this.fileDigest,
+    this.initialSubtitle,
+  });
+  final String? videoFingerprint;
+  final String Function(SubtitleDocument)? fileDigest;
+  final int? initialSubtitle;
+
+  @override
+  String subtitleFileDigest(SubtitleDocument file) {
+    if (fileDigest == null) throw SubtitleLoadFailure.unsupported;
+    return fileDigest!(file);
+  }
+
   final _files = <int, SubtitleDocument>{};
   TracksChanged? _snapshot;
 
@@ -50,7 +66,7 @@ final class ScriptedPlayer extends SessionPlayer implements SubtitleAttachment {
       height: 720,
       fps: 60000 / 1001,
     ));
-    tracks();
+    tracks(subtitle: initialSubtitle);
     setPaused(false);
   }
 
@@ -71,6 +87,16 @@ final class ScriptedPlayer extends SessionPlayer implements SubtitleAttachment {
         ),
         audio,
         subtitle,
+        videoFingerprint: tune.kind == MediaKind.onDemand
+            ? videoFingerprint
+            : null,
+        attachedSubtitles: fileDigest == null
+            ? const {}
+            : Map.unmodifiable(
+                _files.map(
+                  (id, file) => MapEntry(id, subtitleFileDigest(file)),
+                ),
+              ),
       ),
     );
   }

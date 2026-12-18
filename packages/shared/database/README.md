@@ -28,3 +28,13 @@ Run `./tool/check.sh` for memory and temporary file contract tests, host consume
 Schema 13 indexes recent titles and positive watch positions. Movies and series use a provider date (epoch seconds, epoch milliseconds or ISO date/time, with UTC for missing offsets). Missing or invalid dates fall back to the first successful local import of that typed ID. Older installations only have the last successful section timestamp, so migration uses that when available. Unknown publication times sort at the epoch. Ties use title and ID. A temporarily absent listing retains only its first import time in the date table. Reset clears it.
 
 Both queries filter locks and the pending reset barrier before taking the requested number of rows. Recently added excludes hidden listings. A favourite can still be resumed from a hidden group. Unfinished episodes must exist in their parent series’ current cache. Cache replacement, checkpoints and watched edits invalidate the progress projection.
+
+### Subtitle preferences
+
+An additive migration creates `subtitle_choices` alongside the timing table.
+The key combines the movie or individual series episode with a strong opaque
+video fingerprint. Each row holds one SHA-256 file digest or NULL for explicit
+Off. No row leaves the player default untouched. The database stores no
+subtitle bytes, names, addresses, paths or raw validators. Reads and writes
+check current listing and episode access. Refresh preserves choices for stable
+IDs, and account reset removes preferences and timing corrections together.

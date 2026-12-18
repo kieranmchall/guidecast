@@ -19,8 +19,7 @@ Open the full-screen controls and select **Audio and subtitles**. The
 chooser lists embedded tracks by number and adds a recognised language
 when available. A check marks the current selection. Choose a track or
 **Subtitles off** to return focus to the picture. Back cancels and
-restores the control. A new tune discards previous choices, including
-IDs that also occur in the new stream.
+restores the control. Numeric track IDs are valid only for the current tune.
 
 Movies and episodes also offer **Search OpenSubtitles** when no tracks
 are present. The shipping build reports OS601 because it has no search
@@ -35,7 +34,21 @@ attaching plain SubRip cues, which then use the existing track, Off and
 timing controls. OS801–OS819 and OS899 distinguish file and attachment
 failures. If the video changes and the player cannot turn off old subtitles
 (OS820) or confirm removal (OS821), playback stops and offers Retry.
-This checkpoint does not download files or remember a choice.
+A host with a trusted, prepared local cache may also inject
+`XtreamOnDemandSession.resolveSubtitle`. Neither that resolver nor a download
+service is wired into the shipping app. Omitting the resolver disables both
+reading and recording subtitle preferences.
+
+A confirmed external file or explicit **Subtitles off** applies to one movie
+or individual episode and one strongly identified direct video. A new file
+replaces the old preference. Choosing an embedded track clears it. Starting
+with a default track or automatically turning captions off cannot overwrite
+a saved choice. Replay waits for resume and a known track selection, parses
+the prepared bytes again and checks their exact SHA-256 before attachment.
+Missing, invalid or changed bytes leave playback running. Open **Audio and
+subtitles** to search again. OS822 identifies changed bytes, OS823 a missing
+selection confirmation, OS824–OS825 failures restoring Off. OS900–OS907
+distinguish preference read failures and OS910–OS917 save failures.
 
 A failed selection keeps the current track and position. The chooser
 shows recovery guidance and a stable code. TRACK-101–TRACK-103 identify a stale

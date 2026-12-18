@@ -16,6 +16,13 @@ void _migrateOffsets(Database db) {
     CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
     PRIMARY KEY(kind,listing,episode,fingerprint)) WITHOUT ROWID''');
   db.prepare(_saveOffset).close();
+  db.execute('''CREATE TABLE IF NOT EXISTS subtitle_choices(
+    kind TEXT NOT NULL, listing TEXT NOT NULL, episode TEXT NOT NULL,
+    video TEXT NOT NULL CHECK(length(video)=64 AND video NOT GLOB '*[^0-9a-f]*'),
+    digest TEXT CHECK(digest IS NULL OR (length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*')),
+    CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
+    PRIMARY KEY(kind,listing,episode,video)) WITHOUT ROWID''');
+  db.prepare(_saveChoice).close();
 }
 
 SubtitleOffsets _offsetStore(_SqliteStore store) {
@@ -57,6 +64,61 @@ SubtitleOffsets _offsetStore(_SqliteStore store) {
             );
           } else {
             db.execute(_saveOffset, [...ids(key), value.inMilliseconds]);
+          }
+          saved = true;
+        }),
+      );
+      return saved;
+    },
+  );
+}
+
+const _saveChoice = '''
+  INSERT INTO subtitle_choices(kind,listing,episode,video,digest)
+  VALUES(?,?,?,?,?)
+  ON CONFLICT(kind,listing,episode,video)
+  DO UPDATE SET digest=excluded.digest
+''';
+
+SubtitleChoices _choiceStore(_SqliteStore store) {
+  final db = store._db;
+  List<String> ids(SubtitleKey key) => [
+    ...store._progressIds(key.item),
+    key.fingerprint,
+  ];
+  return SubtitleChoices(
+    read: (key) {
+      store._check();
+      return _storage(() {
+        // Distinguish a missing row from the NULL that records explicit Off.
+        final row = db.select(
+          '''
+          SELECT video,digest FROM (SELECT 1)
+          LEFT JOIN subtitle_choices
+          ON kind=?1 AND listing=?2 AND episode=?3 AND video=?4
+          WHERE EXISTS (${_SqliteStore._progressListing})''',
+          ids(key),
+        ).firstOrNull;
+        if (row == null) return null;
+        if (row['video'] == null) return const SubtitleChoice.none();
+        return switch (row['digest']) {
+          null => const SubtitleChoice.off(),
+          String digest => SubtitleChoice.file(digest),
+          _ => throw DatabaseFailure.invalid,
+        };
+      });
+    },
+    save: (key, value) {
+      store._check();
+      var saved = false;
+      _storage(
+        () => _atomic(db, () {
+          if (!store._progressAllowed(key.item)) return;
+          if (value.selected) {
+            db.execute(_saveChoice, [...ids(key), value.digest]);
+          } else {
+            db.execute('''DELETE FROM subtitle_choices
+            WHERE kind=? AND listing=? AND episode=? AND video=?''', ids(key));
           }
           saved = true;
         }),

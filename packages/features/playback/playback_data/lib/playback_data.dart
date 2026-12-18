@@ -9,10 +9,17 @@ import 'package:vault_core/vault_core.dart';
 
 part 'src/subtitle_offsets.dart';
 part 'src/prepared_subtitles.dart';
+part 'src/saved_subtitles.dart';
 
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
-  _TrackBinding(this.event, this.allowed, this.active, {bool timing = false}) {
+  _TrackBinding(
+    this.event,
+    this.allowed,
+    this.active, {
+    bool timing = false,
+    bool allowOff = false,
+  }) {
     final caps = event.capabilities;
     void add(
       List<int> ids,
@@ -34,7 +41,7 @@ final class _TrackBinding {
     }
 
     add(caps.audio, event.audio, event.audioLanguages, false);
-    if (caps.subtitles.isNotEmpty) {
+    if (allowOff || caps.subtitles.isNotEmpty) {
       _ids[PlaybackTrack(
             'Subtitles off',
             subtitle: true,
@@ -119,8 +126,14 @@ final class XtreamOnDemandSession
     this._vault,
     this._policy, {
     this.beginHistory,
+    this.resolveSubtitle,
   });
   final PlaybackHistory Function(OnDemandTarget item)? beginHistory;
+
+  /// Trusted synchronous lookup in a prepared, private local cache by digest.
+  /// Never perform I/O here. Omit to disable all choice reads and writes.
+  final List<int>? Function(String digest)? resolveSubtitle;
+  _SavedSubtitles? _saved;
   PlaybackHistory? _history;
   _Corrections? _corrections;
   Tune? _tune;
@@ -151,8 +164,22 @@ final class XtreamOnDemandSession
   StreamController<OnDemandProgress>? _output;
   _TrackBinding? _tracks;
   @override
-  TrackResult selectTrack(PlaybackTrack choice) =>
-      _tracks?.send(_engine, choice) ?? TrackResult.stale;
+  TrackResult selectTrack(PlaybackTrack choice) {
+    final binding = _tracks;
+    if (binding == null) return TrackResult.stale;
+    final result = binding.send(_engine, choice);
+    if (choice.subtitle &&
+        result == TrackResult.accepted &&
+        identical(binding, _tracks)) {
+      final id = binding._ids[choice];
+      _saved?.selected(
+        binding,
+        id: id,
+        digest: binding.event.attachedSubtitles[id],
+      );
+    }
+    return result;
+  }
 
   @override
   TimingResult timing(PlaybackTrack track, Duration? value) {
@@ -227,12 +254,25 @@ final class XtreamOnDemandSession
     PlaybackInformation? information;
     var position = Duration.zero;
     var phase = OnDemandPhase.loading;
+    final resolver = resolveSubtitle;
+    late final _SavedSubtitles? saved;
     void report(OnDemandPhase next, [ResumeFailure? problem]) {
       if (out.isClosed) return;
       phase = next;
       final active =
           phase == OnDemandPhase.playing || phase == OnDemandPhase.paused;
       if (active && resume != null) return;
+      final binding = _tracks;
+      if (active && saved != null && binding != null) {
+        saved.restore(this, binding);
+        if (out.isClosed) return;
+        if (information?.savedSubtitleProblem != saved.problem) {
+          information = information?.withTracks(
+            binding.choices,
+            savedSubtitleProblem: saved.problem,
+          );
+        }
+      }
       out.add((
         phase: phase,
         resumeFailure: problem,
@@ -242,6 +282,10 @@ final class XtreamOnDemandSession
       ));
       if (phase.terminal) _release(ended: phase == OnDemandPhase.ended);
     }
+
+    saved = _saved = resolver == null
+        ? null
+        : _SavedSubtitles(_db, item, resolver, () => report(phase));
 
     void resumeFailed(ResumeFailure problem) {
       if (!permitted()) return report(OnDemandPhase.denied);
@@ -389,12 +433,14 @@ final class XtreamOnDemandSession
             if (!permitted()) return report(OnDemandPhase.denied);
             corrections.observe(event, timing);
           }
+          saved?.observe(event, permitted);
           final tracks = _tracks = _TrackBinding(
             event,
             permitted,
             () =>
                 phase == OnDemandPhase.playing || phase == OnDemandPhase.paused,
             timing: _engine is SubtitleTiming,
+            allowOff: saved != null && event.videoFingerprint != null,
           );
           information = information?.withTracks(tracks.choices);
           seek = capabilities.seek;
@@ -518,6 +564,7 @@ final class XtreamOnDemandSession
     _history?.finish(ended);
     _history = null;
     _corrections = null;
+    _saved = null;
     _clearManualSeek();
     _tracks = null;
     _output?.close();

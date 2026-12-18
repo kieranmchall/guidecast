@@ -179,6 +179,8 @@ final class TracksChanged extends PlayerEvent {
     this.subtitleLanguages = const {},
     this.subtitleFingerprint,
     this.subtitleKnown = true,
+    this.videoFingerprint,
+    this.attachedSubtitles = const {},
   });
 
   /// Optional opaque SHA-256 digest of the active subtitle within this
@@ -191,6 +193,18 @@ final class TracksChanged extends PlayerEvent {
 
   /// A missing selection can mean Off only after successful readback.
   final bool subtitleKnown;
+
+  /// Opaque SHA-256 of a strongly identified direct video representation.
+  /// A weak, missing or invalidated validator cannot support restoration.
+  final String? videoFingerprint;
+
+  /// Attached track IDs in this snapshot and SHA-256 of their exact bytes.
+  final Map<int, String> attachedSubtitles;
+}
+
+/// Local identity only. Never transcode, normalise or fetch a subtitle.
+abstract interface class SubtitleIdentity {
+  String subtitleFileDigest(SubtitleDocument file);
 }
 
 enum SubtitleTimingFailure { invalidOffset, rejected, restore }

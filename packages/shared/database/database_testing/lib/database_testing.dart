@@ -20,6 +20,23 @@ final class MemoryDatabase implements LocalDatabase {
     bool Function(UnfinishedRow)? supported,
   }) => _unfinished(this, limit, supported);
 
+  final _choices = <SubtitleKey, SubtitleChoice>{};
+  @override
+  late final subtitleChoices = SubtitleChoices(
+    read: (key) => _progressAllowed(key.item)
+        ? _choices[key] ?? const SubtitleChoice.none()
+        : null,
+    save: (key, value) {
+      if (!_progressAllowed(key.item)) return false;
+      if (value.selected) {
+        _choices[key] = value;
+      } else {
+        _choices.remove(key);
+      }
+      return true;
+    },
+  );
+
   final _offsets = <SubtitleKey, Duration>{};
   @override
   late final subtitleOffsets = SubtitleOffsets(
@@ -645,6 +662,7 @@ final class MemoryDatabase implements LocalDatabase {
     progress.invalidate();
     _progress.clear();
     _offsets.clear();
+    _choices.clear();
     _video.clear();
     _favourites.clear();
     _events.add(DatabaseChange.reset);

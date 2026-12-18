@@ -12,6 +12,7 @@ String subtitleDigest(SubtitleDocument file) =>
 final class EmbeddedSubtitles {
   EmbeddedSubtitles._(this._file);
   final String _file;
+  String get videoFingerprint => _file;
 
   static final _strong = RegExp(r'^"[!#-~]{1,256}"$');
 

@@ -150,6 +150,7 @@ final class CatalogueTransaction {
 abstract interface class LocalDatabase {
   ProgressStore get progress;
   SubtitleOffsets get subtitleOffsets;
+  SubtitleChoices get subtitleChoices;
 
   /// Filter access and availability before applying the limit.
   List<UnfinishedRow> unfinishedTitles(

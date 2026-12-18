@@ -66,7 +66,27 @@ enum SubtitleSearchProblem implements Exception {
   fileSelection('OS817'),
   fileUnknown('OS899'),
   fileMissing('OS818'),
-  fileRead('OS819');
+  fileRead('OS819'),
+  fileChanged('OS822'),
+  fileUnconfirmed('OS823'),
+  restoreOff('OS824'),
+  restoreOffUnconfirmed('OS825'),
+  readChoiceUnknown('OS900'),
+  readChoiceInvalid('OS901'),
+  readChoiceBusy('OS902'),
+  readChoiceClosed('OS903'),
+  readChoiceFinished('OS904'),
+  readChoiceStorage('OS905'),
+  readChoiceMigration('OS906'),
+  readChoiceDenied('OS907'),
+  saveChoiceUnknown('OS910'),
+  saveChoiceInvalid('OS911'),
+  saveChoiceBusy('OS912'),
+  saveChoiceClosed('OS913'),
+  saveChoiceFinished('OS914'),
+  saveChoiceStorage('OS915'),
+  saveChoiceMigration('OS916'),
+  saveChoiceDenied('OS917');
 
   const SubtitleSearchProblem(this.code);
   final String code;

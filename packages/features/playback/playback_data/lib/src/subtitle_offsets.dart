@@ -28,12 +28,7 @@ final class _Corrections {
     problem = null;
     Duration? saved;
     try {
-      final key = _key = (
-        item: _item.episode == null
-            ? ProgressKey.movie(_item.providerId)
-            : ProgressKey.episode(_item.providerId, _item.streamId),
-        fingerprint: fingerprint,
-      );
+      final key = _key = (item: _progressKey(_item), fingerprint: fingerprint);
       saved = _db.subtitleOffsets.read(key);
     } catch (error) {
       problem = _storageProblem(error, writing: false);
