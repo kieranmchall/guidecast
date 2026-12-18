@@ -133,6 +133,14 @@ void _validateLegacyRows(Database db) {
   }
 }
 
+const _upsertChannelVideo = '''
+  INSERT INTO channel_video(id,codec,width,height,fps) VALUES(?,?,?,?,?)
+  ON CONFLICT(id) DO UPDATE SET codec=excluded.codec,width=excluded.width,
+  height=excluded.height,fps=excluded.fps
+  WHERE (codec,width,height,fps) IS NOT
+    (excluded.codec,excluded.width,excluded.height,excluded.fps)
+''';
+
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
@@ -248,7 +256,8 @@ void _migrate(Database db) {
     db.execute('''CREATE TABLE IF NOT EXISTS channel_video(
       id TEXT PRIMARY KEY NOT NULL, codec TEXT, width INTEGER,
       height INTEGER, fps REAL)''');
-    db.select('SELECT id,codec,width,height,fps FROM channel_video LIMIT 0');
+    // Validate the unique conflict target and columns without writing a row.
+    db.prepare(_upsertChannelVideo).close();
     if (version < 12) db.userVersion = 12;
     db.select(
       'SELECT g.kind,g.id,s.failures,s.retry_us,s.reset_pending FROM protected_groups g,pin_state s LIMIT 0',
@@ -1283,16 +1292,13 @@ final class _SqliteStore implements LocalDatabase {
     validateChannelVideo(video);
     if (!containsListing(LibraryKey(LibraryKind.live, id))) return;
     _storage(() {
-      _db.execute(
-        '''
-        INSERT INTO channel_video(id,codec,width,height,fps) VALUES(?,?,?,?,?)
-        ON CONFLICT(id) DO UPDATE SET codec=excluded.codec,width=excluded.width,
-        height=excluded.height,fps=excluded.fps
-        WHERE (codec,width,height,fps) IS NOT
-          (excluded.codec,excluded.width,excluded.height,excluded.fps)
-      ''',
-        [id, video.codec?.name, video.width, video.height, video.fps],
-      );
+      _db.execute(_upsertChannelVideo, [
+        id,
+        video.codec?.name,
+        video.width,
+        video.height,
+        video.fps,
+      ]);
       if (_db.updatedRows != 0) _events.add(DatabaseChange.guide);
     });
   }

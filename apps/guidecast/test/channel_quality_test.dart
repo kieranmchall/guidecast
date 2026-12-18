@@ -14,6 +14,7 @@ import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:player_core/player_core.dart';
+import 'package:player_mpv/player_mpv.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
@@ -50,7 +51,7 @@ void main() {
         ProviderCredentials('https://provider.invalid', 'test', 'fixture'),
       );
       handle.close();
-      var frames = 0;
+      final diagnostics = MpvDiagnostics();
       final player = ScriptedPlayer();
       final session = GuidecastSession(
         OriginPolicy(),
@@ -59,7 +60,7 @@ void main() {
         openDatabase: (_) => db,
         openVault: store.open,
         createPlayer: (_) => player,
-        decodedFrames: () => frames,
+        diagnostics: diagnostics,
         connect: (p) => ScopedNetworkClient(
           FakeNetworkTransport((_, _) => throw NetworkFailure.offline),
           p,
@@ -79,9 +80,8 @@ void main() {
       player.video(metadata);
       await settle();
       expect(db.channelVideos({'1', '2'}), isEmpty);
-      frames = 1;
-      player.setPosition(const Duration(seconds: 1));
-      await settle();
+      // No subsequent position or state event is needed for a still picture.
+      diagnostics.onFirstFrame!(1);
       expect(db.channelVideos({'1'})['1'], (
         codec: ChannelCodec.hevc,
         width: 3840,
@@ -96,11 +96,17 @@ void main() {
         height: 576,
         fps: null,
       ));
-      frames = 0;
       session.playback.tune(LiveChannel('2', label: 'Same'));
       await settle();
+      player.video(metadata);
+      await settle();
+      diagnostics.onFirstFrame!(1);
       player.publish(const VideoChanged(1, metadata));
+      await settle();
+      expect(db.channelVideos({'2'}), isEmpty);
       player.interrupt(PlayerFailure.refused);
+      await settle();
+      diagnostics.onFirstFrame!(2);
       await settle();
       expect(db.channelVideos({'2'}), isEmpty);
       expect(player.commands.where((s) => s == 'open'), hasLength(2));

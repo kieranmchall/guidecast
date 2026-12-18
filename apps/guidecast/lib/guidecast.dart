@@ -21,7 +21,7 @@ final class GuidecastSession {
     LocalDatabase Function(String) openDatabase = openLocalDatabase,
     CredentialVault Function(VaultAccount) openVault = createCredentialVault,
     PlayerEngine Function(OriginPolicy)? createPlayer,
-    int Function()? decodedFrames,
+    MpvDiagnostics? diagnostics,
     NetworkClient Function(OriginPolicy) connect = createNetworkClient,
   }) {
     final database = openDatabase(databasePath);
@@ -30,20 +30,17 @@ final class GuidecastSession {
       try {
         final network = connect(origins);
         try {
-          final diagnostics = MpvDiagnostics();
+          final video = diagnostics ?? MpvDiagnostics();
           final session = GuidecastSession._(
             origins,
             network,
             vault,
             database,
             createPlayer?.call(origins) ??
-                createMpvPlayer(origins, diagnostics: diagnostics),
+                createMpvPlayer(origins, diagnostics: video),
           );
-          if (createPlayer == null || decodedFrames != null) {
-            session._observations = _LiveObservations(
-              session,
-              decodedFrames ?? () => diagnostics.decodedFrames,
-            );
+          if (createPlayer == null || diagnostics != null) {
+            session._observations = _LiveObservations(session, video);
           }
           return session;
         } catch (_) {
@@ -92,19 +89,23 @@ final class GuidecastSession {
 /// The adapter clears its fresh-picture counter on each load. The playing
 /// notification itself (and a redraw or clock tick) never proves video.
 final class _LiveObservations {
-  _LiveObservations(this.session, this.decodedFrames) {
+  _LiveObservations(this.session, this.diagnostics) {
+    diagnostics.onFirstFrame = (generation) {
+      if (generation != _generation) return;
+      _confirmed = true;
+      _record();
+    };
     _player = session.player.events.listen((event) {
       if (event case PhaseChanged(phase: PlaybackPhase.opening)) {
         _generation = event.generation;
         _saved = null;
+        _confirmed = false;
       } else if (event.generation == _generation) {
         if (event is PlaybackFailed ||
             event is PhaseChanged &&
                 (event.phase == PlaybackPhase.stopped ||
                     event.phase == PlaybackPhase.ended)) {
           _generation = null;
-        } else if (event is PositionChanged && _saved == null) {
-          _record();
         }
       }
     });
@@ -113,25 +114,26 @@ final class _LiveObservations {
     });
   }
   final GuidecastSession session;
-  final int Function() decodedFrames;
+  final MpvDiagnostics diagnostics;
+  bool _confirmed = false;
   late final StreamSubscription<PlayerEvent> _player;
   late final StreamSubscription<LiveStatus> _live;
   int? _generation;
   ChannelVideo? _saved;
 
   void _record() {
+    if (!_confirmed || _generation == null) return;
     final live = session.playback;
     final id = live.channelId;
     final video = live.information;
     if (id == null || video == null || video.generation != _generation) return;
     final format = watchedVideo(
-      decodedFrames: decodedFrames(),
       codec: video.codec,
       width: video.width,
       height: video.height,
       fps: video.fps,
     );
-    if (format == null || format == _saved) return;
+    if (format == _saved) return;
     _saved = format;
     try {
       session.database.observeChannel(id, format);
@@ -141,6 +143,8 @@ final class _LiveObservations {
   }
 
   void close() {
+    diagnostics.onFirstFrame = null;
+    _generation = null;
     unawaited(_player.cancel());
     unawaited(_live.cancel());
   }

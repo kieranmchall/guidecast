@@ -227,15 +227,13 @@ typedef ChannelVideo = ({
   double? fps,
 });
 
-/// Never retain arbitrary provider strings or metadata from an audio-only tune.
-ChannelVideo? watchedVideo({
-  required int decodedFrames,
+/// Only known codec names and complete dimension pairs may be persisted.
+ChannelVideo watchedVideo({
   required String? codec,
   required int? width,
   required int? height,
   required double? fps,
 }) {
-  if (decodedFrames < 1) return null;
   return (
     codec: ChannelCodec.values.where((c) => c.label == codec).firstOrNull,
     width: height == null ? null : width,

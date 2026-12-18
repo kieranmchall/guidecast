@@ -45,8 +45,11 @@ enum MediaRefusal {
   restricted,
 }
 
-/// Optional per-engine observation for the trusted single-tune smoke check.
+/// Optional per-engine observations.
 final class MpvDiagnostics {
+  /// Synchronous notification for the first fresh picture of each active tune.
+  void Function(int generation)? onFirstFrame;
+
   // Per tune. A redraw, repeat or metadata update is not a decoded picture.
   int _frames = 0, _seek = 0;
   bool _delegatedOpen = false;
@@ -421,15 +424,19 @@ final class _Playback {
     final result = _draw(handle, w, h, _pixels);
     if (result < 0) throw PlayerFailure.decode;
     if (result == 1) {
-      if (engine._diagnostics != null && _status(handle, 12) == 1) {
-        engine._diagnostics!._frames++;
-      }
       engine._latest = (
         rgba: Uint8List.fromList(_pixels.asTypedList(length)),
         columns: w,
         rows: h,
       );
       if (engine._frames.hasListener) engine._frames.add(engine._latest);
+      final diagnostics = engine._diagnostics;
+      if (diagnostics != null && _status(handle, 12) == 1) {
+        diagnostics._frames++;
+        if (diagnostics._frames == 1 && tune.active) {
+          diagnostics.onFirstFrame?.call(id);
+        }
+      }
     }
   }
 
