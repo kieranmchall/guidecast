@@ -33,3 +33,5 @@ if [[ "$(lock_digest)" != "$lock_before" ]]; then
   exit 1
 fi
 python3 android/check.py --apkanalyzer "$analyzer" --aapt2 "$aapt2" --build "$build"
+# Exercise the update verifier against the actual unsigned outputs.
+(cd android && python3 -B -m unittest discover -s test -p unsigned_build.py)

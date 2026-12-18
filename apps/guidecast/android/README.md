@@ -73,13 +73,44 @@ manifest's transfer policy through the compiled resource table. The check
 requires a single default XML file and verifies all nine domain exclusions
 for both cloud backup and device transfer using APK Analyzer. It writes `SHA256SUMS.unsigned`
 beside `app-armeabi-v7a-release.apk` and `app-arm64-v8a-release.apk` in
-`apps/guidecast/build/app/outputs/flutter-apk/`.
+`apps/guidecast/build/app/outputs/flutter-apk/`. Finally, the build checks
+that SDK `apksigner verify` explicitly rejects each unsigned output. A missing
+tool, an execution error or a certificate mismatch cannot pass that test.
 
 No variant configures a signing identity. The unsigned outputs cannot be
 installed directly. Keep signing material and the stable certificate record
 outside this repository. A separately authorized private distribution must
 verify that certificate and generate new checksums over the final signed
 bytes. Never distribute a debug build, credentials, logs or test data.
+
+## Verify a privately signed update
+
+For a separately authorized update, put the two final APKs with the names
+above in a private directory outside this checkout. Set `ANDROID_HOME` to
+the absolute path of the trusted SDK described above. Take the previous
+build number and the public signing certificate's SHA-256 digest from the
+independent installation record. Use 64 hex digits without separators.
+Never derive the trusted digest from the APKs under test or supply key
+material. Take the expected new build number from the build record.
+
+For example, to check an update from build 1 to build 2, run
+
+```sh
+python3 -B apps/guidecast/android/verify_update.py "$APK_DIRECTORY" 1 2 "$CERTIFICATE_SHA256"
+```
+
+The read-only helper checks for an increasing version, reruns the package,
+TV manifest, native library and transfer policy checks on both files, and
+requires a single matching certificate. It verifies the v2 signer on API 26
+and checks API 26 and later together to detect a changed signer on newer TVs.
+It rejects rotation, ambiguous SDK reports and changes during inspection.
+Success prints two `SHA256SUMS` lines for the final bytes. Keep these with
+the corresponding private downloads and verify them before installation.
+On failure, withhold both APKs and recheck the build and certificate records.
+
+The local tests use synthetic ZIPs and simulated SDK reports. The unsigned
+job exercises only actual rejection. A signed pair, private distribution
+and an in-place device upgrade remain unverified until tested separately.
 
 ## Device evidence still required
 

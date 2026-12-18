@@ -1,0 +1,177 @@
+"""Synthetic ZIPs and SDK reports. No signing, keys, certificates or device."""
+from contextlib import redirect_stderr, redirect_stdout
+import hashlib
+from io import BytesIO, StringIO
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+import zipfile
+
+import check
+from test_backup import TABLE, TREE
+import verify_update
+
+
+PIN = "ab" * 32
+MARKER = "synthetic-detail"
+REPORT = f"""Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: {MARKER}
+Signer #1 certificate SHA-256 digest: {PIN}
+Signer #1 public key SHA-256 digest: {PIN}
+"""
+
+
+def result(report=REPORT, code=0, error=""):
+    return subprocess.CompletedProcess([], code, report, error)
+
+
+class UpdateChecks(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.args = [str(directory), "1", "2", PIN.upper()]
+        self.paths = []
+        for abi, (elf_class, machine) in check.TARGETS.items():
+            path = directory / f"app-{abi}-release.apk"
+            self.paths.append(path)
+            elf = b"\x7fELF" + bytes([elf_class, 1]) + bytes(12) + machine.to_bytes(2, "little")
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("res/a1.xml", b"")
+                for lib in ("libapp", "libflutter", "libsqlite3"):
+                    archive.writestr(f"lib/{abi}/{lib}.so", elf)
+
+        self.manifest = ET.parse(check.SOURCE / "AndroidManifest.xml").getroot()
+        self.manifest.set("package", check.APP)
+        self.manifest.set(check.NS + "versionCode", "2")
+        self.manifest.set(check.NS + "versionName", "0.0.2")
+        ET.SubElement(self.manifest, "uses-sdk", {check.NS + "minSdkVersion": "26"})
+        self.rules = (check.SOURCE / "res/xml/data_extraction_rules.xml").read_bytes()
+        self.enterContext(patch("verify_update.sdk_root", return_value=Path("/fake/sdk")))
+        self.run = self.enterContext(patch("subprocess.run", return_value=result()))
+        self.read = self.enterContext(patch("subprocess.check_output", side_effect=self.sdk))
+
+    def sdk(self, command, **options):
+        self.assertEqual(options["stderr"], subprocess.PIPE)
+        return {
+            ("manifest", "print"): ET.tostring(self.manifest),
+            ("dump", "xmltree", "--file", "AndroidManifest.xml"): TREE,
+            ("dump", "resources"): TABLE,
+            ("resources", "xml", "--file", "/res/a1.xml"): self.rules,
+        }[command[1:-1]]
+
+    def rejected(self, *args):
+        output = StringIO()
+        with redirect_stdout(output), redirect_stderr(output), self.assertRaises(SystemExit) as error:
+            verify_update.main(args or self.args)
+        self.assertFalse(output.getvalue())
+        self.assertFalse(any(value in str(error.exception).lower() for value in (MARKER, PIN)))
+
+    def test_both_final_hashes_only_after_verification_on_26_and_26_plus(self):
+        expected = "".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name + "\n"
+                           for p in self.paths)
+        newer = REPORT.replace("Scheme v3): false", "Scheme v3): true")
+        self.run.side_effect = [result(), result(newer)] * 2
+        output = StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            verify_update.main(self.args)
+        self.assertEqual(output.getvalue(), expected)
+        signer = Path("/fake/sdk/build-tools/36.0.0/apksigner")
+        self.assertEqual([call.args[0] for call in self.run.call_args_list], [
+            [signer, "verify", "--min-sdk-version", "26", *limit,
+             "--verbose", "--print-certs", "-Werr", path]
+            for path in self.paths for limit in (["--max-sdk-version", "26"], [])
+        ])
+        self.assertEqual(self.read.call_count, 8)
+        self.assertCountEqual(self.paths[0].parent.iterdir(), self.paths)
+
+    def test_missing_or_invalid_trusted_inputs_and_rollback(self):
+        for previous, build, pin in (("0", "2", PIN), ("1", "02", PIN), ("2", "2", PIN),
+                                     ("3", "2", PIN), ("1", "1000000000", PIN),
+                                     ("1", "2", PIN[:-1]), ("1", "2", MARKER)):
+            self.rejected(self.args[0], previous, build, pin)
+        self.rejected(*self.args[:-1])
+        self.paths[1].rename(self.paths[1].with_suffix(".other"))
+        self.rejected()
+        self.run.assert_not_called()
+
+    def test_wrong_certificate_on_either_abi_or_platform_even_with_matching_public_key(self):
+        for index in range(4):
+            self.run.side_effect = [result()] * index + [result(REPORT.replace(PIN, "cd" * 32, 1))]
+            self.rejected()
+
+    def test_unsigned_failed_ambiguous_or_rotated_report(self):
+        for invalid in (
+            result(code=1, error="DOES NOT VERIFY\n" + MARKER),
+            result(code=2, error=MARKER),
+            result(error=MARKER),
+            result(REPORT.replace("Verifies\n", "")),
+            result(REPORT.replace("Scheme v2): true", "Scheme v2): false")),
+            result(REPORT.replace("Scheme v3): false", "Scheme v3): true")),
+            result(REPORT.replace("Scheme v3.1): false", "Scheme v3.1): true")),
+            result(REPORT.replace("signers: 1", "signers: 2")),
+            result(REPORT.replace("certificate SHA-256", "public key SHA-256")),
+            result(REPORT + "Verified using v3 scheme (APK Signature Scheme v3): true\n"),
+            result(REPORT + f"Signer #1 certificate SHA-256 digest: {PIN}\n"),
+            result(REPORT + f"Signer #2 certificate SHA-256 digest: {PIN}\n"),
+            result(REPORT + "Signer #1 certificate lineage: " + MARKER),
+        ):
+            self.run.return_value = invalid
+            self.rejected()
+        self.read.assert_not_called()
+
+    def test_wrong_app_version_debug_and_sdk(self):
+        for node, key, value in (
+            (self.manifest, "package", MARKER),
+            (self.manifest, check.NS + "versionCode", "3"),
+            (self.manifest, check.NS + "versionCodeMajor", "1"),
+            (self.manifest, check.NS + "versionName", "0.0.3"),
+            (self.manifest.find("application"), check.NS + "debuggable", "true"),
+            (self.manifest.find("application"), check.NS + "testOnly", "true"),
+            (self.manifest.find("uses-sdk"), check.NS + "minSdkVersion", "27"),
+        ):
+            with patch.dict(node.attrib, {key: value}):
+                self.rejected()
+
+    def test_incomplete_backup_rules_and_wrong_native_split(self):
+        with patch.object(self, "rules", b"<data-extraction-rules/>"):
+            self.rejected()
+        self.paths[1].write_bytes(self.paths[0].read_bytes())
+        self.rejected()
+
+    def test_unsigned_checks_still_exclude_signature_entries(self):
+        path = self.paths[0]
+        args = (path, "armeabi-v7a", "analyzer", "aapt2", 2)
+        self.assertEqual(check.apk(*args), check.checksum(path))
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            header = BytesIO()
+            header.seek(archive.start_dir - 16)
+            header.write(b"APK Sig Block 42")
+        with patch.object(zipfile.ZipFile, "namelist", return_value=names + ["META-INF/TEST.SF"]):
+            with self.assertRaisesRegex(SystemExit, "Unexpected JAR signature"):
+                check.apk(*args)
+        with patch.object(Path, "open", return_value=header):
+            with self.assertRaisesRegex(SystemExit, "Unexpected APK signature"):
+                check.apk(*args)
+
+    def test_sdk_errors_are_private_and_changed_bytes_withhold_both_hashes(self):
+        self.run.side_effect = subprocess.TimeoutExpired(MARKER, 60)
+        self.rejected()
+
+        def replace_first_during_second(command, **options):
+            if command[-1] == self.paths[1]:
+                with zipfile.ZipFile(self.paths[0], "a") as archive:
+                    archive.comment = b"changed"
+            return result()
+
+        self.run.side_effect = replace_first_during_second
+        self.rejected()

@@ -103,7 +103,7 @@ def sources():
         ET.parse(resource)
     transfer_policy(ET.parse(SOURCE / "res/xml/data_extraction_rules.xml").getroot())
     subprocess.run([sys.executable, "-B", "-m", "unittest", "discover",
-                    "-s", "test", "-p", "test_backup.py"], cwd=ANDROID, check=True)
+                    "-s", "test", "-p", "test_*.py"], cwd=ANDROID, check=True)
     require("force-version-code-ignoring-abi=true" in
             (ANDROID / "gradle.properties").read_text().splitlines(),
             "Split version codes must share the requested build number")
@@ -121,25 +121,21 @@ def sources():
     print("TV launcher, SDK, backup and storage checks passed.")
 
 
-def apk(path, abi, analyzer, aapt2, build):
-    xml = subprocess.check_output([analyzer, "manifest", "print", path])
-    manifest(ET.fromstring(xml), build)
+def inspect_apk(path, abi, analyzer, aapt2, build):
+    # Keep raw SDK diagnostics, including any input paths, out of the report.
+    def read(*command, text=False):
+        return subprocess.check_output(command, text=text, stderr=subprocess.PIPE)
+
+    root = ET.fromstring(read(analyzer, "manifest", "print", path))
+    manifest(root, build)
     elf_class, machine = TARGETS[abi]
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
-        tree = subprocess.check_output([aapt2, "dump", "xmltree", "--file",
-                                        "AndroidManifest.xml", path], text=True)
-        table = subprocess.check_output([aapt2, "dump", "resources", path], text=True)
+        tree = read(aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", path, text=True)
+        table = read(aapt2, "dump", "resources", path, text=True)
         resource = transfer_resource(tree, table, names)
-        rules = subprocess.check_output([analyzer, "resources", "xml", "--file",
-                                         "/" + resource, path])
+        rules = read(analyzer, "resources", "xml", "--file", "/" + resource, path)
         transfer_policy(ET.fromstring(rules))
-        require(not any(n.upper().startswith("META-INF/") and
-                        n.upper().endswith((".SF", ".RSA", ".DSA", ".EC"))
-                        for n in names), "Unexpected JAR signature")
-        with path.open("rb") as binary:
-            binary.seek(archive.start_dir - 16)
-            require(binary.read(16) != b"APK Sig Block 42", "Unexpected APK signature")
         libs = [n for n in names if n.startswith("lib/") and n.endswith(".so")]
         require({n.split("/")[1] for n in libs} == {abi}, "Unexpected ABI in split")
         require({"libapp.so", "libflutter.so", "libsqlite3.so"} <=
@@ -150,8 +146,24 @@ def apk(path, abi, analyzer, aapt2, build):
             require(elf[:4] == b"\x7fELF" and elf[4:6] == bytes([elf_class, 1])
                     and int.from_bytes(elf[18:20], "little") == machine,
                     "Wrong native architecture")
+    return root
+
+
+def checksum(path):
     with path.open("rb") as binary:
         return hashlib.file_digest(binary, "sha256").hexdigest() + "  " + path.name
+
+
+def apk(path, abi, analyzer, aapt2, build):
+    inspect_apk(path, abi, analyzer, aapt2, build)
+    with zipfile.ZipFile(path) as archive:
+        require(not any(n.upper().startswith("META-INF/") and
+                        n.upper().endswith((".SF", ".RSA", ".DSA", ".EC"))
+                        for n in archive.namelist()), "Unexpected JAR signature")
+        with path.open("rb") as binary:
+            binary.seek(archive.start_dir - 16)
+            require(binary.read(16) != b"APK Sig Block 42", "Unexpected APK signature")
+    return checksum(path)
 
 
 def main():
