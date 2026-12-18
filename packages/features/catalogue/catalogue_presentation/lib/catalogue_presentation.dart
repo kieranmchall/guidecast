@@ -607,14 +607,16 @@ class CatalogueList extends StatelessWidget {
                 Future<void> playSelected(
                   Episode episode,
                   bool fromStart,
-                  void Function(String) advanced,
-                ) async {
-                  if (allowed() && episode.id.series == item.id) {
+                  void Function(String) advanced, {
+                  bool Function()? recheck,
+                }) async {
+                  final permitted = recheck ?? allowed;
+                  if (permitted() && episode.id.series == item.id) {
                     await playEpisode?.call(
                       dialog,
                       item,
                       episode,
-                      allowed,
+                      permitted,
                       fromStart,
                       (id) {
                         if (!dialog.mounted || !allowed()) return null;
@@ -643,15 +645,29 @@ class CatalogueList extends StatelessWidget {
                       .firstOrNull;
                   final episode = find(state.details);
                   final actions = viewingActions;
+                  // Revalidate the exact episode on rebuild and immediately
+                  // before dispatch. The same ID may now have another title.
+                  bool valid() =>
+                      dialog.mounted &&
+                      allowed() &&
+                      episode == find(titles.cached(item));
                   if (episode == null ||
                       actions == null ||
+                      !valid() ||
                       canPlayEpisode?.call(item, episode) != true) {
-                    return const GcStatus(
-                      message: 'This episode is no longer available.',
+                    return GcForm(
+                      children: [
+                        const GcStatus(
+                          message: 'This episode is no longer available.',
+                        ),
+                        GcButton(
+                          label: 'Back to Home',
+                          autofocus: true,
+                          onPressed: () => GcTheatre.dismissDetails(dialog),
+                        ),
+                      ],
                     );
                   }
-                  bool valid() =>
-                      allowed() && episode == find(titles.cached(item));
                   return GcPanel(
                     title: item.title,
                     child: GcForm(
@@ -660,7 +676,12 @@ class CatalogueList extends StatelessWidget {
                         actions(item, episode, null, valid, (restart) async {
                           if (requested || !valid()) return;
                           requested = true;
-                          await playSelected(episode, restart, (_) {});
+                          await playSelected(
+                            episode,
+                            restart,
+                            (_) {},
+                            recheck: valid,
+                          );
                           if (dialog.mounted) GcTheatre.dismissDetails(dialog);
                         }),
                       ],

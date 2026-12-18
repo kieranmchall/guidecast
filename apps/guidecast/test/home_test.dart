@@ -373,6 +373,31 @@ void main() {
         await tester.pumpAndSettle();
         expect(player.commands.last, 'stop');
         await returnTo(channel);
+        // The provider replaced the episode under the same stream ID
+        // while its details were open. Old buttons must not dispatch.
+        await tap(episode);
+        final stale = tester
+            .widget<GcButton>(
+              find.widgetWithText(GcButton, 'Resume from 04:00'),
+            )
+            .onPressed!;
+        final before = player.commands.length;
+        db.cacheEpisodes('1', 'Lighthouse', [
+          EpisodeRow('3', 'Replacement', format: 'mp4', season: 2, number: 1),
+        ]);
+        stale();
+        await tester.pumpAndSettle();
+        expect(player.commands, hasLength(before));
+        expect(find.textContaining('The beacon'), findsNothing);
+        expect(
+          find.text('This episode is no longer available.'),
+          findsOneWidget,
+        );
+        await returnTo(episode);
+        expect(
+          tester.widget<GcTile>(episode).detail,
+          'Replacement · Resume from 04:00',
+        );
         final group = LibraryKey(LibraryKind.movies, 'g');
         db.setProtected(group, enabled: true);
         await tester.pumpAndSettle();
