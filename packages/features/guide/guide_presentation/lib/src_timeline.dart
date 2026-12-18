@@ -171,7 +171,8 @@ class ScheduleBrowser extends StatefulWidget {
     super.key,
     required this.window,
     this.initialSlot,
-    this.exitToSearch,
+    this.exitToLibrary,
+    this.startInPreview = false,
     this.preview,
     this.openPreview,
     this.corrections,
@@ -182,7 +183,8 @@ class ScheduleBrowser extends StatefulWidget {
     this.favourite,
   });
   final WatchGuideWindow window;
-  final void Function()? exitToSearch;
+  final void Function()? exitToLibrary;
+  final bool startInPreview;
   final ({String id, DateTime at})? initialSlot;
   final GcVideoSurface? preview;
   final ({Object generation, void Function() open})? openPreview;
@@ -199,7 +201,7 @@ class ScheduleBrowser extends StatefulWidget {
 
 class _BrowserState extends State<ScheduleBrowser> {
   final _grid = FocusNode();
-  bool _entered = false;
+  bool _entered = false, _available = false;
   late final _ScheduleBloc _bloc;
   final _closeDetails = FocusNode();
 
@@ -291,11 +293,18 @@ class _BrowserState extends State<ScheduleBrowser> {
     return BlocConsumer<_ScheduleBloc, _GridState>(
       bloc: bloc,
       listener: (_, state) {
-        if (!_entered &&
-            widget.exitToSearch != null &&
-            state.view?.current != null) {
+        if (widget.exitToLibrary != null) {
+          final view = state.view;
+          final row = view?.current;
+          final visible = row != null && widget.allowed(row.id);
+          // Restore keyboard Back when the unavailable-state button leaves.
+          if (visible && !_available) GcFocus.afterLayout(_grid);
+          _available = visible;
+          // Consume the explicit Home preview request exactly once. A
+          // failed first read, later refresh or relock must not retune.
+          if (!_entered && widget.startInPreview && visible)
+            _activate(view!, true);
           _entered = true;
-          GcFocus.afterLayout(_grid);
         }
         if (_editing != state.view?.channel) _editing = null;
         if (_detailChannel != state.view?.channel) _detailChannel = null;
@@ -308,7 +317,7 @@ class _BrowserState extends State<ScheduleBrowser> {
         }
 
         final current = view?.current;
-        final exit = widget.exitToSearch;
+        final exit = widget.exitToLibrary;
         if (exit != null &&
             view != null &&
             (current == null || !widget.allowed(current.id))) {
@@ -316,7 +325,9 @@ class _BrowserState extends State<ScheduleBrowser> {
             children: [
               const GcStatus(message: 'This listing is no longer available.'),
               GcButton(
-                label: 'Back to Search',
+                label: widget.startInPreview
+                    ? 'Back to Home'
+                    : 'Back to Search',
                 autofocus: true,
                 onPressed: exit,
               ),
@@ -417,7 +428,7 @@ class _BrowserState extends State<ScheduleBrowser> {
           ),
           detailsPanel: details,
           returnToNow: () => move(GuideDirection.now),
-          returnToGroups: widget.exitToSearch ?? _back,
+          returnToGroups: widget.exitToLibrary ?? _back,
           details: () => bloc._send(_Activate(epoch, watch: false)),
           up: previous ? () => move(GuideDirection.up) : null,
           down: next ? () => move(GuideDirection.down) : null,

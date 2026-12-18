@@ -29,7 +29,11 @@ List<ListingRow> _recent(MemoryDatabase db, LibraryKind kind, int limit) {
   );
 }
 
-List<UnfinishedRow> _unfinished(MemoryDatabase db, int limit) {
+List<UnfinishedRow> _unfinished(
+  MemoryDatabase db,
+  int limit,
+  bool Function(UnfinishedRow)? supported,
+) {
   db._check();
   if (limit <= 0 || limit > ChannelPage.maximum) throw DatabaseFailure.invalid;
   final entries = db._progress.entries
@@ -45,23 +49,26 @@ List<UnfinishedRow> _unfinished(MemoryDatabase db, int limit) {
     return (a.key.episodeId ?? '').compareTo(b.key.episodeId ?? '');
   });
   return List.unmodifiable(
-    entries.take(limit).map((entry) {
-      final key = entry.key.listing;
-      final row = db._rows[key.kind]!.singleWhere((r) => r.id == key.id);
-      final episode = entry.key.episodeId == null
-          ? null
-          : db._episodes[(key.id, row.title)]!.rows.singleWhere(
-              (e) => e.id == entry.key.episodeId,
-            );
-      return (
-        listing: key,
-        title: row.title,
-        format: episode == null ? row.format : episode.format,
-        episodeId: episode?.id,
-        episodeTitle: episode?.title,
-        position: entry.value.position!,
-      );
-    }),
+    entries
+        .map((entry) {
+          final key = entry.key.listing;
+          final row = db._rows[key.kind]!.singleWhere((r) => r.id == key.id);
+          final episode = entry.key.episodeId == null
+              ? null
+              : db._episodes[(key.id, row.title)]!.rows.singleWhere(
+                  (e) => e.id == entry.key.episodeId,
+                );
+          return (
+            listing: key,
+            title: row.title,
+            format: episode == null ? row.format : episode.format,
+            episodeId: episode?.id,
+            episodeTitle: episode?.title,
+            position: entry.value.position!,
+          );
+        })
+        .where((row) => supported?.call(row) ?? true)
+        .take(limit),
   );
 }
 
@@ -168,6 +175,13 @@ void _homeContract(LocalDatabase Function() open) {
         null,
         'mp4',
       ]);
+      expect(
+        db
+            .unfinishedTitles(1, supported: (row) => row.format == 'mp4')
+            .single
+            .listing,
+        movie.listing,
+      );
       save(movie, second.add(const Duration(microseconds: 1)));
       expect(db.unfinishedTitles(1).single.listing, movie.listing);
       db.progress.markWatched(movie, second);

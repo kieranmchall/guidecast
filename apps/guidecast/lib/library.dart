@@ -17,10 +17,13 @@ import 'package:flutter/widgets.dart'
 import 'package:guide_application/guide_application.dart';
 import 'package:guide_data/guide_data.dart';
 import 'package:guide_presentation/guide_presentation.dart';
+import 'package:library_application/home.dart';
 import 'package:library_application/library_application.dart';
 import 'package:library_data/library_data.dart';
 import 'package:library_data/search.dart';
 import 'package:library_domain/library_domain.dart';
+import 'package:library_domain/search.dart';
+import 'package:library_presentation/home.dart';
 import 'package:library_presentation/library_presentation.dart';
 import 'package:library_presentation/search.dart';
 import 'package:navigation_presentation/navigation_presentation.dart';
@@ -35,6 +38,7 @@ import 'package:protection_presentation/protection_presentation.dart';
 
 import 'channel_directory.dart';
 import 'guidecast.dart';
+import 'home.dart';
 import 'search.dart';
 import 'video.dart';
 
@@ -90,6 +94,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   late ManageFavourites _favourites;
   late ManageHistory _history;
   late StoredSearch _search;
+  late ObserveHome _home;
   late ProviderGuide _providerGuide;
   GuideBloc? _guide;
   WatchGuideWindow? _window;
@@ -176,16 +181,19 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           now: widget.now,
         ),
       );
+      bool allowed(FavouriteId item) =>
+          mounted &&
+          !_resetting &&
+          !_lockedOut &&
+          _protection!.policy.mayOpen((
+            family: Family.values.byName(item.family.name),
+            id: item.id,
+          ), const []);
       _favourites = ManageFavourites(
         StoredFavourites(session.database),
-        (item) =>
-            !_resetting &&
-            !_lockedOut &&
-            _protection!.policy.mayOpen((
-              family: Family.values.byName(item.family.name),
-              id: item.id,
-            ), const []),
+        allowed,
       );
+      _home = homeFeed(session.database, allowed);
       _groups = {
         for (final shelf in Shelf.values)
           shelf: OrganiseGroups(
@@ -588,6 +596,30 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     );
     Widget Function(FocusNode) section(Shelf shelf) =>
         (back) => groups(shelf, back, catalogue(shelf, back));
+    bool current() => mounted && !_resetting && !_lockedOut;
+    Future<void> openLocal(
+      BuildContext context,
+      SearchHit hit,
+      FocusNode field, {
+      bool fromHome = false,
+      String? resumeEpisode,
+    }) => openLocalResult(
+      context,
+      hit,
+      source: _search,
+      fromHome: fromHome,
+      resumeEpisode: resumeEpisode,
+      current: current,
+      session: _session!,
+      guide: _providerGuide,
+      surface: _video!,
+      now: widget.now,
+      catalogue: (shelf) => catalogue(shelf, field),
+      selection: selection,
+      available: _available,
+      onTune: widget.onTune,
+      preview: widget.livePreview,
+    );
     return ProtectionGate(
       bloc: protection,
       reset: _reset,
@@ -649,20 +681,18 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           source: _search,
           field: field,
           back: back,
-          open: (context, hit) => openSearchResult(
+          open: (context, hit) => openLocal(context, hit, field),
+        ),
+        home: (fallback, shortcuts) => HomeShelves(
+          feed: _home,
+          fallback: fallback,
+          shortcuts: shortcuts,
+          open: (context, card) => openLocal(
             context,
-            hit,
-            source: _search,
-            current: () => mounted && !_resetting && !_lockedOut,
-            session: _session!,
-            guide: _providerGuide,
-            surface: _video!,
-            now: widget.now,
-            catalogue: (shelf) => catalogue(shelf, field),
-            selection: selection,
-            available: _available,
-            onTune: widget.onTune,
-            preview: widget.livePreview,
+            homeDestination(card),
+            fallback,
+            fromHome: true,
+            resumeEpisode: card.episode,
           ),
         ),
         movies: section(Shelf.movies),

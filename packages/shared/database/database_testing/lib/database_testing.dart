@@ -14,7 +14,10 @@ final class MemoryDatabase implements LocalDatabase {
   List<ListingRow> recentTitles(LibraryKind kind, int limit) =>
       _recent(this, kind, limit);
   @override
-  List<UnfinishedRow> unfinishedTitles(int limit) => _unfinished(this, limit);
+  List<UnfinishedRow> unfinishedTitles(
+    int limit, {
+    bool Function(UnfinishedRow)? supported,
+  }) => _unfinished(this, limit, supported);
 
   final _progress = <ProgressKey, WatchProgress>{};
   bool _progressAllowed(ProgressKey key) {

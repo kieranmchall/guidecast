@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:library_application/home.dart';
 import 'package:library_domain/home.dart';
 import 'package:library_domain/library_domain.dart';
+import 'package:library_domain/search.dart';
 import 'package:library_presentation/home.dart';
 
 final class _Library implements HomeRepository {
@@ -76,6 +77,7 @@ void main() {
         final launches = <HomeCard>[];
         final done = Completer<void>();
         var allowed = true;
+        Object? routeError;
         final feed = ObserveHome(data, (_) => allowed);
         await tester.pumpWidget(
           GcApp(
@@ -94,6 +96,7 @@ void main() {
                     feed: feed,
                     fallback: fallback,
                     open: (_, card) async {
+                      if (routeError case final error?) throw error;
                       launches.add(card);
                       await done.future;
                     },
@@ -181,6 +184,23 @@ void main() {
         await tester.tap(find.text('Journey'));
         await tester.pumpAndSettle();
         expect(launches, [episode, movie]);
+        for (final (error, code) in [
+          (SearchFailure.closed, 'HM-S102'),
+          (StateError('private payload'), 'HM-S100'),
+        ]) {
+          routeError = error;
+          tile('Journey').onPressed();
+          await tester.pumpAndSettle();
+          expect(
+            find.textContaining('Check local storage and try again. ($code)'),
+            findsOneWidget,
+          );
+          expect(find.textContaining('private payload'), findsNothing);
+          await tester.tap(find.text('Retry Home'));
+          await tester.pumpAndSettle();
+          expect(find.textContaining(code), findsNothing);
+        }
+        routeError = null;
         final relocked = tile('Journey').onPressed;
         allowed = false;
         relocked();

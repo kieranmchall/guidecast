@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:catalogue_presentation/catalogue_presentation.dart';
 import 'package:design_system/design_system.dart';
@@ -12,12 +14,14 @@ import 'package:playback_presentation/playback_presentation.dart';
 
 import 'guidecast.dart';
 
-/// Keep Search mounted underneath each destination. The captured source is
+/// Keep Home or Search mounted underneath each destination. The captured source is
 /// scoped to this session and must approve the original selection each time.
-Future<void> openSearchResult(
+Future<void> openLocalResult(
   BuildContext context,
   SearchHit hit, {
   required StoredSearch source,
+  required bool fromHome,
+  required String? resumeEpisode,
   required bool Function() current,
   required GuidecastSession session,
   required ProviderGuide guide,
@@ -60,14 +64,27 @@ Future<void> openSearchResult(
         rating: row.rating,
       ),
       allowed,
+      resumeEpisode: resumeEpisode,
     );
     if (failure case final error?) throw error;
     return;
   }
 
   var active = true;
-  bool accessible(String id) =>
-      active && id == hit.id && allowed() && available(id);
+  bool accessible(String id) {
+    if (!active || id != hit.id || !allowed()) return false;
+    try {
+      return available(id);
+    } catch (error) {
+      failure = error is SearchFailure ? error : SearchFailure.unknown;
+      return false;
+    }
+  }
+
+  void stopPreview() {
+    if (session.playback.channelId == hit.id) session.playback.stop();
+  }
+
   if (!available(hit.id)) return;
   final window = WatchGuideWindow(
     LocalSchedule(
@@ -85,6 +102,11 @@ Future<void> openSearchResult(
   );
   final navigation = ScheduleNavigation();
   final memory = GcBrowseMemory();
+  // A replaced or relocked channel must also stop when the live view is
+  // behind full-screen controls, or its next schedule read fails.
+  final access = source.changes.listen((_) {
+    if (active && !accessible(hit.id)) stopPreview();
+  });
   try {
     await GcTheatre.open(
       context,
@@ -97,8 +119,8 @@ Future<void> openSearchResult(
           memory: memory,
           items: [
             (
-              label: 'Back to Search',
-              icon: GcSymbol.search,
+              label: fromHome ? 'Back to Home' : 'Back to Search',
+              icon: fromHome ? GcSymbol.home : GcSymbol.search,
               open: close,
               focus: null,
             ),
@@ -112,7 +134,8 @@ Future<void> openSearchResult(
             channels: (play, video) => GcGuideViewport(
               child: ScheduleBrowser(
                 window: window,
-                exitToSearch: close,
+                exitToLibrary: close,
+                startInPreview: fromHome,
                 initialSlot: hit.start == null
                     ? null
                     : (id: hit.id, at: hit.start!),
@@ -132,9 +155,14 @@ Future<void> openSearchResult(
         ),
       ),
     );
+  } catch (_) {
+    stopPreview();
+    rethrow;
   } finally {
+    // Successful pops release playback through LiveBrowser.dispose.
     active = false;
     window.dispose();
+    unawaited(access.cancel());
   }
   if (failure case final error?) throw error;
 }

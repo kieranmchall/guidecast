@@ -150,7 +150,10 @@ abstract interface class LocalDatabase {
   ProgressStore get progress;
 
   /// Filter access and availability before applying the limit.
-  List<UnfinishedRow> unfinishedTitles(int limit);
+  List<UnfinishedRow> unfinishedTitles(
+    int limit, {
+    bool Function(UnfinishedRow)? supported,
+  });
   List<ListingRow> recentTitles(LibraryKind kind, int limit);
 
   /// Protection is independent of group order and hidden status. Grants

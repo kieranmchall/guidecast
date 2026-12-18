@@ -5,7 +5,8 @@ import 'package:library_domain/library_domain.dart';
 /// The same committed catalogue and access filters as the library browser.
 /// No provider, artwork resolver or playback session is required.
 final class LocalHome implements HomeRepository {
-  LocalHome(this._database);
+  LocalHome(this._database, {this.supported});
+  final bool Function(UnfinishedRow)? supported;
   final LocalDatabase _database;
 
   @override
@@ -19,7 +20,7 @@ final class LocalHome implements HomeRepository {
       if (shelf == HomeShelf.unfinished) {
         return List.unmodifiable(
           _database
-              .unfinishedTitles(limit)
+              .unfinishedTitles(limit, supported: supported)
               .map(
                 (row) => (
                   item: (

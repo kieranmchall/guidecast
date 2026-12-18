@@ -308,9 +308,12 @@ T _storage<T>(T Function() operation) {
 final class _SqliteStore implements LocalDatabase {
   _SqliteStore(this._db, this._path);
   @override
-  List<UnfinishedRow> unfinishedTitles(int limit) {
+  List<UnfinishedRow> unfinishedTitles(
+    int limit, {
+    bool Function(UnfinishedRow)? supported,
+  }) {
     _check();
-    return _storage(() => _unfinished(_db, limit));
+    return _storage(() => _unfinished(_db, limit, supported));
   }
 
   @override

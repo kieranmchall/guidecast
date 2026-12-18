@@ -72,10 +72,15 @@ List<ListingRow> _recent(Database db, LibraryKind kind, int limit) {
   );
 }
 
-List<UnfinishedRow> _unfinished(Database db, int limit) {
+List<UnfinishedRow> _unfinished(
+  Database db,
+  int limit,
+  bool Function(UnfinishedRow)? supported,
+) {
   if (limit <= 0 || limit > ChannelPage.maximum) throw DatabaseFailure.invalid;
-  final rows = db.select(
-    '''
+  // Stream the ordered index until the supported shelf fills. A format
+  // change must not crowd older playable checkpoints out of the result.
+  final query = db.prepare('''
     SELECT c.kind,c.id,c.title,e.id AS episode_id,e.title AS episode_title,p.position_us,
       CASE WHEN c.kind='movies' THEN c.format ELSE e.format END AS format
     FROM watch_progress p JOIN channels c ON c.kind=p.kind AND c.id=p.listing
@@ -83,13 +88,14 @@ List<UnfinishedRow> _unfinished(Database db, int limit) {
     LEFT JOIN episodes e ON e.series=s.id AND e.id=p.episode
     WHERE p.position_us IS NOT NULL AND (c.kind='movies' OR e.id IS NOT NULL)
       AND ${_SqliteStore._playable}
-    ORDER BY p.updated_us DESC,p.kind,p.listing,p.episode LIMIT ?
-  ''',
-    [limit],
-  );
-  return List.unmodifiable(
-    rows.map(
-      (row) => (
+    ORDER BY p.updated_us DESC,p.kind,p.listing,p.episode
+  ''');
+  final result = <UnfinishedRow>[];
+  try {
+    final cursor = query.selectCursor();
+    while (result.length < limit && cursor.moveNext()) {
+      final row = cursor.current;
+      final candidate = (
         listing: LibraryKey(
           LibraryKind.values.byName(row['kind'] as String),
           row['id'] as String,
@@ -99,7 +105,11 @@ List<UnfinishedRow> _unfinished(Database db, int limit) {
         episodeId: row['episode_id'] as String?,
         episodeTitle: row['episode_title'] as String?,
         position: Duration(microseconds: row['position_us'] as int),
-      ),
-    ),
-  );
+      );
+      if (supported?.call(candidate) ?? true) result.add(candidate);
+    }
+    return List.unmodifiable(result);
+  } finally {
+    query.close();
+  }
 }
