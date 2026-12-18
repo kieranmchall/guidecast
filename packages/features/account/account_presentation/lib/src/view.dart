@@ -9,8 +9,14 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'bloc.dart';
 
 class SignInPage extends StatefulWidget {
-  const SignInPage({super.key, required this.bloc, this.signedIn});
+  const SignInPage({
+    super.key,
+    required this.bloc,
+    this.signedIn,
+    this.usesKeychain = false,
+  });
   final Widget? signedIn;
+  final bool usesKeychain;
   final AccountBloc bloc;
   @override
   State<SignInPage> createState() => _SignInPageState();
@@ -107,6 +113,18 @@ class _SignInPageState extends State<SignInPage> {
     },
   );
 
+  String _message(SignInFailure reason) {
+    if (!widget.usesKeychain) {
+      if (reason == SignInFailure.accessDenied) {
+        return 'Guidecast can’t read your saved login. Try again or sign in again with your TV provider. Your library is still saved.';
+      }
+      if (reason == SignInFailure.storage) {
+        return 'Guidecast can’t access secure storage. Unlock your device and try again. If the problem continues, restart your device.';
+      }
+    }
+    return _signInMessage(reason);
+  }
+
   Widget _form(AccountState state) {
     final editable = state.phase == AccountPhase.editing;
     return GcPage(
@@ -179,7 +197,7 @@ class _SignInPageState extends State<SignInPage> {
   }
 }
 
-String _message(SignInFailure reason) => switch (reason) {
+String _signInMessage(SignInFailure reason) => switch (reason) {
   SignInFailure.address =>
     'Enter a valid server address without a username, password or query.',
   SignInFailure.fields => 'Enter both your username and password.',

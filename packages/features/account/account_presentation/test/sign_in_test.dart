@@ -153,7 +153,11 @@ void main() {
     expect(bloc.state.phase, AccountPhase.checking);
   });
 
-  Future<void> show(WidgetTester tester, {bool tv = false}) async {
+  Future<void> show(
+    WidgetTester tester, {
+    bool tv = false,
+    bool usesKeychain = true,
+  }) async {
     bloc = AccountBloc(SignIn(repo));
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = tv
@@ -163,7 +167,7 @@ void main() {
     await tester.pumpWidget(
       GcApp(
         tv: tv,
-        home: SignInPage(bloc: bloc),
+        home: SignInPage(bloc: bloc, usesKeychain: usesKeychain),
       ),
     );
     await tester.pumpAndSettle();
@@ -180,6 +184,48 @@ void main() {
     final platform = tv ? 'tv' : 'desktop';
     final next = tv ? LogicalKeyboardKey.arrowDown : LogicalKeyboardKey.tab;
     final activate = tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter;
+    for (final denied in [true, false]) {
+      testWidgets(
+        '$platform device storage recovery gives relevant guidance (denied $denied)',
+        (tester) async {
+          repo.accessDenied = denied;
+          repo.denied = !denied;
+          await show(tester, tv: tv, usesKeychain: false);
+          expect(
+            find.textContaining(RegExp('keychain', caseSensitive: false)),
+            findsNothing,
+          );
+          expect(
+            find.textContaining(
+              denied ? 'Your library is still saved' : 'Unlock your device',
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.text('Sign in again'),
+            denied ? findsOneWidget : findsNothing,
+          );
+          expect(
+            tester
+                .widget<GcButton>(find.byType(GcButton).first)
+                .focusNode!
+                .hasFocus,
+            isTrue,
+          );
+          await tester.sendKeyEvent(activate);
+          await tester.pumpAndSettle();
+          expect(bloc.state.phase, AccountPhase.recovery);
+          expect(repo.requests, 0);
+          if (denied) {
+            await tester.sendKeyEvent(next);
+            await tester.pumpAndSettle();
+            await tester.sendKeyEvent(activate);
+            await tester.pumpAndSettle();
+            expect(find.byType(GcPasswordField), findsOneWidget);
+          }
+        },
+      );
+    }
     testWidgets(
       '$platform saved login denial offers sign-in and offline retry',
       (tester) async {
