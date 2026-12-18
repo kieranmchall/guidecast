@@ -33,7 +33,7 @@ function Expand-GuidecastMedia([string]$MediaArchive, [string]$MediaSha256, [str
     Assert-GuidecastX64 "$Destination/libmpv-2.dll"
 }
 
-function Copy-GuidecastStage([string]$Runner, [string]$Media, [string]$Stage) {
+function Copy-GuidecastHost([string]$Runner, [string]$Stage) {
     if (Test-Path -LiteralPath $Stage) { throw 'Installer staging directory must be new.' }
     $null = [IO.Directory]::CreateDirectory($Stage)
     foreach ($name in $RuntimeFiles) {
@@ -51,6 +51,10 @@ function Copy-GuidecastStage([string]$Runner, [string]$Media, [string]$Stage) {
     foreach ($asset in 'app.so', 'icudtl.dat', 'flutter_assets') {
         Copy-Item -LiteralPath "$Runner/data/$asset" -Destination "$Stage/data" -Recurse
     }
+}
+
+function Copy-GuidecastStage([string]$Runner, [string]$Media, [string]$Stage) {
+    Copy-GuidecastHost $Runner $Stage
     Copy-Item -LiteralPath "$Media/NOTICES.txt" -Destination "$Stage/MEDIA-NOTICES.txt"
     Copy-Item -LiteralPath "$Media/libmpv-2.dll" -Destination $Stage
 }
@@ -77,6 +81,7 @@ $WindowsInbox = @(
     'gdi32.dll', 'gdiplus.dll', 'hid.dll', 'imm32.dll', 'iphlpapi.dll',
     'kernel32.dll', 'kernelbase.dll', 'ksuser.dll', 'mpr.dll', 'msimg32.dll',
     'msvcrt.dll', 'ncrypt.dll', 'netapi32.dll', 'normaliz.dll', 'ntdll.dll',
+    'oleacc.dll', 'uiautomationcore.dll',
     'ole32.dll', 'oleaut32.dll', 'opengl32.dll', 'powrprof.dll', 'propsys.dll',
     'psapi.dll', 'rpcrt4.dll', 'secur32.dll', 'setupapi.dll', 'shell32.dll',
     'shcore.dll', 'shlwapi.dll', 'ucrtbase.dll', 'user32.dll', 'userenv.dll',

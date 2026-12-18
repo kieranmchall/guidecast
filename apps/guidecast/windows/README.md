@@ -4,7 +4,7 @@ Target Windows 10 and 11 with a standard local account. This is an **unsigned pr
 
 ## Build and check
 
-Use x64 PowerShell 7.2+, Flutter 3.50.3 with Dart 3.14.3, Visual Studio 2022 Desktop development with C++ including the Windows SDK, CMake and x64 Visual C++ redistributable files. The synthetic TLS test requires OpenSSL on PATH. Start in a clean checkout at the repository root with no provider variables set.
+Use x64 PowerShell 7.2+, Flutter 3.50.3 with Dart 3.14.3, Visual Studio 2022 Desktop development with C++ including the Windows SDK, CMake and x64 Visual C++ redistributable files. The synthetic TLS test requires OpenSSL on PATH. The host check uses Visual Studio’s x64 dumpbin to check the staged release executable and DLLs against the same dependency list as the installer. Start in a clean checkout at the repository root with no provider variables set.
 
 ```powershell
 flutter pub get --enforce-lockfile

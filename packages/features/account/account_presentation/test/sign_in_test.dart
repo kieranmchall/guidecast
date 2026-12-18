@@ -187,6 +187,38 @@ void main() {
     final platform = tv ? 'tv' : 'desktop';
     final next = tv ? LogicalKeyboardKey.arrowDown : LogicalKeyboardKey.tab;
     final activate = tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter;
+    for (final denied in [true, false]) {
+      testWidgets(
+        '$platform Keychain recovery keeps the storage code (denied $denied)',
+        (tester) async {
+          repo.storage = LoginStorageError(
+            LoginStorageStep.restore,
+            denied ? LoginStorageCause.denied : LoginStorageCause.unavailable,
+          );
+          await show(tester, tv: tv, usesKeychain: true);
+          expect(
+            find.textContaining(denied ? '(SI101)' : '(SI102)'),
+            findsOneWidget,
+          );
+          expect(
+            find.textContaining(
+              denied ? 'Allow Keychain access' : 'Unlock your login keychain',
+            ),
+            findsOneWidget,
+          );
+          expect(find.text('Sign in again'), findsOneWidget);
+          expect(
+            tester
+                .widget<GcButton>(find.byType(GcButton).first)
+                .focusNode!
+                .hasFocus,
+            isTrue,
+          );
+          expect(repo.requests, 0);
+        },
+      );
+    }
+
     testWidgets('$platform damaged login does not offer an identity change', (
       tester,
     ) async {

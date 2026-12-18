@@ -38,4 +38,39 @@ try {
 }
 
 Build-GuidecastHost
+
+# Check the actual staged host and redistributables even when the reviewed
+# decoder archive is unavailable. Use the x64 tools from Visual Studio.
+. "$PSScriptRoot/packaging.ps1"
+$vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
+$tools = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe')
+if ($LASTEXITCODE -ne 0 -or $tools.Count -eq 0) { throw 'Missing x64 import inspector.' }
+$dumpbin = $tools[0]
+$stage = Join-Path "$AppRoot/build/windows" "host-imports-$([Guid]::NewGuid().ToString('N'))"
+try {
+    Copy-GuidecastHost $Runner $stage
+    foreach ($binary in (Get-ChildItem -LiteralPath $stage -File)) {
+        $dependencies = & $dumpbin /nologo /dependents $binary.FullName
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect host imports.' }
+        # Feed the same strict dependency check used for the complete installer.
+        $table = @(foreach ($line in $dependencies) {
+            if ($line -match '^\s+(\S.*\.(?:dll|drv))\s*$') { "DLL Name: $($Matches[1])" }
+        })
+        if ($env:GITHUB_ACTIONS -eq 'true') {
+            # Only allow simple module names from this synthetic release host.
+            foreach ($row in $table) {
+                if ($row -match '^DLL Name: ([a-z0-9][a-z0-9_.-]{0,79}\.(dll|drv))$') {
+                    $module = $Matches[1]
+                    if ($module -notin $WindowsInbox -and !(Test-Path -LiteralPath "$stage/$module" -PathType Leaf)) {
+                        Write-Host "Unresolved release host import $module"
+                    }
+                }
+            }
+        }
+        Assert-GuidecastImports -Path $binary.FullName -Stage $stage -Table $table
+    }
+} finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+}
+Write-Host 'Staged release host import checks passed.'
 Write-Host 'Windows contracts, host setup and unsigned x64 runner passed. Installer and media not exercised.'
