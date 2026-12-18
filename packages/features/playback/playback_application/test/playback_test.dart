@@ -8,6 +8,8 @@ import 'package:test/test.dart';
 class _Transport implements LiveTransport {
   @override
   PlaybackInformation? get information => null;
+  @override
+  LiveIncompatibility? incompatibility;
   final calls = <LiveFormat>[];
   final attempts = <StreamController<LiveEvent>>[];
   bool active = false;
@@ -112,6 +114,61 @@ void main() {
       expect(session.status, LiveStatus.failed);
     });
   });
+  test('terminal attempts preserve both causes and retry clears them', () {
+    fakeAsync((time) {
+      session.tune(channel);
+      transport.incompatibility = const LiveIncompatibility(
+        LiveFormat.hls,
+        LiveOperation.refresh,
+        LiveCause.missing,
+      );
+      transport.attempts.last.add(LiveEvent.incompatible);
+      time.elapse(const Duration(seconds: 1));
+      expect(session.incompatibilities, isEmpty);
+      transport.incompatibility = const LiveIncompatibility(
+        LiveFormat.transportStream,
+        LiveOperation.player,
+        LiveCause.frameLimit,
+      );
+      transport.attempts.last.add(LiveEvent.incompatible);
+      time.flushMicrotasks();
+      expect(session.status, LiveStatus.failed);
+      expect(session.incompatibilities.map((issue) => issue.code), [
+        'H201',
+        'T321',
+      ]);
+      session.retry();
+      expect(session.incompatibilities, isEmpty);
+      session.stop();
+      expect(session.incompatibilities, isEmpty);
+    });
+  });
+  for (final event in [
+    LiveEvent.playing,
+    LiveEvent.rejected,
+    LiveEvent.failed,
+    LiveEvent.blocked,
+    LiveEvent.providerLimit,
+  ]) {
+    test('fallback $event clears the first incompatibility', () {
+      fakeAsync((time) {
+        session.tune(channel);
+        transport.attempts.single.add(LiveEvent.incompatible);
+        time.elapse(const Duration(seconds: 1));
+        transport.attempts.last.add(event);
+        time.flushMicrotasks();
+        expect(session.incompatibilities, isEmpty);
+        if (event == LiveEvent.playing) {
+          transport.attempts.last.add(LiveEvent.incompatible);
+          time.flushMicrotasks();
+          expect(
+            session.incompatibilities.single.format,
+            LiveFormat.transportStream,
+          );
+        }
+      });
+    });
+  }
   test('switch and Back invalidate late failures and scheduled retries', () {
     fakeAsync((time) {
       session.tune(channel);

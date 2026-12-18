@@ -83,6 +83,12 @@ The operation is captured at request start. `open` covers initial loading, `read
 
 The response stage identifies the responding side as `provider` or `delegated`. Fixed refusal reasons are `missingRedirect`, `emptyRedirect`, `invalidRedirect`, `crossOrigin`, `sameOriginPolicy` and `redirectLimit`. A local policy refusal during connection or header processing ends in `connection.localPolicy` or `headers.localPolicy`. Missing or inconsistent diagnostics retain `blockedRedirect`. Never infer a specific stage from an older generic result.
 
+### Isolated live incompatibility
+
+For a known incompatibility, `result` contains `unsupported.<format>.<operation>.<stage>.<cause>`. The player supplies only [fixed categories](../../../packages/shared/player/README.md#live-incompatibility-diagnostics). For example, `unsupported.hls.open.response.http415` identifies the initial response. A master playlist produces `unsupported.hls.open.manifest.masterPlaylist`. Track and frame limits use the player operation. An unknown cause without a fixed mapping retains `unsupported`. Never include a tag, address or exception in the result.
+
+An isolated HLS failure ends that check. A successful isolated TS check cannot explain the HLS failure or demonstrate that the guide switched formats automatically. Keep the two records separate and verify transitions with the controlled guide tests.
+
 ### Seek checks
 
 The 40-second playback deadline covers initial playback, late native seek capability, one seek and playback after the seek. An opening range never counts as the later range. All of these results block review.

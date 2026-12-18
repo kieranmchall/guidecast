@@ -10,6 +10,7 @@ import 'package:network_core/network_core.dart';
 import 'package:player_core/player_core.dart';
 
 import 'destination.dart';
+import 'unsupported.dart';
 
 part 'native.dart';
 part 'transport.dart';
@@ -72,6 +73,12 @@ final class MpvDiagnostics {
   bool? get delegatedResponse => _delegatedResponse;
   MediaStage? _failureStage;
   MediaStage? get failureStage => _failureStage;
+
+  UnsupportedMedia? _unsupported;
+
+  /// Fixed operation, stage and cause for an incompatible live stream.
+  /// Null on other failures and after the next tune begins.
+  String? get unsupportedResult => _unsupported?.result;
 }
 
 PlayerEngine createMpvPlayer(
@@ -140,6 +147,13 @@ final class _Engine extends SessionPlayer {
   double? _ratio;
   int _captionPosition = _captionBottom;
   _Playback? _currentPlayback;
+
+  @override
+  Future<int> open(MediaKind kind, ResolveSource resolve) {
+    // A failed resolver can terminate the next tune before load runs.
+    _diagnostics?._unsupported = null;
+    return super.open(kind, resolve);
+  }
 
   @override
   void load(Tune tune, MediaSource source) {
@@ -267,6 +281,9 @@ final class _Playback {
         ? input.delegatedResponse
         : null;
     engine._diagnostics?._failureStage = input.stage;
+    if (error == PlayerFailure.unsupported) {
+      engine._diagnostics?._unsupported = input.unsupported;
+    }
     if (error is TlsException || error == PlayerFailure.refused) {
       engine._diagnostics?._refusal = error is TlsException
           ? MediaRefusal.tls
@@ -281,6 +298,9 @@ final class _Playback {
           : error is TlsException
           ? PlayerFailure.refused
           : PlayerFailure.transport,
+      unsupported: error == PlayerFailure.unsupported
+          ? input.unsupported
+          : null,
     );
   }
 
@@ -369,8 +389,14 @@ final class _Playback {
         if (timer.tick % 10 == 0) _observe();
         _render();
       }
-    } catch (_) {
-      engine.fail(tune, PlayerFailure.decode);
+    } catch (error) {
+      engine.fail(
+        tune,
+        PlayerFailure.decode,
+        unsupported: error == PlayerFailure.unsupported
+            ? input.unsupported
+            : null,
+      );
     }
   }
 
@@ -409,10 +435,21 @@ final class _Playback {
     }
   }
 
+  // Keep the player's existing decode failure and fallback semantics.
+  Never _limit(UnsupportedCause cause) {
+    input.unsupported = UnsupportedMedia(
+      input.source.format,
+      UnsupportedOperation.player,
+      cause,
+    );
+    engine._diagnostics?._unsupported = input.unsupported;
+    throw PlayerFailure.unsupported;
+  }
+
   void _observe() {
     _observeVideo();
     final count = _status(handle, 8);
-    if (count > 256) throw PlayerFailure.unsupported;
+    if (UnsupportedChecks.tracks(count) case final limit?) _limit(limit);
     final audio = <int>[], subtitles = <int>[];
     for (var i = 0; i < count; i++) {
       final track = _track(handle, i);
@@ -455,8 +492,9 @@ final class _Playback {
     final sourceW = _status(handle, 6), sourceH = _status(handle, 7);
     if (sourceW <= 0 || sourceH <= 0) return;
     const pixelLimit = 4096 * 2160;
-    if (sourceW > 8192 || sourceH > 8192 || sourceW * sourceH > pixelLimit)
-      throw PlayerFailure.unsupported;
+    if (UnsupportedChecks.frame(sourceW, sourceH) case final limit?) {
+      _limit(limit);
+    }
     // Preserve vertical resolution and subtitle metrics whenever the existing
     // pixel budget permits. Never modify mpv's source dimension properties.
     final ratio = engine._ratio;
@@ -464,7 +502,7 @@ final class _Playback {
         ? sourceH
         : min(sourceH, sqrt(pixelLimit / ratio).floor());
     final w = ratio == null ? sourceW : (h * ratio).round();
-    if (w * h > pixelLimit || w > 8192) throw PlayerFailure.unsupported;
+    if (UnsupportedChecks.frame(w, h) case final limit?) _limit(limit);
     final length = w * h * 4;
     if (length != _pixelBytes) {
       if (_pixels != nullptr) malloc.free(_pixels);

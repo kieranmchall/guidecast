@@ -142,6 +142,46 @@ Future<void> showOnDemand(
 
 typedef _LiveState = ({LiveStatus status, PlaybackInformation? information});
 
+String _liveFailure(List<LiveIncompatibility> issues) {
+  if (issues.isEmpty)
+    return 'Unable to play this channel. Playback requires a connection to your provider.';
+  String explain(LiveIncompatibility issue) {
+    final format = issue.format == LiveFormat.hls ? 'HLS' : 'MPEG-TS';
+    final subject = issue.operation == LiveOperation.refresh
+        ? '$format refresh'
+        : format;
+    final reason = switch (issue.cause) {
+      LiveCause.unknown when issue.operation == LiveOperation.player =>
+        'stopped playing',
+      LiveCause.unknown => 'could not start',
+      LiveCause.missing => 'stream was not found',
+      LiveCause.mediaType => 'format is unsupported',
+      LiveCause.masterPlaylist => 'needs a simpler playlist',
+      LiveCause.oversized => 'playlist is too large',
+      LiveCause.invalidEncoding => 'playlist text is unreadable',
+      LiveCause.invalidHeader => 'playlist header is invalid',
+      LiveCause.invalidSequence => 'playlist order is invalid',
+      LiveCause.invalidTargetDuration => 'playlist timing is invalid',
+      LiveCause.targetLimit => 'segments are too long',
+      LiveCause.missingDuration => 'segment duration is missing',
+      LiveCause.missingSegment => 'segment is missing',
+      LiveCause.afterEnd => 'playlist continues after its end',
+      LiveCause.empty => 'playlist is empty',
+      LiveCause.alternateRendition => 'has unsupported alternate streams',
+      LiveCause.key => 'has unsupported key settings',
+      LiveCause.byteRange => 'needs unsupported byte ranges',
+      LiveCause.discontinuity => 'has unsupported stream breaks',
+      LiveCause.initMap => 'needs an unsupported initial segment',
+      LiveCause.unknownFeature => 'has an unsupported playlist feature',
+      LiveCause.trackLimit => 'has too many tracks',
+      LiveCause.frameLimit => 'picture is too large',
+    };
+    return '$subject $reason (${issue.code}).';
+  }
+
+  return "${issues.map(explain).join(' ')} Try another channel.";
+}
+
 bool _terminal(LiveStatus status) => switch (status) {
   LiveStatus.failed ||
   LiveStatus.rejected ||
@@ -306,7 +346,7 @@ class _BrowserState extends State<LiveBrowser> {
                   'The streaming server is limiting requests. Try again later.',
                 LiveStatus.blocked =>
                   'Stream refused. Check your server settings.',
-                LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
+                LiveStatus.failed => _liveFailure(session.incompatibilities),
               },
               terminal: _terminal(status),
               controls: (primary) => [
