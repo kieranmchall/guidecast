@@ -18,5 +18,19 @@ void main() {
       tester.widget<GcTile>(find.byType(GcTile)).focusNode!.hasFocus,
       isTrue,
     );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('Exit full screen'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<GcPosterCard>(find.byType(GcPosterCard))
+          .focusNode!
+          .hasFocus,
+      isTrue,
+    );
   });
 }

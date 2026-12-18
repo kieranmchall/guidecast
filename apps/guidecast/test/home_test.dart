@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -72,6 +74,65 @@ void _publish(LocalDatabase db) {
         ),
       );
 }
+
+Future<ScriptedPlayer> _mount(
+  WidgetTester tester,
+  bool tv,
+  LocalDatabase db,
+  FakeNetworkTransport network,
+) async {
+  db.beginGuide(GuideSource.provider)
+    ..stage([
+      GuideStation('a'),
+      GuideInterval(
+        'a',
+        _now,
+        _now.add(const Duration(hours: 1)),
+        'Coastal news',
+      ),
+    ])
+    ..commit(_now);
+  final vault = FakeVaultStore(), account = VaultAccount.generate();
+  final handle = vault.open(account);
+  await handle.replace(
+    ProviderCredentials('https://fixture.invalid', 'test', 'synthetic'),
+  );
+  handle.close();
+  final player = ScriptedPlayer();
+  await tester.pumpWidget(
+    GcApp(
+      tv: tv,
+      home: SignedInLibrary(
+        now: () => _now,
+        video: (_) => const GcStatus(message: 'Synthetic picture'),
+        openSession: () => GuidecastSession(
+          OriginPolicy(),
+          account: account,
+          databasePath: 'unused',
+          openDatabase: (_) => db,
+          createPlayer: (_) => player,
+          openVault: vault.open,
+          connect: (policy) => ScopedNetworkClient(
+            network,
+            policy,
+            NetworkLimits(maxRetries: 0),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+
+  return player;
+}
+
+// Two controlled synthetic images, red for movies and blue for series.
+final _red = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAADAAAAAYCAYAAAC8/X7cAAAAQUlEQVR4nO3PIQEAIADAMGoQgv6hCAEhEBdM3H9jrzkeO2Wv8wAAAAAA7QBAPQBQDwDUAwD1AEA9AFAPANQD3wMuBvdZCHoAwlIAAAAASUVORK5CYII=',
+);
+final _blue = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAABgAAAAwCAYAAAALiLqjAAAAOklEQVR4nO3NMREAMAgAMbxUSf1LQUQrgYGF4zL8+olzM4pep2oOAAAAgDFAawAAAAAAAAAAAADWAB8mXuAIS3ZmPgAAAABJRU5ErkJggg==',
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -150,6 +211,207 @@ void main() {
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
+      '$platform fresh Home uses the library posters and restores focus',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final dir = Directory.systemTemp.createTempSync('recent_test_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final db = tv
+            ? MemoryDatabase()
+            : openLocalDatabase('${dir.path}/library.sqlite');
+        db.beginSection(LibraryKind.live).commit(success: _now);
+        void publish({bool replaced = false}) {
+          db.beginSection(LibraryKind.movies)
+            ..stage([
+              GroupRow('g', 'Films'),
+              ListingRow(
+                '1',
+                'Saffron',
+                groups: ['g'],
+                year: '2026',
+                artwork: '/film.png',
+                added: '2026-10-01',
+              ),
+              ListingRow('2', 'Nightfall', added: '2026-09-01'),
+              ListingRow(
+                '3',
+                'Signals',
+                artwork: '/broken.png',
+                added: '2026-08-01',
+              ),
+              ListingRow(
+                '4',
+                'Days',
+                artwork: replaced ? '/show.png' : '/late.png',
+                added: replaced ? '2026-11-01' : '2026-07-01',
+              ),
+            ])
+            ..commit(success: _now);
+        }
+
+        publish();
+        db.beginSection(LibraryKind.series)
+          ..stage([
+            ListingRow(
+              '1',
+              'Pacific',
+              year: '2025',
+              artwork: '/show.png',
+              summary: 'Deep water.',
+            ),
+          ])
+          ..commit(success: _now);
+        final delayed = Completer<NetworkResponse>();
+        NetworkResponse reply(List<int> bytes) =>
+            NetworkResponse(200, NetworkHeaders({}), Stream.value(bytes));
+        final requests = <String>[];
+        final network = FakeNetworkTransport((request, _) async {
+          requests.add(request.uri.path);
+          return switch (request.uri.path) {
+            '/film.png' => reply(_red),
+            '/show.png' => reply(_blue),
+            '/late.png' => delayed.future,
+            _ => throw NetworkFailure.offline,
+          };
+        });
+        final player = await _mount(tester, tv, db, network);
+        expect(requests.toSet(), {
+          '/film.png',
+          '/show.png',
+          '/broken.png',
+          '/late.png',
+        });
+        Finder card(String title) => find.widgetWithText(GcPosterCard, title);
+        GcPosterCard poster(String title) =>
+            tester.widget<GcPosterCard>(card(title));
+        expect(
+          tester
+              .widgetList<GcPosterCard>(find.byType(GcPosterCard))
+              .map((p) => p.label),
+          ['Saffron', 'Nightfall', 'Signals', 'Days', 'Pacific'],
+        );
+        expect(poster('Saffron').poster.detail, '2026');
+        expect(poster('Pacific').poster.detail, '2025');
+        Future<void> pixels(String title, String colour, String name) async {
+          final text = find.text(title);
+          final target = find.ancestor(
+            of: text,
+            matching: find.byType(GcShelf),
+          );
+          await tester.ensureVisible(target.evaluate().isEmpty ? text : target);
+          await tester.pumpAndSettle();
+          // Sample inside the art above the title. Native image decoding may
+          // finish after a frame has settled.
+          final label = tester.getRect(text);
+          final stride = tester.view.physicalSize.width.toInt();
+          final at =
+              ((label.top - 60).round() * stride + label.center.dx.round()) * 4;
+          for (var i = 0; i < 20; i++) {
+            final pending = captureImage(tester.element(find.byType(GcApp)));
+            final pixels = (await tester.runAsync(() async {
+              final image = await pending;
+              final bytes = (await image.toByteData())!.buffer.asUint8List();
+              image.dispose();
+              return bytes;
+            }))!;
+            final contrast = pixels[at] - pixels[at + 2];
+            final actual = contrast > 140
+                ? 'red'
+                : contrast < -140
+                ? 'blue'
+                : 'fallback';
+            if (actual == colour || i == 19) {
+              expect(actual, colour, reason: name);
+              final folder = Platform.environment['GUIDECAST_EVIDENCE'];
+              if (folder != null) {
+                await tester.runAsync(
+                  () async =>
+                      File('$folder/$platform-recent-$name.rgba.gz')
+                          .writeAsBytes(gzip.encode(pixels)),
+                );
+              }
+              return;
+            }
+            await tester.pumpAndSettle();
+          }
+        }
+
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        poster('Saffron').focusNode!.requestFocus();
+        await tester.pumpAndSettle();
+        await pixels('Saffron', 'red', 'movie');
+        await pixels('Days', 'fallback', 'pending');
+        await pixels('Signals', 'fallback', 'failed');
+        await pixels('Nightfall', 'fallback', 'missing');
+        await press(LogicalKeyboardKey.arrowRight);
+        expect(poster('Nightfall').focusNode!.hasPrimaryFocus, isTrue);
+        await press(LogicalKeyboardKey.arrowLeft);
+        expect(poster('Saffron').focusNode!.hasPrimaryFocus, isTrue);
+        await press(LogicalKeyboardKey.arrowDown);
+        expect(poster('Pacific').focusNode!.hasPrimaryFocus, isTrue);
+        await pixels('Pacific', 'blue', 'series');
+        for (final title in ['Pacific', 'Saffron']) {
+          if (title == 'Saffron') await press(LogicalKeyboardKey.arrowUp);
+          expect(poster(title).focusNode!.hasPrimaryFocus, isTrue);
+          await press(
+            tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+          );
+          expect(find.text('Add to favourites'), findsOneWidget);
+          if (tv) {
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+          } else {
+            await press(LogicalKeyboardKey.escape);
+          }
+          expect(poster(title).focusNode!.hasPrimaryFocus, isTrue);
+        }
+        expect(player.commands, isEmpty);
+        publish(replaced: true);
+        await tester.pumpAndSettle();
+        delayed.complete(reply(_red));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(card('Days')).dx,
+          lessThan(tester.getTopLeft(card('Saffron')).dx),
+        );
+        await pixels('Days', 'blue', 'replaced');
+        await pixels('Saffron', 'red', 'reordered');
+        final group = LibraryKey(LibraryKind.movies, 'g');
+        db.setProtected(group, enabled: true);
+        await tester.pumpAndSettle();
+        expect(find.text('Saffron', skipOffstage: false), findsNothing);
+        expect(find.bySemanticsLabel(RegExp('Saffron')), findsNothing);
+        db.unlockGroup(group);
+        await tester.pumpAndSettle();
+        await pixels('Saffron', 'red', 'unlocked');
+        for (final (section, title, colour) in [
+          ('Movies', 'Saffron', 'red'),
+          ('Series', 'Pacific', 'blue'),
+        ]) {
+          final destination = find.byType(GcBrowseShell).evaluate().isEmpty
+              ? find.widgetWithText(GcNavigationItem, section)
+              : find.byTooltip(section);
+          await tester.ensureVisible(destination);
+          await tester.pumpAndSettle();
+          await tester.tap(destination);
+          await tester.pumpAndSettle();
+          expect(find.widgetWithText(GcCollection, title), findsOneWidget);
+          expect(find.byType(GcPosterCard), findsNothing);
+          await pixels(title, colour, 'library-$section');
+        }
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+        await tester.pumpAndSettle();
+      },
+    );
+    testWidgets(
       '$platform signed-in Home is local until activation and restores the opener',
       (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -161,50 +423,10 @@ void main() {
         for (final kind in LibraryKind.values) {
           db.beginSection(kind).commit(success: _now);
         }
-        db.beginGuide(GuideSource.provider)
-          ..stage([
-            GuideStation('a'),
-            GuideInterval(
-              'a',
-              _now,
-              _now.add(const Duration(hours: 1)),
-              'Coastal news',
-            ),
-          ])
-          ..commit(_now);
-        final vault = FakeVaultStore(), account = VaultAccount.generate();
-        final handle = vault.open(account);
-        await handle.replace(
-          ProviderCredentials('https://fixture.invalid', 'test', 'synthetic'),
-        );
-        handle.close();
-        final player = ScriptedPlayer();
         final network = FakeNetworkTransport(
           (_, _) => throw NetworkFailure.offline,
         );
-        await tester.pumpWidget(
-          GcApp(
-            tv: tv,
-            home: SignedInLibrary(
-              now: () => _now,
-              video: (_) => const GcStatus(message: 'Synthetic picture'),
-              openSession: () => GuidecastSession(
-                OriginPolicy(),
-                account: account,
-                databasePath: 'unused',
-                openDatabase: (_) => db,
-                createPlayer: (_) => player,
-                openVault: vault.open,
-                connect: (policy) => ScopedNetworkClient(
-                  network,
-                  policy,
-                  NetworkLimits(maxRetries: 0),
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
+        final player = await _mount(tester, tv, db, network);
 
         Future<void> capture(String stage) async {
           final folder = Platform.environment['GUIDECAST_EVIDENCE'];
