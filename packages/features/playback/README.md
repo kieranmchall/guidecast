@@ -69,10 +69,18 @@ attaching plain SubRip cues, which then use the existing track, Off and
 timing controls. OS801–OS819 and OS899 distinguish file and attachment
 failures. If the video changes and the player cannot turn off old subtitles
 (OS820) or confirm removal (OS821), playback stops and offers Retry.
-A host with a trusted, prepared local cache may also inject
-`XtreamOnDemandSession.resolveSubtitle`. Neither that resolver nor a download
-service is wired into the shipping app. Omitting the resolver disables both
-reading and recording subtitle preferences.
+A trusted host can pass a fresh `PreparedSubtitleSource` as
+`preparedSubtitles` when it opens a `GuidecastSession` for a signed-in
+library. The host binds its synchronous, in-memory lookup
+to `XtreamOnDemandSession.resolveSubtitle`. It receives only the requested
+digest. The source must invalidate prepared files and pending additions
+before a Settings grant change, disconnect or library shutdown. Failed
+invalidation retires that source for the session. OS818 means a file is
+missing and OS819 means the source could not be read. A reopened library
+needs a newly prepared source scoped to the same account.
+
+The shipping app supplies neither a prepared source nor a download service.
+Omitting the resolver disables both reading and recording subtitle choices.
 
 A confirmed external file or explicit **Subtitles off** applies to one movie
 or individual episode and one strongly identified direct video. A new file

@@ -7,10 +7,22 @@ import 'package:network_core/network_core.dart';
 import 'package:network_dio/network_dio.dart';
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_data/playback_data.dart';
+import 'package:playback_domain/subtitle_matching.dart'
+    show SubtitleSearchProblem;
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_platform/vault_platform.dart';
+
+/// A trusted, library-local set of prepared files. Both operations must be
+/// synchronous and free of I/O. A new session needs its own source.
+abstract interface class PreparedSubtitleSource {
+  /// Return only the exact requested bytes, or null if unavailable.
+  List<int>? resolve(String digest);
+
+  /// Retire all prepared files and pending additions before a grant changes.
+  void invalidate();
+}
 
 /// Composition root for the active session. A replacement disposes this scope
 /// before constructing another with the new account's consent.
@@ -26,6 +38,7 @@ final class GuidecastSession {
     SubtitleAuthenticator? subtitleAuthenticator,
     SubtitleSearchAdapter? subtitleSearch,
     SubtitleDeliveryAdapter? subtitleDelivery,
+    PreparedSubtitleSource? preparedSubtitles,
     NetworkClient Function(OriginPolicy) connect = createNetworkClient,
   }) {
     final database = openDatabase(databasePath);
@@ -40,6 +53,7 @@ final class GuidecastSession {
             subtitleAuthenticator,
             subtitleSearch,
             subtitleDelivery,
+            preparedSubtitles,
             network,
             vault,
             database,
@@ -69,6 +83,7 @@ final class GuidecastSession {
     this.subtitleAuthenticator,
     this.subtitleSearch,
     this.subtitleDelivery,
+    this._preparedSubtitles,
     this.network,
     this.vault,
     this.database,
@@ -79,6 +94,43 @@ final class GuidecastSession {
   final SubtitleAuthenticator? subtitleAuthenticator;
   final SubtitleSearchAdapter? subtitleSearch;
   final SubtitleDeliveryAdapter? subtitleDelivery;
+  PreparedSubtitleSource? _preparedSubtitles;
+  bool _changingSubtitles = false;
+  int _subtitleRevision = 0;
+
+  List<int>? Function(String digest)? get resolveSubtitle =>
+      _preparedSubtitles == null ? null : _resolveSubtitle;
+
+  // Playback retains this method, never the source itself. A revoked
+  // lookup is a read failure, distinct from an absent file.
+  List<int>? _resolveSubtitle(String digest) {
+    final source = _preparedSubtitles;
+    if (source == null || _changingSubtitles) {
+      throw SubtitleSearchProblem.fileRead;
+    }
+    final revision = _subtitleRevision;
+    final bytes = source.resolve(digest);
+    if (revision != _subtitleRevision) throw SubtitleSearchProblem.fileRead;
+    return bytes;
+  }
+
+  void subtitleAccountChanging(bool changing) {
+    _changingSubtitles = changing;
+    if (!changing) return;
+    _subtitleRevision++;
+    try {
+      _preparedSubtitles?.invalidate();
+    } catch (_) {
+      // Never reuse a source that failed to retire the previous grant.
+      _preparedSubtitles = null;
+    }
+  }
+
+  void retirePreparedSubtitles() {
+    subtitleAccountChanging(true);
+    _preparedSubtitles = null;
+  }
+
   final NetworkClient network;
   final CredentialVault vault;
   final LocalDatabase database;
@@ -89,6 +141,7 @@ final class GuidecastSession {
 
   _LiveObservations? _observations;
   void close() {
+    retirePreparedSubtitles();
     _observations?.close();
     playback.dispose();
     player.dispose();

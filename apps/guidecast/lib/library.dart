@@ -202,6 +202,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         session.database,
         session.vault,
         session.origins,
+        resolveSubtitle: session.resolveSubtitle,
         beginHistory: (item) {
           _completedEpisode = null;
           late final ViewingSession recorder;
@@ -249,7 +250,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           authenticator: session.subtitleAuthenticator,
         ),
         widget.now,
-        onCommit: _directory?.accountChanging,
+        onCommit: (changing) {
+          _directory?.accountChanging(changing);
+          session.subtitleAccountChanging(changing);
+        },
       );
       _watch = WatchOnDemand(
         onDemand,
@@ -509,6 +513,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     // Closing invalidates each producer synchronously. View subscriptions
     // may remain attached until the reset frame unmounts the library.
     pin?.close();
+    _session?.retirePreparedSubtitles();
     _directory?.close();
     _subtitles?.close();
     _window?.dispose();

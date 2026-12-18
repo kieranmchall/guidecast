@@ -11,7 +11,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -19,6 +19,7 @@ import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
 import 'package:playback_data/playback_data.dart';
 import 'package:playback_domain/subtitle_matching.dart';
+import 'package:player_core/player_core.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
@@ -103,8 +104,77 @@ void main() {
     )..addFont(font('MaterialIcons-Regular.otf'))).load();
   });
 
+  GuidecastSession localSession(
+    MemoryDatabase db,
+    _Prepared source,
+    FakeVaultStore store,
+  ) => GuidecastSession(
+    OriginPolicy(),
+    account: VaultAccount.generate(),
+    databasePath: 'unused',
+    openDatabase: (_) => db,
+    openVault: store.open,
+    preparedSubtitles: source,
+    createPlayer: (_) => ScriptedPlayer(),
+    connect: (policy) => ScopedNetworkClient(
+      FakeNetworkTransport((_, _) => throw NetworkFailure.offline),
+      policy,
+      NetworkLimits(maxRetries: 0),
+    ),
+  );
+
+  testWidgets('an interrupted vault reset cannot reuse prepared subtitles', (
+    tester,
+  ) async {
+    final source = _Prepared()..files[_digest] = _caption.codeUnits;
+    final db = MemoryDatabase()..markResetPending();
+    final store = FakeVaultStore()..failure = VaultFailure.inaccessible;
+    final session = localSession(db, source, store);
+    await tester.pumpWidget(
+      GcApp(
+        home: SignedInLibrary(
+          now: () => DateTime.utc(2030),
+          openSession: () => session,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(db.resetPending, isTrue);
+    expect(find.text('Retry reset'), findsOneWidget);
+    expect(source.files, isEmpty);
+    expect(session.resolveSubtitle, isNull);
+    store.failure = null;
+    await tester.tap(find.text('Retry reset'));
+    await tester.pump();
+    expect(db.resetPending, isFalse);
+    await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+    await tester.pumpAndSettle();
+  });
+
+  test('a nested account change retires an in-flight local lookup', () {
+    final source = _Prepared()..files[_digest] = _caption.codeUnits;
+    final db = MemoryDatabase();
+    final session = localSession(db, source, FakeVaultStore());
+    final resolve = session.resolveSubtitle!;
+    source.beforeReturn = () {
+      session.subtitleAccountChanging(true);
+      session.subtitleAccountChanging(false);
+    };
+    expect(() => resolve(_digest), throwsA(SubtitleSearchProblem.fileRead));
+    expect(source.files, isEmpty);
+    source.failInvalidation = true;
+    session.close();
+    expect(db.beginCatalogue, throwsA(DatabaseFailure.closed));
+    expect(() => resolve(_digest), throwsA(SubtitleSearchProblem.fileRead));
+    expect(source.reads, [_digest]);
+  });
+
   for (final tv in [false, true]) {
     final mode = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$mode signed-in replay restores only the exact prepared file',
+      (tester) => _replay(tester, tv),
+    );
     testWidgets('$mode Settings grant authorizes the active subtitle search', (
       tester,
     ) async {
@@ -130,34 +200,7 @@ void main() {
       );
       await handle.replace(provider);
       final db = MemoryDatabase();
-      for (final kind in LibraryKind.values) {
-        db.beginSection(kind)
-          ..stage([
-            GroupRow('g', 'Group'),
-            ListingRow(
-              '1',
-              'Orbit',
-              groups: ['g'],
-              format: kind == LibraryKind.movies ? 'mp4' : null,
-            ),
-          ])
-          ..commit(success: now);
-      }
-      db.cacheMovie('1', 'Orbit', TitleExtras(summary: 'Summary'));
-      db.cacheEpisodes('1', 'Orbit', [
-        EpisodeRow('2', 'Eclipse', season: 1, number: 2, format: 'mkv'),
-      ]);
-      db.beginGuide(GuideSource.provider)
-        ..stage([
-          GuideStation('a'),
-          GuideInterval(
-            'a',
-            now,
-            now.add(const Duration(hours: 1)),
-            'Bulletin',
-          ),
-        ])
-        ..commit(now);
+      _seed(db, now);
       final network = FakeNetworkTransport(
         (_, _) => throw NetworkFailure.offline,
       );
@@ -196,48 +239,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      Future<void> tap(String label) async {
-        final target = find.byTooltip(label).evaluate().isNotEmpty
-            ? find.byTooltip(label).first
-            : find.text(label).last;
-        await tester.ensureVisible(target);
-        await tester.pumpAndSettle();
-        await tester.tap(target);
-        await tester.pumpAndSettle();
-      }
-
-      Future<void> activate() async {
-        await tester.sendKeyEvent(
-          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
-        );
-        await tester.pumpAndSettle();
-      }
-
-      Future<void> capture(String stage, String focused) async {
-        final button = find.widgetWithText(GcButton, focused);
-        expect(tester.widget<GcButton>(button).focusNode!.hasFocus, isTrue);
-        for (final marker in [
-          'provider-name',
-          'provider-input',
-          'fixture.invalid',
-          'synthetic-input',
-          'synthetic-viewer',
-          'synthetic-grant',
-        ]) {
-          expect(find.textContaining(marker), findsNothing);
-          expect(find.bySemanticsLabel(RegExp(marker)), findsNothing);
-        }
-        final folder = Platform.environment['GUIDECAST_EVIDENCE'];
-        if (folder == null) return;
-        final shot = captureImage(tester.element(find.byType(GcApp)));
-        await tester.runAsync(() async {
-          final image = await shot;
-          final data = await image.toByteData();
-          image.dispose();
-          await File('$folder/$mode-binding-$stage.rgba.gz')
-              .writeAsBytes(gzip.encode(data!.buffer.asUint8List()));
-        });
-      }
+      final controls = _Controls(tester, tv);
+      final tap = controls.tap;
+      final activate = controls.activate;
+      final capture = controls.capture;
 
       await tap('Settings');
       final settings = tester.widget<SubtitleSettings>(
@@ -468,4 +473,490 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+}
+
+void _seed(LocalDatabase db, DateTime now) {
+  for (final kind in LibraryKind.values) {
+    db.beginSection(kind)
+      ..stage([
+        GroupRow('g', 'Group'),
+        ListingRow(
+          '1',
+          'Orbit',
+          groups: ['g'],
+          format: kind == LibraryKind.movies ? 'mp4' : null,
+        ),
+        if (kind == LibraryKind.movies)
+          ListingRow('2', 'Solstice', groups: ['g'], format: 'mp4'),
+      ])
+      ..commit(success: now);
+  }
+  db.cacheMovie('1', 'Orbit', TitleExtras(summary: 'Summary'));
+  db.cacheMovie('2', 'Solstice', TitleExtras(summary: 'Summary'));
+  db.cacheEpisodes('1', 'Orbit', [
+    EpisodeRow('2', 'Eclipse', season: 1, number: 2, format: 'mkv'),
+    EpisodeRow('3', 'Solstice', season: 1, number: 3, format: 'mkv'),
+  ]);
+  db.beginGuide(GuideSource.provider)
+    ..stage([
+      GuideStation('a'),
+      GuideInterval('a', now, now.add(const Duration(hours: 1)), 'Bulletin'),
+    ])
+    ..commit(now);
+}
+
+final class _Controls {
+  _Controls(this.tester, this.tv);
+  final WidgetTester tester;
+  final bool tv;
+  String get mode => tv ? 'tv' : 'desktop';
+  Future<void> tap(String label) async {
+    final target = find.byTooltip(label).evaluate().isNotEmpty
+        ? find.byTooltip(label).first
+        : find.text(label).last;
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> activate() async {
+    await tester.sendKeyEvent(
+      tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> capture(String stage, String focused) async {
+    final button = find.widgetWithText(GcButton, focused);
+    expect(tester.widget<GcButton>(button).focusNode!.hasFocus, isTrue);
+    for (final marker in [
+      'provider-name',
+      'provider-input',
+      'fixture.invalid',
+      'synthetic-input',
+      'synthetic-viewer',
+      'synthetic-grant',
+      _digest,
+      _alternate,
+    ]) {
+      expect(find.textContaining(marker), findsNothing);
+      expect(find.bySemanticsLabel(RegExp(marker)), findsNothing);
+    }
+    final folder = Platform.environment['GUIDECAST_EVIDENCE'];
+    if (folder == null) return;
+    final shot = captureImage(tester.element(find.byType(GcApp)));
+    await tester.runAsync(() async {
+      final image = await shot;
+      final data = await image.toByteData();
+      image.dispose();
+      await File('$folder/$mode-binding-$stage.rgba.gz')
+          .writeAsBytes(gzip.encode(data!.buffer.asUint8List()));
+    });
+  }
+
+  Future<void> back() async {
+    if (tv) {
+      await tester.binding.handlePopRoute();
+    } else {
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    }
+    await tester.pumpAndSettle();
+  }
+}
+
+const _caption = '1\n00:00:01,000 --> 00:00:09,000\nFestival\n';
+const _other = '1\n00:00:01,000 --> 00:00:09,000\nAlternate\n';
+const _digest =
+    '7eee107f2da7867af2fb4932d51ebee8dd95cecf2169ddb0e71c7fdf94466b3a';
+const _alternate =
+    'b1905aaf69e56916785e1a6d111c13e8528265ffc66fd9da746578c2bc3afbe1';
+
+final class _Prepared implements PreparedSubtitleSource {
+  final files = <String, List<int>>{};
+  final reads = <String>[];
+  bool failRead = false, failInvalidation = false;
+  void Function()? beforeReturn;
+  @override
+  List<int>? resolve(String digest) {
+    reads.add(digest);
+    if (failRead) throw StateError('synthetic-grant');
+    final bytes = files[digest];
+    beforeReturn?.call();
+    return bytes;
+  }
+
+  @override
+  void invalidate() {
+    if (failInvalidation) throw StateError('synthetic-grant');
+    files.clear();
+  }
+}
+
+/// Starts every tune with the same embedded track and no timing adjustment.
+/// Only playback can restore a file or offset.
+final class _Player extends SessionPlayer
+    implements SubtitleTiming, SubtitleAttachment, SubtitleIdentity {
+  late Tune tune;
+  late TracksChanged snapshot;
+  String? attached;
+  String video = 'a' * 64;
+  Duration offset = Duration.zero;
+  final seeks = <Duration>[];
+  int opens = 0;
+
+  @override
+  void load(Tune tune, MediaSource source) {
+    this.tune = tune;
+    opens++;
+    attached = null;
+    publish(
+      VideoChanged(tune.generation, (
+        codec: VideoEncoding.h264,
+        width: 1280,
+        height: 720,
+        fps: 24,
+      )),
+    );
+    setTrack(TrackKind.subtitle, 1);
+    publish(PhaseChanged(tune.generation, PlaybackPhase.playing));
+  }
+
+  @override
+  void setTrack(TrackKind kind, int? id) {
+    offset = Duration.zero;
+    publish(
+      snapshot = TracksChanged(
+        tune.generation,
+        (
+          seek: true,
+          hardwareDecoding: false,
+          audio: const [1],
+          subtitles: [1, if (attached != null) 2],
+        ),
+        1,
+        id,
+        videoFingerprint: video,
+        subtitleFingerprint: id == 2 ? attached : null,
+        attachedSubtitles: {if (attached case final digest?) 2: digest},
+      ),
+    );
+  }
+
+  @override
+  String subtitleFileDigest(SubtitleDocument file) =>
+      switch (String.fromCharCodes(file.bytes)) {
+        _caption => _digest,
+        _other => _alternate,
+        _ => throw StateError('Unexpected file'),
+      };
+
+  @override
+  void attachSubtitle(
+    SubtitleDocument file, {
+    required TracksChanged expected,
+  }) {
+    expect(expected, same(snapshot));
+    attached = subtitleFileDigest(file);
+    setTrack(TrackKind.subtitle, 2);
+  }
+
+  @override
+  Duration subtitleOffset({required TracksChanged expected}) {
+    expect(expected, same(snapshot));
+    return offset;
+  }
+
+  @override
+  void setSubtitleOffset(Duration value, {required TracksChanged expected}) {
+    expect(expected, same(snapshot));
+    offset = value;
+  }
+
+  void advance(Duration position) =>
+      publish(PositionChanged(tune.generation, position));
+  @override
+  void setPosition(Duration position) {
+    seeks.add(position);
+    advance(position);
+  }
+
+  @override
+  void setPaused(bool value) => fail('Unexpected pause');
+  @override
+  void release() {}
+}
+
+Future<void> _replay(WidgetTester tester, bool tv) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = tv ? const Size(1280, 720) : const Size(1024, 768);
+  addTearDown(tester.view.reset);
+  final controls = _Controls(tester, tv);
+  final tap = controls.tap;
+  final now = DateTime.utc(2030);
+  final service = _Service(
+    OpenSubtitlesSession('synthetic-grant', now.add(const Duration(hours: 1))),
+  );
+  final store = FakeVaultStore(), account = VaultAccount.generate();
+  final handle = store.open(account);
+  addTearDown(handle.close);
+  await handle.replace(
+    ProviderCredentials(
+      'https://fixture.invalid',
+      'provider-name',
+      'provider-input',
+    ),
+  );
+  await handle.replace(service.grant);
+  final directory = Directory.systemTemp.createTempSync('subtitle-replay-');
+  addTearDown(() => directory.deleteSync(recursive: true));
+  final path = '${directory.path}/library.sqlite';
+  final network = FakeNetworkTransport((_, _) => throw NetworkFailure.offline);
+  late _Player player;
+  late _Prepared prepared;
+  late GuidecastSession session;
+  late SubtitleSettings settings;
+
+  Future<void> open() async {
+    player = _Player();
+    prepared = _Prepared();
+    session = GuidecastSession(
+      OriginPolicy(),
+      account: account,
+      databasePath: path,
+      openVault: store.open,
+      subtitleAuthenticator: service,
+      subtitleSearch: service.search,
+      subtitleDelivery: service.deliver,
+      preparedSubtitles: prepared,
+      createPlayer: (_) => player,
+      connect: (policy) =>
+          ScopedNetworkClient(network, policy, NetworkLimits(maxRetries: 0)),
+    );
+    _seed(session.database, now);
+    await tester.pumpWidget(
+      GcApp(
+        tv: tv,
+        home: SignedInLibrary(
+          video: (_) => const GcStatus(message: 'Synthetic picture'),
+          now: () => now,
+          editor: EditAccount(
+            XtreamAccounts(
+              handle,
+              (_) => throw NetworkFailure.offline,
+              now: () => now,
+            ),
+          ),
+          openSession: () => session,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tap('Settings');
+    settings = tester.widget<SubtitleSettings>(find.byType(SubtitleSettings));
+    await tap(tv ? 'Series' : 'Movies');
+    await tap('Orbit');
+    if (tv) {
+      await tap('Season 1');
+      await tap('Episode 2 · Eclipse');
+    }
+  }
+
+  Future<void> close() async {
+    await tester.pumpWidget(
+      const GcApp(
+        key: ValueKey('closed'),
+        home: GcStatus(message: 'Closed'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(session.resolveSubtitle, isNull);
+  }
+
+  final play = tv ? 'Play episode' : 'Play';
+  Future<void> tracks(
+    String selected,
+    String stage, {
+    String focus = 'Audio 1',
+  }) async {
+    await controls.activate();
+    await tap('Audio and subtitles');
+    expect(
+      tester.widget<GcButton>(find.widgetWithText(GcButton, selected)).selected,
+      isTrue,
+    );
+    await controls.capture(stage, focus);
+  }
+
+  Future<void> choose(String caption) async {
+    await controls.activate();
+    await tap('Audio and subtitles');
+    await tap('Search OpenSubtitles');
+    await controls.activate();
+    await controls.activate();
+    service.chunks.add(caption.codeUnits);
+    unawaited(service.chunks.close());
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> leave() async {
+    for (var i = 0; i < 4 && player.tune.active; i++) {
+      await controls.back();
+    }
+    expect(player.tune.active, isFalse);
+  }
+
+  Future<void> change(SubtitleLogin? login) async {
+    final resolve = session.resolveSubtitle!;
+    var revoked = false;
+    await settings.account.change(
+      login: login,
+      authorize: () => settings.authorize(''),
+      current: settings.guard(),
+      committing: () {
+        // The source is blocked before the vault mutation starts.
+        expect(() => resolve(_digest), throwsA(SubtitleSearchProblem.fileRead));
+        revoked = true;
+      },
+    );
+    expect(revoked, isTrue);
+  }
+
+  await open();
+  await tap(play);
+  await choose(_caption);
+  expect(player.attached, _digest);
+  await controls.activate();
+  await tap('Subtitle timing');
+  await controls.activate();
+  const earlier = Duration(milliseconds: -100);
+  expect(player.offset, earlier);
+  const position = Duration(seconds: 24);
+  player.advance(position);
+  await tester.pumpAndSettle();
+  await leave();
+  expect(prepared.reads, isEmpty);
+  prepared.files[_digest] = _caption.codeUnits;
+  final oldResolver = session.resolveSubtitle!;
+  await close();
+  expect(prepared.files, isEmpty);
+  expect(() => oldResolver(_digest), throwsA(SubtitleSearchProblem.fileRead));
+
+  // Reopen the same private SQLite library after refreshing the catalogue.
+  await open();
+  prepared.files[_digest] = _caption.codeUnits;
+  await tap('Resume from 00:24');
+  expect(player.seeks, [position]);
+  expect(prepared.reads, [_digest]);
+  expect(player.attached, _digest);
+  expect(player.offset, earlier);
+  await tracks('Subtitle 2', 'restored');
+  await controls.back();
+  await tap('Subtitle timing');
+  expect(find.textContaining('-0.1 s · Earlier').hitTestable(), findsOneWidget);
+  await controls.capture('timing', 'Earlier');
+  await leave();
+  Future<void> replay(String label) async {
+    await tap(tv ? 'Episode 2 · Eclipse' : 'Orbit');
+    await tap(label);
+  }
+
+  await replay('Start over');
+  expect(player.seeks, [position]);
+  expect(prepared.reads, [_digest, _digest]);
+  expect(player.attached, _digest);
+  expect(player.offset, earlier);
+  await leave();
+
+  // A different item with the same video and the same item with a
+  // different video must both start on the embedded track.
+  await tap(tv ? 'Episode 3 · Solstice' : 'Solstice');
+  await tap(play);
+  expect(player.attached, isNull);
+  expect(player.offset, Duration.zero);
+  expect(prepared.reads, hasLength(2));
+  await leave();
+
+  player.video = 'b' * 64;
+  await replay(play);
+  expect(player.attached, isNull);
+  expect(player.offset, Duration.zero);
+  expect(prepared.reads, hasLength(2));
+  await leave();
+  player.video = 'a' * 64;
+
+  // Replacing even an identical grant retires the old prepared files.
+  await change(const SubtitleLogin('synthetic-viewer', 'synthetic-input'));
+  expect(prepared.files, isEmpty);
+  const unreadable =
+      'Could not retrieve the selected file. Search again. (OS819)';
+  for (final (stage, message) in [
+    (
+      'missing-file',
+      'The selected subtitle file is unavailable. Search again. (OS818)',
+    ),
+    ('changed-file', 'Saved subtitles changed. Search again. (OS822)'),
+    ('unreadable-file', unreadable),
+  ]) {
+    prepared.failRead = stage == 'unreadable-file';
+    final before = player.opens;
+    await replay(play);
+    expect(player.opens, before + 1);
+    expect(player.attached, isNull);
+    expect(player.offset, Duration.zero);
+    expect(find.textContaining(message).hitTestable(), findsOneWidget);
+    await tracks('Subtitle 1', stage, focus: 'Search OpenSubtitles');
+    await leave();
+    prepared.files[_digest] = _other.codeUnits;
+  }
+  prepared.failRead = false;
+  expect(prepared.reads, List.filled(5, _digest));
+  expect(service.queries, hasLength(1));
+  expect(service.chosen, hasLength(1));
+
+  prepared.files[_digest] = _caption.codeUnits;
+  await replay(play);
+  await choose(_other);
+  expect(player.attached, _alternate);
+  expect(player.offset, Duration.zero);
+  prepared.files[_alternate] = _other.codeUnits;
+  await leave();
+  await replay(play);
+  expect(prepared.reads.last, _alternate);
+  expect(player.attached, _alternate);
+  await tracks('Subtitle 2', 'replacement');
+  await tap('Subtitles off');
+  await leave();
+  final count = prepared.reads.length;
+  await replay(play);
+  expect(player.snapshot.subtitle, isNull);
+  expect(prepared.reads, hasLength(count));
+  await tracks('Subtitles off', 'off');
+  expect(service.queries, hasLength(2));
+  expect(service.chosen, hasLength(2));
+  expect(network.requests, 0);
+  await leave();
+
+  // Disconnect must succeed even if the source cannot invalidate. The
+  // original callback must never be able to return the stale bytes again.
+  await replay(play);
+  await choose(_caption);
+  await leave();
+  prepared.failInvalidation = true;
+  final calls = prepared.reads.length;
+  await change(null);
+  expect(await settings.account.inspect(), isNull);
+  expect(prepared.files[_digest], _caption.codeUnits);
+  expect(session.resolveSubtitle, isNull);
+  await replay(play);
+  expect(player.attached, isNull);
+  expect(prepared.reads, hasLength(calls));
+  expect(find.textContaining(unreadable).hitTestable(), findsOneWidget);
+  await tracks('Subtitle 1', 'retired-source', focus: 'Search OpenSubtitles');
+  expect(service.queries, hasLength(3));
+  expect(service.chosen, hasLength(3));
+  expect(network.requests, 0);
+  await leave();
+  await close();
+  expect(tester.takeException(), isNull);
 }
