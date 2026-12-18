@@ -35,6 +35,26 @@ import 'channel_directory.dart';
 import 'guidecast.dart';
 import 'video.dart';
 
+ProgressCause _progressCause(HistoryCause cause) => switch (cause) {
+  HistoryCause.invalid => ProgressCause.invalid,
+  HistoryCause.busy => ProgressCause.busy,
+  HistoryCause.closed => ProgressCause.closed,
+  HistoryCause.finished => ProgressCause.finished,
+  HistoryCause.storage => ProgressCause.storage,
+  HistoryCause.migration => ProgressCause.migration,
+  HistoryCause.inaccessible => ProgressCause.inaccessible,
+  HistoryCause.unknown => ProgressCause.unknown,
+};
+
+EpisodeCheckpoint episodeCheckpoint(ViewingSession recorder) {
+  final failure = recorder.checkpointFailure;
+  if (failure != null)
+    return EpisodeCheckpoint.failed(_progressCause(failure.cause));
+  return recorder.completionRecorded
+      ? const EpisodeCheckpoint.recorded()
+      : const EpisodeCheckpoint.stale();
+}
+
 class SignedInLibrary extends StatefulWidget {
   const SignedInLibrary({
     super.key,
@@ -61,7 +81,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
   WatchOnDemand? _watch;
-  Object? _completedEpisode;
+  ({Object token, EpisodeCheckpoint result})? _completedEpisode;
   GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
   late ManageFavourites _favourites;
@@ -116,23 +136,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 episode: item.episode?.id,
               ), restart: item.restart);
             } on HistoryFailure catch (failure) {
-              throw ResumeFailure(
-                switch (failure.operation) {
-                  HistoryOperation.read => ResumeStep.read,
-                  HistoryOperation.restart => ResumeStep.restart,
-                  _ => ResumeStep.open,
-                },
-                switch (failure.cause) {
-                  HistoryCause.invalid => ProgressCause.invalid,
-                  HistoryCause.busy => ProgressCause.busy,
-                  HistoryCause.closed => ProgressCause.closed,
-                  HistoryCause.finished => ProgressCause.finished,
-                  HistoryCause.storage => ProgressCause.storage,
-                  HistoryCause.migration => ProgressCause.migration,
-                  HistoryCause.inaccessible => ProgressCause.inaccessible,
-                  HistoryCause.unknown => ProgressCause.unknown,
-                },
-              );
+              throw ResumeFailure(switch (failure.operation) {
+                HistoryOperation.read => ResumeStep.read,
+                HistoryOperation.restart => ResumeStep.restart,
+                _ => ResumeStep.open,
+              }, _progressCause(failure.cause));
             }
             return (
               resume: recorder.resume,
@@ -140,10 +148,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
               flush: recorder.flush,
               finish: (ended) {
                 recorder.finish(ended);
-                if (ended &&
-                    item.episode != null &&
-                    recorder.completionRecorded) {
-                  _completedEpisode = item.selectionToken;
+                if (ended && item.episode != null) {
+                  _completedEpisode = (
+                    token: item.selectionToken,
+                    result: episodeCheckpoint(recorder),
+                  );
                 }
               },
             );
@@ -548,13 +557,27 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                   allowed,
                   restart: restart,
                   episodes: (
-                    recorded: (finished) =>
-                        _completedEpisode == finished.selectionToken,
+                    recorded: (finished) {
+                      final saved = _completedEpisode;
+                      return saved != null &&
+                              saved.token == finished.selectionToken
+                          ? saved.result
+                          : const EpisodeCheckpoint.stale();
+                    },
                     following: (finished) {
-                      final next = following(finished.streamId);
-                      if (next == null || next.id.series != show.id)
+                      final window = following(finished.streamId);
+                      if (window == null || window.current.id.series != show.id)
                         return null;
-                      return episodeTarget(show, next);
+                      final current = episodeTarget(show, window.current);
+                      if (current.episode != finished.episode ||
+                          current.format != finished.format)
+                        return null;
+                      final next = window.next;
+                      if (next != null && next.id.series != show.id)
+                        return null;
+                      return (
+                        next: next == null ? null : episodeTarget(show, next),
+                      );
                     },
                     advanced: advanced,
                   ),

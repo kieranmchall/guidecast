@@ -19,7 +19,63 @@ import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
+final class _ProgressDatabase implements LocalDatabase {
+  Object? failure;
+  bool active = true;
+  @override
+  late final progress = ProgressStore(
+    read: (_) => null,
+    allowed: (_) => true,
+    persist: (_, _) {
+      if (failure case final error?) throw error;
+      return active;
+    },
+  );
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      fail('unexpected database operation');
+}
+
 void main() {
+  test(
+    'final checkpoint retains only the last typed cause and clears it on retry',
+    () {
+      final db = _ProgressDatabase();
+      final history = ManageHistory(
+        StoredHistory(db),
+        () => DateTime.utc(2026),
+      );
+      ViewingSession start() =>
+          history.begin((listing: '1', episode: '2'), restart: false);
+      for (final (failure, code) in [
+        (DatabaseFailure.invalid, 'W601'),
+        (DatabaseFailure.busy, 'W602'),
+        (DatabaseFailure.closed, 'W603'),
+        (DatabaseFailure.finished, 'W604'),
+        (DatabaseFailure.storage, 'W605'),
+        (DatabaseFailure.migration, 'W606'),
+        (StateError('private-fixture'), 'W600'),
+      ]) {
+        db.failure = failure;
+        final recorder = start()..finish(true);
+        expect(recorder.checkpointFailure!.code, code);
+        expect(episodeCheckpoint(recorder).code, code);
+        expect(episodeCheckpoint(recorder).saved, isFalse);
+      }
+      for (final active in [true, false]) {
+        db.failure = DatabaseFailure.busy;
+        final recorder = start()
+          ..observe(const Duration(seconds: 95), const Duration(seconds: 100));
+        expect(recorder.checkpointFailure!.code, 'W602');
+        db.failure = null;
+        db.active = active;
+        recorder.finish(true);
+        expect(recorder.checkpointFailure, isNull);
+        expect(episodeCheckpoint(recorder).saved, active);
+        expect(episodeCheckpoint(recorder).code, active ? null : 'E101');
+      }
+    },
+  );
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     Future<ByteData> font(String name) => File(
@@ -47,6 +103,9 @@ void main() {
       'relock',
       'replaced',
       'writeDeclined',
+      'missing',
+      'renamed',
+      'invalidId',
       'special',
       'unsupported',
     ]) {
@@ -85,7 +144,7 @@ void main() {
         }
         final rows = [
           EpisodeRow(
-            '3',
+            scenario == 'invalidId' ? 'bonus' : '3',
             'Return',
             season: 2,
             number: 1,
@@ -208,17 +267,49 @@ void main() {
           if (scenario == 'writeDeclined') {
             history.mark((listing: '1', episode: '2'), watched: false);
           }
+          if (scenario == 'missing' || scenario == 'renamed') {
+            // First confirm the watched write. A later refresh can remove the
+            // finished row or reuse its ID without invalidating that write.
+            player.advance(
+              const Duration(seconds: 95),
+              duration: const Duration(seconds: 100),
+            );
+            await tester.pumpAndSettle();
+            expect(watched('2'), isTrue);
+            db.cacheEpisodes('1', 'North Coast', [
+              if (scenario == 'renamed')
+                EpisodeRow(
+                  '2',
+                  'private-fixture',
+                  season: 1,
+                  number: 9,
+                  format: 'mp4',
+                ),
+              rows.first,
+            ]);
+          }
           player.finish();
         }
         await tester.pumpAndSettle();
         expect(player.commands, ['open', 'stop']);
-        if (scenario == 'stop' ||
+        final unavailable = [
+          'missing',
+          'renamed',
+          'invalidId',
+        ].contains(scenario);
+        if (unavailable ||
+            scenario == 'stop' ||
             scenario == 'failure' ||
             special ||
             scenario == 'unsupported' ||
             scenario == 'writeDeclined') {
           if (scenario == 'writeDeclined')
             expect(find.textContaining('E101'), findsOneWidget);
+          if (unavailable) {
+            expect(find.textContaining('E102'), findsOneWidget);
+            expect(find.textContaining('private-fixture'), findsNothing);
+            expect(find.text('Series complete.'), findsNothing);
+          }
           if (scenario == 'unsupported')
             expect(find.textContaining('E103'), findsOneWidget);
           if (special) expect(find.text('Episode complete.'), findsOneWidget);

@@ -50,9 +50,15 @@ void main() {
       row(null, 1, '6'),
       row(3, 0, '7'),
     ]);
-    expect(nextRegularEpisode(ordered, first.id), second);
-    expect(nextRegularEpisode(ordered, second.id), last);
-    expect(nextRegularEpisode(ordered, last.id), isNull);
+    expect(nextRegularEpisode(ordered, first.id), (
+      current: first,
+      next: second,
+    ));
+    expect(nextRegularEpisode(ordered, second.id), (
+      current: second,
+      next: last,
+    ));
+    expect(nextRegularEpisode(ordered, last.id), (current: last, next: null));
     expect(nextRegularEpisode(ordered, extra.id), isNull);
     expect(nextRegularEpisode(ordered, row(1, 3, 'missing').id), isNull);
   });

@@ -36,7 +36,7 @@ class _EpisodeEndState extends State<_EpisodeEnd> {
     _session = _countdown.session;
     _offer = _allowed
         ? _countdown.resolve(_finished, widget.episodes)
-        : (state: EpisodeEnd.unavailable, next: null);
+        : const EpisodeOffer(EpisodeEnd.unavailable);
     if (_offer.next != null) {
       _countdown.begin(
         _session,
@@ -89,7 +89,8 @@ class _EpisodeEndState extends State<_EpisodeEnd> {
         'Playing in $_seconds ${_seconds == EpisodeCountdown.lastSecond ? "second" : "seconds"}',
       EpisodeEnd.seriesComplete => 'Series complete.',
       EpisodeEnd.finished => 'Episode complete.',
-      EpisodeEnd.unsaved => 'Couldn’t confirm saved progress (E101). Check watch history before continuing.',
+      EpisodeEnd.unsaved =>
+        'Couldn’t confirm saved progress (${_offer.checkpoint!.code}). Check watch history before continuing.',
       EpisodeEnd.unavailable =>
         'Episode unavailable (E102). Check the episode list.',
       EpisodeEnd.unsupported =>

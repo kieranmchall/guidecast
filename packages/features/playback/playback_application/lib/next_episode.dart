@@ -1,8 +1,24 @@
 part of 'playback_application.dart';
 
+final class EpisodeCheckpoint {
+  const EpisodeCheckpoint.recorded() : saved = true, cause = null;
+  const EpisodeCheckpoint.stale() : saved = false, cause = null;
+  const EpisodeCheckpoint.failed(ProgressCause failure)
+    : saved = false,
+      cause = failure;
+  final bool saved;
+  final ProgressCause? cause;
+  String? get code => saved
+      ? null
+      : cause == null
+      ? 'E101'
+      : 'W6${cause!.suffix}';
+}
+
 typedef EpisodeSequence = ({
-  bool Function(OnDemandTarget finished) recorded,
-  OnDemandTarget? Function(OnDemandTarget finished) following,
+  EpisodeCheckpoint Function(OnDemandTarget finished) recorded,
+  // A missing lookup is distinct from a matched final episode.
+  ({OnDemandTarget? next})? Function(OnDemandTarget finished) following,
   void Function(String selectedId) advanced,
 });
 
@@ -15,7 +31,12 @@ enum EpisodeEnd {
   unsupported,
 }
 
-typedef EpisodeOffer = ({EpisodeEnd state, OnDemandTarget? next});
+final class EpisodeOffer {
+  const EpisodeOffer(this.state, {this.next, this.checkpoint});
+  final EpisodeEnd state;
+  final OnDemandTarget? next;
+  final EpisodeCheckpoint? checkpoint;
+}
 
 /// Each start and stop retires the previous session, including an already
 /// completed stream whose countdown is still visible.
@@ -44,20 +65,29 @@ final class EpisodeCountdown {
 
   EpisodeOffer resolve(OnDemandTarget current, EpisodeSequence episodes) {
     final finished = current.episode;
-    if (finished == null) return (state: EpisodeEnd.finished, next: null);
+    if (finished == null) return const EpisodeOffer(EpisodeEnd.finished);
     try {
-      if (!episodes.recorded(current)) {
-        return (state: EpisodeEnd.unsaved, next: null);
+      EpisodeCheckpoint checkpoint;
+      try {
+        checkpoint = episodes.recorded(current);
+      } catch (_) {
+        checkpoint = const EpisodeCheckpoint.failed(ProgressCause.unknown);
+      }
+      if (!checkpoint.saved) {
+        return EpisodeOffer(EpisodeEnd.unsaved, checkpoint: checkpoint);
       }
       if ((finished.season ?? 0) <= 0 || finished.number == 0) {
-        return (state: EpisodeEnd.finished, next: null);
+        return const EpisodeOffer(EpisodeEnd.finished);
       }
-      final next = episodes.following(current);
-      if (next == null) return (state: EpisodeEnd.seriesComplete, next: null);
+      final window = episodes.following(current);
+      if (window == null) return const EpisodeOffer(EpisodeEnd.unavailable);
+      final next = window.next;
+      if (next == null) return const EpisodeOffer(EpisodeEnd.seriesComplete);
       final episode = next.episode;
       if (next.providerId != current.providerId ||
           next.title != current.title ||
           episode == null ||
+          !next.validStreamId ||
           episode.id == finished.id ||
           (episode.season ?? 0) < finished.season! ||
           (episode.season == finished.season &&
@@ -65,12 +95,12 @@ final class EpisodeCountdown {
               finished.number != null &&
               episode.number! < finished.number!) ||
           episode.number == 0) {
-        return (state: EpisodeEnd.unavailable, next: null);
+        return const EpisodeOffer(EpisodeEnd.unavailable);
       }
-      if (!next.supported) return (state: EpisodeEnd.unsupported, next: null);
-      return (state: EpisodeEnd.ready, next: next);
+      if (!next.supported) return const EpisodeOffer(EpisodeEnd.unsupported);
+      return EpisodeOffer(EpisodeEnd.ready, next: next);
     } catch (_) {
-      return (state: EpisodeEnd.unavailable, next: null);
+      return const EpisodeOffer(EpisodeEnd.unavailable);
     }
   }
 

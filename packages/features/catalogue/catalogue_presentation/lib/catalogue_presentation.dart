@@ -360,7 +360,7 @@ class CatalogueList extends StatelessWidget {
     Episode,
     bool Function(),
     bool restart,
-    Episode? Function(String currentId) following,
+    EpisodeWindow? Function(String currentId) following,
     void Function(String selectedId) advanced,
   )?
   playEpisode;

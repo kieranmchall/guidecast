@@ -135,11 +135,15 @@ abstract interface class TitleRepository {
   void dispose();
 }
 
+/// Null means the finished row is missing. Only a matched row with no
+/// successor confirms the end of a series.
+typedef EpisodeWindow = ({Episode current, Episode? next});
+
 /// Follow the same numeric order as the episode list, including its stable
 /// tie-breaks. Unknown seasons and specials require an explicit selection.
-Episode? nextRegularEpisode(List<Season> seasons, EpisodeId finished) {
+EpisodeWindow? nextRegularEpisode(List<Season> seasons, EpisodeId finished) {
   if (finished.series.shelf != Shelf.series) return null;
-  var found = false;
+  Episode? found;
   for (final season in seasons) {
     if ((season.number ?? specialSeason) <= specialSeason) continue;
     for (final episode in season.episodes) {
@@ -147,9 +151,10 @@ Episode? nextRegularEpisode(List<Season> seasons, EpisodeId finished) {
           episode.season != season.number ||
           episode.number == 0)
         continue;
-      if (found && episode.id != finished) return episode;
-      if (episode.id == finished) found = true;
+      if (found != null && episode.id != finished)
+        return (current: found, next: episode);
+      if (episode.id == finished) found = episode;
     }
   }
-  return null;
+  return found == null ? null : (current: found, next: null);
 }

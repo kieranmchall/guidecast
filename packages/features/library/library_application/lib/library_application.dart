@@ -211,6 +211,8 @@ final class ViewingSession {
 
   /// Only this session's successful watched write can authorise progression.
   bool get completionRecorded => _recorded;
+  HistoryFailure? _checkpointFailure;
+  HistoryFailure? get checkpointFailure => _checkpointFailure;
 
   void observe(Duration position, Duration? duration) {
     if (_closed || position.isNegative) return;
@@ -231,10 +233,12 @@ final class ViewingSession {
     if (!_complete && (position == null || position == _saved)) return;
     try {
       final active = _writer.save(_complete ? null : position, _now());
+      _checkpointFailure = null;
       _recorded = active && _complete;
       _saved = position;
       if (!active || _complete) _close();
-    } on HistoryFailure {
+    } on HistoryFailure catch (failure) {
+      _checkpointFailure = failure;
       // Retry a dirty checkpoint on the next tick or stop, without
       // interrupting playback or mistaking a storage failure for a denial.
     }

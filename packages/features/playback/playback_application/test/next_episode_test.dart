@@ -71,16 +71,36 @@ void main() {
     final current = item('1');
     var resolved = false;
     final blocked = timer.resolve(current, (
-      recorded: (_) => false,
+      recorded: (_) => const EpisodeCheckpoint.stale(),
       following: (_) {
         resolved = true;
-        return item('2');
+        return (next: item('2'));
       },
       advanced: (_) => fail('unexpected progression'),
     ));
     expect(blocked.state, EpisodeEnd.unsaved);
     expect(resolved, isFalse);
+    expect(blocked.checkpoint!.code, 'E101');
+    for (final missing in [true, false]) {
+      final lookup = timer.resolve(current, (
+        recorded: (_) => const EpisodeCheckpoint.recorded(),
+        following: (_) =>
+            missing ? null : throw StateError('synthetic private data'),
+        advanced: (_) => fail('unexpected progression'),
+      ));
+      expect(lookup.state, EpisodeEnd.unavailable);
+      expect(lookup.next, isNull);
+    }
+    final fallback = timer.resolve(current, (
+      recorded: (_) => throw StateError('synthetic private data'),
+      following: (_) => fail('unconfirmed completion'),
+      advanced: (_) => fail('unexpected progression'),
+    ));
+    expect(fallback.state, EpisodeEnd.unsaved);
+    expect(fallback.checkpoint!.code, 'W600');
     for (final (candidate, expected) in [
+      (item('bonus'), EpisodeEnd.unavailable),
+      (item('0'), EpisodeEnd.unavailable),
       (item('1'), EpisodeEnd.unavailable),
       (item('2', series: 'b'), EpisodeEnd.unavailable),
       (item('2', season: 0), EpisodeEnd.unavailable),
@@ -90,8 +110,8 @@ void main() {
       (null, EpisodeEnd.seriesComplete),
     ]) {
       final offer = timer.resolve(current, (
-        recorded: (_) => true,
-        following: (_) => candidate,
+        recorded: (_) => const EpisodeCheckpoint.recorded(),
+        following: (_) => (next: candidate),
         advanced: (_) => fail('unexpected progression'),
       ));
       expect(offer.state, expected);
