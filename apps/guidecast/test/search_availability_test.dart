@@ -126,6 +126,15 @@ void main() {
             if (state == _Library.restricted)
               db.setProtected(LibraryKey(shelf, '2'), enabled: true);
           }
+          // The hidden non-favourite is absent from ordinary Live TV. Search
+          // still reaches its explicit preview when no membership is locked.
+          if (state == _Library.offline) {
+            db.changeGroup(LibraryKey(LibraryKind.live, '1'), GroupChange.hide);
+            expect(
+              db.containsListing(LibraryKey(LibraryKind.live, '1')),
+              isFalse,
+            );
+          }
           void publish() {
             db.beginGuide(GuideSource.provider)
               ..stage([

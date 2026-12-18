@@ -55,7 +55,9 @@ Future<void> openSearchResult(
     return;
   }
 
-  bool accessible(String id) => id == hit.id && allowed() && available(id);
+  var active = true;
+  bool accessible(String id) =>
+      active && id == hit.id && allowed() && available(id);
   if (!accessible(hit.id)) return;
   final window = WatchGuideWindow(
     LocalSchedule(
@@ -90,6 +92,8 @@ Future<void> openSearchResult(
           ],
           child: LiveBrowser(
             session: session.playback,
+            searchAccess: (id, label) =>
+                label == (hit.channel ?? hit.title) && accessible(id),
             surface: surface,
             openSettings: close,
             channels: (play, video) => GcGuideViewport(
@@ -116,6 +120,7 @@ Future<void> openSearchResult(
       ),
     );
   } finally {
+    active = false;
     window.dispose();
   }
 }

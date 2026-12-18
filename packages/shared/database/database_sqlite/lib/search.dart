@@ -166,14 +166,15 @@ List<LibraryMatch> _titles(
     throw DatabaseFailure.invalid;
   return _storage(() {
     final term = query.toLowerCase();
-    // SQLite lower() handles ASCII only. Keep the fast path for ASCII
-    // searches and use the same Unicode folding as the in-memory adapter.
-    final fold = term.codeUnits.every((c) => c < 128) ? 'lower' : 'fold_title';
+    // Choose by title, never by query. A Unicode letter can fold to ASCII.
+    // Avoid crossing into Dart for plain ASCII rows of the UTF-8 catalogue.
+    String fold(String column) =>
+        'CASE WHEN length(CAST($column AS BLOB))=length($column) THEN lower($column) ELSE fold_title($column) END';
     if (!programmes) {
       final rows = db.select(
         '''
           SELECT c.id,c.title FROM channels c
-          WHERE c.kind=? AND instr($fold(c.title),?)>0 AND ${_SqliteStore._allowed}
+          WHERE c.kind=? AND instr(${fold('c.title')},?)>0 AND ${_SqliteStore._allowed}
           ORDER BY c.position LIMIT ? OFFSET ?
         ''',
         [page.kind.name, term, page.limit, page.offset],
@@ -205,7 +206,7 @@ List<LibraryMatch> _titles(
         JOIN stations a ON a.channel=COALESCE(m.station,c.guide_id)
         JOIN guide_entries p ON p.channel=a.channel AND p.source=a.source
         LEFT JOIN guide_offsets o ON o.source=a.source
-        WHERE c.kind='live' AND ${_SqliteStore._allowed} AND instr($fold(p.title),?)>0
+        WHERE c.kind='live' AND ${_SqliteStore._allowed} AND instr(${fold('p.title')},?)>0
         AND (a.source=m.source OR (
           m.source IS NULL AND NOT EXISTS (
             SELECT 1 FROM channels x WHERE x.kind='live' AND x.guide_id=c.guide_id AND x.id<>c.id

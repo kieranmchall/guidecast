@@ -105,6 +105,27 @@ final class _MemorySearch implements LibrarySearchIndex {
 }
 
 void _searchContract(LocalDatabase Function() open) {
+  test('ASCII queries match Unicode letters folded into ASCII in titles and programmes', () async {
+    final db = open();
+    db.beginSection(LibraryKind.live)
+      ..stage([ListingRow('1', 'Kelvin', guideId: 'a')])
+      ..commit();
+    final start = DateTime.utc(2026);
+    db.beginGuide(GuideSource.provider)
+      ..stage([
+        GuideStation('a'),
+        GuideInterval(
+          'a',
+          start,
+          start.add(const Duration(hours: 1)),
+          'Kelvin show',
+        ),
+      ])
+      ..commit(start);
+    final found = await db.search.read('kelvin', offset: 0, limit: 1);
+    expect(found.titles[LibraryKind.live]!.single.title, 'Kelvin');
+    expect(found.programmes.single.title, 'Kelvin show');
+  });
   test('search filters before paging and uses corrected, unambiguous local programmes', () async {
     final db = open();
     db.beginSection(LibraryKind.live)

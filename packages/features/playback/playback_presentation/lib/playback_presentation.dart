@@ -328,10 +328,12 @@ class LiveBrowser extends StatefulWidget {
     required this.channels,
     required this.openSettings,
     this.directory,
+    this.searchAccess,
     this.now = DateTime.now,
   });
   final PlaybackSession session;
   final ChannelDirectory? directory;
+  final bool Function(String id, String label)? searchAccess;
   final DateTime Function() now;
   final GcVideoSurface surface;
   final Widget Function(void Function(String, String), GcVideoSurface?)
@@ -361,6 +363,8 @@ class _BrowserState extends State<LiveBrowser> {
     if (_presenting || !mounted) return;
     _dismissedPending = false;
     final session = widget.session;
+    final access = widget.searchAccess;
+    if (access != null && !access(id, label)) return;
     if (SelectProgramme.expands(session, id)) {
       unawaited(_expand());
     } else {
@@ -368,7 +372,15 @@ class _BrowserState extends State<LiveBrowser> {
       // new tune replaces its store, isolating queued choices from any prior item.
       unawaited(_aspect.close());
       _aspect = PlaybackAspect();
-      session.tune(LiveChannel(id, label: label));
+      session.tune(
+        access == null
+            ? LiveChannel(id, label: label)
+            : LiveChannel.fromSearch(
+                id,
+                label: label,
+                current: () => mounted && access(id, label),
+              ),
+      );
     }
   }
 
