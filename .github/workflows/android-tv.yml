@@ -1,0 +1,48 @@
+name: Android TV setup checks
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android-tv.yml'
+      - 'apps/guidecast/android/**'
+      - 'apps/guidecast/lib/*android*.dart'
+      - 'apps/guidecast/test/*android*.dart'
+      - 'apps/guidecast/integration_test/*android*.dart'
+      - 'apps/guidecast/lib/account.dart'
+      - 'apps/guidecast/lib/main.dart'
+      - 'packages/shared/vault/**'
+      - 'pubspec.lock'
+permissions:
+  contents: read
+jobs:
+  android-tv:
+    if: >-
+      github.repository == 'kieranmchall/guidecast' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == github.repository_owner &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+        with:
+          version: 3.50.3
+          sha256: '2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce'
+      - name: Select JDK 17 and Android build tools
+        run: |
+          test -x "$JAVA_HOME_17_X64/bin/java"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+          JAVA_HOME="$JAVA_HOME_17_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+      - name: Check the TV manifest, backup policy and synthetic vault
+        run: python3 apps/guidecast/android/check.py
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Build and inspect the two unsigned TV packages
+        run: bash apps/guidecast/android/build_unsigned.sh
