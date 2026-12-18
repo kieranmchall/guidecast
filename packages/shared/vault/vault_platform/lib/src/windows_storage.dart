@@ -46,10 +46,10 @@ VaultSecret _decode(String key, Uint8List bytes) {
         digest,
         iterations,
       ),
-      _ => throw VaultFailure.failed,
+      _ => throw VaultFailure.invalid,
     };
   } catch (_) {
-    throw VaultFailure.failed;
+    throw VaultFailure.invalid;
   }
 }
 
@@ -59,6 +59,11 @@ VaultSecret _decode(String key, Uint8List bytes) {
 // All parts, descriptors and reset markers receive the same OS protection.
 typedef _Parts = ({int bank, int count});
 
+// An encrypted one-byte tombstone commits deletion in the same atomic item
+// that commits a replacement. Never treat a malformed descriptor as deleted.
+const _deleted = 1;
+bool _isDeleted(Uint8List head) => head.length == 1 && head.first == _deleted;
+
 _Parts? _parts(Uint8List? head) {
   if (head == null || head.isNotEmpty && head.first == 91) return null;
   if (head.length != 3 ||
@@ -66,7 +71,7 @@ _Parts? _parts(Uint8List? head) {
       head[1] > 1 ||
       head[2] < 2 ||
       head[2] > _partLimit) {
-    throw VaultFailure.failed;
+    throw VaultFailure.invalid;
   }
   return (bank: head[1], count: head[2]);
 }
@@ -76,18 +81,22 @@ VaultSecret _read(WindowsRecords records, String target, String key) {
   if (head == null) throw VaultFailure.missing;
   var data = head;
   try {
+    if (_isDeleted(head)) {
+      _finishDeletion(records, target);
+      throw VaultFailure.missing;
+    }
     final parts = _parts(head);
     if (parts == null) return _decode(key, data);
     data = Uint8List(parts.count * windowsRecordLimit);
     var offset = 0;
     for (var i = 0; i < parts.count; i++) {
       final part = records.read('$target/${parts.bank}/$i');
-      if (part == null) throw VaultFailure.failed;
+      if (part == null) throw VaultFailure.invalid;
       try {
         if (part.isEmpty ||
             part.length > windowsRecordLimit ||
             (i + 1 < parts.count && part.length != windowsRecordLimit)) {
-          throw VaultFailure.failed;
+          throw VaultFailure.invalid;
         }
         data.setAll(offset, part);
         offset += part.length;
@@ -107,6 +116,12 @@ void _replace(WindowsRecords records, String target, VaultSecret value) {
   Uint8List? old;
   try {
     old = records.read(target);
+    // A repository may need to restore its old value after a database
+    // rollback. A failed cleanup must not prevent that replacement either.
+    if (old != null && _isDeleted(old)) {
+      _finishDeletion(records, target);
+      old = null;
+    }
     final active = _parts(old);
     if (data.length <= windowsRecordLimit) {
       records.write(target, data);
@@ -137,7 +152,7 @@ void _replace(WindowsRecords records, String target, VaultSecret value) {
 
 void _discard(WindowsRecords records, String target, int bank, int count) {
   // Inactive records are unreachable. Do not report a committed replacement
-  // as failed. An explicit delete or reset always sweeps both complete sets.
+  // as failed. Delete and reset both sweep the two bounded sets.
   for (var i = 0; i < count; i++) {
     try {
       records.remove('$target/$bank/$i');
@@ -147,12 +162,24 @@ void _discard(WindowsRecords records, String target, int bank, int count) {
   }
 }
 
-void _delete(WindowsRecords records, String target) {
-  records.remove(target);
+void _purge(WindowsRecords records, String target) {
   for (final bank in [0, 1]) {
     for (var i = 0; i < _partLimit; i++) {
       records.remove('$target/$bank/$i');
     }
+  }
+  // Remove the marker last. A failed account reset must still surface as
+  // cleanupRequired, so only individual deletes use the best-effort wrapper.
+  records.remove(target);
+}
+
+void _finishDeletion(WindowsRecords records, String target) {
+  try {
+    _purge(records, target);
+  } catch (_) {
+    // Deletion committed before cleanup. Reporting failure here would leave
+    // the old database projection in place. A read, retry or reset resumes
+    // the sweep, including after an application restart.
   }
 }
 
@@ -173,7 +200,7 @@ final class WindowsRequest {
       // retries an interrupted clear before opening any library.
       records.write(marker, Uint8List.fromList([1]));
       for (final key in [VaultKey.login, VaultKey.guide, VaultKey.verifier]) {
-        _delete(records, '$id/${key.name}');
+        _purge(records, '$id/${key.name}');
       }
       records.remove(marker);
       return null;
@@ -186,7 +213,8 @@ final class WindowsRequest {
       case _Action.replace:
         _replace(records, target, _value!);
       case _Action.delete:
-        _delete(records, target);
+        records.write(target, Uint8List.fromList([_deleted]));
+        _finishDeletion(records, target);
       case _Action.clear:
         throw VaultFailure.failed;
     }

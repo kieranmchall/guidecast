@@ -26,10 +26,14 @@ external int _credential(
 enum _Operation { read, write, remove }
 
 VaultFailure windowsFailure(int status) => switch (status) {
+  // ERROR_INVALID_DATA or NTE_BAD_DATA during DPAPI decoding.
+  13 || 2148073477 => VaultFailure.invalid,
   // Access denied, cancellation, missing privilege, NTE_PERM.
   5 || 1223 || 1314 || 2148073488 => VaultFailure.denied,
   // Unsupported, disabled/stopped service, not logged in, no such session.
   50 || 1058 || 1062 || 1245 || 1312 => VaultFailure.inaccessible,
+  // DPAPI key unavailable (NTE_BAD_KEY_STATE, NTE_BAD_KEYSET).
+  2148073483 || 2148073494 => VaultFailure.inaccessible,
   _ => VaultFailure.failed,
 };
 

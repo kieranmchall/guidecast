@@ -13,6 +13,7 @@ final class _Memory implements WindowsRecords {
   VaultFailure? failRead;
   String? denyWrite;
   bool interrupted = false;
+  String? denyRemove;
 
   CredentialVault open(VaultAccount account) =>
       WindowsVault(account, (request) async => request.perform(this));
@@ -32,6 +33,7 @@ final class _Memory implements WindowsRecords {
 
   @override
   void remove(String target) {
+    if (target == denyRemove) throw VaultFailure.denied;
     if (interrupted && target.endsWith('/guide')) throw VaultFailure.denied;
     values.remove(target);
   }
@@ -42,6 +44,9 @@ void main() {
 
   test('Win32 errors cannot become a missing login', () {
     expect(windowsFailure(5), VaultFailure.denied);
+    expect(windowsFailure(13), VaultFailure.invalid);
+    expect(windowsFailure(2148073477), VaultFailure.invalid);
+    expect(windowsFailure(2148073483), VaultFailure.inaccessible);
     expect(windowsFailure(1312), VaultFailure.inaccessible);
     expect(windowsFailure(1168), VaultFailure.failed);
     expect(windowsFailure(0), VaultFailure.failed);
@@ -71,6 +76,67 @@ void main() {
     expect(memory.values.isEmpty, isTrue);
   });
 
+  test(
+    'slot delete commits once and resumes interrupted cleanup after reopen',
+    () async {
+      final memory = _Memory();
+      final account = VaultAccount.generate();
+      final key = '${account.id}/guide';
+      final original = GuideAddress('https://test.invalid/${'a' * 5000}');
+      final vault = memory.open(account);
+      addTearDown(vault.close);
+      await vault.replace(original);
+      memory.denyWrite = key;
+      await expectLater(
+        vault.delete(VaultKey.guide),
+        throwsA(VaultFailure.denied),
+      );
+      expect((await vault.read(VaultKey.guide)).url == original.url, isTrue);
+
+      memory.denyWrite = null;
+      memory.denyRemove = '$key/0/1';
+      await vault.delete(VaultKey.guide);
+      expect(memory.values.containsKey('$key/0/0'), isFalse);
+      expect(memory.values.containsKey('$key/0/1'), isTrue);
+      await expectLater(
+        vault.read(VaultKey.guide),
+        throwsA(VaultFailure.missing),
+      );
+      vault.close();
+
+      final fresh = memory.open(account);
+      addTearDown(fresh.close);
+      memory.denyRemove = null;
+      await expectLater(
+        fresh.read(VaultKey.guide),
+        throwsA(VaultFailure.missing),
+      );
+      expect(memory.values.isEmpty, isTrue);
+      await fresh.delete(VaultKey.guide);
+      expect(memory.values.isEmpty, isTrue);
+    },
+  );
+
+  test(
+    'rollback can restore an address after interrupted slot cleanup',
+    () async {
+      final memory = _Memory();
+      final account = VaultAccount.generate();
+      final vault = memory.open(account);
+      addTearDown(vault.close);
+      final original = GuideAddress('https://test.invalid/${'x' * 5000}');
+      await vault.replace(original);
+      memory.denyRemove = '${account.id}/guide/0/1';
+      await vault.delete(VaultKey.guide);
+      await vault.replace(original);
+      expect((await vault.read(VaultKey.guide)).url == original.url, isTrue);
+      await expectLater(vault.clear(), throwsA(VaultFailure.cleanupRequired));
+      memory.denyRemove = null;
+      await vault.clear();
+      expect(memory.values.isEmpty, isTrue);
+    },
+  );
+
   test('a failed commit retains all parts of the previous value', () async {
     final memory = _Memory();
     final account = VaultAccount.generate();
@@ -88,7 +154,10 @@ void main() {
     memory.denyWrite = null;
     await vault.replace(GuideAddress('https://test.invalid/${'c' * 5000}'));
     memory.values.remove('$key/1/0');
-    await expectLater(vault.read(VaultKey.guide), throwsA(VaultFailure.failed));
+    await expectLater(
+      vault.read(VaultKey.guide),
+      throwsA(VaultFailure.invalid),
+    );
     await vault.clear();
     expect(memory.values.isEmpty, isTrue);
   });
@@ -108,7 +177,7 @@ void main() {
       memory.values[key] = Uint8List.fromList(invalid);
       await expectLater(
         vault.read(VaultKey.login),
-        throwsA(VaultFailure.failed),
+        throwsA(VaultFailure.invalid),
       );
     }
   });
@@ -146,6 +215,11 @@ void main() {
         vault.replace(GuideAddress('https://test.invalid/${'b' * 70000}')),
         throwsA(VaultFailure.invalid),
       );
+      const records = CredentialManager();
+      final target = '${account.id}/guide';
+      final fragment = records.read('$target/0/0');
+      expect(fragment != null, isTrue);
+      if (fragment != null) fragment.fillRange(0, fragment.length, 0);
       final sdkBin = File(Platform.resolvedExecutable).parent;
       final child = await Process.start('${sdkBin.path}/dart.exe', [
         'run',
@@ -158,6 +232,13 @@ void main() {
         child.stderr.drain<void>(),
       ]);
       expect(await child.exitCode, 0, reason: 'Windows vault relaunch failed');
+      await vault.delete(VaultKey.guide);
+      expect(records.read(target) == null, isTrue);
+      for (final bank in [0, 1]) {
+        for (var i = 0; i < 32; i++) {
+          expect(records.read('$target/$bank/$i') == null, isTrue);
+        }
+      }
       await vault.clear();
       await expectLater(
         vault.read(VaultKey.guide),

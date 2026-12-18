@@ -11,7 +11,11 @@ flutter pub get --enforce-lockfile
 ./apps/guidecast/windows/check.ps1
 ```
 
-The helper runs all network, database and vault suites, including real SQLite migration and rollback, plus the host setup, catalogue and PIN tests. The Windows vault tests use disposable generated account handles and exercise a second process. Denial and interrupted cleanup use injected failures. The host test also runs with the native Windows vault and a loopback server that shuts down before offline restore. It reopens the same data directory to simulate replacement of the app. The helper checks the version, architecture and unsigned status of a release runner built from `lib/main_windows.dart`. That runner alone lacks the decoder. Do not distribute it.
+The helper runs all network, database and vault suites, including real SQLite migration and rollback, plus the host setup, catalogue and PIN tests. The Windows vault tests use disposable account handles, exercise a second process and check that deletion removes every fragment. Denial and interrupted cleanup use injected failures. In Windows CI a separate native test checks local persistence, DPAPI decryption with the correct target, refusal with a different target and cleanup. It addresses only one newly generated synthetic item.
+
+The host test uses the Windows vault and a loopback server that shuts down before offline restore. It reopens the same data directory to simulate replacement of the app and exercises extra guide removal and database rollback. The helper checks the version, architecture and unsigned status of a release runner built from `lib/main_windows.dart`. That runner alone lacks the decoder. Do not distribute it.
+
+[Packaging fixtures](test/packaging.ps1) use the same [validation and staging code](packaging.ps1) as the installer. They check SHA-256 verification, ZIP entries and traversal, AMD64 headers, staging in a new directory, rejection of unbundled DLLs and sidecar contents using inert files. No decoder is loaded or installer generated during this check.
 
 ## Create a local installer
 
@@ -27,7 +31,7 @@ include/mpv/stream_cb.h
 NOTICES.txt
 ```
 
-Use matching libmpv client API 2 headers and a Windows x64 DLL with FFmpeg, codecs and other non-system media libraries linked in. Include all applicable notices and source information in NOTICES.txt. The packaging script checks the input hash, architecture and import tables, builds the [existing bridge](../../../packages/shared/player/player_mpv/src/bridge.c), stages only the app, runtime, media and notices, and calls Inno Setup. It requires no system mpv installation. It has no signing or upload step.
+Use matching libmpv client API 2 headers and a Windows x64 DLL with FFmpeg, codecs and other non-system media libraries linked in. Include all applicable notices and source information in NOTICES.txt. The packaging script checks the input hash, architecture and import tables, builds the [existing bridge](../../../packages/shared/player/player_mpv/src/bridge.c), stages only the app, runtime, media and notices, and calls Inno Setup. Every imported DLL must be staged or explicitly listed as a supported Windows system DLL or API contract. A runtime installed into System32 on the build PC does not establish availability on a clean machine. Verify a newly encountered dependency against Windows 10 and 11 before extending the allowlist. The installer requires no system mpv installation. It has no signing or upload step.
 
 ```powershell
 ./apps/guidecast/windows/package.ps1 `
@@ -53,7 +57,9 @@ The native runner resolves the current profile's Local AppData known folder and 
 
 Windows Credential Manager holds the provider login, optional guide address and salted PIN verifier. Each target includes the current user SID, an opaque handle and a fixed slot. WinCred's [local persistence](https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentialw) retains records for later sessions of the same user on this machine. The adapter first encrypts each value with current-user DPAPI bound to its exact target. No plaintext fallback exists. As with other same-user storage, this does not protect against malicious software running as that user.
 
-Short values use one atomic write. Longer values up to the vault's encoded 64 KiB limit switch between two bounded sets of encrypted pieces with a single final write. A failed or interrupted replacement can leave inactive encrypted pieces. Delete and reset sweep both sets. The existing database reset barrier and an encrypted pending marker prevent partial cleanup from exposing the old library. Retry after restoring storage access. Do not remove account metadata manually. An empty database and opaque installation handle may remain after a completed reset.
+Short values use one atomic write. Longer values up to the vault's encoded 64 KiB limit switch between two bounded sets of encrypted pieces with a single final write. A failed or interrupted replacement can leave inactive encrypted pieces. Individual deletion first replaces the active item with an encrypted deletion marker. The adapter sweeps both sets and removes the marker last. After an interruption the next read retries cleanup and treats the value as missing. A database rollback can restore the old value. Full reset requires every deletion to succeed. The existing database reset barrier and an encrypted pending marker prevent partial cleanup from exposing the old library. Retry after restoring storage access. Do not remove account metadata manually. An empty database and opaque installation handle may remain after a completed reset.
+
+For a startup failure, quote only the displayed code. Its optional suffix identifies profile lookup (`P`), folder creation (`D`), folder validation (`I`) or the instance lock (`L`). For example, `W103L` means another instance holds the lock, `W104L` means access was denied and `W110L` indicates a drive or I/O error. Unknown native errors retain the stage under `W107`. No path or raw Windows error appears in the code.
 
 ## Installed validation still required
 

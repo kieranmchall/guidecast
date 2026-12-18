@@ -6,6 +6,8 @@ import 'package:account_domain/account_domain.dart';
 import 'package:catalogue_application/catalogue_application.dart';
 import 'package:catalogue_data/catalogue_data.dart';
 import 'package:database_core/database_core.dart';
+import 'package:guide_data/guide_data.dart';
+import 'package:guide_domain/guide_domain.dart' show GuideFailure;
 import 'package:guidecast/main_windows.dart' hide main;
 import 'package:protection_application/protection_application.dart';
 import 'package:protection_data/protection_data.dart';
@@ -30,6 +32,36 @@ void main() {
       expect(result.code, entry.value);
       expect(result.guidance, isNotEmpty);
       expect(result.guidance, isNot(contains('private-marker')));
+    }
+  });
+
+  test('runner reports the failed step and cause without raw values', () {
+    final folder = Directory.systemTemp;
+    expect(windowsProfile(['profile', folder.path]).path, folder.path);
+    for (final example in <List<String>, (String, String)>{
+      ['failure', 'profile', 'missing']: ('W102P', 'original Windows profile'),
+      ['failure', 'directory', 'denied']: ('W104D', 'Check access'),
+      ['failure', 'directory', 'full']: ('W109D', 'Free up space'),
+      ['failure', 'inspect', 'invalid']: ('W108I', 'original local folder'),
+      ['failure', 'lock', 'busy']: ('W103L', 'Close the other'),
+      ['failure', 'lock', 'io']: ('W110L', 'Check the drive'),
+      ['failure', 'lock', 'private-marker']: ('W107L', 'Restart the app'),
+      ['failure', 'private-marker', 'denied']: ('W107', 'Restart the app'),
+      ['profile', 'private-marker']: ('W108P', 'original local folder'),
+      ['private-marker']: ('W107', 'Restart the app'),
+    }.entries) {
+      try {
+        windowsProfile(example.key);
+        fail('A failed startup must not open the profile');
+      } on WindowsStartupIssue catch (error) {
+        final issue = windowsStartupFailure(error);
+        expect(issue.code, example.value.$1);
+        expect(issue.guidance, contains(example.value.$2));
+        expect(
+          '${issue.guidance} ${issue.code}',
+          isNot(contains('private-marker')),
+        );
+      }
     }
   });
 
@@ -116,9 +148,22 @@ void main() {
 
         final favourite = LibraryKey(LibraryKind.live, '8');
         session.database.save(favourite, enabled: true);
-        await session.vault.replace(
-          GuideAddress('https://test.invalid/synthetic-guide-key'),
+        final address = GuideAddress(
+          'https://test.invalid/synthetic-guide-key/${'a' * 5000}',
         );
+        await session.vault.replace(address);
+        final imported = DateTime.utc(2026);
+        session.database.beginGuide(GuideSource.extra)
+          ..stage([
+            GuideStation('test'),
+            GuideInterval(
+              'test',
+              imported,
+              imported.add(const Duration(hours: 1)),
+              'Show',
+            ),
+          ])
+          ..commit(imported);
         const group = (family: Family.movies, id: '7');
         final policy = SecureProtection(session.database, session.vault);
         expect(await policy.replace('0359', current: () => true), isTrue);
@@ -150,6 +195,24 @@ void main() {
         final db = restored.database;
         expect(db.isSaved(favourite), isTrue);
         expect(db.count(LibraryKind.live), 1);
+        // A failed database mutation must restore the multi-record URL.
+        final guide = ExtraGuide(db, restored.network, restored.vault);
+        addTearDown(guide.cancel);
+        final busy = db.beginGuide(GuideSource.provider);
+        await expectLater(guide.remove(), throwsA(GuideFailure.storage));
+        busy.rollback();
+        expect(guide.saved, imported);
+        expect(
+          (await restored.vault.read(VaultKey.guide)).url == address.url,
+          isTrue,
+        );
+        await guide.remove();
+        await guide.remove();
+        expect(guide.saved, isNull);
+        await expectLater(
+          restored.vault.read(VaultKey.guide),
+          throwsA(VaultFailure.missing),
+        );
         final access = ManageProtection(
           SecureProtection(db, restored.vault),
           stop: () {},

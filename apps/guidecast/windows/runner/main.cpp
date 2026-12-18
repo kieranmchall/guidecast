@@ -4,11 +4,63 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "flutter_window.h"
 
 namespace {
+// Never forward an HRESULT, Win32 message, or the failed path to Dart.
+constexpr const char* ProfileCause(DWORD error) {
+  switch (error) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+    case ERROR_INVALID_DRIVE:
+      return "missing";
+    case ERROR_INVALID_NAME:
+    case ERROR_BAD_PATHNAME:
+    case ERROR_DIRECTORY:
+    case ERROR_INVALID_PARAMETER:
+    case ERROR_FILENAME_EXCED_RANGE:
+      return "invalid";
+    case ERROR_SHARING_VIOLATION:
+    case ERROR_LOCK_VIOLATION:
+      return "busy";
+    case ERROR_ACCESS_DENIED:
+    case ERROR_PRIVILEGE_NOT_HELD:
+      return "denied";
+    case ERROR_HANDLE_DISK_FULL:
+    case ERROR_DISK_FULL:
+      return "full";
+    case ERROR_READ_FAULT:
+    case ERROR_WRITE_FAULT:
+    case ERROR_IO_DEVICE:
+    case ERROR_NOT_READY:
+    case ERROR_WRITE_PROTECT:
+    case ERROR_CRC:
+    case ERROR_DISK_CORRUPT:
+    case ERROR_FILE_CORRUPT:
+      return "io";
+    default:
+      return "unknown";
+  }
+}
+
+constexpr const char* FolderCause(HRESULT status) {
+  return HRESULT_FACILITY(status) == FACILITY_WIN32
+             ? ProfileCause(static_cast<DWORD>(HRESULT_CODE(status)))
+             : "unknown";
+}
+
+static_assert(std::string_view(FolderCause(E_ACCESSDENIED)) == "denied");
+static_assert(std::string_view(FolderCause(E_FAIL)) == "unknown");
+static_assert(std::string_view(ProfileCause(ERROR_PATH_NOT_FOUND)) == "missing");
+static_assert(std::string_view(ProfileCause(ERROR_INVALID_NAME)) == "invalid");
+static_assert(std::string_view(ProfileCause(ERROR_SHARING_VIOLATION)) == "busy");
+static_assert(std::string_view(ProfileCause(ERROR_DISK_FULL)) == "full");
+static_assert(std::string_view(ProfileCause(ERROR_IO_DEVICE)) == "io");
+static_assert(std::string_view(ProfileCause(ERROR_GEN_FAILURE)) == "unknown");
+
 // Refuse a second process even in a different desktop session. The lock is
 // outside the binary install tree. Windows releases it on process termination.
 std::vector<std::string> OpenProfile(HANDLE* lock) {
@@ -17,26 +69,38 @@ std::vector<std::string> OpenProfile(HANDLE* lock) {
                                               nullptr, &local);
   if (FAILED(status)) {
     CoTaskMemFree(local);
-    return {"profile-error"};
+    return {"failure", "profile", FolderCause(status)};
+  }
+  if (!local || !*local) {
+    CoTaskMemFree(local);
+    return {"failure", "profile", "missing"};
   }
   const std::filesystem::path root = std::filesystem::path(local) / L"Guidecast";
   CoTaskMemFree(local);
-  if (!CreateDirectoryW(root.c_str(), nullptr) &&
-      GetLastError() != ERROR_ALREADY_EXISTS) {
-    return {"denied"};
+  if (!root.is_absolute()) return {"failure", "profile", "invalid"};
+  if (!CreateDirectoryW(root.c_str(), nullptr)) {
+    const DWORD error = GetLastError();
+    if (error != ERROR_ALREADY_EXISTS) {
+      return {"failure", "directory", ProfileCause(error)};
+    }
   }
   const auto attributes = GetFileAttributesW(root.c_str());
-  if (attributes == INVALID_FILE_ATTRIBUTES ||
-      (attributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-      !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-    return {"denied"};
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    const DWORD error = GetLastError();
+    return {"failure", "inspect", ProfileCause(error)};
   }
-  *lock = CreateFileW((root / L"instance.lock").c_str(), GENERIC_WRITE, 0,
+  if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+      !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+    return {"failure", "inspect", "invalid"};
+  }
+  const auto lock_path = root / L"instance.lock";
+  *lock = CreateFileW(lock_path.c_str(), GENERIC_WRITE, 0,
                       nullptr, OPEN_ALWAYS,
                       FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_OPEN_REPARSE_POINT,
                       nullptr);
   if (*lock == INVALID_HANDLE_VALUE) {
-    return {GetLastError() == ERROR_SHARING_VIOLATION ? "busy" : "denied"};
+    const DWORD error = GetLastError();
+    return {"failure", "lock", ProfileCause(error)};
   }
   return {"profile", root.u8string()};
 }

@@ -1,7 +1,19 @@
 #Requires -Version 7.2
 . "$PSScriptRoot/build.ps1"
-# Check the packaging script parses without invoking a compiler or packaging media.
+# Exercise the shared packaging path without compiling or running a decoder.
 $null = [scriptblock]::Create((Get-Content -LiteralPath "$PSScriptRoot/package.ps1" -Raw))
+& "$PSScriptRoot/test/packaging.ps1"
+
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    # Exercise the production C wrapper on its own newly generated item.
+    $testBuild = "$AppRoot/build/windows/envelope-test"
+    cmake -S "$PSScriptRoot/test" -B $testBuild -G 'Visual Studio 17 2022' -A x64
+    if ($LASTEXITCODE -ne 0) { throw 'Credential test configuration failed.' }
+    cmake --build $testBuild --config Release
+    if ($LASTEXITCODE -ne 0) { throw 'Credential test compilation failed.' }
+    & "$testBuild/Release/windows_envelope.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'Synthetic DPAPI isolation or cleanup failed.' }
+}
 
 foreach ($suite in @(
     'network/network_core', 'network/network_testing', 'network/network_dio',

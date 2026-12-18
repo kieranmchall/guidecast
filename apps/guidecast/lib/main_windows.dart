@@ -14,14 +14,7 @@ import 'main.dart' show GuidecastRoot;
 void main(List<String> arguments) {
   try {
     if (!Platform.isWindows) throw WindowsStartup.unsupported;
-    if (arguments case ['busy']) throw WindowsStartup.busy;
-    if (arguments case ['denied']) throw WindowsStartup.denied;
-    if (arguments case ['profile', final path]
-        when Directory(path).isAbsolute) {
-      runApp(WindowsInstallation(Directory(path)).app());
-      return;
-    }
-    throw WindowsStartup.profile;
+    runApp(WindowsInstallation(windowsProfile(arguments)).app());
   } catch (error) {
     final failure = windowsStartupFailure(error);
     runApp(
@@ -42,7 +35,7 @@ enum WindowsStartup implements Exception {
   unsupported('W101', 'Open this build on a Windows 10 or 11 x64 PC.'),
   profile(
     'W102',
-    'Sign in to your local Windows profile and reopen Guidecast.',
+    'Your Windows profile folder is missing. Sign in to the original Windows profile and reopen Guidecast.',
   ),
   busy('W103', 'Close the other Guidecast window and reopen the app.'),
   denied(
@@ -60,6 +53,15 @@ enum WindowsStartup implements Exception {
   unknown(
     'W107',
     'Guidecast could not open your local account. Restart the app.',
+  ),
+  invalid(
+    'W108',
+    'The Guidecast data folder is invalid. Restore the original local folder and reopen Guidecast.',
+  ),
+  full('W109', 'Your drive is full. Free up space and reopen Guidecast.'),
+  io(
+    'W110',
+    'Windows could not read or write the local data folder. Check the drive and reopen Guidecast.',
   );
 
   const WindowsStartup(this.code, this.guidance);
@@ -67,13 +69,67 @@ enum WindowsStartup implements Exception {
   final String guidance;
 }
 
-WindowsStartup windowsStartupFailure(Object error) => switch (error) {
-  WindowsStartup() => error,
-  VaultFailure.invalid => WindowsStartup.handle,
-  PathAccessException() => WindowsStartup.denied,
-  FileSystemException() => WindowsStartup.storage,
-  _ => WindowsStartup.unknown,
+enum WindowsStep {
+  account(''),
+  profile('P'),
+  directory('D'),
+  inspect('I'),
+  lock('L');
+
+  const WindowsStep(this.suffix);
+  final String suffix;
+}
+
+final class WindowsStartupIssue implements Exception {
+  const WindowsStartupIssue(this.cause, [this.step = WindowsStep.account]);
+  final WindowsStartup cause;
+  final WindowsStep step;
+  String get code => '${cause.code}${step.suffix}';
+  String get guidance => cause.guidance;
+}
+
+WindowsStartupIssue windowsStartupFailure(Object error) => switch (error) {
+  WindowsStartupIssue() => error,
+  WindowsStartup() => WindowsStartupIssue(error),
+  VaultFailure.invalid => const WindowsStartupIssue(WindowsStartup.handle),
+  PathAccessException() => const WindowsStartupIssue(WindowsStartup.denied),
+  FileSystemException() => const WindowsStartupIssue(WindowsStartup.storage),
+  _ => const WindowsStartupIssue(WindowsStartup.unknown),
 };
+
+Directory windowsProfile(List<String> arguments) {
+  if (arguments case ['profile', final path]) {
+    if (path.isNotEmpty &&
+        !path.contains('\u0000') &&
+        Directory(path).isAbsolute) {
+      return Directory(path);
+    }
+    throw const WindowsStartupIssue(
+      WindowsStartup.invalid,
+      WindowsStep.profile,
+    );
+  }
+  if (arguments case ['failure', final stage, final reason]) {
+    final step = switch (stage) {
+      'profile' => WindowsStep.profile,
+      'directory' => WindowsStep.directory,
+      'inspect' => WindowsStep.inspect,
+      'lock' => WindowsStep.lock,
+      _ => throw const WindowsStartupIssue(WindowsStartup.unknown),
+    };
+    final cause = switch (reason) {
+      'missing' => WindowsStartup.profile,
+      'invalid' => WindowsStartup.invalid,
+      'busy' => WindowsStartup.busy,
+      'denied' => WindowsStartup.denied,
+      'full' => WindowsStartup.full,
+      'io' => WindowsStartup.io,
+      _ => WindowsStartup.unknown,
+    };
+    throw WindowsStartupIssue(cause, step);
+  }
+  throw const WindowsStartupIssue(WindowsStartup.unknown);
+}
 
 final class WindowsInstallation {
   WindowsInstallation(
