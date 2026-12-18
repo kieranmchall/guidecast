@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:catalogue_data/catalogue_data.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
+import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
 import 'package:test/test.dart';
 
@@ -13,6 +14,17 @@ import 'private_playback_fixture.dart' show alternateHost, simulatedHost;
 const _head = '0000000000000000000000000000000000000000';
 
 void main() {
+  test('output failure categories remain distinct and contain no raw text', () {
+    final causes = PlayerFailure.values.where(
+      (cause) => cause.name.startsWith('video'),
+    );
+    expect(causes, hasLength(7));
+    for (final cause in causes) {
+      expect(playbackFailure(cause, false).name, cause.name);
+      expect(playbackFailure(cause, null).name, cause.name);
+    }
+    expect(playbackFailure(PlayerFailure.decode, false), Outcome.seekCommand);
+  });
   final executable = File(
     '../../build/private-fixture/bundle/bin/private_playback_fixture',
   ).absolute.path;

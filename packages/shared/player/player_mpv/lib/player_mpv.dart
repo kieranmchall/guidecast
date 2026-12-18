@@ -5,4 +5,5 @@ export 'src/engine.dart'
         RedirectDetail,
         MediaStage,
         MediaRefusal,
+        VideoOutput,
         MpvDiagnostics;

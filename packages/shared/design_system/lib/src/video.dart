@@ -252,9 +252,13 @@ class _SlotState extends State<GcVideoSlot> {
   }
 }
 
+/// Supply exactly one of a native texture ID or a software RGBA buffer.
+/// Texture updates are signalled by the platform. The feed only changes
+/// when the texture or its dimensions change. Null clears the last picture.
 /// Frame dimensions describe the composed pixels, never the coded source.
 abstract interface class GcVideoFeed {
-  Stream<({Uint8List rgba, int columns, int rows})?> get frames;
+  Stream<({Uint8List? rgba, int? textureId, int columns, int rows})?>
+  get frames;
 }
 
 /// Playback adapters compose the requested shape before adding captions.
@@ -299,6 +303,7 @@ final class GcVideoPicture extends StatefulWidget {
 final class _PictureState extends State<GcVideoPicture> {
   StreamSubscription<Object?>? _subscription;
   ui.Image? _image;
+  ({int id, int columns, int rows})? _texture;
   Object? _decoding;
 
   @override
@@ -326,12 +331,16 @@ final class _PictureState extends State<GcVideoPicture> {
     final feed = widget.feed;
     if (feed is! GcVideoComposer) return;
     final area = _area;
-    final image = _image;
-    if (area == null || image == null || area.viewport.isEmpty) {
+    final width = _texture?.columns ?? _image?.width;
+    final height = _texture?.rows ?? _image?.height;
+    if (area == null ||
+        width == null ||
+        height == null ||
+        area.viewport.isEmpty) {
       feed.positionCaptions(null);
       return;
     }
-    final source = Size(image.width.toDouble(), image.height.toDouble());
+    final source = Size(width.toDouble(), height.toDouble());
     final fitted = applyBoxFit(
       BoxFit.contain,
       source,
@@ -362,6 +371,7 @@ final class _PictureState extends State<GcVideoPicture> {
   }
 
   void _clear() {
+    _texture = null;
     _decoding = null;
     _image?.dispose();
     _image = null;
@@ -369,15 +379,25 @@ final class _PictureState extends State<GcVideoPicture> {
 
   void _attach() {
     _subscription = widget.feed.frames.listen((frame) {
-      if (frame == null) {
+      if (frame == null || (frame.textureId == null && frame.rgba == null)) {
         setState(_clear);
+        return;
+      }
+      if (frame.textureId case final int id) {
+        final first = _image == null && _texture == null;
+        setState(() {
+          _clear();
+          _texture = (id: id, columns: frame.columns, rows: frame.rows);
+        });
+        _place();
+        if (first) widget.onFirstImage?.call();
         return;
       }
       // Drop excess frames instead of queuing unbounded decodes.
       if (_decoding != null) return;
       final pending = _decoding = Object();
       ui.decodeImageFromPixels(
-        frame.rgba,
+        frame.rgba!,
         frame.columns,
         frame.rows,
         ui.PixelFormat.rgba8888,
@@ -386,7 +406,7 @@ final class _PictureState extends State<GcVideoPicture> {
             image.dispose();
             return;
           }
-          final first = _image == null;
+          final first = _image == null && _texture == null;
           final resized =
               image.width != _image?.width || image.height != _image?.height;
           setState(() {
@@ -409,11 +429,22 @@ final class _PictureState extends State<GcVideoPicture> {
 
   @override
   Widget build(BuildContext context) {
-    if (_image == null) {
-      if (widget.waiting case final message?)
-        return GcVideoPicture.placeholder(message);
+    final texture = _texture;
+    if (texture == null) {
+      if (_image == null) {
+        if (widget.waiting case final message?)
+          return GcVideoPicture.placeholder(message);
+      }
+      return RawImage(image: _image, fit: BoxFit.contain);
     }
-    return RawImage(image: _image, fit: BoxFit.contain);
+    return FittedBox(
+      fit: BoxFit.contain,
+      child: SizedBox(
+        width: texture.columns.toDouble(),
+        height: texture.rows.toDouble(),
+        child: Texture(textureId: texture.id),
+      ),
+    );
   }
 }
 

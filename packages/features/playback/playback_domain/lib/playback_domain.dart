@@ -18,13 +18,24 @@ final class OnDemandTarget {
   final String? format;
   final EpisodeSelection? episode;
   final bool restart;
-  OnDemandTarget fromStart() => OnDemandTarget(
-    providerId,
-    title,
-    format: format,
-    episode: episode,
-    restart: true,
-  );
+  // Restart changes the history command, not the selected playback. Keep
+  // the opaque selection token for a subsequent Retry without replaying
+  // the request to clear progress.
+  static final _selections = Expando<Object>();
+  Object get selectionToken => _selections[this] ??= Object();
+
+  OnDemandTarget fromStart() {
+    final copy = OnDemandTarget(
+      providerId,
+      title,
+      format: format,
+      episode: episode,
+      restart: true,
+    );
+    _selections[copy] = selectionToken;
+    return copy;
+  }
+
   String get identity {
     final row = episode;
     if (row == null) return title;
@@ -44,6 +55,20 @@ final class OnDemandTarget {
       const {'mp4', 'mkv'}.contains(format?.trim().toLowerCase());
 }
 
+/// Terminal display errors are separate from input format and transport.
+enum VideoProblem {
+  videoRegistry('VIDEO-REGISTRY'),
+  videoContext('VIDEO-CONTEXT'),
+  videoTexture('VIDEO-TEXTURE'),
+  videoRenderer('VIDEO-RENDERER'),
+  videoSurface('VIDEO-SURFACE'),
+  videoDraw('VIDEO-DRAW'),
+  videoOutput('VIDEO-OUTPUT');
+
+  const VideoProblem(this.code);
+  final String code;
+}
+
 enum OnDemandPhase {
   loading,
   playing,
@@ -56,7 +81,17 @@ enum OnDemandPhase {
   rejected,
   refused,
   cancelled,
+  videoRegistry(VideoProblem.videoRegistry),
+  videoContext(VideoProblem.videoContext),
+  videoTexture(VideoProblem.videoTexture),
+  videoRenderer(VideoProblem.videoRenderer),
+  videoSurface(VideoProblem.videoSurface),
+  videoDraw(VideoProblem.videoDraw),
+  videoOutput(VideoProblem.videoOutput),
   ended;
+
+  const OnDemandPhase([this.videoProblem]);
+  final VideoProblem? videoProblem;
 
   bool get terminal => switch (this) {
     loading || playing || paused || buffering => false,
@@ -233,6 +268,11 @@ enum LiveEvent {
   redirectBlocked,
   providerLimit,
   failed,
+}
+
+/// A failed tune may provide a fixed terminal output cause before release.
+abstract interface class VideoFailureSource {
+  VideoProblem? get videoProblem;
 }
 
 /// One attempt at a time. Stop invalidates pending resolution synchronously.

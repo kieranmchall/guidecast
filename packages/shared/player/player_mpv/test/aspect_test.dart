@@ -345,7 +345,7 @@ void main() {
                     events.whereType<TracksChanged>().last.subtitle == 1 &&
                     events.whereType<PhaseChanged>().last.phase ==
                         PlaybackPhase.playing &&
-                    _hasCaption(frame.rgba))
+                    _hasCaption(frame.rgba!))
                   break;
               }
             }
@@ -529,7 +529,7 @@ void main() {
             events.whereType<PhaseChanged>().last.phase,
             PlaybackPhase.paused,
           );
-          expect(_hasCaption(last!.rgba), isTrue);
+          expect(_hasCaption(last!.rgba!), isTrue);
           expect(opens, 1);
           await tester.runAsync(frames.cancel);
           player.dispose();

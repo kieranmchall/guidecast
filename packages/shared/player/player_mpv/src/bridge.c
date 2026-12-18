@@ -1,7 +1,7 @@
 // One libmpv instance per tune. Only this private stream may supply bytes.
 // libmpv never receives a provider location or a provider playlist.
 #include <mpv/client.h>
-#include <mpv/render.h>
+#include "presentation.h"
 #include <mpv/stream_cb.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -14,10 +14,13 @@
 #define API __attribute__((visibility("default")))
 #define CAPACITY (512 * 1024)
 #define SEEK_REPLY 1u
+#define SWITCHED_TO_SOFTWARE 2
 
 typedef struct {
     mpv_handle *mpv;
     mpv_render_context *render;
+    void *gpu;
+    int presentation;
     atomic_bool redraw;
     pthread_mutex_t lock;
     pthread_cond_t ready;
@@ -116,6 +119,9 @@ static void redraw(void *cookie) {
 
 API void gc_destroy(Player *p) {
     cancel(p);
+#ifdef __APPLE__
+    if (p->gpu) gc_gpu_close(p->gpu);
+#endif
     if (p->render) mpv_render_context_free(p->render);
     if (p->mpv) mpv_terminate_destroy(p->mpv);
     pthread_cond_destroy(&p->ready);
@@ -123,7 +129,17 @@ API void gc_destroy(Player *p) {
     free(p);
 }
 
-API Player *gc_create(int format, int64_t length, int silent) {
+static int software_output(Player *p) {
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_SW}, {0}
+    };
+    if (mpv_render_context_create(&p->render, p->mpv, params) < 0) return 0;
+    mpv_render_context_set_update_callback(p->render, redraw, p);
+    return 1;
+}
+
+API Player *gc_create(int format, int64_t length, int silent, int prior_failure, int *failure) {
+    *failure = 0;
     static const char *const formats[] = {"mpegts", "mov", "matroska"};
     if (format < 0 || format > 2) return NULL;
     Player *p = calloc(1, sizeof(Player));
@@ -155,11 +171,15 @@ API Player *gc_create(int format, int64_t length, int silent) {
     if (silent && mpv_set_option_string(m, "ao", "null") < 0) goto error;
     if (mpv_initialize(m) < 0 ||
         mpv_stream_cb_add_ro(m, "guidecast", p, open_stream) < 0) goto error;
-    mpv_render_param params[] = {
-        {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_SW}, {0}
-    };
-    if (mpv_render_context_create(&p->render, m, params) < 0) goto error;
-    mpv_render_context_set_update_callback(p->render, redraw, p);
+#ifdef __APPLE__
+    // If context loss disabled the only track, the last tune ended before
+    // software presentation could start. Allow a single user-initiated retry.
+    p->presentation = prior_failure < 0 ? prior_failure : gc_gpu_open(m, &p->gpu);
+#endif
+    if (!p->gpu && !software_output(p)) {
+        *failure = p->presentation < 0 ? p->presentation : GC_NO_RENDERER;
+        goto error;
+    }
     const char *command[] = {"loadfile", "guidecast://input", NULL};
     if (mpv_command_async(m, 0, command) < 0) goto error;
     return p;
@@ -249,6 +269,11 @@ API int64_t gc_status(Player *p, int key) {
     case 10: return number(p, "height");
     case 11: return video_codec(p);
     case 12: return p->fresh_frame;
+    case 20: return p->presentation;
+#ifdef __APPLE__
+    case 21: return p->gpu ? gc_gpu_texture(p->gpu) : 0;
+    case 22: return p->gpu ? gc_gpu_consumed(p->gpu) : 0;
+#endif
     case 13: {
         double duration;
         if (mpv_get_property(p->mpv, "duration", MPV_FORMAT_DOUBLE, &duration) < 0 ||
@@ -286,6 +311,23 @@ API int gc_command(Player *p, int op, int64_t value) {
 }
 
 API int gc_draw(Player *p, int w, int h, uint8_t *pixels, int resized) {
+#ifdef __APPLE__
+    if (p->gpu) {
+        int result = gc_gpu_draw(p->gpu, w, h, &p->fresh_frame, resized);
+        if (result >= 0) return result;
+        // Removing the libmpv renderer disables video. Re-select the track
+        // once on the same input, with no second provider request.
+        int64_t track = number(p, "vid");
+        p->presentation = result;
+        gc_gpu_close(p->gpu);
+        p->gpu = NULL;
+        if (track <= 0 || !software_output(p) ||
+            mpv_set_property_async(p->mpv, 0, "vid", MPV_FORMAT_INT64, &track) < 0)
+            return -1;
+        return SWITCHED_TO_SOFTWARE;
+    }
+#endif
+    if (!pixels) return -1;
     // A paused frame has no next update. Redraw it at the new aspect.
     int pending = atomic_exchange(&p->redraw, 0);
     if (!pending && !resized) return 0;
