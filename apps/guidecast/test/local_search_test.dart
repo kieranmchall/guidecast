@@ -4,7 +4,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show FocusNode, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:library_data/search.dart';
 import 'package:library_domain/search.dart';
@@ -24,6 +24,66 @@ void main() {
       'MaterialIcons',
     )..addFont(font('MaterialIcons-Regular.otf'))).load();
   });
+  testWidgets(
+    'later empty pages can return and source replacement forgets the prior library',
+    (tester) async {
+      final first = MemoryDatabase(), second = MemoryDatabase();
+      addTearDown(first.close);
+      addTearDown(second.close);
+      final field = FocusNode();
+      addTearDown(field.dispose);
+      Future<void> mount(MemoryDatabase db) async {
+        await tester.pumpWidget(
+          GcApp(
+            home: GcPage(
+              title: 'Search',
+              body: LibrarySearch(
+                source: StoredSearch(db),
+                field: field,
+                back: () {},
+                open: (_, _) async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      void replace(int count) {
+        first.beginSection(LibraryKind.movies)
+          ..stage([
+            for (var i = 0; i < count; i++) ListingRow('$i', 'Orchid $i'),
+          ])
+          ..commit();
+      }
+
+      replace(8);
+      await mount(first);
+      await tester.enterText(find.byType(GcTextField), 'Orchid');
+      await tester.pumpAndSettle();
+      final more = find.text('More results');
+      await tester.ensureVisible(more);
+      await tester.pumpAndSettle();
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(find.text('Orchid 6'), findsOneWidget);
+      replace(7);
+      await tester.pumpAndSettle();
+      expect(find.text('Orchid 6'), findsOneWidget);
+      replace(1);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('No more matches'), findsOneWidget);
+      await tester.tap(find.text('Previous results'));
+      await tester.pumpAndSettle();
+      expect(find.text('Orchid 0'), findsOneWidget);
+      await mount(second);
+      replace(8);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Orchid'), findsNothing);
+      expect(find.textContaining('No titles are visible'), findsOneWidget);
+    },
+  );
+
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(

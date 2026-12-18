@@ -41,16 +41,18 @@ final class SearchLibrary {
   }
 
   void edit(String text) => _load(SearchQuery(text));
-  void refresh() => edit(_query.text);
-  void next() => _load(
-    SearchQuery(_query.text, offset: _query.offset + SearchQuery.limit),
-  );
-  void previous() {
-    if (_query.offset > 0) {
-      _load(
-        SearchQuery(_query.text, offset: _query.offset - SearchQuery.limit),
-      );
-    }
+  void refresh() => _load(_query);
+
+  // A repeated input from the old window cannot page a replacement query,
+  // including while a refreshed catalogue is still being read.
+  void next(SearchView view) {
+    if (!current(view) || view.page?.more != true) return;
+    _load(SearchQuery(_query.text, offset: _query.offset + SearchQuery.limit));
+  }
+
+  void previous(SearchView view) {
+    if (!current(view) || view.page == null || !view.previous) return;
+    _load(SearchQuery(_query.text, offset: _query.offset - SearchQuery.limit));
   }
 
   bool current(SearchView view) => identical(_current, view);

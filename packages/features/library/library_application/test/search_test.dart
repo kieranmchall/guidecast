@@ -22,6 +22,60 @@ final class _Delayed implements SearchSource {
 
 void main() {
   test(
+    'rapid paging, stale actions, refresh and a shrinking last page',
+    () async {
+      final data = _Delayed();
+      final search = SearchLibrary(data);
+      final views = <SearchView>[];
+      search.start(views.add);
+      search.edit('movie');
+      const hit = (
+        kind: SearchKind.movie,
+        id: '1',
+        title: 'Movie',
+        channel: null,
+        start: null,
+      );
+      final page = SearchPage(true, hits: [hit], more: true);
+      data.requests.last.add(page);
+      final first = views.last;
+      search.next(first);
+      search.next(first);
+      search.next(views.last);
+      expect(views.last.query.offset, SearchQuery.limit);
+      expect(data.requests, hasLength(3));
+      data.requests.last.add(page);
+      final second = views.last;
+      search.next(first);
+      expect(views.last, same(second));
+      data.updates.add(null);
+      expect(views.last.query.offset, SearchQuery.limit);
+      data.requests.last.add(page);
+      expect(views.last.query.offset, SearchQuery.limit);
+      search.next(second);
+      expect(views.last.phase, SearchPhase.results);
+      data.updates.add(null);
+      data.requests.last.add(SearchPage(true));
+      final empty = views.last;
+      expect(empty.phase, SearchPhase.noMatches);
+      expect(empty.previous, isTrue);
+      search.previous(empty);
+      search.previous(empty);
+      expect(views.last.query.offset, 0);
+      data.requests.last.add(SearchPage(true, hits: [hit]));
+      final last = views.last;
+      search.next(last);
+      expect(views.last, same(last));
+      search.edit('different');
+      search.next(first);
+      expect(views.last.query.text, 'different');
+      expect(views.last.query.offset, 0);
+      await search.close();
+      await data.updates.close();
+    },
+  );
+
+  test(
     'late search, erased query and access changes cannot reopen an old hit',
     () async {
       final data = _Delayed();

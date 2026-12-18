@@ -61,29 +61,46 @@ class LibrarySearch extends StatefulWidget {
 }
 
 class _SearchState extends State<LibrarySearch> {
-  late final _SearchBloc _bloc;
-  late final StreamSubscription<SearchHit> _opens;
+  late _SearchBloc _bloc;
+  late StreamSubscription<SearchHit> _opens;
   bool _opening = false;
 
   @override
   void initState() {
     super.initState();
-    _bloc = _SearchBloc(SearchLibrary(widget.source));
+    _attach();
+  }
+
+  @override
+  void didUpdateWidget(LibrarySearch oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.source, widget.source)) return;
+    _detach();
+    _attach();
+  }
+
+  void _attach() {
+    _opening = false;
+    final owner = _bloc = _SearchBloc(SearchLibrary(widget.source));
     _opens = _bloc._open.stream.listen((hit) async {
       if (_opening || !mounted) return;
       _opening = true;
       try {
         await widget.open(context, hit);
       } finally {
-        _opening = false;
+        if (identical(_bloc, owner)) _opening = false;
       }
     });
   }
 
-  @override
-  void dispose() {
+  void _detach() {
     unawaited(_opens.cancel());
     unawaited(_bloc.close());
+  }
+
+  @override
+  void dispose() {
+    _detach();
     super.dispose();
   }
 
@@ -119,15 +136,17 @@ class _SearchState extends State<LibrarySearch> {
                 ),
             ],
           ),
-      if (view.previous)
-        GcButton(label: 'Previous results', onPressed: _bloc.search.previous),
       if (view.page!.more)
-        GcButton(label: 'More results', onPressed: _bloc.search.next),
+        GcButton(
+          label: 'More results',
+          onPressed: () => _bloc.search.next(view),
+        ),
     ],
   );
 
   @override
   Widget build(BuildContext context) => GcForm(
+    key: ValueKey(_bloc),
     children: [
       GcTextField(
         label: 'Search your library',
@@ -136,32 +155,45 @@ class _SearchState extends State<LibrarySearch> {
       ),
       BlocBuilder<_SearchBloc, SearchView>(
         bloc: _bloc,
-        builder: (_, view) => switch (view.phase) {
-          SearchPhase.loading => const GcStatus(
-            kind: GcStatusKind.loading,
-            message: 'Searching your library…',
-          ),
-          SearchPhase.empty => const GcStatus(
-            message: 'No titles are visible in your library.',
-          ),
-          SearchPhase.prompt => const GcStatus(
-            message: 'Type a title or channel name to search saved listings, even offline.',
-          ),
-          SearchPhase.noMatches => const GcStatus(
-            message: 'No matches. Try a different name.',
-          ),
-          SearchPhase.unavailable => GcForm(
-            children: [
-              GcStatus(
-                kind: GcStatusKind.error,
-                message:
-                    'Search is unavailable. Check local storage and try again. (${view.failure!.code})',
+        builder: (_, view) => GcForm(
+          children: [
+            if (view.page != null && view.previous)
+              GcButton(
+                label: 'Previous results',
+                onPressed: () => _bloc.search.previous(view),
               ),
-              GcButton(label: 'Try again', onPressed: _bloc.search.refresh),
-            ],
-          ),
-          SearchPhase.results => _results(view),
-        },
+            switch (view.phase) {
+              SearchPhase.loading => const GcStatus(
+                kind: GcStatusKind.loading,
+                message: 'Searching your library…',
+              ),
+              SearchPhase.empty => const GcStatus(
+                message: 'No titles are visible in your library.',
+              ),
+              SearchPhase.prompt => const GcStatus(
+                message: 'Type a title or channel name to search saved listings, even offline.',
+              ),
+              SearchPhase.noMatches when view.previous => const GcStatus(
+                message:
+                    'No more matches on this page. Return to previous results.',
+              ),
+              SearchPhase.noMatches => const GcStatus(
+                message: 'No matches. Try a different name.',
+              ),
+              SearchPhase.unavailable => GcForm(
+                children: [
+                  GcStatus(
+                    kind: GcStatusKind.error,
+                    message:
+                        'Search is unavailable. Check local storage and try again. (${view.failure!.code})',
+                  ),
+                  GcButton(label: 'Try again', onPressed: _bloc.search.refresh),
+                ],
+              ),
+              SearchPhase.results => _results(view),
+            },
+          ],
+        ),
       ),
       GcButton(
         label: 'Back to Home',
