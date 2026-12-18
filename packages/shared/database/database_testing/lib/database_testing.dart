@@ -4,6 +4,7 @@ import 'package:database_core/database_core.dart';
 import 'package:test/test.dart';
 
 part 'channel_switching.dart';
+part 'search.dart';
 
 final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
@@ -475,6 +476,9 @@ final class MemoryDatabase implements LocalDatabase {
       : _visible(LibraryPage(kind, group: group)).length;
 
   @override
+  late final LibrarySearchIndex search = _MemorySearch(this);
+
+  @override
   ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group}) =>
       _liveChannel(this, id, lookup, group);
 
@@ -617,6 +621,8 @@ final class MemoryDatabase implements LocalDatabase {
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  _searchContract(open);
+
   _channelSwitchingContract(open);
   group('on-demand progress', () {
     final movie = ProgressKey.movie('1');

@@ -216,6 +216,14 @@ final class WatchGuideWindow {
     );
   }
 
+  /// Set an initial destination before the first protected read. Keep the
+  /// actual read in the schedule reducer, including its normal failure path.
+  void startAt(String id, DateTime at) {
+    _channel = id;
+    _anchor = at.toUtc();
+    _from = null;
+  }
+
   ScheduleView point(String id, DateTime at) {
     _channel = id;
     _anchor = at.toUtc();

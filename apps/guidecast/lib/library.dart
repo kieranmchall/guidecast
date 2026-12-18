@@ -19,8 +19,10 @@ import 'package:guide_data/guide_data.dart';
 import 'package:guide_presentation/guide_presentation.dart';
 import 'package:library_application/library_application.dart';
 import 'package:library_data/library_data.dart';
+import 'package:library_data/search.dart';
 import 'package:library_domain/library_domain.dart';
 import 'package:library_presentation/library_presentation.dart';
+import 'package:library_presentation/search.dart';
 import 'package:navigation_presentation/navigation_presentation.dart';
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_data/playback_data.dart';
@@ -33,6 +35,7 @@ import 'package:protection_presentation/protection_presentation.dart';
 
 import 'channel_directory.dart';
 import 'guidecast.dart';
+import 'search.dart';
 import 'video.dart';
 
 ProgressCause _progressCause(HistoryCause cause) => switch (cause) {
@@ -86,6 +89,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   late Map<Shelf, OrganiseGroups> _groups;
   late ManageFavourites _favourites;
   late ManageHistory _history;
+  late StoredSearch _search;
+  late ProviderGuide _providerGuide;
   GuideBloc? _guide;
   WatchGuideWindow? _window;
   late GuideChannels _channels;
@@ -120,6 +125,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _resetJob = _erase();
         return;
       }
+      _search = StoredSearch(session.database);
       _history = ManageHistory(StoredHistory(session.database), widget.now);
       _watch = WatchOnDemand(
         XtreamOnDemandSession(
@@ -208,7 +214,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         RefreshCatalogue(ImportCatalogue(repository), now: widget.now),
         titles: BrowseTitles(titles),
       );
-      final guide = ProviderGuide(
+      final guide = _providerGuide = ProviderGuide(
         session.database,
         session.network,
         session.vault,
@@ -507,93 +513,81 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         }
       },
     );
-    Widget Function(FocusNode) section(Shelf shelf) =>
-        (back) => groups(
-          shelf,
-          back,
-          CatalogueList(
-            bloc: bloc,
-            shelf: shelf,
-            back: back,
-            allowed: allowed,
-            favourite: (id, title, {required compact, afterRemoval}) =>
-                favourite(
-                  shelf,
-                  back,
-                  id,
-                  title,
-                  compact: compact,
-                  afterRemoval: afterRemoval,
-                ),
-            viewingActions: (item, episode, focus, allowed, play) =>
-                ViewingActions(
-                  history: _history,
-                  id: (
-                    listing: item.id.providerId,
-                    episode: episode?.id.providerId,
-                  ),
-                  focus: focus,
-                  allowed: allowed,
-                  play: play,
-                ),
-            canPlayEpisode: (show, episode) =>
-                show.id.shelf == Shelf.series &&
-                episode.id.series == show.id &&
-                episodeTarget(show, episode).supported,
-            playEpisode:
-                (
-                  context,
-                  show,
-                  episode,
-                  allowed,
-                  restart,
-                  following,
-                  advanced,
-                ) => showOnDemand(
-                  context,
-                  _watch!,
-                  episodeTarget(show, episode),
-                  _video!,
-                  allowed,
-                  restart: restart,
-                  episodes: (
-                    recorded: (finished) {
-                      final saved = _completedEpisode;
-                      return saved != null &&
-                              saved.token == finished.selectionToken
-                          ? saved.result
-                          : const EpisodeCheckpoint.stale();
-                    },
-                    following: (finished) {
-                      final window = following(finished.streamId);
-                      if (window == null || window.current.id.series != show.id)
-                        return null;
-                      final current = episodeTarget(show, window.current);
-                      if (current.episode != finished.episode ||
-                          current.format != finished.format)
-                        return null;
-                      final next = window.next;
-                      if (next != null && next.id.series != show.id)
-                        return null;
-                      return (
-                        next: next == null ? null : episodeTarget(show, next),
-                      );
-                    },
-                    advanced: advanced,
-                  ),
-                ),
-            canPlay: (item) =>
-                item.id.shelf == Shelf.movies && target(item).supported,
-            playMovie: (context, item, allowed, restart) => showOnDemand(
-              context,
-              _watch!,
-              target(item),
-              _video!,
-              allowed,
-              restart: restart,
+    CatalogueList catalogue(Shelf shelf, FocusNode back) => CatalogueList(
+      bloc: bloc,
+      shelf: shelf,
+      back: back,
+      allowed: allowed,
+      favourite: (id, title, {required compact, afterRemoval}) => favourite(
+        shelf,
+        back,
+        id,
+        title,
+        compact: compact,
+        afterRemoval: afterRemoval,
+      ),
+      viewingActions: (item, episode, focus, allowed, play) => ViewingActions(
+        history: _history,
+        id: (listing: item.id.providerId, episode: episode?.id.providerId),
+        focus: focus,
+        allowed: allowed,
+        play: play,
+      ),
+      canPlayEpisode: (show, episode) =>
+          show.id.shelf == Shelf.series &&
+          episode.id.series == show.id &&
+          episodeTarget(show, episode).supported,
+      playEpisode:
+          (
+            context,
+            show,
+            episode,
+            allowed,
+            restart,
+            following,
+            advanced,
+          ) => showOnDemand(
+            context,
+            _watch!,
+            episodeTarget(show, episode),
+            _video!,
+            allowed,
+            restart: restart,
+            episodes: (
+              recorded: (finished) {
+                final saved = _completedEpisode;
+                return saved != null && saved.token == finished.selectionToken
+                    ? saved.result
+                    : const EpisodeCheckpoint.stale();
+              },
+              following: (finished) {
+                final window = following(finished.streamId);
+                if (window == null || window.current.id.series != show.id)
+                  return null;
+                final current = episodeTarget(show, window.current);
+                if (current.episode != finished.episode ||
+                    current.format != finished.format)
+                  return null;
+                final next = window.next;
+                if (next != null && next.id.series != show.id) return null;
+                return (next: next == null ? null : episodeTarget(show, next));
+              },
+              advanced: advanced,
             ),
           ),
-        );
+      canPlay: (item) =>
+          item.id.shelf == Shelf.movies && target(item).supported,
+      playMovie: (context, item, allowed, restart) => showOnDemand(
+        context,
+        _watch!,
+        target(item),
+        _video!,
+        allowed,
+        restart: restart,
+      ),
+    );
+    Widget Function(FocusNode) section(Shelf shelf) =>
+        (back) => groups(shelf, back, catalogue(shelf, back));
     return ProtectionGate(
       bloc: protection,
       reset: _reset,
@@ -649,6 +643,26 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 ),
               ),
             ),
+          ),
+        ),
+        search: (field, back) => LibrarySearch(
+          source: _search,
+          field: field,
+          back: back,
+          open: (context, hit) => openSearchResult(
+            context,
+            hit,
+            source: _search,
+            current: () => mounted && !_resetting && !_lockedOut,
+            session: _session!,
+            guide: _providerGuide,
+            surface: _video!,
+            now: widget.now,
+            catalogue: (shelf) => catalogue(shelf, field),
+            selection: selection,
+            available: _available,
+            onTune: widget.onTune,
+            preview: widget.livePreview,
           ),
         ),
         movies: section(Shelf.movies),

@@ -1,6 +1,8 @@
 import 'guide.dart';
+import 'search.dart';
 
 export 'guide.dart';
+export 'search.dart';
 
 part 'progress.dart';
 
@@ -191,6 +193,10 @@ abstract interface class LocalDatabase {
   bool isSaved(LibraryKey key);
   void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);
+
+  /// Search includes hidden groups. Any locked membership still excludes the
+  /// entire listing and its associated programmes before paging.
+  LibrarySearchIndex get search;
   ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group});
   bool visibleMovie(String id, String title);
   bool visibleSeries(String id, String title);
