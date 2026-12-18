@@ -22,6 +22,26 @@ String _searchIssue(SubtitleSearchProblem error) {
     SubtitleSearchProblem.stale => 'Results changed. Search again.',
     SubtitleSearchProblem.noReceiver =>
       'This player cannot use external subtitles. Go back to the track menu.',
+    SubtitleSearchProblem.downloadExpired =>
+      'Sign-in expired during download. Reconnect OpenSubtitles in Settings.',
+    SubtitleSearchProblem.downloadQuota =>
+      'Download limit reached. Try again later.',
+    SubtitleSearchProblem.downloadOffline =>
+      'Can’t download while offline. Check your connection and search again.',
+    SubtitleSearchProblem.downloadMissing =>
+      'This download is unavailable. Search for another file.',
+    SubtitleSearchProblem.downloadTimeout =>
+      'Download timed out. Search again.',
+    SubtitleSearchProblem.downloadSize =>
+      'Download too large. Search for a smaller file.',
+    SubtitleSearchProblem.downloadEmpty =>
+      'Download was empty. Search for another file.',
+    SubtitleSearchProblem.downloadInvalid =>
+      'Invalid download data. Search for another file.',
+    SubtitleSearchProblem.downloadInterrupted =>
+      'Download interrupted. Check your connection and search again.',
+    SubtitleSearchProblem.downloadUnknown =>
+      'Download failed. Search again to try another file.',
     SubtitleSearchProblem.transfer =>
       'Could not pass the selection to the player. Search again.',
     SubtitleSearchProblem.fileSize =>
@@ -123,10 +143,15 @@ String _details(SubtitleOffer offer) {
 }
 
 final class _SearchView {
-  const _SearchView({this.problem, this.offers = const []}) : busy = false;
+  const _SearchView({this.problem, this.offers = const []})
+    : busy = false,
+      downloading = false;
   // The pending view also identifies this request across edits and retries.
-  _SearchView.pending() : busy = true, problem = null, offers = const [];
-  final bool busy;
+  _SearchView.pending({this.downloading = false})
+    : busy = true,
+      problem = null,
+      offers = const [];
+  final bool busy, downloading;
   final SubtitleSearchProblem? problem;
   final List<SubtitleOffer> offers;
 }
@@ -174,13 +199,17 @@ final class _SearchCubit extends Cubit<_SearchView> {
     }
   }
 
-  bool choose(SubtitleOffer offer) {
+  Future<bool> choose(SubtitleOffer offer) async {
     if (isClosed || !state.offers.contains(offer)) return false;
+    final pending = _SearchView.pending(downloading: true);
+    emit(pending);
     try {
-      lookup.choose(offer);
-      return true;
+      final chosen = await lookup.chooseAsync(offer);
+      if (isClosed || state != pending) return false;
+      if (!chosen) emit(const _SearchView());
+      return chosen;
     } on SubtitleSearchProblem catch (error) {
-      emit(_SearchView(problem: error));
+      if (!isClosed && state == pending) emit(_SearchView(problem: error));
       return false;
     }
   }
@@ -246,14 +275,20 @@ class _SubtitleSearchState extends State<_SubtitleSearch> {
         bloc: _bloc,
         listener: (_, view) {
           if (view.offers.isNotEmpty) GcFocus.afterLayout(_first);
-          if (view.problem != null) GcFocus.afterLayout(_search);
+          if (view.problem != null || view.downloading) {
+            GcFocus.afterLayout(_search);
+          }
         },
         builder: (_, view) => GcSections(
           primary: GcForm(
             children: [
               if (widget.lookup.available)
                 GcButton(
-                  label: view.busy ? 'Cancel search' : 'Search',
+                  label: view.downloading
+                      ? 'Cancel download'
+                      : view.busy
+                      ? 'Cancel search'
+                      : 'Search',
                   focusNode: _search,
                   onPressed: view.busy ? _bloc.edit : _bloc.submit,
                 ),
@@ -295,8 +330,10 @@ class _SubtitleSearchState extends State<_SubtitleSearch> {
                     kind: GcStatusKind.error,
                   )
                 else if (view.busy)
-                  const GcStatus(
-                    message: 'Searching…',
+                  GcStatus(
+                    message: view.downloading
+                        ? 'Downloading subtitles…'
+                        : 'Searching…',
                     kind: GcStatusKind.loading,
                   )
                 else if (view.offers.isEmpty)
@@ -310,8 +347,8 @@ class _SubtitleSearchState extends State<_SubtitleSearch> {
                     focusNode: offer == view.offers.first ? _first : null,
                     label: 'Choose file ${offer.position}',
                     kind: GcButtonKind.secondary,
-                    onPressed: () {
-                      if (_bloc.choose(offer)) widget.chosen();
+                    onPressed: () async {
+                      if (await _bloc.choose(offer) && mounted) widget.chosen();
                     },
                   ),
                 ],

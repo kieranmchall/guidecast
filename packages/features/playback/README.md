@@ -23,12 +23,24 @@ restores the control. Numeric track IDs are valid only for the current tune.
 
 Movies and episodes also offer **Search OpenSubtitles** when no tracks
 are present. The shipping build reports OS601 because it has no search
-adapter. Offline tests inject a local directory and a selection receiver
-into `WatchOnDemand`. A host can supply a preferred language (default
+adapter. Offline tests inject a local directory and synthetic files into
+`WatchOnDemand`. A host can supply a preferred language (default
 `en`) and editorial metadata. Edits retire previous results. Search
 requires an explicit action, and only **Choose file** hands off an exact
-result. A receiver must recheck `current()` before acting after a delay.
-A host can use `XtreamOnDemandSession.preparedSubtitles` to resolve the exact
+result.
+
+For asynchronous delivery, inject `XtreamOnDemandSession.downloadedSubtitles`
+as `WatchOnDemand.downloadSubtitle`. The source streams only the chosen
+file and must honour cancellation. **Cancel download**, Back, editing the
+query or changing the video retires the request. The player discards
+partial downloads, stops waiting after 15 seconds and rejects files over
+256 KiB. It checks access and the original video and tracks again before
+attaching the file. A download failure leaves playback and the current
+track alone. Select **Search** to try again. OS710–OS719 distinguish
+sign-in, quota, connectivity, missing files, timeout, size, empty or
+invalid data, interruption and unknown download failures.
+
+For synchronous delivery, use `XtreamOnDemandSession.preparedSubtitles` to resolve the exact
 choice to locally prepared bytes. It rechecks access, item and tune before
 attaching plain SubRip cues, which then use the existing track, Off and
 timing controls. OS801–OS819 and OS899 distinguish file and attachment

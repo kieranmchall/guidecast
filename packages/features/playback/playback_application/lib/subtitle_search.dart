@@ -113,6 +113,9 @@ final class _SubtitlePlayback {
       episode,
       watch.subtitles,
       current,
+      watch.downloadSubtitle,
+      item.selectionToken,
+      info.generation,
       (file) {
         final receiver = watch.receiveSubtitle;
         if (receiver == null) throw SubtitleSearchProblem.noReceiver;
@@ -175,6 +178,9 @@ final class SubtitleLookup {
     this.episode,
     this._directory,
     this._current,
+    this._download,
+    this._selection,
+    this._generation,
     this._receive,
   );
 
@@ -182,6 +188,9 @@ final class SubtitleLookup {
   final int? season, episode;
   final SubtitleDirectory? _directory;
   final bool Function() _current;
+  final SubtitleDownloader? _download;
+  final Object _selection;
+  final int _generation;
   final void Function(SubtitleFile) _receive;
   final _offers = Map<SubtitleOffer, SubtitleFile>.identity();
   Completer<void>? _request;
@@ -258,7 +267,7 @@ final class SubtitleLookup {
     }
   }
 
-  void choose(SubtitleOffer offer) {
+  SubtitleFile _claim(SubtitleOffer offer) {
     final file = _offers[offer];
     if (_closed || file == null) throw SubtitleSearchProblem.stale;
     if (!_current()) {
@@ -266,6 +275,70 @@ final class SubtitleLookup {
       throw SubtitleSearchProblem.selectionDenied;
     }
     cancel();
-    _receive(file);
+    return file;
+  }
+
+  /// Synchronous handoff for hosts with a locally prepared file. Use
+  /// [chooseAsync] for a form that also supports remote delivery.
+  void choose(SubtitleOffer offer) {
+    if (_download != null) throw SubtitleSearchProblem.noReceiver;
+    _receive(_claim(offer));
+  }
+
+  /// Only the holder of the live request may commit prepared bytes. Retiring
+  /// the form is sufficient even for adapters that ignore cancellation.
+  Future<bool> chooseAsync(SubtitleOffer offer) async {
+    final download = _download;
+    if (download == null) {
+      choose(offer);
+      return true;
+    }
+    final file = _claim(offer);
+    final request = _request = Completer<void>();
+    var revoked = false;
+    bool current() {
+      if (request != _request || revoked) return false;
+      if (_current()) return request == _request;
+      revoked = true;
+      return false;
+    }
+
+    final void Function()? attach;
+    try {
+      attach = await Future.any<void Function()?>([
+        download(
+          file,
+          selection: _selection,
+          generation: _generation,
+          current: current,
+          cancelled: request.future,
+        ),
+        request.future.then((_) => null),
+      ]).timeout(const Duration(seconds: 15));
+    } catch (error) {
+      if (request != _request) return false;
+      final allowed = current();
+      if (request == _request) cancel();
+      if (!allowed) throw SubtitleSearchProblem.selectionDenied;
+      throw switch (error) {
+        SubtitleSearchProblem issue => issue,
+        TimeoutException() => SubtitleSearchProblem.downloadTimeout,
+        _ => SubtitleSearchProblem.downloadUnknown,
+      };
+    }
+
+    if (request != _request || attach == null) return false;
+    try {
+      if (!current()) throw SubtitleSearchProblem.selectionDenied;
+      attach();
+      return request == _request;
+    } on SubtitleSearchProblem {
+      // A failed native load may itself stop playback. Preserve that cause.
+      rethrow;
+    } catch (_) {
+      throw SubtitleSearchProblem.fileUnknown;
+    } finally {
+      if (request == _request) _request = null;
+    }
   }
 }

@@ -86,6 +86,16 @@ void main() {
         SubtitleSearchProblem.stale: 'OS701',
         SubtitleSearchProblem.noReceiver: 'OS702',
         SubtitleSearchProblem.selectionDenied: 'OS703',
+        SubtitleSearchProblem.downloadExpired: 'OS710',
+        SubtitleSearchProblem.downloadQuota: 'OS711',
+        SubtitleSearchProblem.downloadOffline: 'OS712',
+        SubtitleSearchProblem.downloadMissing: 'OS713',
+        SubtitleSearchProblem.downloadTimeout: 'OS714',
+        SubtitleSearchProblem.downloadSize: 'OS715',
+        SubtitleSearchProblem.downloadEmpty: 'OS716',
+        SubtitleSearchProblem.downloadInvalid: 'OS717',
+        SubtitleSearchProblem.downloadInterrupted: 'OS718',
+        SubtitleSearchProblem.downloadUnknown: 'OS719',
         SubtitleSearchProblem.transfer: 'OS799',
         SubtitleSearchProblem.fileSize: 'OS801',
         SubtitleSearchProblem.fileEncoding: 'OS802',
@@ -369,4 +379,150 @@ void main() {
       expect(selected, hasLength(1));
     },
   );
+
+  group('selected download', () {
+    late Completer<void Function()> reply;
+    late Future<void> signal;
+    var attached = 0;
+    setUp(() async {
+      attached = 0;
+      watch = WatchOnDemand(
+        player,
+        subtitles: directory,
+        downloadSubtitle:
+            (
+              file, {
+              required selection,
+              required generation,
+              required current,
+              required cancelled,
+            }) {
+              expect(selection, same(movie.selectionToken));
+              expect(generation, 7);
+              expect(current(), isTrue);
+              selected.add(file);
+              active.add(current);
+              signal = cancelled;
+              reply = Completer();
+              return reply.future;
+            },
+      );
+      info = await start(movie);
+      lookup = watch.openSubtitleSearch(info)!;
+    });
+
+    test(
+      'only one offered object, only once, without an eager fetch',
+      () async {
+        final search = submit(lookup);
+        final second = SubtitleFile(directory.sent);
+        directory.reply.complete([SubtitleFile(directory.sent), second]);
+        final offers = (await search)!;
+        expect(selected, isEmpty);
+        final attempt = lookup.chooseAsync(offers.last);
+        await expectLater(
+          lookup.chooseAsync(offers.first),
+          throwsA(SubtitleSearchProblem.stale),
+        );
+        expect(selected, [same(second)]);
+        expect(attached, 0);
+        reply.complete(() => attached++);
+        expect(await attempt, isTrue);
+        expect(attached, 1);
+        expect(active.single(), isFalse);
+      },
+    );
+
+    for (final event in ['cancel', 'back', 'retune', 'stop', 'off', 'search']) {
+      test(
+        '$event retires an uncooperative download before it can attach',
+        () async {
+          final attempt = lookup.chooseAsync((await results()).single);
+          final lateReply = reply;
+          final cancelled = signal;
+          switch (event) {
+            case 'cancel':
+              lookup.cancel();
+            case 'back':
+              lookup.close();
+            case 'retune':
+              await start(movie);
+            case 'stop':
+              watch.stop();
+            case 'off':
+              watch.selectTrack(
+                const PlaybackTrack('Off', subtitle: true, selected: false),
+              );
+            case 'search':
+              await results();
+          }
+          await cancelled;
+          expect(await attempt, isFalse);
+          expect(active.first(), isFalse);
+          if (event == 'search') {
+            final fresh = lookup.chooseAsync((await results()).single);
+            reply.complete(() => attached++);
+            expect(await fresh, isTrue);
+            lateReply.completeError(StateError('private detail'));
+            expect(attached, 1);
+          } else {
+            lateReply.complete(() => attached++);
+            await Future<void>.delayed(Duration.zero);
+            expect(attached, 0);
+          }
+        },
+      );
+    }
+
+    test('access is checked before, during and after download', () async {
+      for (final stage in ['during', 'after', 'before']) {
+        final offer = (await results()).single;
+        if (stage == 'before') allowed = false;
+        final attempt = lookup.chooseAsync(offer);
+        if (stage == 'during') {
+          allowed = false;
+          expect(active.last(), isFalse);
+          allowed = true;
+          expect(active.last(), isFalse);
+        }
+        if (stage == 'after') player.active = false;
+        if (stage != 'before') reply.complete(() => attached++);
+        await expectLater(
+          attempt,
+          throwsA(SubtitleSearchProblem.selectionDenied),
+        );
+        player.active = true;
+      }
+      expect(selected, hasLength(2));
+      expect(attached, 0);
+    });
+
+    test(
+      'downloading and attaching have separate redacted fallbacks',
+      () async {
+        final failure = StateError('private detail');
+        final attempt = lookup.chooseAsync((await results()).single);
+        reply.completeError(failure);
+        await expectLater(
+          attempt,
+          throwsA(SubtitleSearchProblem.downloadUnknown),
+        );
+        final retry = lookup.chooseAsync((await results()).single);
+        reply.complete(() => throw failure);
+        await expectLater(retry, throwsA(SubtitleSearchProblem.fileUnknown));
+      },
+    );
+
+    test('a native load that stops playback keeps its diagnostic', () async {
+      final attempt = lookup.chooseAsync((await results()).single);
+      reply.complete(() {
+        player.active = false;
+        throw SubtitleSearchProblem.fileRestoreReader;
+      });
+      await expectLater(
+        attempt,
+        throwsA(SubtitleSearchProblem.fileRestoreReader),
+      );
+    });
+  });
 }

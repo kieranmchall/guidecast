@@ -124,6 +124,9 @@ void main() {
     final mode = tv ? 'tv' : 'desktop';
     for (final scenario in [
       'choose',
+      'download',
+      'download-back',
+      'download-relock',
       'unavailable',
       'relock',
       'retry',
@@ -151,6 +154,10 @@ void main() {
         addTearDown(session.access.close);
         final directory = _Directory();
         final chosen = <SubtitleFile>[];
+        final downloads = <SubtitleFile>[];
+        late Completer<void Function()> download;
+        var cancellations = 0;
+        final downloading = scenario.startsWith('download');
         var empty = scenario == 'empty-file';
         var allowed = true;
         final media = tv ? SubtitleMedia.episode : SubtitleMedia.movie;
@@ -171,6 +178,20 @@ void main() {
             language: 'fr',
             year: tv ? null : 2024,
           ),
+          downloadSubtitle: !downloading
+              ? null
+              : (
+                  file, {
+                  required selection,
+                  required generation,
+                  required current,
+                  required cancelled,
+                }) {
+                  downloads.add(file);
+                  cancelled.then((_) => cancellations++);
+                  download = Completer();
+                  return download.future;
+                },
           receiveSubtitle:
               (
                 file, {
@@ -454,6 +475,135 @@ void main() {
           expect(find.textContaining('Luma'), findsNothing);
           expect(find.text('Search OpenSubtitles'), findsNothing);
           expect(chosen, isEmpty);
+          await closed;
+          return;
+        }
+        if (downloading) {
+          final query = directory.queries.single;
+          final file = SubtitleFile(query);
+          Future<void> choose() async {
+            final before = downloads.length;
+            directory.replies.last.complete([file, SubtitleFile(query)]);
+            await tester.pumpAndSettle();
+            expect(downloads, hasLength(before));
+            await press(activate);
+            expect(downloads, hasLength(before + 1));
+            expect(downloads.last, same(file));
+            expect(find.text('Cancel download').hitTestable(), findsOneWidget);
+            expect(
+              find.text('Downloading subtitles…').hitTestable(),
+              findsOneWidget,
+            );
+            expect(find.text('Choose file 1'), findsNothing);
+          }
+
+          await choose();
+          if (scenario == 'download-relock') {
+            allowed = false;
+            session.access.add(null);
+            await tester.pumpAndSettle();
+            expect(cancellations, 1);
+            download.complete(() => chosen.add(file));
+            await tester.pumpAndSettle();
+            expect(chosen, isEmpty);
+            expect(find.textContaining('Luma'), findsNothing);
+            expect(find.text('Search OpenSubtitles'), findsNothing);
+            await closed;
+            return;
+          }
+          if (scenario == 'download-back') {
+            await back();
+            download.complete(() => chosen.add(file));
+            await tester.pumpAndSettle();
+            expect(cancellations, 1);
+            expect(chosen, isEmpty);
+            expect(find.text('No embedded subtitles'), findsOneWidget);
+            await back();
+            await back();
+            await back();
+            await closed;
+            return;
+          }
+          await capture('-pending');
+          final late = download;
+          await press(activate);
+          expect(cancellations, 1);
+          await press(activate);
+          await choose();
+          late.complete(() => chosen.add(file));
+          await tester.pump(const Duration(seconds: 16));
+          await tester.pumpAndSettle();
+          expect(cancellations, 2);
+          download.complete(() => chosen.add(file));
+          await tester.pumpAndSettle();
+          expect(chosen, isEmpty);
+          expect(
+            find
+                .textContaining('Download timed out. Search again. (OS714)')
+                .hitTestable(),
+            findsOneWidget,
+          );
+
+          for (final (error, guidance) in [
+            (
+              SubtitleSearchProblem.downloadExpired,
+              'Reconnect OpenSubtitles in Settings. (OS710)',
+            ),
+            (
+              SubtitleSearchProblem.downloadQuota,
+              'Download limit reached. Try again later. (OS711)',
+            ),
+            (
+              SubtitleSearchProblem.downloadOffline,
+              'Check your connection and search again. (OS712)',
+            ),
+            (
+              SubtitleSearchProblem.downloadMissing,
+              'Search for another file. (OS713)',
+            ),
+            (
+              SubtitleSearchProblem.downloadSize,
+              'Search for a smaller file. (OS715)',
+            ),
+            (
+              SubtitleSearchProblem.downloadEmpty,
+              'Download was empty. Search for another file. (OS716)',
+            ),
+            (
+              SubtitleSearchProblem.downloadInvalid,
+              'Invalid download data. Search for another file. (OS717)',
+            ),
+            (
+              SubtitleSearchProblem.downloadInterrupted,
+              'Check your connection and search again. (OS718)',
+            ),
+            (
+              StateError('synthetic private detail'),
+              'Download failed. Search again to try another file. (OS719)',
+            ),
+          ]) {
+            await press(activate);
+            await choose();
+            download.completeError(error);
+            await tester.pumpAndSettle();
+            expect(find.textContaining(guidance).hitTestable(), findsOneWidget);
+            expect(
+              find.textContaining('synthetic private detail'),
+              findsNothing,
+            );
+          }
+          await capture('-failure');
+          expect(chosen, isEmpty);
+          await press(activate);
+          await choose();
+          session.tick(8);
+          await tester.pumpAndSettle();
+          download.complete(() => chosen.add(file));
+          await tester.pumpAndSettle();
+          expect(chosen, [same(file)]);
+          expect(tester.element(find.text('Picture')), same(picture));
+          expect(session.starts, 1);
+          await back();
           await closed;
           return;
         }

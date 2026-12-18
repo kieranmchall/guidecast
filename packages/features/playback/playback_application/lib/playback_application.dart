@@ -13,11 +13,13 @@ final class WatchOnDemand {
     this._session, {
     this.subtitles,
     this.receiveSubtitle,
+    this.downloadSubtitle,
     this.subtitleMetadata,
     this.preferredLanguage = 'en',
   });
   final SubtitleDirectory? subtitles;
   final SubtitleReceiver? receiveSubtitle;
+  final SubtitleDownloader? downloadSubtitle;
   final SubtitleMetadata? Function(OnDemandTarget)? subtitleMetadata;
   final String preferredLanguage;
   _SubtitlePlayback? _playback;
@@ -60,6 +62,7 @@ final class WatchOnDemand {
     final result = _session.selectTrack(choice);
     if (choice.subtitle && result == TrackResult.accepted) {
       _playback?.choice = null;
+      _playback?._lookup?.cancel();
     }
     return result;
   }

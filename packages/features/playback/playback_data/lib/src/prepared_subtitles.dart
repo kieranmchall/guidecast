@@ -1,39 +1,187 @@
 part of '../playback_data.dart';
 
-/// Bridge a selected result to a prepared file held privately by the adapter.
-/// Only the exact result object may identify the bytes. The reader is local
-/// and synchronous. Never perform network or filesystem I/O in this callback.
+/// Safe failures reported by an injected byte source. Never pass service
+/// details, locations, or response text to the application.
+enum SubtitleFetchFailure {
+  expired,
+  quota,
+  offline,
+  missing,
+  timeout,
+  interrupted,
+}
+
+/// Capture one binding before requesting any bytes. Even a track change
+/// on the same video must invalidate a pending attachment.
+final class _SubtitleTransfer {
+  _SubtitleTransfer(this.session, this.selection, this.generation, this.current)
+    : binding = session._tracks,
+      revision = session._saved?.revision;
+
+  final XtreamOnDemandSession session;
+  final Object selection;
+  final int generation;
+  final bool Function() current;
+  final _TrackBinding? binding;
+  final int? revision;
+  bool get identify =>
+      session._saved != null && binding?.event.videoFingerprint != null;
+
+  void validate() {
+    final bound = binding;
+    if (bound == null ||
+        !identical(bound, session._tracks) ||
+        revision != session._saved?.revision ||
+        !identical(selection, session._corrections?._item.selectionToken) ||
+        generation != bound.event.generation ||
+        !bound.active()) {
+      throw SubtitleSearchProblem.fileStale;
+    }
+    if (!current() || !session.canSearchSubtitles(generation)) {
+      throw SubtitleSearchProblem.selectionDenied;
+    }
+  }
+
+  void attach(List<int>? Function() read) {
+    final digest = _attachPrepared(
+      session._engine,
+      read,
+      validate,
+      expected: binding?.event,
+      identify: identify,
+    );
+    if (digest != null && identical(binding, session._tracks)) {
+      session._saved?.selected(binding!, digest: digest);
+    }
+  }
+}
+
 extension PreparedSubtitles on XtreamOnDemandSession {
+  /// The source resolves the exact directory result privately. Search never
+  /// invokes it. No partial file, location or transport detail reaches the player.
+  SubtitleDownloader downloadedSubtitles(
+    Stream<List<int>> Function(
+      SubtitleFile file, {
+      required Future<void> cancelled,
+    })
+    fetch,
+  ) =>
+      (
+        file, {
+        required selection,
+        required generation,
+        required current,
+        required cancelled,
+      }) async {
+        final transfer = _SubtitleTransfer(
+          this,
+          selection,
+          generation,
+          current,
+        );
+        transfer.validate();
+        _requireAttachment(_engine, transfer.identify);
+        final bytes = await _downloadBytes(
+          () => fetch(file, cancelled: cancelled),
+          cancelled,
+          transfer.validate,
+        );
+        transfer.validate();
+        return () => transfer.attach(() => bytes);
+      };
+
+  /// The reader is local and synchronous. Never perform network or
+  /// filesystem I/O in this callback.
   SubtitleReceiver preparedSubtitles(List<int>? Function(SubtitleFile) read) =>
       (file, {required selection, required generation, required current}) {
-        final binding = _tracks;
-        final saved = _saved;
-        final revision = saved?.revision;
-        void validate() {
-          if (binding == null ||
-              !identical(binding, _tracks) ||
-              revision != saved?.revision ||
-              !identical(selection, _corrections?._item.selectionToken) ||
-              generation != binding.event.generation ||
-              !binding.active()) {
-            throw SubtitleSearchProblem.fileStale;
-          }
-          if (!current() || !canSearchSubtitles(generation)) {
-            throw SubtitleSearchProblem.selectionDenied;
-          }
-        }
-
-        final digest = _attachPrepared(
-          _engine,
-          () => read(file),
-          validate,
-          expected: binding?.event,
-          identify: saved != null && binding?.event.videoFingerprint != null,
+        final transfer = _SubtitleTransfer(
+          this,
+          selection,
+          generation,
+          current,
         );
-        if (digest != null && identical(binding, _tracks)) {
-          saved?.selected(binding!, digest: digest);
-        }
+        transfer.attach(() => read(file));
       };
+}
+
+/// Bound the total, copy chunks immediately and detach on cancellation even
+/// when a source never sends another event or its cleanup stalls.
+Future<List<int>> _downloadBytes(
+  Stream<List<int>> Function() open,
+  Future<void> cancelled,
+  void Function() validate,
+) async {
+  final bytes = <int>[];
+  final done = Completer<void>();
+  void fail(SubtitleSearchProblem issue) {
+    if (!done.isCompleted) done.completeError(issue);
+  }
+
+  void failed(Object error) {
+    fail(switch (error) {
+      SubtitleFetchFailure.expired => SubtitleSearchProblem.downloadExpired,
+      SubtitleFetchFailure.quota => SubtitleSearchProblem.downloadQuota,
+      SubtitleFetchFailure.offline => SubtitleSearchProblem.downloadOffline,
+      SubtitleFetchFailure.missing => SubtitleSearchProblem.downloadMissing,
+      TimeoutException() ||
+      SubtitleFetchFailure.timeout => SubtitleSearchProblem.downloadTimeout,
+      SubtitleFetchFailure.interrupted =>
+        SubtitleSearchProblem.downloadInterrupted,
+      _ =>
+        bytes.isEmpty
+            ? SubtitleSearchProblem.downloadUnknown
+            : SubtitleSearchProblem.downloadInterrupted,
+    });
+  }
+
+  cancelled.then((_) => fail(SubtitleSearchProblem.stale));
+  StreamSubscription<List<int>>? subscription;
+  try {
+    subscription = open().listen(
+      (chunk) {
+        if (done.isCompleted) return;
+        try {
+          validate();
+          final length = chunk.length;
+          if (length > SubtitleDocument.maxBytes - bytes.length) {
+            return fail(SubtitleSearchProblem.downloadSize);
+          }
+          for (var i = 0; i < length; i++) {
+            final byte = chunk[i];
+            if (byte < 0 || byte > 255) {
+              return fail(SubtitleSearchProblem.downloadInvalid);
+            }
+            bytes.add(byte);
+          }
+        } on SubtitleSearchProblem catch (error) {
+          fail(error);
+        } catch (_) {
+          fail(SubtitleSearchProblem.downloadInvalid);
+        }
+      },
+      onError: failed,
+      onDone: () {
+        if (!done.isCompleted) done.complete();
+      },
+    );
+  } catch (error) {
+    failed(error);
+  }
+  try {
+    await done.future;
+    if (bytes.isEmpty) throw SubtitleSearchProblem.downloadEmpty;
+    return bytes;
+  } finally {
+    final active = subscription;
+    if (active != null) Future<void>.sync(active.cancel).ignore();
+  }
+}
+
+void _requireAttachment(PlayerEngine engine, bool identify) {
+  if (engine is! SubtitleAttachment ||
+      (identify && engine is! SubtitleIdentity)) {
+    throw SubtitleSearchProblem.fileUnsupported;
+  }
 }
 
 String? _attachPrepared(
@@ -46,10 +194,7 @@ String? _attachPrepared(
 }) {
   if (expected == null) throw SubtitleSearchProblem.fileStale;
   validate();
-  if (engine is! SubtitleAttachment ||
-      (identify && engine is! SubtitleIdentity)) {
-    throw SubtitleSearchProblem.fileUnsupported;
-  }
+  _requireAttachment(engine, identify);
   final List<int>? source;
   try {
     source = read();

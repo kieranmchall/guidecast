@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:database_core/database_core.dart';
@@ -561,5 +562,165 @@ void main() {
       await settle();
       expect(info().savedSubtitleProblem, isNull);
     }
+  });
+
+  group('selected file download', () {
+    final file = SubtitleFile(
+      const SubtitleMetadata(SubtitleMedia.movie, 'Movie', language: 'en'),
+    );
+    late Completer<void> cancel;
+    late bool current;
+    var requests = 0;
+    setUp(() async {
+      cancel = Completer();
+      current = true;
+      requests = 0;
+      await start();
+      choose(first);
+      await settle();
+    });
+
+    Future<void Function()> download(Stream<List<int>> Function() stream) =>
+        session.downloadedSubtitles((result, {required cancelled}) {
+          expect(result, same(file));
+          expect(cancelled, same(cancel.future));
+          requests++;
+          return stream();
+        })(
+          file,
+          selection: target.selectionToken,
+          generation: info().generation,
+          current: () => current,
+          cancelled: cancel.future,
+        );
+
+    void unchanged() {
+      expect(selected(), 'Subtitle 2');
+      expect(db.subtitleChoices.read(key)?.digest, first);
+      expect(events.last.phase, OnDemandPhase.playing);
+      expect(player.commands, ['open']);
+      expect(player.seeks, isEmpty);
+    }
+
+    test('bounds chunks, preserves typed failures and only commits a validated retry', () async {
+      for (final (error, issue) in [
+        (SubtitleFetchFailure.expired, SubtitleSearchProblem.downloadExpired),
+        (SubtitleFetchFailure.quota, SubtitleSearchProblem.downloadQuota),
+        (SubtitleFetchFailure.offline, SubtitleSearchProblem.downloadOffline),
+        (SubtitleFetchFailure.missing, SubtitleSearchProblem.downloadMissing),
+        (SubtitleFetchFailure.timeout, SubtitleSearchProblem.downloadTimeout),
+        (
+          TimeoutException('private detail'),
+          SubtitleSearchProblem.downloadTimeout,
+        ),
+        (
+          SubtitleFetchFailure.interrupted,
+          SubtitleSearchProblem.downloadInterrupted,
+        ),
+        (StateError('private detail'), SubtitleSearchProblem.downloadUnknown),
+      ]) {
+        await expectLater(download(() => throw error), throwsA(issue));
+        await expectLater(download(() => Stream.error(error)), throwsA(issue));
+      }
+      Stream<List<int>> interrupted() async* {
+        yield files[second]!;
+        throw StateError('private detail');
+      }
+
+      await expectLater(
+        download(interrupted),
+        throwsA(SubtitleSearchProblem.downloadInterrupted),
+      );
+      await expectLater(
+        download(() => const Stream.empty()),
+        throwsA(SubtitleSearchProblem.downloadEmpty),
+      );
+      await expectLater(
+        download(() => Stream.value([1, 256])),
+        throwsA(SubtitleSearchProblem.downloadInvalid),
+      );
+      final oversized = StreamController<List<int>>();
+      final attempt = download(() => oversized.stream);
+      oversized.add(List.filled(SubtitleDocument.maxBytes, 0));
+      await settle();
+      expect(oversized.hasListener, isTrue);
+      oversized.add([1]);
+      await expectLater(attempt, throwsA(SubtitleSearchProblem.downloadSize));
+      expect(oversized.hasListener, isFalse);
+      await oversized.close();
+
+      final malformed = await download(() => Stream.value([255]));
+      expect(malformed, throwsA(SubtitleSearchProblem.fileEncoding));
+      final source = files[second]!;
+      final attach = await download(
+        () => Stream.fromIterable([source.sublist(0, 4), source.sublist(4)]),
+      );
+      unchanged();
+      attach();
+      await settle();
+      expect(selected(), 'Subtitle 3');
+      expect(db.subtitleChoices.read(key)?.digest, second);
+      expect(player.commands, ['open']);
+      expect(player.seeks, isEmpty);
+    });
+
+    test(
+      'cancellation releases a stalled transfer without waiting for cleanup',
+      () async {
+        final cleanup = Completer<void>();
+        final data = StreamController<List<int>>(
+          onCancel: () => cleanup.future,
+        );
+        final pending = download(() => data.stream);
+        data.add(files[second]!);
+        cancel.complete();
+        await expectLater(pending, throwsA(SubtitleSearchProblem.stale));
+        expect(data.hasListener, isFalse);
+        cleanup.completeError(StateError('private detail'));
+        data.add(files[first]!);
+        await data.close();
+        await settle();
+        unchanged();
+      },
+    );
+
+    test(
+      'a new binding revokes pending and completed downloads before attachment',
+      () async {
+        final data = StreamController<List<int>>();
+        final pending = download(() => data.stream);
+        player.tracks(subtitle: 2);
+        await settle();
+        data.add(files[second]!);
+        await expectLater(pending, throwsA(SubtitleSearchProblem.fileStale));
+        expect(data.hasListener, isFalse);
+        await data.close();
+        final attach = await download(() => Stream.value(files[second]!));
+        player.tracks(subtitle: 2);
+        await settle();
+        expect(attach, throwsA(SubtitleSearchProblem.fileStale));
+        unchanged();
+      },
+    );
+
+    test(
+      'refuses revoked access before fetching and immediately before loading',
+      () async {
+        current = false;
+        await expectLater(
+          download(() => Stream.value(files[second]!)),
+          throwsA(SubtitleSearchProblem.selectionDenied),
+        );
+        expect(requests, 0);
+        current = true;
+        final attach = await download(() => Stream.value(files[second]!));
+        allowed = false;
+        expect(attach, throwsA(SubtitleSearchProblem.selectionDenied));
+        await settle();
+        expect(db.subtitleChoices.read(key)?.digest, first);
+        expect(player.commands, ['open', 'stop']);
+        expect(events.last.phase, OnDemandPhase.denied);
+      },
+    );
   });
 }

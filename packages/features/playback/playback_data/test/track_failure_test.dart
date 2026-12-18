@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -324,11 +325,31 @@ void main() {
     addTearDown(session.stop);
     var allowed = true;
     final progress = <OnDemandProgress>[];
+    const movie = OnDemandTarget('1', 'Movie', format: 'mp4');
     final subscription = session
-        .play(const OnDemandTarget('1', 'Movie', format: 'mp4'), () => allowed)
+        .play(movie, () => allowed)
         .listen(progress.add);
     addTearDown(subscription.cancel);
     await Future<void>.delayed(Duration.zero);
+    // Timing support alone must never spend a download.
+    var requested = false;
+    final download = session.downloadedSubtitles((file, {required cancelled}) {
+      requested = true;
+      return const Stream.empty();
+    });
+    await expectLater(
+      download(
+        SubtitleFile(
+          const SubtitleMetadata(SubtitleMedia.movie, 'Movie', language: 'en'),
+        ),
+        selection: movie.selectionToken,
+        generation: player.snapshot.generation,
+        current: () => true,
+        cancelled: Completer<void>().future,
+      ),
+      throwsA(SubtitleSearchProblem.fileUnsupported),
+    );
+    expect(requested, isFalse);
     final tracks = progress.last.information!.tracks!;
     final selected = tracks.singleWhere((track) => track.canTime);
     const correction = Duration(milliseconds: 100);

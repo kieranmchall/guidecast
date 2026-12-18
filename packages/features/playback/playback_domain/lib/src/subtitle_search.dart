@@ -25,6 +25,17 @@ typedef SubtitleReceiver = void Function(
   required bool Function() current,
 });
 
+/// Prepare only the selected file, without changing playback. The returned
+/// command is synchronous and must validate the original track binding again.
+/// Neither bytes nor service-specific handles cross into the UI.
+typedef SubtitleDownloader = Future<void Function()> Function(
+  SubtitleFile file, {
+  required Object selection,
+  required int generation,
+  required bool Function() current,
+  required Future<void> cancelled,
+});
+
 abstract interface class SubtitlePlaybackAccess {
   bool canSearchSubtitles(int generation);
 }
@@ -46,6 +57,16 @@ enum SubtitleSearchProblem implements Exception {
   stale('OS701'),
   noReceiver('OS702'),
   selectionDenied('OS703'),
+  downloadExpired('OS710'),
+  downloadQuota('OS711'),
+  downloadOffline('OS712'),
+  downloadMissing('OS713'),
+  downloadTimeout('OS714'),
+  downloadSize('OS715'),
+  downloadEmpty('OS716'),
+  downloadInvalid('OS717'),
+  downloadInterrupted('OS718'),
+  downloadUnknown('OS719'),
   transfer('OS799'),
   fileSize('OS801'),
   fileEncoding('OS802'),

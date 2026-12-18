@@ -24,6 +24,17 @@ final class _Directory implements SubtitleDirectory {
     required Future<void> cancelled,
   }) async => files = List.generate(4, (_) => SubtitleFile(query));
 
+  Stream<List<int>> fetch(
+    SubtitleFile file, {
+    required Future<void> cancelled,
+  }) async* {
+    final bytes = read(file);
+    if (bytes == null) throw SubtitleFetchFailure.missing;
+    if (bytes.isEmpty) return;
+    yield bytes.sublist(0, 4);
+    yield bytes.sublist(4);
+  }
+
   Uint8List? read(SubtitleFile file) {
     final index = files.indexOf(file);
     reads.add(index);
@@ -36,7 +47,7 @@ final class _Directory implements SubtitleDirectory {
 }
 
 void main() {
-  test('prepared choices reach the exact active movie and preserve playback on failure', () async {
+  Future<void> verify({required bool download}) async {
     final db = MemoryDatabase();
     addTearDown(db.close);
     db.beginSection(LibraryKind.movies)
@@ -54,7 +65,12 @@ void main() {
     final watch = WatchOnDemand(
       session,
       subtitles: directory,
-      receiveSubtitle: session.preparedSubtitles(directory.read),
+      receiveSubtitle: download
+          ? null
+          : session.preparedSubtitles(directory.read),
+      downloadSubtitle: download
+          ? session.downloadedSubtitles(directory.fetch)
+          : null,
     );
     addTearDown(watch.stop);
     final events = <OnDemandProgress>[];
@@ -72,7 +88,7 @@ void main() {
         .where((track) => track.subtitle)
         .toList();
     int selected() => tracks().indexWhere((track) => track.selected);
-    Future<void Function()> prepare(int index) async {
+    Future<Future<void> Function()> prepare(int index) async {
       final lookup = watch.openSubtitleSearch(events.last.information!)!;
       final offers = await lookup.search(
         title: 'Orbit',
@@ -80,38 +96,70 @@ void main() {
         year: '2024',
       );
       expect(offers, hasLength(4));
-      return () => lookup.choose(offers![index]);
+      return () async {
+        if (download) {
+          expect(await lookup.chooseAsync(offers![index]), isTrue);
+        } else {
+          lookup.choose(offers![index]);
+        }
+      };
     }
 
     final second = await prepare(1);
     expect(directory.reads, isEmpty);
-    second();
+    await second();
     await flush();
     expect(selected(), 2);
     final previous = tracks().last;
-    expect(await prepare(2), throwsA(SubtitleSearchProblem.fileEmpty));
-    expect(await prepare(3), throwsA(SubtitleSearchProblem.fileMissing));
+    await expectLater(
+      (await prepare(2))(),
+      throwsA(
+        download
+            ? SubtitleSearchProblem.downloadEmpty
+            : SubtitleSearchProblem.fileEmpty,
+      ),
+    );
+    await expectLater(
+      (await prepare(3))(),
+      throwsA(
+        download
+            ? SubtitleSearchProblem.downloadMissing
+            : SubtitleSearchProblem.fileMissing,
+      ),
+    );
     await flush();
     expect(tracks().last, same(previous));
     expect(previous.selected, isTrue);
-    (await prepare(0))();
+    await (await prepare(0))();
     await flush();
     expect(selected(), 3);
     expect(watch.selectTrack(previous), TrackResult.stale);
     expect(watch.selectTrack(tracks().first), TrackResult.accepted);
     await flush();
     expect(selected(), 0);
-    (await prepare(1))();
+    await (await prepare(1))();
     await flush();
     expect(selected(), 2);
     expect(tracks(), hasLength(4));
     final revoked = await prepare(0);
     allowed = false;
-    expect(revoked, throwsA(SubtitleSearchProblem.selectionDenied));
+    await expectLater(
+      revoked(),
+      throwsA(SubtitleSearchProblem.selectionDenied),
+    );
     expect(directory.reads, [1, 2, 3, 0, 1]);
     expect(events.last.phase, OnDemandPhase.playing);
     expect(events.last.position, position);
     expect(player.commands, ['open']);
     expect(player.seeks, isEmpty);
-  });
+  }
+
+  test(
+    'prepared choices reach the exact active movie and preserve playback on failure',
+    () => verify(download: false),
+  );
+  test(
+    'download only the selected result, retry, switch and turn off on one tune',
+    () => verify(download: true),
+  );
 }
