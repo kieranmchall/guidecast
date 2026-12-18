@@ -23,20 +23,27 @@ final class StoredSearch implements SearchSource {
       .map<void>((_) {});
 
   @override
-  bool allows(SearchHit hit) {
+  bool allows(SearchHit hit) => resolve(hit) != null;
+
+  /// Validate and resolve in one pass. Missing access and unreadable storage
+  /// have different recovery paths, including on a later activation.
+  ListingRow? resolve(SearchHit hit) {
     try {
       final listing = _db.search.listing(
         LibraryKey(_section(hit.kind), hit.id),
       );
-      if (listing == null) return false;
-      if (hit.kind != SearchKind.programme) return listing.title == hit.title;
+      if (listing == null) return null;
+      if (hit.kind != SearchKind.programme)
+        return listing.title == hit.title ? listing : null;
       final start = hit.start, slot = hit.slot;
       return listing.title == hit.channel &&
-          start != null &&
-          slot != null &&
-          _db.search.contains(hit.id, hit.title, start, slot);
-    } on DatabaseFailure {
-      return false;
+              start != null &&
+              slot != null &&
+              _db.search.contains(hit.id, hit.title, start, slot)
+          ? listing
+          : null;
+    } on DatabaseFailure catch (error) {
+      throw _failure(error);
     }
   }
 
@@ -99,14 +106,16 @@ final class StoredSearch implements SearchSource {
       }
       return SearchPage(window.visible, hits: hits, more: more);
     } on DatabaseFailure catch (error) {
-      throw switch (error) {
-        DatabaseFailure.busy => SearchFailure.busy,
-        DatabaseFailure.closed => SearchFailure.closed,
-        DatabaseFailure.storage => SearchFailure.storage,
-        DatabaseFailure.invalid => SearchFailure.invalid,
-        DatabaseFailure.migration => SearchFailure.migration,
-        DatabaseFailure.finished => SearchFailure.finished,
-      };
+      throw _failure(error);
     }
   }
+
+  SearchFailure _failure(DatabaseFailure error) => switch (error) {
+    DatabaseFailure.busy => SearchFailure.busy,
+    DatabaseFailure.closed => SearchFailure.closed,
+    DatabaseFailure.storage => SearchFailure.storage,
+    DatabaseFailure.invalid => SearchFailure.invalid,
+    DatabaseFailure.migration => SearchFailure.migration,
+    DatabaseFailure.finished => SearchFailure.finished,
+  };
 }

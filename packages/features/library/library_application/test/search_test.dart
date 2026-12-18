@@ -8,10 +8,15 @@ final class _Delayed implements SearchSource {
   final updates = StreamController<void>.broadcast(sync: true);
   final requests = <StreamController<SearchPage>>[];
   bool visible = true;
+  Object? failure;
   @override
   Stream<void> get changes => updates.stream;
   @override
-  bool allows(SearchHit hit) => visible;
+  bool allows(SearchHit hit) {
+    if (failure case final error?) throw error;
+    return visible;
+  }
+
   @override
   Stream<SearchPage> read(SearchQuery query) {
     final request = StreamController<SearchPage>(sync: true);
@@ -21,6 +26,51 @@ final class _Delayed implements SearchSource {
 }
 
 void main() {
+  test('validate once, stop on storage failure, bound a stale re-read and ignore old effects', () async {
+    const hit = (
+      kind: SearchKind.movie,
+      id: '1',
+      title: 'Movie',
+      channel: null,
+      start: null,
+      slot: null,
+    );
+    final page = SearchPage(true, hits: [hit]);
+    final source = _Delayed();
+    final views = <SearchView>[];
+    final search = SearchLibrary(source);
+    addTearDown(source.updates.close);
+    addTearDown(search.close);
+    search.start(views.add);
+    search.edit('Movie');
+    source.failure = SearchFailure.busy;
+    source.requests.last.add(page);
+    expect(views.last.failure, SearchFailure.busy);
+    expect(source.requests, hasLength(2));
+    expect(source.requests.last.hasListener, isFalse);
+    source.failure = null;
+    source.visible = false;
+    search.refresh();
+    source.requests.last.add(page);
+    expect(views.last.phase, SearchPhase.loading);
+    source.requests.last.add(page);
+    expect(source.requests, hasLength(4));
+    expect(views.last.failure, SearchFailure.stale);
+    source.visible = true;
+    search.refresh();
+    source.requests.last.add(page);
+    final view = views.last;
+    source.failure = SearchFailure.closed;
+    expect(search.select(view, hit), isFalse);
+    expect(views.last.failure, SearchFailure.closed);
+    source.failure = null;
+    search.refresh();
+    source.requests.last.add(page);
+    search.failed(view, StateError('obsolete'));
+    expect(views.last.phase, SearchPhase.results);
+    expect(search.select(views.last, hit), isTrue);
+  });
+
   test(
     'rapid paging, stale actions, refresh and a shrinking last page',
     () async {

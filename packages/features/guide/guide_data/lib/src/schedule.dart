@@ -10,10 +10,12 @@ final class LocalSchedule implements ScheduleSource {
     this._vault,
     this._policy, {
     this.onlyChannel,
+    this.target,
   });
 
   /// Search destinations show one authorised channel without fetching logos.
   final String? onlyChannel;
+  final ({String title, DateTime start, LibrarySlot slot})? target;
   final LocalDatabase _db;
   final GuideRepository _guide;
   final NetworkClient _network;
@@ -93,6 +95,29 @@ final class LocalSchedule implements ScheduleSource {
           shows = _guide.read(row.id, from, until);
         } on GuideFailure {
           shows = const [];
+        }
+        // The ordinary window is capped. Dense feeds can fill it with
+        // earlier rows that overlap the selected instant. Resolve at most
+        // one additional slot, verified against the current station and
+        // offset on every read. Never fall through to a different show.
+        final match = target;
+        if (id != null && match != null) {
+          final (:title, :start, :slot) = match;
+          if (!_db.search.contains(id, title, start, slot)) return const [];
+          final stop = start.add(slot.until.difference(slot.from));
+          if (start.isBefore(until) && stop.isAfter(from)) {
+            // Preserve the cached synopsis when present. Give the exact
+            // match precedence over equal starts without displacing a later
+            // programme when the viewer moves along the timeline.
+            bool exact(Programme show) =>
+                show.start == start && show.stop == stop && show.title == title;
+            final selected = shows.where(exact).firstOrNull;
+            shows = [
+              selected ?? Programme(title, start, stop),
+              for (final show in shows)
+                if (!exact(show)) show,
+            ];
+          }
         }
         channels.add((
           id: row.id,

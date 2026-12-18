@@ -1,6 +1,5 @@
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:catalogue_presentation/catalogue_presentation.dart';
-import 'package:database_core/database_core.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart' show BuildContext;
 import 'package:guide_application/guide_application.dart';
@@ -30,15 +29,25 @@ Future<void> openSearchResult(
   required void Function(String, String)? onTune,
   required GcVideoSurface? preview,
 }) async {
-  bool allowed() => current() && source.allows(hit);
-  if (!allowed()) return;
+  if (!current()) return;
+  final row = source.resolve(hit);
+  if (row == null) return;
+  // A route may outlive the original query. Rechecks in synchronous view
+  // callbacks must conceal the result immediately, even on storage failure.
+  SearchFailure? failure;
+  bool allowed() {
+    if (failure != null) return false;
+    try {
+      return current() && source.allows(hit);
+    } catch (error) {
+      failure = error is SearchFailure ? error : SearchFailure.unknown;
+      return false;
+    }
+  }
+
   if (hit.kind == SearchKind.movie || hit.kind == SearchKind.series) {
     final movie = hit.kind == SearchKind.movie;
     final shelf = movie ? Shelf.movies : Shelf.series;
-    final row = session.database.search.listing(
-      LibraryKey(movie ? LibraryKind.movies : LibraryKind.series, hit.id),
-    );
-    if (row == null || row.title != hit.title) return;
     await catalogue(shelf).openSaved(
       context,
       Listing(
@@ -52,13 +61,14 @@ Future<void> openSearchResult(
       ),
       allowed,
     );
+    if (failure case final error?) throw error;
     return;
   }
 
   var active = true;
   bool accessible(String id) =>
       active && id == hit.id && allowed() && available(id);
-  if (!accessible(hit.id)) return;
+  if (!available(hit.id)) return;
   final window = WatchGuideWindow(
     LocalSchedule(
       session.database,
@@ -67,6 +77,9 @@ Future<void> openSearchResult(
       session.vault,
       session.origins,
       onlyChannel: hit.id,
+      target: hit.kind == SearchKind.programme
+          ? (title: hit.title, start: hit.start!, slot: hit.slot!)
+          : null,
     ),
     now: now,
   );
@@ -123,4 +136,5 @@ Future<void> openSearchResult(
     active = false;
     window.dispose();
   }
+  if (failure case final error?) throw error;
 }

@@ -17,6 +17,7 @@ enum SearchFailure implements Exception {
   invalid('S104'),
   migration('S105'),
   finished('S106'),
+  stale('S107'),
   unknown('S100');
 
   const SearchFailure(this.code);

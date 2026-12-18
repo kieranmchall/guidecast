@@ -58,12 +58,33 @@ final class SearchLibrary {
   bool current(SearchView view) => identical(_current, view);
   bool select(SearchView view, SearchHit hit) {
     if (!current(view) || view.page?.hits.contains(hit) != true) return false;
-    if (_source.allows(hit)) return true;
-    refresh();
+    try {
+      if (_source.allows(hit)) return true;
+      _load(_query, retry: false);
+    } catch (error) {
+      failed(view, error);
+    }
     return false;
   }
 
-  void _load(SearchQuery query) {
+  /// Failure is terminal for this read. An older route or stream cannot
+  /// overwrite a newer query, access generation or library.
+  void failed(SearchView view, Object error) {
+    if (current(view)) _fail(error);
+  }
+
+  void _fail(Object error) {
+    _generation = null;
+    unawaited(_work?.cancel());
+    final failure = SearchView(
+      _query,
+      failure: error is SearchFailure ? error : SearchFailure.unknown,
+    );
+    _current = failure;
+    _publish?.call(failure);
+  }
+
+  void _load(SearchQuery query, {bool retry = true}) {
     if (_publish == null) return;
     final generation = _generation = Object();
     _query = query;
@@ -74,12 +95,10 @@ final class SearchLibrary {
       _publish?.call(view);
     }
 
-    void fail(Object error) => send(
-      SearchView(
-        query,
-        failure: error is SearchFailure ? error : SearchFailure.unknown,
-      ),
-    );
+    void fail(Object error) {
+      if (generation == _generation) _fail(error);
+    }
+
     send(SearchView(query));
     try {
       _work = _source
@@ -87,11 +106,21 @@ final class SearchLibrary {
           .listen(
             (page) {
               if (generation != _generation) return;
-              if (page.hits.any((hit) => !_source.allows(hit))) {
-                refresh();
-                return;
+              try {
+                if (page.hits.any((hit) => !_source.allows(hit))) {
+                  // A relock can race a completed read. Retry once without
+                  // publishing the stale page, then wait for explicit recovery.
+                  if (retry) {
+                    _load(query, retry: false);
+                  } else {
+                    fail(SearchFailure.stale);
+                  }
+                  return;
+                }
+                send(SearchView(query, page: page));
+              } catch (error) {
+                fail(error);
               }
-              send(SearchView(query, page: page));
             },
             onError: fail,
             cancelOnError: true,

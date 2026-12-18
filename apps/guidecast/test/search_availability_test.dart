@@ -145,6 +145,21 @@ void main() {
                   now.add(const Duration(hours: 1)),
                   'Current fixture',
                 ),
+                // The local window can stop before the desired row. Exercise
+                // many short slots and duplicate overlaps on different hosts.
+                if (state == _Library.offline)
+                  for (var i = 0; i < 105; i++)
+                    GuideInterval(
+                      'a',
+                      now.add(Duration(minutes: 220, seconds: tv ? 0 : i)),
+                      now.add(
+                        Duration(
+                          minutes: tv ? 310 : 220,
+                          seconds: tv ? 0 : i + 1,
+                        ),
+                      ),
+                      'Earlier fixture',
+                    ),
                 GuideInterval(
                   'a',
                   now.add(const Duration(hours: 4)),
