@@ -1,0 +1,12 @@
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
+import 'package:flutter/widgets.dart' show WidgetsFlutterBinding;
+
+Future<String?> root() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    return await const MethodChannel('guidecast.android/storage')
+        .invokeMethod<String>('directory');
+  } on PlatformException {
+    return null;
+  }
+}

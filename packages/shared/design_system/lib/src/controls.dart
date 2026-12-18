@@ -74,7 +74,24 @@ class _Field extends StatelessWidget {
   final bool password;
 
   @override
-  Widget build(BuildContext context) => FocusRing(
+  Widget build(BuildContext context) {
+    if (!Roles.of(context).tv || onChanged == null) return _input;
+    // Android Back can dismiss the IME without moving focus. Select must
+    // re-open that same editor, preserving its cursor and draft.
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(
+          LogicalKeyboardKey.select,
+          includeRepeats: false,
+        ): () => FocusManager.instance.primaryFocus?.context
+            ?.findAncestorStateOfType<EditableTextState>()
+            ?.requestKeyboard(),
+      },
+      child: _input,
+    );
+  }
+
+  Widget get _input => FocusRing(
     // Keep left/right for editing, but let a remote leave single-line fields.
     child: Shortcuts(
       shortcuts: const {

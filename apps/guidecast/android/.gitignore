@@ -1,0 +1,16 @@
+/.gradle/
+/.cxx/
+/captures/
+/gradle/wrapper/gradle-wrapper.jar
+/gradlew
+/gradlew.bat
+/local.properties
+GeneratedPluginRegistrant.java
+key.properties
+*.keystore
+*.jks
+*.p12
+*.apk
+*.aab
+*.idsig
+__pycache__/

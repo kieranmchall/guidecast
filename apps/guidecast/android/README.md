@@ -1,0 +1,99 @@
+# Android TV setup
+
+This host targets Android TV 8.0 (API 26) and newer on 32-bit and 64-bit ARM.
+The entry point is `lib/main_android.dart`. It opens the existing sign-in and
+library screens through `GuidecastRoot`. The TV home screen uses the Leanback
+launcher and banner. A touch screen is optional. Use Up and Down to move
+between fields, Select to reopen the system keyboard, and Back to dismiss it.
+The shared network policy still requires explicit approval for each HTTP
+origin. Android framework cleartext traffic stays disabled.
+
+## Local data
+
+Keep `com.kieranmchall.guidecast` and the authorized installation certificate
+stable across updates. The account handle, per-library SQLite database and
+sidecars, and vault directory live in `getNoBackupFilesDir()/guidecast`.
+The manifest disables automatic and full backups. On Android 12+ the transfer
+rules exclude every app data domain from both cloud and device migration.
+
+The Android host exchanges bounded records over an in-process Flutter channel
+on a serial background queue. Android Keystore creates one non-exportable
+AES-256 key per random account ID. AES-GCM protects each slot with a fresh IV
+and authenticates the account and slot. Only ciphertext, the IV and a version
+byte reach the staged file. A synced write and atomic rename replace the old
+record. Missing keys, corrupt data and access failures cannot fall back to a
+plaintext store. An interrupted clear leaves a pending marker that blocks
+reads and writes until cleanup succeeds. Android secure-window and autofill
+settings reduce disclosure through screenshots, recents and saved input.
+Use a trusted system keyboard.
+
+## Local verification
+
+Use Flutter 3.50.3, its bundled Dart 3.14.3, JDK 17 and Python 3.11 or newer.
+After the usual locked workspace bootstrap, run these from the repository root.
+
+```sh
+python3 apps/guidecast/android/check.py
+(cd apps/guidecast && flutter test --no-pub test/android_contracts_test.dart test/android_storage_test.dart)
+```
+
+The Java checks use disposable JVM keys with the production encrypted file
+store. They cover denial, missing keys, tampering, interrupted replacement
+and repeated reset. The Flutter checks simulate the channel, text input and
+remote. They exercise the shared vault, network and file-backed SQLite suites,
+including a loopback sign-in followed by an offline reopen with a saved item.
+The SDK integration test dependency is development-only.
+
+## Unsigned build
+
+Install Android command-line tools under `cmdline-tools/latest`, platform 36,
+build tools 36.0.0 and NDK 28.2.13676358. Set `ANDROID_HOME`. Flutter supplies
+the Gradle wrapper. The wrapper verifies the pinned Gradle 9.5.0 distribution.
+The build also needs the pinned Android engine artifacts, Gradle dependencies
+and the two hash-checked SQLite native assets. A populated Dart package cache
+is required for locked offline dependency resolution.
+
+```sh
+bash apps/guidecast/android/build_unsigned.sh 1
+```
+
+Use a larger positive build number for each update. Both splits use that
+number as the version code, with Flutter's ABI offsets disabled. The helper
+checks each merged manifest, the native ARM ELF headers for Flutter, Dart and
+SQLite, and the absence of signing blocks. It writes `SHA256SUMS.unsigned`
+beside `app-armeabi-v7a-release.apk` and `app-arm64-v8a-release.apk` in
+`apps/guidecast/build/app/outputs/flutter-apk/`.
+
+No variant configures a signing identity. The unsigned outputs cannot be
+installed directly. Keep signing material and the stable certificate record
+outside this repository. A separately authorized private distribution must
+verify that certificate and generate new checksums over the final signed
+bytes. Never distribute a debug build, credentials, logs or test data.
+
+## Device evidence still required
+
+Repeat the following on an API 26 armeabi-v7a TV and an arm64-v8a TV.
+Use an isolated lab profile, synthetic fixtures and an authorized external
+test signing setup. The unsigned build helper cannot perform these steps.
+
+1. Run the Flutter integration target
+   `apps/guidecast/integration_test/android_contracts_test.dart` on each device
+   using the lab's signed test harness. This binds the same three suites to
+   Android Keystore, SQLite and loopback networking. Confirm ciphertext
+   placement, interrupted cleanup and retry. Check an actual Keystore denial
+   separately and verify that restoration stays blocked.
+2. Install a trusted build on an empty profile. Launch from TV Home using a
+   basic remote. Enter synthetic details through the system keyboard. Close
+   and reopen the keyboard, decline an insecure origin and confirm zero
+   requests, then sign in against the controlled fixture and save an item.
+3. Stop the app, disconnect the fixture, reopen and confirm the local library.
+   Update in place with the next build using the same identity. Preserve app
+   data during the update and verify the login, saved item and locks offline.
+4. Confirm cloud backup and device transfer exclude the installation. A fresh
+   destination must open setup without the account, catalog or verifier.
+   Exercise reset only on the disposable profile and verify a clean relaunch.
+
+Record only revision, OS, ABI, build number, stage and sanitized outcomes.
+Physical remote input, native Keystore behavior, signed upgrades, backup
+transport and playback remain separate device checks. The Android player
+binding belongs to the full TV viewing story.

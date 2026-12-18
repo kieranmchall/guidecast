@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Run from the repository root after the locked workspace bootstrap.
+set -euo pipefail
+unset XTREAM_BASE_URL XTREAM_USERNAME XTREAM_PASSWORD
+cd "$(dirname "$0")/.."
+
+build="${1:-1}"
+if [[ ! "$build" =~ ^[1-9][0-9]{0,8}$ || $# -gt 1 ]]; then
+  echo 'Expected one positive Android build number (up to nine digits).' >&2
+  exit 64
+fi
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+analyzer="$sdk/cmdline-tools/latest/bin/apkanalyzer"
+if [[ -z "$sdk" || ! -x "$analyzer" || ! -d "$sdk/platforms/android-36" ||
+      ! -d "$sdk/ndk/28.2.13676358" || ! -d "$sdk/build-tools/36.0.0" ]]; then
+  echo 'Need Android SDK 36, build tools 36.0.0, NDK 28.2.13676358 and command-line tools.' >&2
+  exit 69
+fi
+flutter pub get --offline --enforce-lockfile
+flutter build apk --no-pub --release --split-per-abi \
+  --target=lib/main_android.dart --target-platform=android-arm,android-arm64 \
+  --build-name="0.0.$build" --build-number="$build"
+python3 android/check.py --apkanalyzer "$analyzer" --build "$build"
