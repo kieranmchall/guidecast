@@ -31,6 +31,17 @@ class _Transport implements LiveTransport, VideoFailureSource {
   }
 }
 
+final class _Restricted extends _Transport implements LiveAccess {
+  final changes = StreamController<void>.broadcast(sync: true);
+  @override
+  Stream<void> get accessChanges => changes.stream;
+  LiveAccessFailure? failure;
+  @override
+  LiveAccessFailure? get accessFailure => null;
+  @override
+  LiveAccessFailure? restriction(LiveChannel channel) => failure;
+}
+
 void main() {
   late _Transport transport;
   late PlaybackSession session;
@@ -40,6 +51,50 @@ void main() {
     session = PlaybackSession(transport);
     addTearDown(session.dispose);
   });
+  for (final event in [
+    LiveEvent.failed,
+    LiveEvent.interrupted,
+    LiveEvent.incompatible,
+  ]) {
+    test('relock retires $event even after a later unlock', () {
+      fakeAsync((time) {
+        final source = _Restricted();
+        final live = PlaybackSession(source);
+        live.tune(LiveChannel('1', label: 'Private station'));
+        source.attempts.single.add(event);
+        time.flushMicrotasks();
+        source.failure = LiveAccessFailure.unavailable;
+        source.changes.add(null);
+        expect(live.status, LiveStatus.blocked);
+        expect(live.restriction?.code, 'L101');
+        expect(live.channelLabel, isNull);
+        expect(live.channelId, isNull);
+        expect(source.changes.hasListener, isFalse);
+        source.failure = null;
+        live.retry();
+        time.elapse(const Duration(minutes: 1));
+        expect(source.calls, [LiveFormat.hls]);
+        live.dispose();
+      });
+    });
+  }
+
+  test('an unreadable retry before notification cannot open the transport', () {
+    fakeAsync((time) {
+      final source = _Restricted();
+      final live = PlaybackSession(source);
+      live.tune(channel);
+      source.attempts.single.add(LiveEvent.failed);
+      time.flushMicrotasks();
+      source.failure = LiveAccessFailure.unknown;
+      live.retry();
+      expect(live.restriction?.code, 'L100');
+      expect(live.status, LiveStatus.blocked);
+      expect(source.calls, [LiveFormat.hls]);
+      live.dispose();
+    });
+  });
+
   test('only the current, allowed preview can expand', () {
     fakeAsync((time) {
       var allowed = true;

@@ -55,3 +55,84 @@ final class SignIn {
 
   void cancel() => _repository.cancel();
 }
+
+/// A single attempt owns its short-lived candidate and consent. Cancellation
+/// invalidates both pending verification and unanswered confirmations.
+final class EditAccount {
+  EditAccount(this._accounts);
+  final AccountChanges _accounts;
+  Object? _attempt;
+  bool _committing = false;
+
+  void cancel() {
+    if (_committing || _attempt == null) return;
+    _attempt = null;
+    _accounts.cancel();
+  }
+
+  Future<AccountChange> run({
+    required Login? input,
+    required Future<EditError?> Function() authorize,
+    required bool Function() current,
+    required Future<bool> Function(String) consent,
+    required Future<bool> Function(bool signingOut) confirm,
+    required void Function() committing,
+    required ClearAccount clear,
+  }) async {
+    if (_attempt != null || !current()) throw EditIssue.cancelled;
+    final token = _attempt = Object();
+    bool valid() => _attempt == token && current();
+    void begin() {
+      if (!valid()) throw EditIssue.cancelled;
+      _committing = true;
+      committing();
+    }
+
+    try {
+      final login = input?.validate();
+      final issue = await authorize();
+      if (!valid()) throw EditIssue.cancelled;
+      if (issue != null) throw issue;
+      if (login == null) {
+        if (!await confirm(true) || !valid()) throw EditIssue.cancelled;
+        await _accounts.signOut(committing: begin, clear: clear);
+        return AccountChange.signedOut;
+      }
+      final origin = login.insecureOrigin;
+      if (origin != null && !await consent(origin)) throw EditIssue.cancelled;
+      if (!valid()) throw EditIssue.cancelled;
+      return await _accounts.change(
+        login,
+        approvedOrigin: origin,
+        confirmReplacement: () => confirm(false),
+        current: valid,
+        committing: begin,
+        clear: clear,
+      );
+    } on SignInFailure catch (failure) {
+      throw switch (failure) {
+        SignInFailure.address => EditIssue.invalidAddress,
+        SignInFailure.fields => EditIssue.missingFields,
+        SignInFailure.rejected => EditIssue.rejected,
+        SignInFailure.expired => EditIssue.expired,
+        SignInFailure.unreachable => EditIssue.unreachable,
+        SignInFailure.certificate => EditIssue.certificate,
+        SignInFailure.redirect => EditIssue.redirect,
+        SignInFailure.malformed => EditIssue.malformed,
+        SignInFailure.storage => EditIssue.readFailed,
+        SignInFailure.accessDenied => EditIssue.readDenied,
+        SignInFailure.differentAccount => EditIssue.changed,
+        SignInFailure.cancelled => EditIssue.cancelled,
+      };
+    } on EditError {
+      rethrow;
+    } catch (_) {
+      throw EditIssue.unknown;
+    } finally {
+      if (_attempt == token) {
+        _attempt = null;
+        _committing = false;
+      }
+    }
+  }
+}

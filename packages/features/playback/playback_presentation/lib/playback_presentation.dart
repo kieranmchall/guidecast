@@ -26,11 +26,19 @@ const _opening = (
 
 final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
   _OnDemandPlayer(this.watch, this.item, this.allowed, this._restart)
-    : super(_opening) {
+    : _session = watch.episodes.session,
+      super(_opening) {
     on<OnDemandProgress>((progress, emit) {
-      emit(progress);
+      // A host stop can precede the database notification, or the relock
+      // write may fail. Never paint a late frame from that session.
+      if (!currentSession &&
+          !_revoked &&
+          progress.phase != OnDemandPhase.cancelled)
+        return;
+      if (!_revoked || progress.phase == OnDemandPhase.denied) emit(progress);
     });
     on<_Control>((event, emit) {
+      if (!_validate()) return;
       final current = state;
       try {
         switch (event) {
@@ -40,7 +48,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
             if (event == _Control.advance) {
               final next = _pending;
               _pending = null;
-              if (next == null || !currentSession || !allowed()) return;
+              if (next == null || !currentSession) return;
               item = next;
             }
             _subscription?.cancel();
@@ -77,10 +85,37 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
         ));
       }
     });
+    _access = watch.accessChanges.listen((_) => _validate());
   }
+
+  late final StreamSubscription<void> _access;
+  bool _revoked = false;
+
+  // A failed or completed stream can still offer Retry or Play now.
+  // Retire the route permanently, including any queued action, on relock.
+  bool _validate() {
+    if (_revoked || isClosed) return false;
+    try {
+      if (currentSession && allowed()) return true;
+    } catch (_) {
+      // An unreadable selection cannot grant access.
+    }
+    _revoked = true;
+    _pending = null;
+    if (currentSession) watch.stop();
+    add((
+      phase: OnDemandPhase.denied,
+      resumeFailure: null,
+      position: Duration.zero,
+      seek: false,
+      information: null,
+    ));
+    return false;
+  }
+
   bool _restart;
   final WatchOnDemand watch;
-  int? _session;
+  int _session;
   OnDemandTarget item;
   OnDemandTarget? _pending;
   bool get currentSession => !isClosed && _session == watch.episodes.session;
@@ -94,6 +129,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
   StreamSubscription<OnDemandProgress>? _subscription;
   @override
   Future<void> close() async {
+    unawaited(_access.cancel());
     _subscription?.cancel();
     if (currentSession) watch.stop();
     await super.close();
@@ -115,6 +151,20 @@ String _resumeMessage(ResumeFailure failure) {
   return '$explanation (${failure.code})';
 }
 
+Widget _stopped(void Function() close, String title, {String? message}) =>
+    GcBack(
+      onBack: close,
+      child: GcPage(
+        title: title,
+        body: GcForm(
+          children: [
+            if (message != null) GcStatus(message: message),
+            GcButton(label: 'Exit playback', autofocus: true, onPressed: close),
+          ],
+        ),
+      ),
+    );
+
 Future<void> showOnDemand(
   BuildContext context,
   WatchOnDemand watch,
@@ -133,6 +183,12 @@ Future<void> showOnDemand(
       (close) => BlocBuilder<_OnDemandPlayer, OnDemandProgress>(
         bloc: player,
         builder: (_, progress) {
+          if (player._revoked) {
+            scheduleMicrotask(close);
+            return const GcStatus(message: 'Playback stopped.');
+          }
+          if (!player.currentSession)
+            return _stopped(close, 'Playback stopped.');
           final phase = progress.phase;
           if (phase == OnDemandPhase.ended &&
               player.item.episode != null &&
@@ -221,6 +277,7 @@ Future<void> showOnDemand(
 }
 
 typedef _LiveState = ({
+  Object selection,
   Object generation,
   LiveStatus status,
   PlaybackInformation? information,
@@ -278,6 +335,7 @@ bool _terminal(LiveStatus status) => switch (status) {
 final class _LiveBloc extends Cubit<_LiveState> {
   _LiveBloc(this.session)
     : super((
+        selection: session.selection,
         generation: session.generation,
         status: session.status,
         information: null,
@@ -286,6 +344,7 @@ final class _LiveBloc extends Cubit<_LiveState> {
       if (status == session.status && !isClosed) {
         if (status != LiveStatus.playing) _pictureGeneration = null;
         emit((
+          selection: session.selection,
           generation: session.generation,
           status: status,
           information: hasPicture ? session.information : null,
@@ -305,6 +364,7 @@ final class _LiveBloc extends Cubit<_LiveState> {
     if (isClosed || hasPicture || !session.confirmPicture(generation)) return;
     _pictureGeneration = generation;
     emit((
+      selection: session.selection,
       generation: generation,
       status: session.status,
       information: session.information,
@@ -448,6 +508,23 @@ class _BrowserState extends State<LiveBrowser> {
               // Defer navigation until the synchronous build has completed.
               scheduleMicrotask(close);
               return const GcStatus(message: 'Playback stopped.');
+            }
+            if (session.restriction case final reason?) {
+              final message = switch (reason) {
+                LiveAccessFailure.unavailable => 'Channel no longer available.',
+                LiveAccessFailure.invalid => 'Invalid channel record.',
+                LiveAccessFailure.busy => 'Library busy. Try again later.',
+                LiveAccessFailure.closed => 'Library closed. Reopen the app.',
+                LiveAccessFailure.finished => 'Channel check expired.',
+                LiveAccessFailure.storage => 'Couldn’t read library storage.',
+                LiveAccessFailure.migration => 'Library update failed.',
+                LiveAccessFailure.unknown => 'Couldn’t check channel access.',
+              };
+              return _stopped(
+                close,
+                'Stream refused',
+                message: '$message (${reason.code}) Return to the library.',
+              );
             }
             final status = state.status;
             final generation = session.generation;

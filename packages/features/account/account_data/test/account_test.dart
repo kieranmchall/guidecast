@@ -351,4 +351,242 @@ void main() {
       expect(await accounts.restore(), isFalse);
     },
   );
+
+  Future<AccountChange> change(
+    Login input, {
+    String? origin,
+    Future<bool> Function()? confirm,
+    ClearAccount? clear,
+    bool Function()? current,
+  }) => accounts.change(
+    input.validate(),
+    approvedOrigin: origin,
+    confirmReplacement: confirm ?? () => fail('unexpected replacement'),
+    current: current ?? () => true,
+    committing: () {},
+    clear: clear ?? () => fail('unexpected cleanup'),
+  );
+
+  const rotated = Login('https://TV.example:8443/path', 'synthetic', 'next');
+  const replacement = Login('tv.example:8443/path/', 'Synthetic', 'next');
+
+  test(
+    'canonical server and exact username retain the same library and vault',
+    () async {
+      await accounts.authenticate(login);
+      final id = accounts.library!.id;
+      final guide = GuideAddress('https://guide.invalid/');
+      final pin = PinVerifier(
+        base64Encode(List.filled(16, 1)),
+        base64Encode(List.filled(32, 2)),
+        1,
+      );
+      await vault.replace(guide);
+      await vault.replace(pin);
+      expect(await change(rotated), AccountChange.rotated);
+      expect(accounts.library!.id, id);
+      expect(
+        (await vault.read(VaultKey.login)).password == rotated.password,
+        isTrue,
+      );
+      expect(await vault.read(VaultKey.guide), same(guide));
+      expect(await vault.read(VaultKey.verifier), same(pin));
+
+      expect(
+        await change(
+          replacement,
+          confirm: () async {
+            expect(requests, 3);
+            expect(accounts.library!.id, id);
+            return true;
+          },
+          clear: () async {
+            expect(() => accounts.activePolicy, throwsA(SignInFailure.storage));
+            await vault.clear();
+          },
+        ),
+        AccountChange.replaced,
+      );
+      expect(accounts.library!.id == id, isFalse);
+      expect(
+        (await vault.read(VaultKey.login)).library!.id == accounts.library!.id,
+        isTrue,
+      );
+      await expectLater(
+        vault.read(VaultKey.guide),
+        throwsA(VaultFailure.missing),
+      );
+      await expectLater(
+        vault.read(VaultKey.verifier),
+        throwsA(VaultFailure.missing),
+      );
+    },
+  );
+
+  test('failed edits and dismissed or stale confirmation preserve a working account', () async {
+    await accounts.authenticate(login);
+    final saved = await vault.read(VaultKey.login);
+    final policy = accounts.activePolicy;
+    respond = (_) => _response('{"user_info":{"auth":0}}');
+    await expectLater(change(replacement), throwsA(SignInFailure.rejected));
+    expect(requests, 2);
+    respond = (_) => _response(active);
+    for (final address in [
+      'other.invalid',
+      'tv.example:8443/other',
+      'tv.example/path',
+    ]) {
+      await expectLater(
+        change(
+          Login(address, login.username, 'next'),
+          confirm: () async => false,
+        ),
+        throwsA(EditIssue.cancelled),
+      );
+    }
+    var valid = true;
+    await expectLater(
+      change(
+        replacement,
+        current: () => valid,
+        confirm: () async {
+          valid = false;
+          return true;
+        },
+      ),
+      throwsA(EditIssue.cancelled),
+    );
+    respond = (_) {
+      store.failure = VaultFailure.denied;
+      return _response(active);
+    };
+    await expectLater(change(rotated), throwsA(EditIssue.readDenied));
+    store.failure = null;
+    expect(await vault.read(VaultKey.login), same(saved));
+    expect(accounts.activePolicy, same(policy));
+  });
+
+  test(
+    'cancellation during validation prevents a delayed login write',
+    () async {
+      await accounts.authenticate(login);
+      final saved = await vault.read(VaultKey.login);
+      final started = Completer<void>();
+      final response = Completer<NetworkResponse>();
+      respond = (_) {
+        started.complete();
+        return response.future;
+      };
+      final check = expectLater(change(rotated), throwsA(EditIssue.cancelled));
+      await started.future;
+      accounts.cancel();
+      response.complete(_response(active));
+      await check;
+      expect(await vault.read(VaultKey.login), same(saved));
+    },
+  );
+
+  test(
+    'edits reject stale credentials and an unapproved HTTP target',
+    () async {
+      await accounts.authenticate(login);
+      const unsafe = Login('http://test.invalid', 'synthetic', 'next');
+      await expectLater(
+        change(unsafe, origin: 'http://other.invalid'),
+        throwsA(EditIssue.redirect),
+      );
+      expect(requests, 1);
+      final other = ProviderCredentials(
+        login.server.toString(),
+        login.username,
+        'elsewhere',
+        library: accounts.library,
+      );
+      respond = (_) async {
+        await vault.replace(other);
+        return _response(active);
+      };
+      await expectLater(change(rotated), throwsA(EditIssue.changed));
+      expect(await vault.read(VaultKey.login), same(other));
+    },
+  );
+
+  test(
+    'password write failures are distinct and retain the working login',
+    () async {
+      await accounts.authenticate(login);
+      final saved = await vault.read(VaultKey.login);
+      final policy = accounts.activePolicy;
+      for (final (failure, code) in [
+        (VaultFailure.denied, 'AC303'),
+        (VaultFailure.inaccessible, 'AC310'),
+        (VaultFailure.failed, 'AC304'),
+        (VaultFailure.invalid, 'AC312'),
+        (VaultFailure.closed, 'AC314'),
+        (VaultFailure.cleanupRequired, 'AC313'),
+        (VaultFailure.missing, 'AC311'),
+      ]) {
+        await expectLater(
+          accounts.change(
+            rotated.validate(),
+            approvedOrigin: null,
+            confirmReplacement: () => fail('unexpected confirmation'),
+            current: () => true,
+            committing: () {
+              store.failure = failure;
+            },
+            clear: () => fail('unexpected cleanup'),
+          ),
+          throwsA(isA<EditIssue>().having((issue) => issue.code, 'code', code)),
+        );
+        store.failure = null;
+        expect(await vault.read(VaultKey.login), same(saved));
+        expect(accounts.activePolicy, same(policy));
+      }
+    },
+  );
+
+  test('network failure can never masquerade as bad credentials', () async {
+    await accounts.authenticate(login);
+    final saved = await vault.read(VaultKey.login);
+    for (final (failure, code) in [
+      (NetworkFailure.offline, 'AC111'),
+      (NetworkFailure.timeout, 'AC112'),
+      (NetworkFailure.interrupted, 'AC113'),
+      (NetworkFailure.invalidResponse, 'AC114'),
+      (NetworkFailure.closed, 'AC115'),
+      (NetworkFailure.refused, 'AC107'),
+      (NetworkFailure.tls, 'AC106'),
+      (NetworkFailure.cancelled, 'AC109'),
+    ]) {
+      respond = (_) => throw failure;
+      await expectLater(
+        change(rotated),
+        throwsA(isA<EditIssue>().having((issue) => issue.code, 'code', code)),
+      );
+      expect(await vault.read(VaultKey.login), same(saved));
+    }
+  });
+
+  test(
+    'post-erasure failure publishes neither scope and allows clean setup',
+    () async {
+      await accounts.authenticate(login);
+      await expectLater(
+        change(
+          replacement,
+          confirm: () async => true,
+          clear: () async {
+            await vault.clear();
+            store.failure = VaultFailure.denied;
+          },
+        ),
+        throwsA(EditIssue.writeDenied),
+      );
+      expect(() => accounts.activePolicy, throwsA(SignInFailure.storage));
+      expect(accounts.library, isNull);
+      store.failure = null;
+      expect(await accounts.restore(), isFalse);
+    },
+  );
 }

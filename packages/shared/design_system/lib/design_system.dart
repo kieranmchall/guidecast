@@ -8,13 +8,15 @@ export 'src/controls.dart'
         GcDetails,
         GcChoices,
         GcConfirmation,
+        GcConfirmationScope,
         GcButtonKind,
         GcPasswordField,
         GcStatus,
         GcStatusKind,
         GcTextField;
 export 'src/focus.dart' show GcFocus;
-export 'src/layout.dart' show GcApp, GcForm, GcPage, GcPanel, GcSections;
+export 'src/layout.dart'
+    show GcArtwork, GcApp, GcForm, GcPage, GcPanel, GcSections;
 export 'src/navigation.dart'
     show
         GcBack,
