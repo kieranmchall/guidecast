@@ -34,8 +34,9 @@ external subtitle file is included. A production connection still needs a
 verified service contract and an approved way to supply application credentials.
 It must isolate the subtitle login from the provider and local PIN, bound
 requests through the network contract and reject redirects and late results.
-Search, download, external caption playback and saved file selection remain
-separate work.
+The [playback host](../playback/README.md#audio-and-subtitles) can use the
+saved grant for an explicitly requested search with an injected trusted
+adapter. The shipped app has no service integration.
 
 The host test in apps/guidecast/test/subtitle_settings_test.dart exercises
 desktop and TV input, expiry, storage access, cancellation, PIN checks,

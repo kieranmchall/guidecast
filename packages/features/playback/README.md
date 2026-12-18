@@ -23,8 +23,19 @@ restores the control. Numeric track IDs are valid only for the current tune.
 
 Movies and episodes also offer **Search OpenSubtitles** when no tracks
 are present. The shipping build reports OS601 because it has no search
-adapter. Offline tests inject a local directory and synthetic files into
-`WatchOnDemand`. When opening a search the host uses the primary system
+adapter. Offline host tests inject both a subtitle authenticator and a
+search callback into `GuidecastSession`. Only an explicit search passes the
+current subtitle grant and editorial query to that callback. Playback checks
+access after the secure read and checks the saved grant again on reply.
+Replacing or removing a grant in Settings cancels pending work before the
+write begins. Expiry, editing and leaving playback also retire the request.
+
+OS608 means the grant expired, OS613 means no grant is saved and OS614
+means the session changed. OS621–OS626 and OS629 distinguish secure storage
+failures. Search alone cannot attach a file. The signed-in host has no
+download source or local resolver.
+
+When opening a search the host uses the primary system
 language, without script or region, falling back to `en` if unavailable.
 An explicit subtitle language supplied to `WatchOnDemand` takes priority.
 The draft keeps edits until the viewer closes it. Reopening uses the

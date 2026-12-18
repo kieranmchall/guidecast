@@ -6,7 +6,15 @@ import 'package:account_domain/subtitles.dart';
 /// One operation at a time. The host drains dispatched vault mutations
 /// before clearing the account. No cancelled attempt can begin a new write.
 final class ManageSubtitleAccount {
-  ManageSubtitleAccount(this._account, this._now);
+  ManageSubtitleAccount(
+    this._account,
+    this._now, {
+    void Function(bool changing)? onCommit,
+  }) : _onCommit = onCommit;
+
+  /// Revoke consumers of the previous grant before dispatching a mutation.
+  /// No fresh grant is safe to use until the vault acknowledges the write.
+  final void Function(bool changing)? _onCommit;
   final SubtitleAccount _account;
   final DateTime Function() _now;
   Future<void>? _pending;
@@ -50,6 +58,7 @@ final class ManageSubtitleAccount {
     void begin() {
       guard();
       _committing = true;
+      _onCommit?.call(true);
       committing();
     }
 
@@ -71,12 +80,16 @@ final class ManageSubtitleAccount {
     final issue = await authorize();
     guard();
     if (issue != null) throw issue;
-    if (login == null) {
-      begin();
-      await _account.disconnect();
-      return null;
+    try {
+      if (login == null) {
+        begin();
+        await _account.disconnect();
+        return null;
+      }
+      return await _account.connect(login, begin);
+    } finally {
+      if (_committing) _onCommit?.call(false);
     }
-    return _account.connect(login, begin);
   });
 
   Future<DateTime?> _run(

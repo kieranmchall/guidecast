@@ -199,8 +199,9 @@ final class SubtitleLookup {
 
   void cancel() {
     _offers.clear();
-    _request?.complete();
+    final request = _request;
     _request = null;
+    request?.complete();
   }
 
   void close() {
@@ -229,7 +230,9 @@ final class SubtitleLookup {
       episode: episode,
       episodeTitle: episodeTitle,
     );
-    final request = _request = Completer<void>();
+    // Invalidate a pending credential read synchronously. Its continuation
+    // may already be queued when the viewer closes or edits this form.
+    final request = _request = Completer<void>.sync();
     try {
       final response = await Future.any<List<SubtitleFile>?>([
         directory.search(query, cancelled: request.future),

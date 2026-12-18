@@ -18,6 +18,24 @@ String _searchIssue(SubtitleSearchProblem error) {
     SubtitleSearchProblem.malformed =>
       'Unexpected search response. Try again later.',
     SubtitleSearchProblem.timeout => 'Search timed out. Try again.',
+    SubtitleSearchProblem.notConnected =>
+      'Connect OpenSubtitles in Settings, then search again.',
+    SubtitleSearchProblem.sessionChanged =>
+      'OpenSubtitles session changed. Check Settings and search again.',
+    SubtitleSearchProblem.sessionInaccessible =>
+      'Unlock secure storage and search again.',
+    SubtitleSearchProblem.sessionDenied =>
+      'Allow secure storage access and search again.',
+    SubtitleSearchProblem.sessionStorage =>
+      'Cannot read OpenSubtitles sign-in. Check secure storage and try again.',
+    SubtitleSearchProblem.sessionInvalid =>
+      'Invalid saved sign-in. Reconnect OpenSubtitles in Settings.',
+    SubtitleSearchProblem.sessionCleanup =>
+      'Finish resetting Guidecast before signing in again.',
+    SubtitleSearchProblem.sessionClosed =>
+      'Secure storage closed. Reopen Guidecast and try again.',
+    SubtitleSearchProblem.sessionUnknown =>
+      'Cannot check OpenSubtitles sign-in. Try again later.',
     SubtitleSearchProblem.unknown => 'Search failed. Try again later.',
     SubtitleSearchProblem.stale => 'Results changed. Search again.',
     SubtitleSearchProblem.noReceiver =>

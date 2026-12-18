@@ -7,6 +7,7 @@ import 'package:playback_domain/subtitle_matching.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
+part 'src/subtitle_directory.dart';
 part 'src/subtitle_offsets.dart';
 part 'src/prepared_subtitles.dart';
 part 'src/saved_subtitles.dart';

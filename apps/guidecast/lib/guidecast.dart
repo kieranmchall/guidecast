@@ -24,6 +24,7 @@ final class GuidecastSession {
     PlayerEngine Function(OriginPolicy)? createPlayer,
     MpvDiagnostics? diagnostics,
     SubtitleAuthenticator? subtitleAuthenticator,
+    SubtitleSearchAdapter? subtitleSearch,
     NetworkClient Function(OriginPolicy) connect = createNetworkClient,
   }) {
     final database = openDatabase(databasePath);
@@ -36,6 +37,7 @@ final class GuidecastSession {
           final session = GuidecastSession._(
             origins,
             subtitleAuthenticator,
+            subtitleSearch,
             network,
             vault,
             database,
@@ -63,6 +65,7 @@ final class GuidecastSession {
   GuidecastSession._(
     this.origins,
     this.subtitleAuthenticator,
+    this.subtitleSearch,
     this.network,
     this.vault,
     this.database,
@@ -71,6 +74,7 @@ final class GuidecastSession {
 
   final OriginPolicy origins;
   final SubtitleAuthenticator? subtitleAuthenticator;
+  final SubtitleSearchAdapter? subtitleSearch;
   final NetworkClient network;
   final CredentialVault vault;
   final LocalDatabase database;

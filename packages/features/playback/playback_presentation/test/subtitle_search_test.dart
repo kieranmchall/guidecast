@@ -471,6 +471,42 @@ void main() {
             ),
             (SubtitleSearchProblem.quota, 'Try again later. (OS609)'),
             (
+              SubtitleSearchProblem.notConnected,
+              'Connect OpenSubtitles in Settings, then search again. (OS613)',
+            ),
+            (
+              SubtitleSearchProblem.sessionChanged,
+              'Check Settings and search again. (OS614)',
+            ),
+            (
+              SubtitleSearchProblem.sessionInaccessible,
+              'Unlock secure storage and search again. (OS621)',
+            ),
+            (
+              SubtitleSearchProblem.sessionDenied,
+              'Allow secure storage access and search again. (OS622)',
+            ),
+            (
+              SubtitleSearchProblem.sessionStorage,
+              'Check secure storage and try again. (OS623)',
+            ),
+            (
+              SubtitleSearchProblem.sessionInvalid,
+              'Reconnect OpenSubtitles in Settings. (OS624)',
+            ),
+            (
+              SubtitleSearchProblem.sessionCleanup,
+              'Finish resetting Guidecast before signing in again. (OS625)',
+            ),
+            (
+              SubtitleSearchProblem.sessionClosed,
+              'Reopen Guidecast and try again. (OS626)',
+            ),
+            (
+              SubtitleSearchProblem.sessionUnknown,
+              'Cannot check OpenSubtitles sign-in. Try again later. (OS629)',
+            ),
+            (
               SubtitleSearchProblem.offline,
               'Check your connection and try again. (OS610)',
             ),

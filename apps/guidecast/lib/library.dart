@@ -175,6 +175,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   ExtraGuideBloc? _extra;
   ProtectionBloc? _protection;
   ManageSubtitleAccount? _subtitles;
+  SessionSubtitleDirectory? _directory;
   bool _resetting = false, _failed = false, _lockedOut = false;
   Future<void>? _resetJob;
   String? _interrupted;
@@ -194,6 +195,48 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _resetJob = _erase();
         return;
       }
+      _search = StoredSearch(session.database);
+      _history = ManageHistory(StoredHistory(session.database), widget.now);
+      final onDemand = XtreamOnDemandSession(
+        session.player,
+        session.database,
+        session.vault,
+        session.origins,
+        beginHistory: (item) {
+          _completedEpisode = null;
+          late final ViewingSession recorder;
+          try {
+            recorder = _history.begin((
+              listing: item.providerId,
+              episode: item.episode?.id,
+            ), restart: item.restart);
+          } on HistoryFailure catch (failure) {
+            throw ResumeFailure(switch (failure.operation) {
+              HistoryOperation.read => ResumeStep.read,
+              HistoryOperation.restart => ResumeStep.restart,
+              _ => ResumeStep.open,
+            }, _progressCause(failure.cause));
+          }
+          return (
+            resume: recorder.resume,
+            observe: recorder.observe,
+            flush: recorder.flush,
+            finish: (ended) {
+              recorder.finish(ended);
+              if (ended && item.episode != null) {
+                _completedEpisode = (
+                  token: item.selectionToken,
+                  result: episodeCheckpoint(recorder),
+                );
+              }
+            },
+          );
+        },
+      );
+      final search = session.subtitleSearch;
+      if (search != null && session.subtitleAuthenticator != null) {
+        _directory = SessionSubtitleDirectory(onDemand, widget.now, search);
+      }
       _subtitles = ManageSubtitleAccount(
         StoredSubtitleAccount(
           session.vault,
@@ -201,46 +244,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           authenticator: session.subtitleAuthenticator,
         ),
         widget.now,
+        onCommit: _directory?.accountChanging,
       );
-      _search = StoredSearch(session.database);
-      _history = ManageHistory(StoredHistory(session.database), widget.now);
       _watch = WatchOnDemand(
-        XtreamOnDemandSession(
-          session.player,
-          session.database,
-          session.vault,
-          session.origins,
-          beginHistory: (item) {
-            _completedEpisode = null;
-            late final ViewingSession recorder;
-            try {
-              recorder = _history.begin((
-                listing: item.providerId,
-                episode: item.episode?.id,
-              ), restart: item.restart);
-            } on HistoryFailure catch (failure) {
-              throw ResumeFailure(switch (failure.operation) {
-                HistoryOperation.read => ResumeStep.read,
-                HistoryOperation.restart => ResumeStep.restart,
-                _ => ResumeStep.open,
-              }, _progressCause(failure.cause));
-            }
-            return (
-              resume: recorder.resume,
-              observe: recorder.observe,
-              flush: recorder.flush,
-              finish: (ended) {
-                recorder.finish(ended);
-                if (ended && item.episode != null) {
-                  _completedEpisode = (
-                    token: item.selectionToken,
-                    result: episodeCheckpoint(recorder),
-                  );
-                }
-              },
-            );
-          },
-        ),
+        onDemand,
+        subtitles: _directory,
         deviceLanguage: widget.deviceLanguage,
       );
       _video = widget.video ?? GuidecastVideo(session).surface;
@@ -495,6 +503,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     // Closing invalidates each producer synchronously. View subscriptions
     // may remain attached until the reset frame unmounts the library.
     pin?.close();
+    _directory?.close();
     _subtitles?.close();
     _window?.dispose();
     _extra?.close();
