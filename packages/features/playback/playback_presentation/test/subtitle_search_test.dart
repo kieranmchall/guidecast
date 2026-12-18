@@ -86,7 +86,13 @@ void main() {
 
   for (final tv in [false, true]) {
     final mode = tv ? 'tv' : 'desktop';
-    for (final scenario in ['choose', 'unavailable', 'relock', 'retry']) {
+    for (final scenario in [
+      'choose',
+      'unavailable',
+      'relock',
+      'retry',
+      'empty-file',
+    ]) {
       testWidgets('$mode subtitle search without embedded tracks · $scenario', (
         tester,
       ) async {
@@ -100,6 +106,7 @@ void main() {
         addTearDown(session.access.close);
         final directory = _Directory();
         final chosen = <SubtitleFile>[];
+        var empty = scenario == 'empty-file';
         var allowed = true;
         final media = tv ? SubtitleMedia.episode : SubtitleMedia.movie;
         final item = OnDemandTarget(
@@ -129,6 +136,7 @@ void main() {
                 expect(selection, same(item.selectionToken));
                 expect(generation, 7);
                 expect(current(), isTrue);
+                if (empty) throw SubtitleSearchProblem.fileEmpty;
                 chosen.add(file);
               },
         );
@@ -362,6 +370,20 @@ void main() {
         );
         await capture('-second');
         await press(activate);
+        if (empty) {
+          expect(find.textContaining('(OS805)').hitTestable(), findsOneWidget);
+          expect(find.textContaining('Choose another file.'), findsOneWidget);
+          expect(chosen, isEmpty);
+          expect(tester.element(find.text('Picture')), same(picture));
+          await capture('-failure');
+          empty = false;
+          await press(activate);
+          expect(directory.queries, hasLength(3));
+          directory.replies.last.complete([second]);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('(OS805)'), findsNothing);
+          await press(activate);
+        }
         expect(chosen, [same(second)]);
         expect(tester.element(find.text('Picture')), same(picture));
         expect(session.starts, 1);

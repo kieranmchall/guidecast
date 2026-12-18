@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+part 'src/subtitle_document.dart';
 
 part 'src/unsupported.dart';
 
@@ -27,6 +31,8 @@ enum PlayerFailure {
   videoSurface,
   videoDraw,
   videoOutput,
+  subtitleOff,
+  subtitleOffUnconfirmed,
   source,
 }
 

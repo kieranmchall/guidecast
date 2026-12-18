@@ -129,6 +129,9 @@ final class _SubtitlePlayback {
               return false;
             },
           );
+        } on SubtitleSearchProblem {
+          choice = null;
+          rethrow;
         } catch (_) {
           choice = null;
           throw SubtitleSearchProblem.transfer;

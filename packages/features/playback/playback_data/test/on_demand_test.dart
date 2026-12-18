@@ -174,6 +174,40 @@ void main() {
         ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
       );
       const item = OnDemandTarget('1', 'Item', format: 'mp4');
+      for (final (failure, phase) in [
+        (PlayerFailure.subtitleOff, OnDemandPhase.subtitleOff),
+        (
+          PlayerFailure.subtitleOffUnconfirmed,
+          OnDemandPhase.subtitleOffUnconfirmed,
+        ),
+      ]) {
+        final driver = _DelayedSeek();
+        addTearDown(driver.dispose);
+        final session = XtreamOnDemandSession(
+          driver,
+          db,
+          vault,
+          OriginPolicy(),
+          beginHistory: (_) => (
+            resume: const Duration(seconds: 50),
+            observe: (_, _) => fail('No confirmed position'),
+            flush: () => fail('No confirmed position'),
+            finish: (ended) => expect(ended, isFalse),
+          ),
+        );
+        addTearDown(session.stop);
+        final result = session.play(item, () => true).last;
+        await Future<void>.delayed(Duration.zero);
+        driver.tracks(true);
+        await Future<void>.delayed(Duration.zero);
+        expect(driver.seeks, [const Duration(seconds: 50)]);
+        driver.fail(driver.tune, failure);
+        final event = await result;
+        expect(event.phase, phase);
+        expect(event.resumeFailure, isNull);
+        expect(event.information, isNull);
+        expect(driver.tune.active, isFalse);
+      }
       Future<void> check(ResumeStep step, String code) async {
         final driver = _DelayedSeek();
         addTearDown(driver.dispose);

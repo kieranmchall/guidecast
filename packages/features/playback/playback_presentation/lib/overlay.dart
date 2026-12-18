@@ -152,6 +152,8 @@ class _OverlayState extends State<PlaybackOverlay> {
       TrackResult.videoSurface ||
       TrackResult.videoDraw ||
       TrackResult.videoOutput => "Video output failed. Retry playback or exit.",
+      TrackResult.subtitleOff ||
+      TrackResult.subtitleOffUnconfirmed => _subtitleRetirement(_result),
       TrackResult.timing =>
         'Cannot clear subtitle timing. Reset timing and try again.',
       TrackResult.unknown =>

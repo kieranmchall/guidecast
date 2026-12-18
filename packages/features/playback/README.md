@@ -29,7 +29,13 @@ into `WatchOnDemand`. A host can supply a preferred language (default
 `en`) and editorial metadata. Edits retire previous results. Search
 requires an explicit action, and only **Choose file** hands off an exact
 result. A receiver must recheck `current()` before acting after a delay.
-This checkpoint neither downloads nor attaches subtitles.
+A host can use `XtreamOnDemandSession.preparedSubtitles` to resolve the exact
+choice to locally prepared bytes. It rechecks access, item and tune before
+attaching plain SubRip cues, which then use the existing track, Off and
+timing controls. OS801–OS819 and OS899 distinguish file and attachment
+failures. If the video changes and the player cannot turn off old subtitles
+(OS820) or confirm removal (OS821), playback stops and offers Retry.
+This checkpoint does not download files or remember a choice.
 
 A failed selection keeps the current track and position. The chooser
 shows recovery guidance and a stable code. TRACK-101–TRACK-103 identify a stale

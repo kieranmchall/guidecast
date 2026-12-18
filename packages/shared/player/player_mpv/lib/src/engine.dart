@@ -160,7 +160,27 @@ const _chunk = 65536;
 const _switchedToSoftware = 2;
 const _poll = Duration(milliseconds: 8);
 
-final class _Engine extends SessionPlayer implements SubtitleTiming {
+PlayerFailure? subtitleRetirementFailure(int result) => switch (result) {
+  0 => null,
+  -1 => PlayerFailure.subtitleOff,
+  _ => PlayerFailure.subtitleOffUnconfirmed,
+};
+
+SubtitleLoadFailure attachmentFailure(int code) => switch (code) {
+  -1 => SubtitleLoadFailure.size,
+  -2 => SubtitleLoadFailure.unsupported,
+  -3 => SubtitleLoadFailure.track,
+  -4 => SubtitleLoadFailure.limit,
+  -5 => SubtitleLoadFailure.registration,
+  -6 => SubtitleLoadFailure.allocation,
+  -7 => SubtitleLoadFailure.reader,
+  -8 => SubtitleLoadFailure.restoreReader,
+  -9 => SubtitleLoadFailure.load,
+  _ => SubtitleLoadFailure.unknown,
+};
+
+final class _Engine extends SessionPlayer
+    implements SubtitleTiming, SubtitleAttachment {
   _Engine(
     this._policy,
     this._silent,
@@ -249,8 +269,12 @@ final class _Engine extends SessionPlayer implements SubtitleTiming {
 
   @override
   void setTrack(TrackKind kind, int? id) {
-    if (kind == TrackKind.audio) return _send(2, id ?? 0);
     final playback = _currentPlayback!;
+    // SessionPlayer may still hold the prior published capabilities between
+    // invalidating a representation and observing the next native snapshot.
+    if (playback._attempted && playback._tracks == null)
+      throw PlayerFailure.cancelled;
+    if (kind == TrackKind.audio) return _send(2, id ?? 0);
     if (playback._selected(3) == id) return;
     playback.delays.switchTrack(
       () => _send(3, id ?? 0),
@@ -259,6 +283,36 @@ final class _Engine extends SessionPlayer implements SubtitleTiming {
     // Invalidate even if Off and re-enable happen within one poll.
     playback._tracks = null;
     playback._lastTracks = null;
+  }
+
+  @override
+  void attachSubtitle(
+    SubtitleDocument file, {
+    required TracksChanged expected,
+  }) {
+    final playback = _currentPlayback;
+    if (playback == null ||
+        !playback.tune.active ||
+        !identical(expected, playback._tracks) ||
+        playback._selected(3) != expected.subtitle) {
+      throw SubtitleLoadFailure.stale;
+    }
+    if (playback.tune.kind != MediaKind.onDemand ||
+        (playback._phase != PlaybackPhase.playing &&
+            playback._phase != PlaybackPhase.paused) ||
+        (playback.input.source.format != StreamFormat.mp4 &&
+            playback.input.source.format != StreamFormat.mkv)) {
+      throw SubtitleLoadFailure.unsupported;
+    }
+    final track = playback._loadSubtitle(file);
+    try {
+      setTrack(TrackKind.subtitle, track);
+    } on SubtitleTimingFailure {
+      throw SubtitleLoadFailure.delay;
+    } on PlayerFailure {
+      throw SubtitleLoadFailure.selection;
+    }
+    playback._resized = true;
   }
 
   _Playback _checkTiming(TracksChanged expected) {
@@ -537,15 +591,30 @@ final class _Playback {
               : MediaOperation.reposition;
           final file = input.subtitles;
           final delegated = await input.reposition(requested);
-          operation = MediaOperation.read;
           if (!tune.active) return;
           if (!identical(file, input.subtitles)) {
             // Retire held adjustments before feeding any replacement bytes.
             // Republish even when the numeric IDs and languages did not change.
+            final sid = _selected(3);
+            final embedded =
+                sid != null &&
+                !_attached.containsKey(sid) &&
+                _tracks?.capabilities.subtitles.contains(sid) == true;
             _tracks = null;
             _lastTracks = null;
+            if (_attempted && !embedded) {
+              // If the old file cannot be detached, stop before a single
+              // replacement byte enters the same decoder.
+              final result = _command(handle, 6, 0);
+              if (subtitleRetirementFailure(result) case final failure?) {
+                throw failure;
+              }
+              _resized = true;
+            }
+            _attached.clear();
             delays.forgetFile();
           }
+          operation = MediaOperation.read;
           if (diagnostics != null &&
               requested > 0 &&
               seek != 0 &&
@@ -630,6 +699,43 @@ final class _Playback {
 
   PlaybackPhase? _phase;
   int? _lastPosition;
+  // A tune owns its files, independent of the embedded ordinal namespace.
+  // Re-select an identical document without retaining any more native state.
+  final _attached = <int, String>{};
+  bool _attempted = false;
+  int _loadSubtitle(SubtitleDocument file) {
+    final digest = subtitleDigest(file);
+    for (final entry in _attached.entries) {
+      if (entry.value == digest) return entry.key;
+    }
+    final count = _status(handle, 8);
+    if (count < 1) throw SubtitleLoadFailure.track;
+    if (UnsupportedChecks.tracks(count + 1) != null)
+      throw SubtitleLoadFailure.limit;
+    final bytes = file.bytes;
+    late final Pointer<Uint8> data;
+    try {
+      data = malloc<Uint8>(bytes.length);
+    } catch (_) {
+      throw SubtitleLoadFailure.allocation;
+    }
+    final int track;
+    try {
+      data.asTypedList(bytes.length).setAll(0, bytes);
+      _attempted = true;
+      track = _attach(handle, data, bytes.length);
+    } finally {
+      malloc.free(data);
+    }
+    if (track <= 0) throw attachmentFailure(track);
+    if (_tracks!.capabilities.subtitles.contains(track) ||
+        _attached.containsKey(track)) {
+      throw SubtitleLoadFailure.track;
+    }
+    _attached[track] = digest;
+    return track;
+  }
+
   String? _lastTracks;
   TracksChanged? _tracks;
   late final delays = TrackDelays((value) {
@@ -707,6 +813,11 @@ final class _Playback {
     for (var i = 0; i < count; i++) {
       final track = _track(handle, i);
       if (track == 0) continue;
+      if (track < 0 && _attempted) {
+        // Never turn an unrecognised external track into an embedded one.
+        final expectedOrigin = _attached.containsKey(-track) ? 1 : 0;
+        if (_external(handle, i) != expectedOrigin) continue;
+      }
       final code = _language(handle, i);
       if (code > 0 && code <= languages.length) {
         final labels = track > 0 ? audioLanguages : subtitleLanguages;
@@ -739,7 +850,7 @@ final class _Playback {
           subtitleLanguages: Map.unmodifiable(subtitleLanguages),
           subtitleFingerprint:
               tune.kind == MediaKind.onDemand && subtitles.contains(sid)
-              ? input.subtitles?.fingerprint(sid)
+              ? input.subtitles?.fingerprint(sid, external: _attached[sid])
               : null,
         ),
       );

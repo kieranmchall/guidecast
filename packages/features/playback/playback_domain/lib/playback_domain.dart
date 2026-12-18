@@ -89,6 +89,8 @@ enum OnDemandPhase {
   videoSurface(VideoProblem.videoSurface),
   videoDraw(VideoProblem.videoDraw),
   videoOutput(VideoProblem.videoOutput),
+  subtitleOff,
+  subtitleOffUnconfirmed,
   ended;
 
   const OnDemandPhase([this.videoProblem]);
@@ -140,6 +142,8 @@ enum TrackResult {
   videoDraw('TRACK-121'),
   videoOutput('TRACK-122'),
   timing('TRACK-123'),
+  subtitleOff('OS820'),
+  subtitleOffUnconfirmed('OS821'),
   unknown('TRACK-199');
 
   const TrackResult(this.code);

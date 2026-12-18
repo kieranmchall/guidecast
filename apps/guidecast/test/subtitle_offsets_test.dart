@@ -20,6 +20,7 @@ final class _Player extends SessionPlayer implements SubtitleTiming {
   var offset = Duration.zero;
   int opens = 0;
   String? version = 'a';
+  bool reversed = false;
 
   @override
   void load(Tune tune, MediaSource source) {
@@ -34,6 +35,7 @@ final class _Player extends SessionPlayer implements SubtitleTiming {
     expect(kind, TrackKind.subtitle);
     offset = Duration.zero;
     final file = version;
+    final ordinal = id != null && reversed ? 3 - id : id;
     snapshot = TracksChanged(
       tune.generation,
       (
@@ -48,7 +50,9 @@ final class _Player extends SessionPlayer implements SubtitleTiming {
         1: TrackLanguage.english,
         2: TrackLanguage.english,
       },
-      subtitleFingerprint: file == null || id == null ? null : '$file$id' * 32,
+      subtitleFingerprint: file == null || ordinal == null
+          ? null
+          : '$file$ordinal' * 32,
     );
     publish(snapshot);
   }
@@ -192,6 +196,14 @@ void main() {
     await close();
 
     open();
+    // Prepared files can arrive in reverse order in a fresh player. Only
+    // content fingerprints determine the correction, never the new ordinal.
+    player.reversed = true;
+    await play(movie);
+    adjust(TimingAction.read, 100);
+    await choose(2);
+    adjust(TimingAction.read, -100);
+    player.reversed = false;
     await play(movie.fromStart());
     expect(player.offset.inMilliseconds, -100);
     await choose(2);

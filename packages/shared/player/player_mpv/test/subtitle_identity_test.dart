@@ -37,6 +37,11 @@ void main() {
     }
     expect(file.confirm(StreamFormat.mp4, 31, original), isNull);
     final key = file.fingerprint(1)!;
+    final digest = 'b' * 64;
+    final attached = file.fingerprint(1, external: digest);
+    expect(attached, isNot(key));
+    expect(file.fingerprint(2, external: digest), attached);
+    expect(file.fingerprint(1, external: 'c' * 64), isNot(attached));
     expect(key, matches(RegExp(r'^[a-f0-9]{64}$')));
     expect(file.fingerprint(null), isNull);
     expect(file.fingerprint(0), isNull);
@@ -55,6 +60,7 @@ void main() {
       EmbeddedSubtitles.identify(StreamFormat.mkv, 30, original),
     ]) {
       expect(other!.fingerprint(1), isNot(key));
+      expect(other.fingerprint(1, external: digest), isNot(attached));
     }
   });
 }

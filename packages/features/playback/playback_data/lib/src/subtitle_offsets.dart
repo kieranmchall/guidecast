@@ -1,7 +1,7 @@
 part of '../playback_data.dart';
 
 /// One on-demand tune. The driver owns in-session timing. Only an observed
-/// embedded selection with an exact file fingerprint may cross tune boundaries.
+/// subtitle selection with an exact file fingerprint may cross tune boundaries.
 final class _Corrections {
   _Corrections(this._db, this._item);
   final LocalDatabase _db;

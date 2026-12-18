@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:player_core/player_core.dart';
 
+String subtitleDigest(SubtitleDocument file) =>
+    sha256.convert(file.bytes).toString();
+
 /// Use only the representation already being played. A missing, weak,
 /// malformed or ambiguous validator cannot identify a file across sessions.
 /// The provider item is scoped separately by the private account database.
@@ -39,7 +42,11 @@ final class EmbeddedSubtitles {
   ) => identify(format, bytes, tags)?._file == _file ? this : null;
 
   /// Ordinal within a specific embedded track list, never just the language.
-  String? fingerprint(int? id) => id == null || id <= 0
-      ? null
-      : sha256.convert(ascii.encode('$_file/$id')).toString();
+  String? fingerprint(int? id, {String? external}) {
+    if (id == null || id <= 0) return null;
+    final key = external == null
+        ? '$_file/$id'
+        : 'external/v1/$_file/$external';
+    return sha256.convert(ascii.encode(key)).toString();
+  }
 }

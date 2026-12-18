@@ -375,6 +375,8 @@ void main() {
           OnDemandPhase.unsupported: 'Unsupported video format.',
           OnDemandPhase.videoDraw:
               'Video output failed (VIDEO-DRAW). Retry playback or exit.',
+          OnDemandPhase.subtitleOff: 'Couldn’t turn off the previous subtitles. Retry playback or exit. (OS820)',
+          OnDemandPhase.subtitleOffUnconfirmed: 'Couldn’t confirm subtitles are off. Retry playback or exit. (OS821)',
           OnDemandPhase.cancelled: 'Playback stopped.',
         }.entries) {
           final session = _Refusal(entry.key);
@@ -394,7 +396,24 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(find.text(entry.value), findsOneWidget);
-          final recoverable = entry.key == OnDemandPhase.videoDraw;
+          final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+          if (directory != null &&
+              (entry.key == OnDemandPhase.subtitleOff ||
+                  entry.key == OnDemandPhase.subtitleOffUnconfirmed)) {
+            final shot = captureImage(tester.element(find.byType(GcApp)));
+            await tester.runAsync(() async {
+              final image = await shot;
+              final bytes = await image.toByteData();
+              image.dispose();
+              await File('$directory/$platform-${entry.key.name}.rgba')
+                  .writeAsBytes(bytes!.buffer.asUint8List());
+            });
+          }
+          final recoverable = const {
+            OnDemandPhase.videoDraw,
+            OnDemandPhase.subtitleOff,
+            OnDemandPhase.subtitleOffUnconfirmed,
+          }.contains(entry.key);
           expect(
             find.text('Retry'),
             recoverable ? findsOneWidget : findsNothing,

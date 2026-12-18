@@ -8,6 +8,7 @@ import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
 part 'src/subtitle_offsets.dart';
+part 'src/prepared_subtitles.dart';
 
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
@@ -82,6 +83,9 @@ final class _TrackBinding {
         PlayerFailure.videoSurface => TrackResult.videoSurface,
         PlayerFailure.videoDraw => TrackResult.videoDraw,
         PlayerFailure.videoOutput => TrackResult.videoOutput,
+        PlayerFailure.subtitleOff => TrackResult.subtitleOff,
+        PlayerFailure.subtitleOffUnconfirmed =>
+          TrackResult.subtitleOffUnconfirmed,
       };
     } catch (_) {
       return TrackResult.unknown;
@@ -265,6 +269,9 @@ final class XtreamOnDemandSession
         PlayerFailure.videoSurface => OnDemandPhase.videoSurface,
         PlayerFailure.videoDraw => OnDemandPhase.videoDraw,
         PlayerFailure.videoOutput => OnDemandPhase.videoOutput,
+        PlayerFailure.subtitleOff => OnDemandPhase.subtitleOff,
+        PlayerFailure.subtitleOffUnconfirmed =>
+          OnDemandPhase.subtitleOffUnconfirmed,
         PlayerFailure.authentication => OnDemandPhase.rejected,
         PlayerFailure.refused ||
         PlayerFailure.redirectBlocked => OnDemandPhase.redirectBlocked,

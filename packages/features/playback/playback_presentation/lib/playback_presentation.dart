@@ -13,6 +13,11 @@ part 'overlay.dart';
 part 'next_episode.dart';
 part 'subtitle_search.dart';
 
+String _subtitleRetirement(TrackResult failure) =>
+    failure == TrackResult.subtitleOff
+    ? 'Couldn’t turn off the previous subtitles. Retry playback or exit.'
+    : 'Couldn’t confirm subtitles are off. Retry playback or exit.';
+
 String _displayError(VideoProblem problem) =>
     'Video output failed (${problem.code}). Retry playback or exit.';
 
@@ -205,7 +210,15 @@ Future<void> showOnDemand(
           final problem = progress.resumeFailure;
           final kind = item.episode == null ? 'movie' : 'episode';
           final videoProblem = phase.videoProblem;
-          final message = videoProblem != null
+          final retirement = switch (phase) {
+            OnDemandPhase.subtitleOff => TrackResult.subtitleOff,
+            OnDemandPhase.subtitleOffUnconfirmed =>
+              TrackResult.subtitleOffUnconfirmed,
+            _ => null,
+          };
+          final message = retirement != null
+              ? '${_subtitleRetirement(retirement)} (${retirement.code})'
+              : videoProblem != null
               ? _displayError(videoProblem)
               : switch (phase) {
                   OnDemandPhase.loading => 'Opening $kind…',
@@ -243,6 +256,7 @@ Future<void> showOnDemand(
             controls: (primary) => [
               if (phase == OnDemandPhase.failed ||
                   phase == OnDemandPhase.ended ||
+                  retirement != null ||
                   videoProblem != null ||
                   problem != null)
                 GcButton(

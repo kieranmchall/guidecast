@@ -24,6 +24,46 @@ String _searchIssue(SubtitleSearchProblem error) {
       'This player cannot use external subtitles. Go back to the track menu.',
     SubtitleSearchProblem.transfer =>
       'Could not pass the selection to the player. Search again.',
+    SubtitleSearchProblem.fileSize =>
+      'This subtitle file exceeds player limits. Choose a smaller file.',
+    SubtitleSearchProblem.fileEncoding =>
+      'Use a UTF-8 subtitle file. Search again.',
+    SubtitleSearchProblem.fileSyntax =>
+      'This file is not a supported SubRip file. Try another result.',
+    SubtitleSearchProblem.fileTiming =>
+      'This file has invalid or overlapping cues. Try another result.',
+    SubtitleSearchProblem.fileEmpty =>
+      'This file contains empty captions. Choose another file.',
+    SubtitleSearchProblem.fileText =>
+      'This file contains unsupported formatting. Choose plain text subtitles.',
+    SubtitleSearchProblem.fileStale =>
+      'The current track changed. Open the track menu and search again.',
+    SubtitleSearchProblem.fileUnsupported =>
+      'This player cannot attach subtitles now. Return to tracks.',
+    SubtitleSearchProblem.fileLimit =>
+      'Track limit reached. Choose an existing track.',
+    SubtitleSearchProblem.fileAllocation =>
+      'Not enough memory for these subtitles. Try a smaller file.',
+    SubtitleSearchProblem.fileRegistration =>
+      'Could not prepare the subtitle input. Return to tracks.',
+    SubtitleSearchProblem.fileReader =>
+      'Could not start the subtitle reader. Return to tracks.',
+    SubtitleSearchProblem.fileLoad =>
+      'The player could not read this file. Try another result.',
+    SubtitleSearchProblem.fileRestoreReader =>
+      'Could not restore the video reader. Stop and reopen the video.',
+    SubtitleSearchProblem.fileTrack =>
+      'The new subtitle track could not be identified. Return to tracks.',
+    SubtitleSearchProblem.fileDelay =>
+      'Unable to clear the subtitle delay. Reset timing, then try again.',
+    SubtitleSearchProblem.fileSelection =>
+      'The player could not select these subtitles. Return to tracks.',
+    SubtitleSearchProblem.fileUnknown =>
+      'Could not load subtitles. Return to tracks.',
+    SubtitleSearchProblem.fileMissing =>
+      'The selected subtitle file is unavailable. Search again.',
+    SubtitleSearchProblem.fileRead =>
+      'Could not retrieve the selected file. Search again.',
   };
   return '$message (${error.code})';
 }

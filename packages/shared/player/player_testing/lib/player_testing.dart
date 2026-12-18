@@ -1,9 +1,40 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:player_core/player_core.dart';
 import 'package:test/test.dart';
 
-final class ScriptedPlayer extends SessionPlayer {
+final class ScriptedPlayer extends SessionPlayer implements SubtitleAttachment {
+  final _files = <int, SubtitleDocument>{};
+  TracksChanged? _snapshot;
+
+  bool _sameFile(SubtitleDocument first, SubtitleDocument second) {
+    final a = first.bytes, b = second.bytes;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  void attachSubtitle(
+    SubtitleDocument file, {
+    required TracksChanged expected,
+  }) {
+    if (!identical(_snapshot, expected)) throw SubtitleLoadFailure.stale;
+    if (_tune?.kind != MediaKind.onDemand)
+      throw SubtitleLoadFailure.unsupported;
+    final same = _files.entries
+        .where((e) => _sameFile(e.value, file))
+        .firstOrNull;
+    if (same == null && _files.length >= 8) throw SubtitleLoadFailure.limit;
+    final id = same?.key ?? _files.length + 2;
+    _files[id] = file;
+    if (id != _subtitle) tracks(audio: _audio, subtitle: id);
+  }
+
   final commands = <String>[];
   Tune? _tune;
   int _audio = 1;
@@ -30,13 +61,13 @@ final class ScriptedPlayer extends SessionPlayer {
     _subtitle = subtitle;
     final tune = _tune!;
     publish(
-      TracksChanged(
+      _snapshot = TracksChanged(
         tune.generation,
         (
           seek: tune.kind == MediaKind.onDemand,
           hardwareDecoding: false,
           audio: const [1, 2],
-          subtitles: const [1],
+          subtitles: List.unmodifiable([1, ..._files.keys]),
         ),
         audio,
         subtitle,
@@ -80,6 +111,8 @@ final class ScriptedPlayer extends SessionPlayer {
   void release() {
     if (_tune != null) commands.add('stop');
     _tune = null;
+    _snapshot = null;
+    _files.clear();
   }
 }
 
@@ -98,6 +131,68 @@ void playerContract(
     addTearDown(subscription.cancel);
     addTearDown(player.dispose);
   });
+
+  test(
+    'validated cues stay in their original tune and remain selectable',
+    () async {
+      final receiver = player as SubtitleAttachment;
+      final file = SubtitleDocument.subRip(
+        Uint8List.fromList(
+          utf8.encode('1\n00:00:00,000 --> 00:00:08,000\nSynthetic\n\n'),
+        ),
+      );
+      final pending = player.events.firstWhere((e) => e is TracksChanged);
+      final id = await player.open(MediaKind.onDemand, movie);
+      final old = await pending as TracksChanged;
+      final attached = player.events.firstWhere(
+        (e) => e is TracksChanged && e.subtitle != null,
+      );
+      receiver.attachSubtitle(file, expected: old);
+      final active = await attached as TracksChanged;
+      expect(active.generation, id);
+      expect(active.audio, old.audio);
+      expect(
+        active.capabilities.subtitles,
+        containsAll([...old.capabilities.subtitles, active.subtitle]),
+      );
+      expect(old.capabilities.subtitles, isNot(contains(active.subtitle)));
+      expect(
+        () => receiver.attachSubtitle(file, expected: old),
+        throwsA(SubtitleLoadFailure.stale),
+      );
+      final off = player.events.firstWhere(
+        (e) => e is TracksChanged && e.subtitle == null,
+      );
+      player.select(TrackKind.subtitle, null, expected: active);
+      final bare = await off as TracksChanged;
+      final again = player.events.firstWhere(
+        (e) => e is TracksChanged && e.subtitle == active.subtitle,
+      );
+      receiver.attachSubtitle(file, expected: bare);
+      final restored = await again as TracksChanged;
+      expect(restored.capabilities.subtitles, active.capabilities.subtitles);
+      final next = player.events.firstWhere(
+        (e) => e is TracksChanged && e.generation != id,
+      );
+      await player.open(MediaKind.onDemand, movie);
+      final replacement = await next as TracksChanged;
+      expect(replacement.subtitle, isNull);
+      expect(replacement.capabilities.subtitles, old.capabilities.subtitles);
+      expect(
+        () => receiver.attachSubtitle(file, expected: restored),
+        throwsA(SubtitleLoadFailure.stale),
+      );
+      final onAir = player.events.firstWhere(
+        (e) => e is TracksChanged && e.generation != replacement.generation,
+      );
+      await player.open(MediaKind.live, live);
+      final liveTracks = await onAir as TracksChanged;
+      expect(
+        () => receiver.attachSubtitle(file, expected: liveTracks),
+        throwsA(SubtitleLoadFailure.unsupported),
+      );
+    },
+  );
 
   test('one tune supports pause, seek, track changes and resume', () async {
     final pendingVideo = player.events.firstWhere((e) => e is VideoChanged);

@@ -1,8 +1,12 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:network_core/network_core.dart';
 import 'package:playback_data/playback_data.dart';
 import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_domain/subtitle_matching.dart';
 import 'package:player_core/player_core.dart';
 import 'package:test/test.dart';
 import 'package:vault_core/vault_core.dart';
@@ -114,7 +118,134 @@ final class _TimedPlayer extends _RejectingPlayer implements SubtitleTiming {
   }
 }
 
+final class _Receiver extends _TimedPlayer implements SubtitleAttachment {
+  Object? error;
+  var loaded = 0;
+  @override
+  void attachSubtitle(
+    SubtitleDocument file, {
+    required TracksChanged expected,
+  }) {
+    expect(expected, same(snapshot));
+    if (error case final failure?) throw failure;
+    loaded++;
+    selectSubtitle(snapshot.generation, 2);
+  }
+}
+
 void main() {
+  test('prepared files recheck tune and access and retain the prior track on failure', () async {
+    final db = _Storage();
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials('https://fixture.invalid', 'test', 'synthetic'),
+    );
+    final player = _Receiver();
+    addTearDown(player.dispose);
+    final session = XtreamOnDemandSession(player, db, vault, OriginPolicy());
+    addTearDown(session.stop);
+    const movie = OnDemandTarget('1', 'Movie', format: 'mp4');
+    final progress = <OnDemandProgress>[];
+    var allowed = true;
+    final subscription = session
+        .play(movie, () => allowed)
+        .listen(progress.add);
+    addTearDown(subscription.cancel);
+    await Future<void>.delayed(Duration.zero);
+    final id = player.snapshot.generation, token = movie.selectionToken;
+    final file = SubtitleFile(
+      const SubtitleMetadata(SubtitleMedia.movie, 'Movie', language: 'en'),
+    );
+    final valid = Uint8List.fromList(
+      utf8.encode('1\n00:00:01,000 --> 00:00:05,000\nTest\n'),
+    );
+    var current = true;
+    var reads = 0;
+    Uint8List? Function() supply = () => valid;
+    final receiver = session.preparedSubtitles((result) {
+      expect(result, same(file));
+      reads++;
+      return supply();
+    });
+    void choose({Object? item, int? generation}) => receiver(
+      file,
+      selection: item ?? token,
+      generation: generation ?? id,
+      current: () => current,
+    );
+    expect(
+      () => choose(item: Object()),
+      throwsA(SubtitleSearchProblem.fileStale),
+    );
+    expect(
+      () => choose(generation: id + 1),
+      throwsA(SubtitleSearchProblem.fileStale),
+    );
+    current = false;
+    expect(choose, throwsA(SubtitleSearchProblem.selectionDenied));
+    expect(reads, 0);
+    current = true;
+    supply = () => null;
+    expect(choose, throwsA(SubtitleSearchProblem.fileMissing));
+    supply = () => throw StateError('private marker');
+    expect(choose, throwsA(SubtitleSearchProblem.fileRead));
+    supply = () => Uint8List(0);
+    expect(choose, throwsA(SubtitleSearchProblem.fileEmpty));
+    supply = () {
+      current = false;
+      return valid;
+    };
+    expect(choose, throwsA(SubtitleSearchProblem.selectionDenied));
+    current = true;
+    supply = () => valid;
+    for (final (failure, issue) in <(Object, SubtitleSearchProblem)>[
+      (SubtitleLoadFailure.size, SubtitleSearchProblem.fileSize),
+      (SubtitleLoadFailure.encoding, SubtitleSearchProblem.fileEncoding),
+      (SubtitleLoadFailure.syntax, SubtitleSearchProblem.fileSyntax),
+      (SubtitleLoadFailure.timing, SubtitleSearchProblem.fileTiming),
+      (SubtitleLoadFailure.empty, SubtitleSearchProblem.fileEmpty),
+      (SubtitleLoadFailure.text, SubtitleSearchProblem.fileText),
+      (SubtitleLoadFailure.stale, SubtitleSearchProblem.fileStale),
+      (SubtitleLoadFailure.unsupported, SubtitleSearchProblem.fileUnsupported),
+      (SubtitleLoadFailure.limit, SubtitleSearchProblem.fileLimit),
+      (SubtitleLoadFailure.allocation, SubtitleSearchProblem.fileAllocation),
+      (
+        SubtitleLoadFailure.registration,
+        SubtitleSearchProblem.fileRegistration,
+      ),
+      (SubtitleLoadFailure.reader, SubtitleSearchProblem.fileReader),
+      (SubtitleLoadFailure.load, SubtitleSearchProblem.fileLoad),
+      (
+        SubtitleLoadFailure.restoreReader,
+        SubtitleSearchProblem.fileRestoreReader,
+      ),
+      (SubtitleLoadFailure.track, SubtitleSearchProblem.fileTrack),
+      (SubtitleLoadFailure.delay, SubtitleSearchProblem.fileDelay),
+      (SubtitleLoadFailure.selection, SubtitleSearchProblem.fileSelection),
+      (SubtitleLoadFailure.unknown, SubtitleSearchProblem.fileUnknown),
+      (StateError('private marker'), SubtitleSearchProblem.fileUnknown),
+    ]) {
+      player.error = failure;
+      expect(choose, throwsA(issue));
+      expect(issue.toString(), isNot(contains('private marker')));
+    }
+    expect(player.snapshot.subtitle, 1);
+    expect(player.loaded, 0);
+    player.error = null;
+    choose();
+    await Future<void>.delayed(Duration.zero);
+    expect(player.loaded, 1);
+    expect(player.snapshot.subtitle, 2);
+    expect(progress.last.phase, OnDemandPhase.paused);
+    expect(player.opens, 1);
+    supply = () {
+      allowed = false;
+      return valid;
+    };
+    expect(choose, throwsA(SubtitleSearchProblem.selectionDenied));
+    expect(player.loaded, 1);
+  });
   test('read and save failures preserve their stage without exposing data or stopping playback', () async {
     final db = _Storage();
     final vault = FakeVaultStore().open(VaultAccount.generate());
@@ -299,6 +430,8 @@ void main() {
       PlayerFailure.videoSurface: 'TRACK-120',
       PlayerFailure.videoDraw: 'TRACK-121',
       PlayerFailure.videoOutput: 'TRACK-122',
+      PlayerFailure.subtitleOff: 'OS820',
+      PlayerFailure.subtitleOffUnconfirmed: 'OS821',
       StateError(marker): 'TRACK-199',
     };
     expect(
