@@ -84,7 +84,8 @@ final class _TimedPlayer implements PlayerEngine {
   }
 
   @override
-  void select(TrackKind kind, int? id) => player.select(kind, id);
+  void select(TrackKind kind, int? id, {TracksChanged? expected}) =>
+      player.select(kind, id, expected: expected);
   @override
   void pause(bool paused) => player.pause(paused);
   @override
@@ -105,6 +106,8 @@ final class _ObservedLive implements LiveTransport {
   PlaybackInformation? get information => live.information;
   @override
   LiveIncompatibility? get incompatibility => live.incompatibility;
+  @override
+  TrackResult selectTrack(PlaybackTrack choice) => live.selectTrack(choice);
   @override
   void stop() => live.stop();
 

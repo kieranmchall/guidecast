@@ -99,6 +99,54 @@ enum OnDemandPhase {
   };
 }
 
+/// One offer from the current tune. Identity is intentional. Two languages
+/// in different episodes may have the same numeric stream ID.
+final class PlaybackTrack {
+  const PlaybackTrack(
+    this.label, {
+    required this.subtitle,
+    required this.selected,
+  });
+  final String label;
+  final bool subtitle, selected;
+}
+
+/// Selection only submits a command. The next track event confirms the change.
+/// These codes are stable even if the order of player failures changes.
+enum TrackResult {
+  accepted(null),
+  stale('TRACK-101'),
+  denied('TRACK-102'),
+  inactive('TRACK-103'),
+  cancelled('TRACK-104'),
+  closed('TRACK-105'),
+  unavailable('TRACK-106'),
+  unsupported('TRACK-107'),
+  refused('TRACK-108'),
+  redirectBlocked('TRACK-109'),
+  providerLimit('TRACK-110'),
+  serverRejected('TRACK-111'),
+  authentication('TRACK-112'),
+  transport('TRACK-113'),
+  decode('TRACK-114'),
+  source('TRACK-115'),
+  videoRegistry('TRACK-116'),
+  videoContext('TRACK-117'),
+  videoTexture('TRACK-118'),
+  videoRenderer('TRACK-119'),
+  videoSurface('TRACK-120'),
+  videoDraw('TRACK-121'),
+  videoOutput('TRACK-122'),
+  unknown('TRACK-199');
+
+  const TrackResult(this.code);
+  final String? code;
+}
+
+abstract interface class TrackSelection {
+  TrackResult selectTrack(PlaybackTrack choice);
+}
+
 /// Public playback state. Identity comes from the authorised catalogue row,
 /// never from the player or its media tags. An update replaces all fields,
 /// including values which became unavailable during a quality change.
@@ -106,6 +154,7 @@ final class PlaybackInformation {
   const PlaybackInformation(
     this.generation,
     this.identity, {
+    this.tracks,
     this.codec,
     this.width,
     this.height,
@@ -113,6 +162,17 @@ final class PlaybackInformation {
   });
   final int generation;
   final String identity;
+  final List<PlaybackTrack>? tracks;
+  PlaybackInformation withTracks(List<PlaybackTrack> choices) =>
+      PlaybackInformation(
+        generation,
+        identity,
+        tracks: choices,
+        codec: codec,
+        width: width,
+        height: height,
+        fps: fps,
+      );
   final String? codec;
   final int? width, height;
   final double? fps;
@@ -186,7 +246,7 @@ typedef PlaybackHistory = ({
   void Function(bool ended) finish,
 });
 
-abstract interface class OnDemandSession {
+abstract interface class OnDemandSession implements TrackSelection {
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed);
   void pause(bool value);
   void seek(Duration position);
@@ -276,7 +336,7 @@ abstract interface class VideoFailureSource {
 }
 
 /// One attempt at a time. Stop invalidates pending resolution synchronously.
-abstract interface class LiveTransport {
+abstract interface class LiveTransport implements TrackSelection {
   PlaybackInformation? get information;
   LiveIncompatibility? get incompatibility;
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format);

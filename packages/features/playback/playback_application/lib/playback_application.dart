@@ -27,6 +27,8 @@ final class WatchOnDemand {
     _session.seek(target.isNegative ? Duration.zero : target);
   }
 
+  TrackResult selectTrack(PlaybackTrack choice) => _session.selectTrack(choice);
+
   void stop() => _session.stop();
 }
 
@@ -120,6 +122,10 @@ final class PlaybackSession {
     _publish(LiveStatus.loading);
     _start();
   }
+
+  TrackResult selectTrack(PlaybackTrack choice) => _status == LiveStatus.playing
+      ? _transport.selectTrack(choice)
+      : TrackResult.inactive;
 
   void retry() {
     if (_status != LiveStatus.failed || _channel == null) return;

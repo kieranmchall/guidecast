@@ -6,6 +6,83 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
+/// Keep numeric identifiers and driver event tokens inside the adapter.
+final class _TrackBinding {
+  _TrackBinding(this.event, this.allowed, this.active) {
+    final caps = event.capabilities;
+    void add(
+      List<int> ids,
+      int? active,
+      Map<int, TrackLanguage> labels,
+      bool subtitle,
+    ) {
+      final name = subtitle ? 'Subtitle' : 'Audio';
+      for (final (index, id) in ids.indexed) {
+        final language = labels[id]?.label;
+        final choice = PlaybackTrack(
+          ['$name ${index + 1}', if (language != null) language].join(' · '),
+          subtitle: subtitle,
+          selected: id == active,
+        );
+        _ids[choice] = id;
+      }
+    }
+
+    add(caps.audio, event.audio, event.audioLanguages, false);
+    if (caps.subtitles.isNotEmpty) {
+      _ids[PlaybackTrack(
+            'Subtitles off',
+            subtitle: true,
+            selected: event.subtitle == null,
+          )] =
+          null;
+      add(caps.subtitles, event.subtitle, event.subtitleLanguages, true);
+    }
+  }
+  final TracksChanged event;
+  final bool Function() allowed, active;
+  final _ids = Map<PlaybackTrack, int?>.identity();
+  late final List<PlaybackTrack> choices = List.unmodifiable(_ids.keys);
+
+  TrackResult send(PlayerEngine engine, PlaybackTrack choice) {
+    if (!_ids.containsKey(choice)) return TrackResult.stale;
+    if (!active()) return TrackResult.inactive;
+    if (!allowed()) return TrackResult.denied;
+    try {
+      engine.select(
+        choice.subtitle ? TrackKind.subtitle : TrackKind.audio,
+        _ids[choice],
+        expected: event,
+      );
+      return TrackResult.accepted;
+    } on PlayerFailure catch (failure) {
+      return switch (failure) {
+        PlayerFailure.cancelled => TrackResult.cancelled,
+        PlayerFailure.closed => TrackResult.closed,
+        PlayerFailure.unavailable => TrackResult.unavailable,
+        PlayerFailure.unsupported => TrackResult.unsupported,
+        PlayerFailure.refused => TrackResult.refused,
+        PlayerFailure.redirectBlocked => TrackResult.redirectBlocked,
+        PlayerFailure.providerLimit => TrackResult.providerLimit,
+        PlayerFailure.serverRejected => TrackResult.serverRejected,
+        PlayerFailure.authentication => TrackResult.authentication,
+        PlayerFailure.transport => TrackResult.transport,
+        PlayerFailure.decode => TrackResult.decode,
+        PlayerFailure.source => TrackResult.source,
+        PlayerFailure.videoRegistry => TrackResult.videoRegistry,
+        PlayerFailure.videoContext => TrackResult.videoContext,
+        PlayerFailure.videoTexture => TrackResult.videoTexture,
+        PlayerFailure.videoRenderer => TrackResult.videoRenderer,
+        PlayerFailure.videoSurface => TrackResult.videoSurface,
+        PlayerFailure.videoDraw => TrackResult.videoDraw,
+        PlayerFailure.videoOutput => TrackResult.videoOutput,
+      };
+    } catch (_) {
+      return TrackResult.unknown;
+    }
+  }
+}
+
 // Live retries use the same channel instance. The player retains only a fresh
 // opaque token and cannot recover the selection, address or credentials.
 final _outputKeys = Expando<Object>();
@@ -37,6 +114,10 @@ final class XtreamOnDemandSession implements OnDemandSession {
   StreamSubscription<DatabaseChange>? _library;
   StreamSubscription<PlayerEvent>? _events;
   StreamController<OnDemandProgress>? _output;
+  _TrackBinding? _tracks;
+  @override
+  TrackResult selectTrack(PlaybackTrack choice) =>
+      _tracks?.send(_engine, choice) ?? TrackResult.stale;
 
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
@@ -212,6 +293,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
           information = PlaybackInformation(
             event.generation,
             item.identity,
+            tracks: _tracks?.choices,
             codec: video.codec?.label,
             width: video.width,
             height: video.height,
@@ -219,6 +301,13 @@ final class XtreamOnDemandSession implements OnDemandSession {
           );
           report(phase);
         case TracksChanged(:final capabilities):
+          final tracks = _tracks = _TrackBinding(
+            event,
+            permitted,
+            () =>
+                phase == OnDemandPhase.playing || phase == OnDemandPhase.paused,
+          );
+          information = information?.withTracks(tracks.choices);
           seek = capabilities.seek;
           resumeIfReady();
           if (!out.isClosed) report(phase);
@@ -338,6 +427,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
     _history?.finish(ended);
     _history = null;
     _clearManualSeek();
+    _tracks = null;
     _output?.close();
     _output = null;
     _library?.cancel();
@@ -377,6 +467,10 @@ final class XtreamLive implements LiveTransport, VideoFailureSource {
   StreamSubscription<PlayerEvent>? _subscription;
   StreamSubscription<DatabaseChange>? _membership;
   StreamController<LiveEvent>? _events;
+  _TrackBinding? _tracks;
+  @override
+  TrackResult selectTrack(PlaybackTrack choice) =>
+      _tracks?.send(_engine, choice) ?? TrackResult.stale;
 
   @override
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
@@ -419,6 +513,14 @@ final class XtreamLive implements LiveTransport, VideoFailureSource {
       switch (event) {
         case PlaybackFailed(:final failure, :final unsupported):
           failed(failure, unsupported);
+        case TracksChanged():
+          final tracks = _tracks = _TrackBinding(
+            event,
+            permitted,
+            () => playing && !events.isClosed,
+          );
+          _information = _information?.withTracks(tracks.choices);
+          if (playing && _information != null) events.add(LiveEvent.playing);
         case PhaseChanged(phase: PlaybackPhase.playing):
           started = true;
           playing = true;
@@ -429,6 +531,7 @@ final class XtreamLive implements LiveTransport, VideoFailureSource {
             _information = PlaybackInformation(
               event.generation,
               label,
+              tracks: _tracks?.choices,
               codec: video.codec?.label,
               width: video.width,
               height: video.height,
@@ -580,6 +683,7 @@ final class XtreamLive implements LiveTransport, VideoFailureSource {
 
   @override
   void stop() {
+    _tracks = null;
     _videoProblem = null;
     _information = null;
     _incompatibility = null;

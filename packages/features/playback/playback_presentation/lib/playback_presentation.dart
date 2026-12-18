@@ -141,6 +141,7 @@ Future<void> showOnDemand(
             exit: close,
             message: message,
             information: progress.information,
+            selectTrack: watch.selectTrack,
             announceEveryTune: false,
             terminal: phase.terminal,
             controls: (primary) => [
@@ -375,6 +376,7 @@ class _BrowserState extends State<LiveBrowser> {
             return AspectPlayback(
               aspect: _aspect,
               information: state.information,
+              selectTrack: session.selectTrack,
               surface: _picture,
               exit: () {
                 _dismissedPending =

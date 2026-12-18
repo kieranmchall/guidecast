@@ -58,6 +58,7 @@ class PlaybackOverlay extends StatefulWidget {
     required this.controls,
     this.message,
     this.information,
+    this.selectTrack,
     this.announceEveryTune = true,
     this.shape = GcPictureShape.automatic,
     this.terminal = false,
@@ -70,6 +71,7 @@ class PlaybackOverlay extends StatefulWidget {
   final List<Widget> Function(FocusNode primary) controls;
   final String? message;
   final PlaybackInformation? information;
+  final TrackResult Function(PlaybackTrack)? selectTrack;
 
   /// Live switches announce each generation. A film or episode retry stays
   /// in the same full-screen presentation and does not consume an extra Back.
@@ -87,6 +89,113 @@ class _OverlayState extends State<PlaybackOverlay> {
   final _picture = FocusNode();
   final _primary = FocusNode();
   final _bloc = _OverlayBloc();
+  final _launcher = FocusNode();
+  final _choice = FocusNode();
+  bool _choosing = false;
+  TrackResult _result = TrackResult.accepted;
+
+  String? get _trackMessage {
+    final guidance = switch (_result) {
+      TrackResult.accepted => null,
+      TrackResult.stale => 'Tracks changed. Choose from the current list.',
+      TrackResult.denied =>
+        'Access changed. Return to the library to check access.',
+      TrackResult.inactive =>
+        'Playback is waiting. Choose a track once it resumes.',
+      TrackResult.cancelled =>
+        'Track change cancelled. Check the current selection.',
+      TrackResult.closed => 'Player closed. Return to the library.',
+      TrackResult.unavailable =>
+        'Player not ready. Wait for playback to resume.',
+      TrackResult.unsupported => 'Track unavailable. Choose another track.',
+      TrackResult.refused =>
+        'Track request blocked. Check your server settings.',
+      TrackResult.redirectBlocked =>
+        'Track redirect blocked. Check your server settings.',
+      TrackResult.providerLimit => 'Stream limit reached. Close other streams.',
+      TrackResult.serverRejected =>
+        'Server refused this track. Choose another track.',
+      TrackResult.authentication =>
+        'Login rejected. Check your account settings.',
+      TrackResult.transport =>
+        'Track connection failed. Check your connection.',
+      TrackResult.decode => 'Cannot decode this track. Choose another track.',
+      TrackResult.source => 'Track source unavailable. Choose another track.',
+      TrackResult.videoRegistry ||
+      TrackResult.videoContext ||
+      TrackResult.videoTexture ||
+      TrackResult.videoRenderer ||
+      TrackResult.videoSurface ||
+      TrackResult.videoDraw ||
+      TrackResult.videoOutput => "Video output failed. Retry playback or exit.",
+      TrackResult.unknown =>
+        'Cannot change track. Keep the current selection or choose another.',
+    };
+    return guidance == null ? null : '$guidance (${_result.code})';
+  }
+
+  late FocusNode _returnTo;
+  void _openTracks(FocusNode opener) {
+    _returnTo = opener;
+    setState(() {
+      _choosing = true;
+      _result = TrackResult.accepted;
+    });
+    _bloc.menu(true);
+    GcFocus.afterLayout(_choice);
+  }
+
+  void _closeTracks({bool showPicture = false}) {
+    setState(() => _choosing = false);
+    _bloc.menu(false);
+    if (showPicture) {
+      _bloc.add(_OverlayIntent.dismiss);
+    } else {
+      GcFocus.afterLayout(_returnTo);
+    }
+  }
+
+  Widget _trackMenu(List<PlaybackTrack> tracks) {
+    final current =
+        tracks.where((track) => track.selected).firstOrNull ??
+        tracks.firstOrNull;
+    return GcTransportBar(
+      key: ValueKey(tracks),
+      message: _trackMessage,
+      actions: [
+        if (!tracks.any((track) => !track.subtitle))
+          const GcStatus(message: 'No embedded audio'),
+        for (final track in tracks)
+          GcButton(
+            label: track.label,
+            selected: track.selected,
+            kind: GcButtonKind.secondary,
+            focusNode: track == current ? _choice : null,
+            onPressed: () {
+              if (!mounted ||
+                  !_choosing ||
+                  widget.information?.tracks != tracks)
+                return;
+              final result = widget.selectTrack!(track);
+              if (result == TrackResult.accepted) {
+                _closeTracks(showPicture: true);
+              } else {
+                setState(() => _result = result);
+                GcFocus.afterLayout(_choice);
+              }
+            },
+          ),
+        if (!tracks.any((track) => track.subtitle))
+          const GcStatus(message: 'No embedded subtitles'),
+        GcButton(
+          label: 'Done',
+          focusNode: current == null ? _choice : null,
+          onPressed: _closeTracks,
+        ),
+      ],
+    );
+  }
+
   bool _announced = false;
   void _announce() {
     if (widget.information == null || (_announced && !widget.announceEveryTune))
@@ -107,6 +216,19 @@ class _OverlayState extends State<PlaybackOverlay> {
   @override
   void didUpdateWidget(PlaybackOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_choosing) {
+      if (widget.submenu != null ||
+          widget.message != null ||
+          widget.selectTrack == null ||
+          widget.information?.tracks == null ||
+          widget.information?.generation != oldWidget.information?.generation) {
+        _choosing = false;
+        _bloc.menu(false);
+      } else if (widget.information?.tracks != oldWidget.information?.tracks) {
+        _result = TrackResult.accepted;
+        GcFocus.afterLayout(_choice);
+      }
+    }
     if (widget.information?.generation != oldWidget.information?.generation) {
       if (widget.information == null) {
         _bloc.add(_OverlayIntent.dismiss);
@@ -128,13 +250,17 @@ class _OverlayState extends State<PlaybackOverlay> {
   @override
   void dispose() {
     _bloc.close();
+    _launcher.dispose();
+    _choice.dispose();
     _primary.dispose();
     _picture.dispose();
     super.dispose();
   }
 
   void _back() {
-    if (widget.submenu != null) {
+    if (_choosing) {
+      _closeTracks();
+    } else if (widget.submenu != null) {
       widget.closeSubmenu!();
     } else if (_bloc.state != _Layer.hidden && !widget.terminal) {
       _bloc.add(_OverlayIntent.dismiss);
@@ -155,6 +281,9 @@ class _OverlayState extends State<PlaybackOverlay> {
           ? null
           : widget.information;
       final actions = widget.controls(_primary);
+      final tracks = widget.message == null && widget.selectTrack != null
+          ? widget.information?.tracks
+          : null;
       return GcBack(
         onBack: _back,
         child: GcPlaybackInput(
@@ -176,15 +305,27 @@ class _OverlayState extends State<PlaybackOverlay> {
             },
             controls:
                 widget.submenu ??
+                (_choosing && tracks != null ? _trackMenu(tracks) : null) ??
                 (visible || widget.message != null
                     ? GcTransportBar(
                         key: const ValueKey('transport-controls'),
                         message: widget.message,
                         actions: [
                           ...actions,
+                          if (tracks != null)
+                            GcButton(
+                              label: 'Audio and subtitles',
+                              kind: GcButtonKind.secondary,
+                              focusNode: actions.isEmpty ? _primary : _launcher,
+                              onPressed: () => _openTracks(
+                                actions.isEmpty ? _primary : _launcher,
+                              ),
+                            ),
                           GcButton(
                             label: 'Exit playback',
-                            focusNode: actions.isEmpty ? _primary : null,
+                            focusNode: actions.isEmpty && tracks == null
+                                ? _primary
+                                : null,
                             kind: GcButtonKind.secondary,
                             onPressed: widget.exit,
                           ),
@@ -218,6 +359,7 @@ class AspectPlayback extends StatefulWidget {
     required this.exit,
     this.message,
     this.information,
+    this.selectTrack,
     this.announceEveryTune = true,
     this.terminal = false,
   });
@@ -227,6 +369,7 @@ class AspectPlayback extends StatefulWidget {
   final void Function() exit;
   final String? message;
   final PlaybackInformation? information;
+  final TrackResult Function(PlaybackTrack)? selectTrack;
   final bool announceEveryTune;
   final bool terminal;
   @override
@@ -267,6 +410,7 @@ class _AspectState extends State<AspectPlayback> {
           exit: widget.exit,
           message: widget.message,
           information: widget.information,
+          selectTrack: widget.selectTrack,
           announceEveryTune: widget.announceEveryTune,
           terminal: widget.terminal,
           returnFocus: _launcher,

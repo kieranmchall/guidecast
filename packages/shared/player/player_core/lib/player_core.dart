@@ -138,13 +138,41 @@ final class VideoChanged extends PlayerEvent {
   final SourceVideo video;
 }
 
+/// A fixed vocabulary keeps media titles and arbitrary tags out of events.
+enum TrackLanguage {
+  english('English'),
+  french('French'),
+  spanish('Spanish'),
+  german('German'),
+  italian('Italian'),
+  portuguese('Portuguese'),
+  japanese('Japanese'),
+  korean('Korean'),
+  chinese('Chinese'),
+  hindi('Hindi'),
+  arabic('Arabic'),
+  dutch('Dutch'),
+  polish('Polish'),
+  russian('Russian'),
+  welsh('Welsh'),
+  irish('Irish'),
+  scottishGaelic('Scottish Gaelic'),
+  turkish('Turkish');
+
+  const TrackLanguage(this.label);
+  final String label;
+}
+
 final class TracksChanged extends PlayerEvent {
   const TracksChanged(
     super.generation,
     this.capabilities,
     this.audio,
-    this.subtitle,
-  );
+    this.subtitle, {
+    this.audioLanguages = const {},
+    this.subtitleLanguages = const {},
+  });
+  final Map<int, TrackLanguage> audioLanguages, subtitleLanguages;
   final PlayerCapabilities capabilities;
   final int? audio;
   final int? subtitle;
@@ -157,7 +185,7 @@ abstract interface class PlayerEngine {
   Future<int> open(MediaKind kind, ResolveSource resolve);
   void pause(bool paused);
   void seek(Duration position);
-  void select(TrackKind kind, int? id);
+  void select(TrackKind kind, int? id, {TracksChanged? expected});
   void stop();
   void dispose();
 }
@@ -170,7 +198,7 @@ abstract base class SessionPlayer implements PlayerEngine {
   Tune? _current;
   Completer<int>? _opening;
   int _generation = 0;
-  PlayerCapabilities? _capabilities;
+  TracksChanged? _tracks;
 
   @override
   Stream<PlayerEvent> get events => _events.stream;
@@ -204,7 +232,7 @@ abstract base class SessionPlayer implements PlayerEngine {
 
   void publish(PlayerEvent event) {
     if (event.generation != _current?.generation) return;
-    if (event is TracksChanged) _capabilities = event.capabilities;
+    if (event is TracksChanged) _tracks = event;
     if (event is PhaseChanged && event.phase == PlaybackPhase.playing) {
       _opening?.complete(event.generation);
       _opening = null;
@@ -247,7 +275,7 @@ abstract base class SessionPlayer implements PlayerEngine {
   void _finish(PlayerEvent event, PlayerFailure reason) {
     _current!._done.complete();
     _current = null;
-    _capabilities = null;
+    _tracks = null;
     _opening?.completeError(reason);
     _opening = null;
     release();
@@ -256,9 +284,8 @@ abstract base class SessionPlayer implements PlayerEngine {
 
   PlayerCapabilities get _ready {
     if (_events.isClosed) throw PlayerFailure.closed;
-    if (_opening != null || _capabilities == null)
-      throw PlayerFailure.unavailable;
-    return _capabilities!;
+    if (_opening != null || _tracks == null) throw PlayerFailure.unavailable;
+    return _tracks!.capabilities;
   }
 
   @override
@@ -274,7 +301,10 @@ abstract base class SessionPlayer implements PlayerEngine {
   }
 
   @override
-  void select(TrackKind kind, int? id) {
+  void select(TrackKind kind, int? id, {TracksChanged? expected}) {
+    // Reject even a recycled numeric ID after a new tune or track list.
+    if (expected != null && !identical(expected, _tracks))
+      throw PlayerFailure.cancelled;
     final tracks = _ready;
     final valid = kind == TrackKind.audio
         ? tracks.audio.contains(id)

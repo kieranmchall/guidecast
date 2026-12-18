@@ -448,6 +448,40 @@ void main() {
               tester.view.physicalSize = size;
             }
           }
+          // The generated card contains no white pixels except the cue.
+          // Hide the transport so white button labels cannot mimic subtitles.
+          await show(GcPictureShape.automatic);
+          expect(find.byType(GcTransportBar), findsNothing);
+          for (final subtitle in <int?>[null, 1]) {
+            player.select(
+              TrackKind.subtitle,
+              subtitle,
+              expected: events.whereType<TracksChanged>().last,
+            );
+            var displayed = false;
+            for (var i = 0; i < 60 && !displayed; i++) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 50)),
+              );
+              await tester.pump();
+              if (events.whereType<TracksChanged>().last.subtitle == subtitle) {
+                final pixels = await capture();
+                final middle =
+                    pixels.length ~/ 2 +
+                    tester.view.physicalSize.width.toInt() * 2;
+                displayed =
+                    pixels[middle + 1] > 150 &&
+                    pixels[middle] < 80 &&
+                    _hasCaption(pixels) == (subtitle != null) &&
+                    _hasCaption(last!.rgba!) == (subtitle != null);
+              }
+            }
+            expect(
+              displayed,
+              isTrue,
+              reason: 'subtitle visibility after selecting $subtitle',
+            );
+          }
           expect(opens, 1);
           expect(events.every((e) => e.generation == id), isTrue);
           expect(events.whereType<PlaybackFailed>(), isEmpty);

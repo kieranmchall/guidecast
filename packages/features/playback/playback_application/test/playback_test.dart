@@ -9,6 +9,9 @@ class _Transport implements LiveTransport, VideoFailureSource {
   @override
   VideoProblem? videoProblem;
   @override
+  TrackResult selectTrack(PlaybackTrack choice) =>
+      fail('unexpected track selection');
+  @override
   PlaybackInformation? get information => null;
   @override
   LiveIncompatibility? incompatibility;

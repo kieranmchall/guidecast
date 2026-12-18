@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show FocusNode, Size;
+import 'package:flutter/widgets.dart' show FocusManager, FocusNode, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
@@ -13,6 +13,9 @@ import 'package:playback_presentation/playback_presentation.dart';
 final class _Feed implements LiveTransport, VideoFailureSource {
   @override
   VideoProblem? videoProblem;
+  @override
+  TrackResult selectTrack(PlaybackTrack choice) =>
+      fail('unexpected track selection');
   @override
   PlaybackInformation? get information => null;
   @override
@@ -70,6 +73,178 @@ void main() {
   });
 
   for (final tv in [false, true]) {
+    testWidgets(
+      'audio and subtitles retain one picture and reject stale taps on $tv',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final aspect = PlaybackAspect();
+        addTearDown(aspect.close);
+        final selections = <PlaybackTrack>[];
+        var result = TrackResult.accepted;
+        Future<void> show(int generation, List<PlaybackTrack> tracks) async {
+          await tester.pumpWidget(
+            GcApp(
+              tv: tv,
+              home: AspectPlayback(
+                aspect: aspect,
+                surface: (_) => const GcStatus(message: 'Picture'),
+                information: PlaybackInformation(
+                  generation,
+                  'Channel',
+                  tracks: tracks,
+                ),
+                controls: (_) => [],
+                selectTrack: (choice) {
+                  if (result == TrackResult.accepted) selections.add(choice);
+                  return result;
+                },
+                exit: () => fail('Playback exited'),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final select = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        Future<void> key(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        bool focused(String text) {
+          final context = FocusManager.instance.primaryFocus?.context;
+          return context != null &&
+              find
+                  .descendant(
+                    of: find.byWidget(context.widget),
+                    matching: find.text(text),
+                  )
+                  .evaluate()
+                  .isNotEmpty;
+        }
+
+        final tracks = [
+          const PlaybackTrack(
+            'Audio 1 · English',
+            subtitle: false,
+            selected: true,
+          ),
+          const PlaybackTrack(
+            'Audio 2 · French',
+            subtitle: false,
+            selected: false,
+          ),
+          const PlaybackTrack('Subtitles off', subtitle: true, selected: true),
+          const PlaybackTrack('Subtitle 1', subtitle: true, selected: false),
+        ];
+        await show(1, tracks);
+        final picture = tester.element(find.text('Picture'));
+        await key(select);
+        expect(focused('Aspect ratio · Auto'), isTrue);
+        await key(select);
+        await key(LogicalKeyboardKey.arrowRight);
+        await key(select);
+        expect(focused('Aspect ratio · 16:9'), isTrue);
+        await key(LogicalKeyboardKey.arrowRight);
+        expect(focused('Audio and subtitles'), isTrue);
+        await key(select);
+        expect(focused(tracks.first.label), isTrue);
+        for (final choice in tracks) {
+          final button = tester.widget<GcButton>(
+            find.ancestor(
+              of: find.text(choice.label),
+              matching: find.byType(GcButton),
+            ),
+          );
+          expect(button.selected, choice.selected);
+        }
+        await tester.pump(GcVideoSlot.inactivity);
+        expect(find.text('Subtitles off'), findsOneWidget);
+        final evidence = Platform.environment['GUIDECAST_EVIDENCE'];
+        if (evidence != null) {
+          final shot = captureImage(tester.element(find.byType(GcApp)));
+          await tester.runAsync(() async {
+            final image = await shot;
+            final data = await image.toByteData();
+            image.dispose();
+            final name = tv ? 'tv' : 'desktop';
+            await File('$evidence/$name-selector.rgba')
+                .writeAsBytes(data!.buffer.asUint8List());
+          });
+        }
+        await key(LogicalKeyboardKey.arrowRight);
+        expect(focused(tracks[1].label), isTrue);
+        await key(select);
+        expect(selections, [tracks[1]]);
+        expect(find.text('Exit playback'), findsNothing);
+        expect(
+          tester
+              .widget<GcVideoSlot>(find.byType(GcVideoSlot))
+              .focusNode!
+              .hasPrimaryFocus,
+          isTrue,
+        );
+        expect(aspect.state, GcPictureShape.wide);
+        await key(select);
+        await key(LogicalKeyboardKey.arrowRight);
+        await key(select);
+        for (final (error, message) in [
+          (
+            TrackResult.stale,
+            'Tracks changed. Choose from the current list. (TRACK-101)',
+          ),
+          (
+            TrackResult.denied,
+            'Access changed. Return to the library to check access. (TRACK-102)',
+          ),
+          (
+            TrackResult.unsupported,
+            'Track unavailable. Choose another track. (TRACK-107)',
+          ),
+          (
+            TrackResult.unknown,
+            'Cannot change track. Keep the current selection or choose another. (TRACK-199)',
+          ),
+        ]) {
+          result = error;
+          await tester.tap(find.text('Subtitle 1'));
+          await tester.pumpAndSettle();
+          expect(find.text(message), findsOneWidget);
+          expect(focused(tracks.first.label), isTrue);
+          expect(selections, [tracks[1]]);
+          expect(tester.element(find.text('Picture')), same(picture));
+        }
+        result = TrackResult.accepted;
+        await key(LogicalKeyboardKey.escape);
+        expect(focused('Audio and subtitles'), isTrue);
+        await key(select);
+        final held = await tester.startGesture(
+          tester.getCenter(find.text('Subtitle 1')),
+        );
+        await show(2, [tracks.first]);
+        await held.up();
+        await tester.pumpAndSettle();
+        expect(selections, [tracks[1]]);
+        expect(find.text('Subtitle 1'), findsNothing);
+        await key(select);
+        await key(LogicalKeyboardKey.arrowRight);
+        await key(select);
+        expect(find.text('No embedded subtitles'), findsOneWidget);
+        await show(2, []);
+        expect(find.text('No embedded audio'), findsOneWidget);
+        expect(focused('Done'), isTrue);
+        await key(select);
+        expect(focused('Audio and subtitles'), isTrue);
+        expect(tester.element(find.text('Picture')), same(picture));
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Done')));
+      },
+    );
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
       '$platform display failure offers a manual retry and clears on recovery',

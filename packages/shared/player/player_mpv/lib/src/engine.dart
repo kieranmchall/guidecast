@@ -547,9 +547,38 @@ final class _Playback {
     _observeVideo();
     final count = _status(handle, 8);
     if (UnsupportedChecks.tracks(count) case final limit?) _limit(limit);
+    // Explicit native code order, independent of the public enum order.
+    const languages = [
+      TrackLanguage.english,
+      TrackLanguage.french,
+      TrackLanguage.spanish,
+      TrackLanguage.german,
+      TrackLanguage.italian,
+      TrackLanguage.portuguese,
+      TrackLanguage.japanese,
+      TrackLanguage.korean,
+      TrackLanguage.chinese,
+      TrackLanguage.hindi,
+      TrackLanguage.arabic,
+      TrackLanguage.dutch,
+      TrackLanguage.polish,
+      TrackLanguage.russian,
+      TrackLanguage.welsh,
+      TrackLanguage.irish,
+      TrackLanguage.scottishGaelic,
+      TrackLanguage.turkish,
+    ];
+    final audioLanguages = <int, TrackLanguage>{},
+        subtitleLanguages = <int, TrackLanguage>{};
     final audio = <int>[], subtitles = <int>[];
     for (var i = 0; i < count; i++) {
       final track = _track(handle, i);
+      if (track == 0) continue;
+      final code = _language(handle, i);
+      if (code > 0 && code <= languages.length) {
+        final labels = track > 0 ? audioLanguages : subtitleLanguages;
+        labels[track.abs()] = languages[code - 1];
+      }
       if (track > 0) audio.add(track);
       if (track < 0) subtitles.add(-track);
     }
@@ -563,10 +592,19 @@ final class _Playback {
       subtitles: List.unmodifiable(subtitles),
     );
     final aid = _selected(2), sid = _selected(3);
-    final fingerprint = '$caps/$aid/$sid';
+    final fingerprint = '$caps/$aid/$sid/$audioLanguages/$subtitleLanguages';
     if (fingerprint != _lastTracks) {
       _lastTracks = fingerprint;
-      engine.publish(TracksChanged(id, caps, aid, sid));
+      engine.publish(
+        TracksChanged(
+          id,
+          caps,
+          aid,
+          sid,
+          audioLanguages: Map.unmodifiable(audioLanguages),
+          subtitleLanguages: Map.unmodifiable(subtitleLanguages),
+        ),
+      );
     }
     final phase = switch (_status(handle, 1)) {
       1 => PlaybackPhase.paused,

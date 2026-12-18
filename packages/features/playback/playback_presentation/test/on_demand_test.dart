@@ -16,6 +16,9 @@ final class _Refusal implements OnDemandSession {
   final OnDemandPhase phase;
   int attempts = 0;
   @override
+  TrackResult selectTrack(PlaybackTrack choice) =>
+      fail('unexpected track selection');
+  @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
     attempts++;
     starts.add(item.restart);
