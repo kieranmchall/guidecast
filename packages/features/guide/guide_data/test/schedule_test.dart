@@ -34,6 +34,78 @@ final class _DelayedVault implements CredentialVault {
 }
 
 void main() {
+  test('the exact corrected search slot wins overlaps and keeps its synopsis when already loaded', () async {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    final start = DateTime.utc(2027, 1, 1, 12);
+    final before = start.subtract(const Duration(minutes: 30));
+    final after = start.add(const Duration(minutes: 60));
+    db.beginSection(LibraryKind.live)
+      ..stage([ListingRow('1', 'Channel', guideId: 'a')])
+      ..commit();
+    db.beginGuide(GuideSource.provider)
+      ..stage([
+        GuideStation('a'),
+        GuideInterval('a', before, after, 'Earlier'),
+        GuideInterval(
+          'a',
+          start,
+          after,
+          'Target',
+          description: 'Saved synopsis',
+        ),
+        GuideInterval('a', start, after, 'Conflicting'),
+        GuideInterval(
+          'a',
+          start.add(const Duration(minutes: 20)),
+          after,
+          'Later',
+        ),
+      ])
+      ..commit(start);
+    db.saveGuideSettings('1', const GuideSettings(channel: 5));
+    final result = (await db.search.read(
+      'target',
+      offset: 0,
+      limit: 1,
+    )).programmes.single;
+    final target = result.start!;
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    final policy = OriginPolicy();
+    final client = ScopedNetworkClient(
+      FakeNetworkTransport((_, _) => fail('Local guide must stay offline')),
+      policy,
+      NetworkLimits(maxRetries: 0),
+    );
+    addTearDown(client.close);
+    final source = LocalSchedule(
+      db,
+      ProviderGuide(db, client, vault),
+      client,
+      vault,
+      policy,
+      onlyChannel: '1',
+      target: (title: result.title, start: target, slot: result.slot!),
+    );
+    final slots = source.readWindow(null, 0, 1, before, after).single.slots;
+    final selected = slots.singleWhere((s) => s.contains(target));
+    expect(selected.show?.title, 'Target');
+    expect(selected.show?.description, 'Saved synopsis');
+    expect(slots.singleWhere((s) => s.contains(start)).show?.title, 'Earlier');
+    expect(
+      slots
+          .singleWhere(
+            (s) => s.contains(target.add(const Duration(minutes: 20))),
+          )
+          .show
+          ?.title,
+      'Later',
+    );
+    db.saveGuideSettings('1', const GuideSettings(channel: 10));
+    expect(source.readWindow(null, 0, 1, before, after), isEmpty);
+  });
+
   test(
     'external logos are anonymous and neither origin can redirect',
     () async {

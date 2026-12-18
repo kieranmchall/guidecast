@@ -13,6 +13,39 @@ import 'package:navigation_presentation/navigation_presentation.dart';
 
 import 'search_availability_test.dart' show font;
 
+final class _Recheck implements SearchSource {
+  Object? failure;
+  int reads = 0;
+  @override
+  Stream<void> get changes => const Stream.empty();
+  @override
+  Stream<SearchPage> read(SearchQuery query) {
+    reads++;
+    return Stream.value(
+      SearchPage(
+        true,
+        hits: [
+          if (query.text.isNotEmpty)
+            (
+              kind: SearchKind.movie,
+              id: 'fixture-id',
+              title: 'Synthetic title',
+              channel: null,
+              start: null,
+              slot: null,
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  bool allows(SearchHit hit) {
+    if (failure case final error?) throw error;
+    return true;
+  }
+}
+
 void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -86,6 +119,72 @@ void main() {
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform search validation, selection and route failures recover without leaking diagnostics',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final field = FocusNode();
+        addTearDown(field.dispose);
+        final source = _Recheck()..failure = SearchFailure.storage;
+        var attempts = 0;
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Search',
+              body: LibrarySearch(
+                source: source,
+                field: field,
+                back: () {},
+                open: (_, _) async {
+                  attempts++;
+                  if (attempts == 1) throw SearchFailure.busy;
+                  if (attempts == 2) throw StateError('synthetic-marker');
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(GcTextField), 'Synthetic');
+        await tester.pumpAndSettle();
+        expect(source.reads, 2);
+        final tile = find.byType(GcTile);
+        Future<void> recover(String code) async {
+          expect(find.textContaining(code), findsOneWidget);
+          expect(find.textContaining('synthetic-marker'), findsNothing);
+          expect(tile, findsNothing);
+          source.failure = null;
+          await tester.tap(find.text('Try again'));
+          await tester.pumpAndSettle();
+          expect(find.text('Synthetic'), findsOneWidget);
+          expect(find.text('Synthetic title'), findsOneWidget);
+          final key = tester.widget<GcTile>(tile).key.toString();
+          expect(key, isNot(contains('Synthetic title')));
+          expect(key, isNot(contains('fixture-id')));
+        }
+
+        await recover('S103');
+        source.failure = SearchFailure.closed;
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+        expect(attempts, 0);
+        await recover('S102');
+        for (final code in ['S101', 'S100']) {
+          await tester.tap(tile);
+          await tester.pumpAndSettle();
+          await recover(code);
+        }
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+        expect(attempts, 3);
+        expect(tester.widget<GcTile>(tile).focusNode?.hasFocus, isTrue);
+      },
+    );
     testWidgets(
       '$platform local Search from Home and rail preserves the query and reacts to locks',
       (tester) async {

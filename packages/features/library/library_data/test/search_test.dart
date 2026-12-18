@@ -6,6 +6,25 @@ import 'package:test/test.dart';
 
 void main() {
   test(
+    'rechecking after database closure preserves the storage cause',
+    () async {
+      final db = MemoryDatabase();
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Movie')])
+        ..commit();
+      final source = StoredSearch(db);
+      final hit = (await source.read(SearchQuery('movie')).single).hits.single;
+      db.close();
+      expect(() => source.allows(hit), throwsA(SearchFailure.closed));
+      expect(() => source.resolve(hit), throwsA(SearchFailure.closed));
+      await expectLater(
+        source.read(SearchQuery('movie')).single,
+        throwsA(SearchFailure.closed),
+      );
+    },
+  );
+
+  test(
     'a stale slot cannot authorize a replacement feed, title or membership',
     () async {
       final db = MemoryDatabase();

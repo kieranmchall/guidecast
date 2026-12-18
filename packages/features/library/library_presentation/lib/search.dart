@@ -28,13 +28,13 @@ final class _SearchBloc extends Bloc<_Intent, SearchView> {
         case _Window(:final view):
           if (search.current(view)) emit(view);
         case _Select(:final view, :final hit):
-          if (search.select(view, hit)) _open.add(hit);
+          if (search.select(view, hit)) _open.add(event);
       }
     }, transformer: (events, mapper) => events.asyncExpand(mapper));
     search.start((view) => add(_Window(view)));
   }
   final SearchLibrary search;
-  final _open = StreamController<SearchHit>.broadcast(sync: true);
+  final _open = StreamController<_Select>.broadcast(sync: true);
   @override
   Future<void> close() async {
     await search.close();
@@ -62,10 +62,12 @@ class LibrarySearch extends StatefulWidget {
 
 class _SearchState extends State<LibrarySearch> {
   late _SearchBloc _bloc;
-  late StreamSubscription<SearchHit> _opens;
+  late StreamSubscription<_Select> _opens;
   bool _opening = false;
   final _opener = FocusNode();
   SearchHit? _anchor;
+  // Widget diagnostics must never stringify a listing, feed or station.
+  final _keys = <SearchHit, Object>{};
   bool _restore = false;
 
   @override
@@ -85,13 +87,17 @@ class _SearchState extends State<LibrarySearch> {
   void _attach() {
     _opening = false;
     _anchor = null;
+    _keys.clear();
     _restore = false;
     final owner = _bloc = _SearchBloc(SearchLibrary(widget.source));
-    _opens = _bloc._open.stream.listen((hit) async {
+    _opens = _bloc._open.stream.listen((selection) async {
+      final hit = selection.hit;
       if (_opening || !mounted) return;
       _opening = true;
       try {
         await widget.open(context, hit);
+      } catch (error) {
+        owner.search.failed(selection.view, error);
       } finally {
         if (mounted && identical(_bloc, owner)) {
           setState(() {
@@ -134,7 +140,7 @@ class _SearchState extends State<LibrarySearch> {
                 (hit) => hit.kind == kind,
               ))
                 GcTile(
-                  key: ValueKey(hit),
+                  key: ValueKey(_keys.putIfAbsent(hit, Object.new)),
                   focusNode: hit == _anchor ? _opener : null,
                   label: hit.title,
                   detail: hit.start == null
@@ -169,6 +175,7 @@ class _SearchState extends State<LibrarySearch> {
       BlocBuilder<_SearchBloc, SearchView>(
         bloc: _bloc,
         builder: (_, view) {
+          _keys.removeWhere((hit, _) => view.page?.hits.contains(hit) != true);
           if (view.phase != SearchPhase.loading) {
             if (view.page?.hits.contains(_anchor) != true) _anchor = null;
             if (_restore) {
@@ -204,8 +211,9 @@ class _SearchState extends State<LibrarySearch> {
                   children: [
                     GcStatus(
                       kind: GcStatusKind.error,
-                      message:
-                          'Search is unavailable. Check local storage and try again. (${view.failure!.code})',
+                      message: view.failure == SearchFailure.stale
+                          ? 'Your library changed. Try the search again. (${view.failure!.code})'
+                          : 'Search is unavailable. Check local storage and try again. (${view.failure!.code})',
                     ),
                     GcButton(
                       label: 'Try again',
