@@ -148,6 +148,45 @@ function Invoke-GuidecastFixture([string]$Step) {
     }
 }
 
+# Classify only the two app-local native assets on the exact process we
+# started. Do not emit paths, raw module names or manifest contents.
+function Get-GuidecastLibraryStatus([Diagnostics.Process]$App) {
+    $mapping = 'manifest-unavailable'
+    try {
+        $path = Join-Path $install 'data/flutter_assets/NativeAssetsManifest.json'
+        $manifest = [IO.File]::ReadAllText($path) | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+        $assets = $manifest['native-assets']['windows_x64']
+        $vault = $assets['package:vault_platform/src/windows_records.dart']
+        $sqlite = $assets['package:sqlite3/src/ffi/libsqlite3.g.dart']
+        $mapping = if (($vault -join ' ') -cne 'absolute guidecast_credentials.dll') {
+            'vault-mapping-unexpected'
+        } elseif (($sqlite -join ' ') -cne 'absolute sqlite3.dll') {
+            'sqlite-mapping-unexpected'
+        } else { 'manifest-verified' }
+    } catch { $mapping = 'manifest-unavailable' }
+
+    try {
+        $App.Refresh()
+        if ($App.HasExited) { return 'host-exited' }
+        if ($App.MainModule.FileName -ne (Join-Path $install 'guidecast.exe')) { return 'host-changed' }
+        $vault = 'vault-absent'
+        $sqlite = 'sqlite-absent'
+        foreach ($module in $App.Modules) {
+            if ($module.ModuleName -eq 'guidecast_credentials.dll') {
+                $vault = if ($module.FileName -eq (Join-Path $install 'guidecast_credentials.dll')) {
+                    'vault-loaded'
+                } else { 'vault-path-unexpected' }
+            }
+            if ($module.ModuleName -eq 'sqlite3.dll') {
+                $sqlite = if ($module.FileName -eq (Join-Path $install 'sqlite3.dll')) {
+                    'sqlite-loaded'
+                } else { 'sqlite-path-unexpected' }
+            }
+        }
+        return "$mapping $vault $sqlite"
+    } catch { return "$mapping modules-unavailable" }
+}
+
 function Test-InstalledGuidecast([switch]$SignedIn) {
     if ($SignedIn -and (Test-GuidecastInUse $database)) { throw 'Library already in use.' }
     $exe = Join-Path $install 'guidecast.exe'
@@ -176,12 +215,18 @@ function Test-InstalledGuidecast([switch]$SignedIn) {
         if ($SignedIn) {
             # The first frame can precede asynchronous vault restoration.
             # Only this random library is named in the synthetic login.
-            do {
-                if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 60) {
-                    throw 'Installed host did not open its saved library.'
+            # Avoid competing with the very first SQLite open. We checked
+            # exclusive access before launch, when no host could be using it.
+            Start-Sleep -Seconds 2
+            while ($true) {
+                if ($app.HasExited) { throw 'Installed host exited before opening its saved library.' }
+                if ($timer.Elapsed.TotalSeconds -gt 60) {
+                    $status = Get-GuidecastLibraryStatus $app
+                    throw "Installed host did not open its saved library ($status)."
                 }
+                if (Test-GuidecastInUse $database) { break }
                 Start-Sleep -Milliseconds 250
-            } until (Test-GuidecastInUse $database)
+            }
             Start-Sleep -Milliseconds 250
             if (!(Test-GuidecastInUse $database)) { throw 'Installed host lost its library.' }
         }
