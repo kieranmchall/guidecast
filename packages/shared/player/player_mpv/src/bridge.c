@@ -330,6 +330,10 @@ API int gc_command(Player *p, int op, int64_t value) {
         const char *cmd[] = {"seek", arg, "absolute+exact", NULL};
         return mpv_command_async(p->mpv, SEEK_REPLY, cmd);
     }
+    if (op == 5) {
+        double seconds = value / 1000.0;
+        return mpv_set_property(p->mpv, "sub-delay", MPV_FORMAT_DOUBLE, &seconds);
+    }
     snprintf(arg, sizeof(arg), "%lld", (long long)value);
     if (op == 4) return mpv_set_property_string(p->mpv, "sub-pos", arg);
     return mpv_set_property_string(p->mpv, op == 2 ? "aid" : "sid", value ? arg : "no");

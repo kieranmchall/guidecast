@@ -9,12 +9,12 @@ import 'fixtures.dart';
 
 /// A moving upper half and black lower half distinguish a real subtitle from
 /// bright source pixels, and a changing image from a frozen caption overlay.
-Future<void> _card(Directory directory) async {
+Future<void> _card(Directory directory, {bool timed = false}) async {
   String stamp(int n) => '00:00:${n.toString().padLeft(2, '0')},000';
   for (final cue in ['TEST', 'SECOND CAPTION TRACK']) {
     await File('${directory.path}/$cue.srt').writeAsString(
       [
-        for (var i = 0; i < 12; i++)
+        for (var i = timed ? 2 : 0; i < 12; i += timed ? 3 : 1)
           '${i + 1}\n${stamp(i)} --> ${stamp(i + 1)}\n$cue\n',
       ].join('\n'),
     );
@@ -40,8 +40,19 @@ Future<void> _card(Directory directory) async {
     'drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=black:t=fill',
     '-c:v',
     'mpeg4',
-    '-c:a',
-    'copy',
+    // Keep the timed card small enough to avoid ordinary demuxer range
+    // reads, so an additional request always fails the continuity check.
+    if (timed) ...[
+      '-q:v',
+      '16',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '24k',
+    ] else ...[
+      '-c:a',
+      'copy',
+    ],
     '-c:s',
     'mov_text',
     '-movflags',
@@ -53,8 +64,9 @@ Future<void> _card(Directory directory) async {
     0,
     reason: 'Generate the masked multi-track movie',
   );
+  final name = timed ? 'timed.mp4' : 'movie.mp4';
   await File('${directory.path}/track-card.mp4')
-      .rename('${directory.path}/movie.mp4');
+      .rename('${directory.path}/$name');
 }
 
 ({int motion, int cueWidth}) _sample(Frame frame) {
@@ -80,9 +92,11 @@ void main() {
   final fixture = Fixtures();
   setUpAll(() async {
     await fixture.start();
+    await _card(fixture.directory, timed: true);
     await _card(fixture.directory);
   });
   tearDownAll(fixture.close);
+  setUp(fixture.requests.clear);
 
   test(
     'decoded audio changes from 330 to 660 Hz and back on one player',
@@ -224,5 +238,216 @@ void main() {
       );
     }
     expect(fixture.requests, ['/movie.mp4']);
+  });
+
+  test(
+    'earlier, later and reset move visible cues on uninterrupted video',
+    () async {
+      final player = createMpvPlayer(fixture.policy, silent: true);
+      addTearDown(player.dispose);
+      final timing = player as SubtitleTiming;
+      final events = <PlayerEvent>[];
+      final history = player.events.listen(events.add);
+      addTearDown(history.cancel);
+      final positions = events.whereType<PositionChanged>();
+      final samples = <({int ms, bool visible, int motion})>[];
+      final pictures = framesFor(player).listen((frame) {
+        if (frame == null || positions.isEmpty) return;
+        final sample = _sample(frame);
+        samples.add((
+          ms: positions.last.position.inMilliseconds,
+          visible: sample.cueWidth > 0,
+          motion: sample.motion,
+        ));
+      });
+      addTearDown(pictures.cancel);
+
+      final generation = await player.open(
+        MediaKind.onDemand,
+        fixture.source('/timed.mp4', StreamFormat.mp4),
+      );
+      final selected = player.events
+          .where((e) => e is TracksChanged && e.subtitle == 1)
+          .first;
+      player.select(TrackKind.subtitle, 1);
+      final snapshot = await selected as TracksChanged;
+      final clock = Stopwatch()..start();
+
+      // Source cues span [2,3), [5,6), [8,9). Check the middle of both
+      // the shifted window and the original window on distinct moving frames.
+      Future<void> check(int second, bool visible) async {
+        final start = second * 1000 + 250;
+        while (positions.last.position.inMilliseconds < start + 500) {
+          if (clock.elapsed > const Duration(seconds: 13) ||
+              events.whereType<PlaybackFailed>().isNotEmpty) {
+            fail('Playback interrupted before second $second');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        }
+        final window = samples.where(
+          (s) => s.ms >= start && s.ms < start + 500,
+        );
+        expect(
+          window.map((s) => s.motion).toSet().length,
+          greaterThanOrEqualTo(3),
+          reason: 'Video must move in second $second',
+        );
+        expect(
+          window.map((s) => s.visible),
+          everyElement(visible),
+          reason: 'Caption visibility in second $second',
+        );
+      }
+
+      timing.setSubtitleOffset(const Duration(seconds: -1), expected: snapshot);
+      await check(1, true);
+      await check(2, false);
+      timing.setSubtitleOffset(const Duration(seconds: 1), expected: snapshot);
+      await check(5, false);
+      await check(6, true);
+      timing.setSubtitleOffset(Duration.zero, expected: snapshot);
+      await check(7, false);
+      await check(8, true);
+      await check(9, false);
+      expect(events.every((e) => e.generation == generation), isTrue);
+      expect(events.whereType<TracksChanged>().map((e) => e.audio).toSet(), {
+        1,
+      });
+      expect(
+        events.whereType<PhaseChanged>().where(
+          (e) => e.phase == PlaybackPhase.opening,
+        ),
+        hasLength(1),
+      );
+      expect(fixture.requests, ['/timed.mp4']);
+      final times = positions.map((e) => e.position.inMilliseconds).toList();
+      for (var i = 1; i < times.length; i++) {
+        expect(times[i] - times[i - 1], inInclusiveRange(-125, 600));
+      }
+    },
+  );
+
+  test('timing redraws a paused cue without advancing the picture', () async {
+    final diagnostics = MpvDiagnostics();
+    final player = createMpvPlayer(
+      fixture.policy,
+      silent: true,
+      diagnostics: diagnostics,
+    );
+    addTearDown(player.dispose);
+    final events = <PlayerEvent>[];
+    final history = player.events.listen(events.add);
+    addTearDown(history.cancel);
+    final timing = player as SubtitleTiming;
+    final positions = events.whereType<PositionChanged>();
+    final frames = framesFor(player);
+    await player.open(
+      MediaKind.onDemand,
+      fixture.source('/timed.mp4', StreamFormat.mp4),
+    );
+    player.select(TrackKind.subtitle, 1);
+    await frames.firstWhere(
+      (frame) =>
+          frame != null &&
+          _sample(frame).cueWidth > 0 &&
+          positions.last.position.inMilliseconds >= 2250,
+    );
+    final paused = player.events.firstWhere(
+      (e) => e is PhaseChanged && e.phase == PlaybackPhase.paused,
+    );
+    player.pause(true);
+    await paused;
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    final position = positions.last.position;
+    final decoded = diagnostics.decodedFrames;
+    final snapshot = events.whereType<TracksChanged>().last;
+    final still = _sample((await frames.first)!);
+    expect(still.cueWidth, greaterThan(0));
+    for (final offset in [const Duration(seconds: 1), Duration.zero]) {
+      timing.setSubtitleOffset(offset, expected: snapshot);
+      final updated = await frames
+          .firstWhere(
+            (frame) =>
+                frame != null &&
+                (_sample(frame).cueWidth > 0) == (offset == Duration.zero),
+          )
+          .timeout(const Duration(seconds: 2));
+      expect(_sample(updated!).motion, still.motion);
+      expect(positions.last.position, position);
+      expect(events.whereType<PhaseChanged>().last.phase, PlaybackPhase.paused);
+      expect(diagnostics.decodedFrames, decoded);
+    }
+    expect(fixture.requests, ['/timed.mp4']);
+  });
+
+  test('offsets stay with a selected track and expire with its tune', () async {
+    final player = createMpvPlayer(fixture.policy, silent: true);
+    addTearDown(player.dispose);
+    final timing = player as SubtitleTiming;
+    final tracks = player.events
+        .where((e) => e is TracksChanged)
+        .cast<TracksChanged>();
+    Future<TracksChanged> select(int? id) {
+      final next = tracks.firstWhere((e) => e.subtitle == id);
+      player.select(TrackKind.subtitle, id);
+      return next.timeout(const Duration(seconds: 3));
+    }
+
+    await player.open(
+      MediaKind.onDemand,
+      fixture.source('/timed.mp4', StreamFormat.mp4),
+    );
+    final first = await select(1);
+    expect(timing.subtitleOffset(expected: first), Duration.zero);
+    for (final invalid in [
+      const Duration(microseconds: 1),
+      const Duration(seconds: -31),
+      const Duration(seconds: 31),
+    ]) {
+      expect(
+        () => timing.setSubtitleOffset(invalid, expected: first),
+        throwsA(PlayerFailure.unsupported),
+      );
+    }
+    const earlier = Duration(milliseconds: -125);
+    timing.setSubtitleOffset(earlier, expected: first);
+    final switching = select(2);
+    expect(
+      () => timing.setSubtitleOffset(Duration.zero, expected: first),
+      throwsA(PlayerFailure.cancelled),
+    );
+    final second = await switching;
+    expect(timing.subtitleOffset(expected: second), Duration.zero);
+    timing.setSubtitleOffset(SubtitleTiming.limit, expected: second);
+    final off = await select(null);
+    expect(
+      () => timing.setSubtitleOffset(earlier, expected: off),
+      throwsA(PlayerFailure.unsupported),
+    );
+    final again = await select(1);
+    expect(
+      () => timing.subtitleOffset(expected: first),
+      throwsA(PlayerFailure.cancelled),
+    );
+    expect(timing.subtitleOffset(expected: again), earlier);
+    timing.setSubtitleOffset(Duration.zero, expected: again);
+    expect(
+      timing.subtitleOffset(expected: await select(2)),
+      SubtitleTiming.limit,
+    );
+    expect(timing.subtitleOffset(expected: await select(1)), Duration.zero);
+    final previous = await select(2);
+    expect(fixture.requests, ['/timed.mp4']);
+    await player.open(
+      MediaKind.onDemand,
+      fixture.source('/movie.mp4', StreamFormat.mp4),
+    );
+    final fresh = await select(2);
+    expect(
+      () => timing.setSubtitleOffset(earlier, expected: previous),
+      throwsA(PlayerFailure.cancelled),
+    );
+    expect(timing.subtitleOffset(expected: fresh), Duration.zero);
+    expect(fixture.requests, ['/timed.mp4', '/movie.mp4']);
   });
 }

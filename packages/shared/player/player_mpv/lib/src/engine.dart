@@ -159,7 +159,7 @@ const _chunk = 65536;
 const _switchedToSoftware = 2;
 const _poll = Duration(milliseconds: 8);
 
-final class _Engine extends SessionPlayer {
+final class _Engine extends SessionPlayer implements SubtitleTiming {
   _Engine(
     this._policy,
     this._silent,
@@ -247,8 +247,59 @@ final class _Engine extends SessionPlayer {
   }
 
   @override
-  void setTrack(TrackKind kind, int? id) =>
-      _send(kind == TrackKind.audio ? 2 : 3, id ?? 0);
+  void setTrack(TrackKind kind, int? id) {
+    if (kind == TrackKind.audio) return _send(2, id ?? 0);
+    final playback = _currentPlayback!;
+    final previous = playback._selected(3);
+    if (previous == id) return;
+    // mpv's delay belongs to the player. Clear it before changing sid, then
+    // restore the correction for the track actually selected, even on failure.
+    playback._applyDelay(Duration.zero);
+    try {
+      _send(3, id ?? 0);
+      // Invalidate even if Off and re-enable happen within one poll.
+      playback._tracks = null;
+      playback._lastTracks = null;
+    } finally {
+      playback._applyDelay(playback._savedDelay(playback._selected(3)));
+    }
+  }
+
+  _Playback _checkTiming(TracksChanged expected) {
+    final playback = _currentPlayback;
+    if (playback == null ||
+        !identical(expected, playback._tracks) ||
+        playback._selected(3) != expected.subtitle) {
+      throw PlayerFailure.cancelled;
+    }
+    if (playback.tune.kind != MediaKind.onDemand ||
+        expected.subtitle == null ||
+        !expected.capabilities.subtitles.contains(expected.subtitle)) {
+      throw PlayerFailure.unsupported;
+    }
+    return playback;
+  }
+
+  @override
+  Duration subtitleOffset({required TracksChanged expected}) =>
+      _checkTiming(expected)._delay;
+
+  @override
+  void setSubtitleOffset(Duration offset, {required TracksChanged expected}) {
+    final playback = _checkTiming(expected);
+    if (offset < -SubtitleTiming.limit ||
+        offset > SubtitleTiming.limit ||
+        offset.inMicroseconds % Duration.microsecondsPerMillisecond != 0) {
+      throw PlayerFailure.unsupported;
+    }
+    playback._applyDelay(offset);
+    final id = expected.subtitle!;
+    if (offset == Duration.zero) {
+      playback._delays.remove(id);
+    } else {
+      playback._delays[id] = offset;
+    }
+  }
 }
 
 /// A successful software draw can be a resize or caption redraw before
@@ -505,6 +556,19 @@ final class _Playback {
   PlaybackPhase? _phase;
   int? _lastPosition;
   String? _lastTracks;
+  TracksChanged? _tracks;
+  final _delays = <int, Duration>{};
+  Duration _delay = Duration.zero;
+
+  Duration _savedDelay(int? id) => _delays[id] ?? Duration.zero;
+
+  void _applyDelay(Duration delay) {
+    if (_delay == delay) return;
+    engine._send(5, delay.inMilliseconds);
+    _delay = delay;
+    _resized = true;
+  }
+
   SourceVideo? _lastVideo;
   void _observeVideo() {
     final fps = _frameRate(handle);
@@ -596,7 +660,7 @@ final class _Playback {
     if (fingerprint != _lastTracks) {
       _lastTracks = fingerprint;
       engine.publish(
-        TracksChanged(
+        _tracks = TracksChanged(
           id,
           caps,
           aid,

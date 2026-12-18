@@ -178,6 +178,18 @@ final class TracksChanged extends PlayerEvent {
   final int? subtitle;
 }
 
+/// Optional on-demand capability. Both operations require the current track
+/// snapshot and an active subtitle. Offsets belong to one track in one tune.
+abstract interface class SubtitleTiming {
+  static const limit = Duration(seconds: 30);
+
+  Duration subtitleOffset({required TracksChanged expected});
+
+  /// Absolute whole milliseconds. Positive delays captions, negative advances
+  /// them. Zero clears only this track's correction.
+  void setSubtitleOffset(Duration offset, {required TracksChanged expected});
+}
+
 abstract interface class PlayerEngine {
   Stream<PlayerEvent> get events;
 

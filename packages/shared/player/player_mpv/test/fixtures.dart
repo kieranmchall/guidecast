@@ -130,7 +130,7 @@ final class Fixtures {
       } else if (manifests[path] case final content?) {
         response.write(content);
       } else if (RegExp(
-        r'^/(index\.m3u8|part\d+\.ts|classic\.mp4|movie\.(mp4|mkv)|card-(square|wide)\.mkv)$',
+        r'^/(index\.m3u8|part\d+\.ts|classic\.mp4|timed\.mp4|movie\.(mp4|mkv)|card-(square|wide)\.mkv)$',
       ).hasMatch(path)) {
         final file = File('${directory.path}$path');
         final length = await file.length();
