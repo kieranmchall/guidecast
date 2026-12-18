@@ -1,6 +1,6 @@
 # Guidecast product plan
 
-Guidecast is a private IPTV player for one person who wants the same remote-friendly viewing experience at a desk and on a television. The first usable Mac release covers live TV, movies and series together. The other releases carry that experience to Windows and then Android TV. Each installation works independently.
+Guidecast is a private IPTV player for one person who wants the same remote-friendly viewing experience at a desk and on a television. The first usable Mac release covers live TV, movies and series together. Android TV comes next, followed by Windows. Each installation works independently.
 
 ## Delivery order
 
