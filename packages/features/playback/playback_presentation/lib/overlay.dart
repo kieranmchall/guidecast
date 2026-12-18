@@ -138,10 +138,10 @@ class _OverlayState extends State<PlaybackOverlay> {
   String? _programme() {
     final banner = widget.switching?.banner;
     if (banner == null) return null;
-    final progress = banner.progress;
+    final progress = banner.percentage;
     return [
       'Now · ${banner.current ?? 'No listing'}',
-      if (progress != null) '${(progress * 100).floor()}%',
+      if (progress != null) '$progress%',
       'Next · ${banner.next ?? 'No listing'}',
     ].join('   ');
   }

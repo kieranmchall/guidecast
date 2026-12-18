@@ -26,6 +26,10 @@ typedef ChannelBanner = ({
   double? progress,
 });
 
+extension ChannelProgress on ChannelBanner {
+  int? get percentage => progress == null ? null : (progress! * 100).floor();
+}
+
 /// One per full-screen visit. Only identifiers survive an input burst.
 /// All requests still go through the session's normal single-stream path.
 final class ChannelSwitching {
