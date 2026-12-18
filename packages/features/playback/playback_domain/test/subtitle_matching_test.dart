@@ -1,3 +1,4 @@
+import 'package:playback_domain/subtitle_matching.dart';
 import 'package:test/test.dart';
 
 // Offline experiment for #141. IDs are invented and scoped to their source.
@@ -27,6 +28,28 @@ final class _Metadata {
       series != null ||
       number != null ||
       episodeTitle != null;
+
+  SubtitleMetadata get metadata => SubtitleMetadata(
+    isEpisode ? SubtitleMedia.episode : SubtitleMedia.movie,
+    title,
+    language: language,
+    feedLabel: 'Feed',
+    movieId: _source(movieId),
+    episodeId: _source(episodeId),
+    seriesId: _source(series),
+    number: number,
+    episodeTitle: episodeTitle,
+    alternate: alternate,
+    year: year,
+    release: release,
+    framesPerSecond: fps?.toDouble(),
+  );
+
+  static SubtitleId? _source(String? key) {
+    if (key == null) return null;
+    final parts = key.split(':');
+    return SubtitleId(SubtitleSource.values.byName(parts.first), parts.last);
+  }
 }
 
 const _original = _Metadata('Luma 7Q', movieId: 'imdb:m1', year: 1983);
@@ -70,87 +93,7 @@ const _special = _Metadata(
   episodeTitle: 'Arc X7',
 );
 
-String _clean(String title) => title
-    .replaceFirst(RegExp(r'^\[Feed\]\s*'), '')
-    .replaceFirst(RegExp(r'\s+\[(HD|4K)\]$'), '')
-    .toLowerCase()
-    .trim();
-
-// A key from another source supplies neither agreement nor a veto.
-bool _conflict(String? left, String? right) =>
-    left != null &&
-    right != null &&
-    left != right &&
-    left.split(':').first == right.split(':').first;
-
-typedef _Result = ({List<_Metadata> files, bool likely});
-
-_Result _staged(_Metadata query, List<_Metadata> files) {
-  if (query.movieId != null && query.isEpisode) {
-    return (files: [], likely: false);
-  }
-  final names = {
-    _clean(query.title),
-    if (query.alternate case final alternate?) _clean(alternate),
-  }..remove('');
-
-  bool compatible(_Metadata file) {
-    if (file.movieId != null && file.isEpisode) return false;
-    if (_conflict(query.id, file.id)) return false;
-    if (names.isNotEmpty && !names.contains(_clean(file.title))) return false;
-    if (!query.isEpisode) {
-      return query.year == null || file.year == null || query.year == file.year;
-    }
-    if (_conflict(query.series, file.series)) return false;
-    if (query.episodeTitle != null && query.episodeTitle != file.episodeTitle) {
-      return false;
-    }
-    if (query.number == null) {
-      return query.episodeId != null && query.episodeId == file.episodeId;
-    }
-    if (query.number == file.number) return true;
-    // A differently numbered special needs explicit review, even with a title.
-    return query.number?.$1 == 0 &&
-        query.series != null &&
-        query.series == file.series &&
-        query.episodeTitle != null &&
-        file.number?.$1 == 0;
-  }
-
-  final eligible = files.where(compatible);
-  final stages = <bool Function(_Metadata)>[
-    if (query.id != null) (file) => file.id == query.id,
-    if (query.series != null && query.number != null)
-      (file) => file.series == query.series && file.number == query.number,
-    (file) => names.contains(_clean(file.title)),
-  ];
-
-  int score(_Metadata file) =>
-      (query.release != null && query.release == file.release ? 1 : 0) +
-      (query.fps != null && query.fps == file.fps ? 1 : 0);
-
-  for (final stage in stages) {
-    final matches = eligible.where(stage).toList();
-    if (matches.isEmpty) continue;
-    // Preserve the original order within a tie.
-    final ranked = [
-      for (final points in [2, 1, 0])
-        ...matches.where((file) => score(file) == points),
-    ];
-    final top = ranked.first;
-    final unique = ranked.length == 1 || score(top) > score(ranked[1]);
-    final likely =
-        unique &&
-        query.id != null &&
-        query.id == top.id &&
-        (query.series == null || query.series == top.series) &&
-        (query.number == null || query.number == top.number) &&
-        (query.release == null || query.release == top.release) &&
-        (query.fps == null || query.fps == top.fps);
-    return (files: ranked, likely: likely);
-  }
-  return (files: [], likely: false);
-}
+String _clean(String title) => cleanSubtitleTitle(title, feedLabel: 'Feed');
 
 void main() {
   // All strategies receive the same candidate order. Only the tests see the target.
@@ -166,6 +109,17 @@ void main() {
     _otherSpecial,
     _special,
   ];
+
+  // Only the baselines receive a prefiltered list. The real ranker must
+  // enforce language and media type itself on the mixed catalogue.
+  final metadata = [for (final file in catalogue) file.metadata];
+  ({List<_Metadata> files, bool likely}) stagedSearch(_Metadata query) {
+    final matches = rankSubtitles(query.metadata, metadata);
+    return (
+      files: [for (final match in matches) catalogue[match.sourceIndex]],
+      likely: matches.isNotEmpty && matches.first.likely,
+    );
+  }
 
   List<_Metadata> candidates(_Metadata query) => catalogue
       .where(
@@ -183,7 +137,7 @@ void main() {
     bool likely = false,
   }) {
     final files = candidates(query);
-    final staged = _staged(query, files);
+    final staged = stagedSearch(query);
     int rank(Iterable<_Metadata> results) {
       if (results.isEmpty) return 0;
       final index = results.toList().indexOf(target);
@@ -338,7 +292,7 @@ void main() {
       _Metadata('Luma 7Q', language: 'de'),
       _Metadata(''),
     ]) {
-      final result = _staged(query, candidates(query));
+      final result = stagedSearch(query);
       expect(result.files, isEmpty);
       expect(result.likely, isFalse);
     }
