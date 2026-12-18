@@ -385,27 +385,51 @@ class _FavouriteState extends State<FavouriteAction> {
 
 enum _HistoryIntent { watched, unwatched, reload }
 
-final class _HistoryBloc extends Bloc<_HistoryIntent, ViewingState?> {
+sealed class _HistoryState {}
+
+final class _HistoryReady extends _HistoryState {
+  _HistoryReady(this.value);
+  final ViewingState value;
+}
+
+final class _HistoryError extends _HistoryState {
+  _HistoryError(this.failure, this.retry);
+  final HistoryFailure failure;
+  final _HistoryIntent retry;
+
+  String get message {
+    final explanation = switch (retry) {
+      _HistoryIntent.reload => 'Couldn’t read watch progress.',
+      _HistoryIntent.watched => 'Couldn’t mark as watched.',
+      _HistoryIntent.unwatched => 'Couldn’t mark as unwatched.',
+    };
+    return '$explanation (${failure.code})';
+  }
+}
+
+final class _HistoryBloc extends Bloc<_HistoryIntent, _HistoryState> {
   _HistoryBloc(ManageHistory history, ViewingId id, bool Function() allowed)
     : super(_read(history, id)) {
     on<_HistoryIntent>((intent, emit) {
       if (!allowed()) return;
-      try {
-        if (intent != _HistoryIntent.reload) {
+      if (intent != _HistoryIntent.reload) {
+        try {
           history.mark(id, watched: intent == _HistoryIntent.watched);
+        } on HistoryFailure catch (failure) {
+          emit(_HistoryError(failure, intent));
+          return;
         }
-        emit(history.read(id));
-      } on HistoryFailure {
-        emit(null);
       }
+      // A failed refresh after a committed edit retries only the read.
+      emit(_read(history, id));
     }, transformer: (events, mapper) => events.asyncExpand(mapper));
   }
 
-  static ViewingState? _read(ManageHistory history, ViewingId id) {
+  static _HistoryState _read(ManageHistory history, ViewingId id) {
     try {
-      return history.read(id);
-    } on HistoryFailure {
-      return null;
+      return _HistoryReady(history.read(id));
+    } on HistoryFailure catch (failure) {
+      return _HistoryError(failure, _HistoryIntent.reload);
     }
   }
 }
@@ -442,24 +466,22 @@ class _ViewingActionsState extends State<ViewingActions> {
 
   @override
   Widget build(BuildContext context) =>
-      BlocBuilder<_HistoryBloc, ViewingState?>(
+      BlocBuilder<_HistoryBloc, _HistoryState>(
         bloc: _bloc,
-        builder: (_, state) {
-          if (state == null)
+        builder: (_, result) {
+          if (result is _HistoryError)
             return GcForm(
               children: [
-                const GcStatus(
-                  message: 'Watch progress unavailable.',
-                  kind: GcStatusKind.error,
-                ),
+                GcStatus(message: result.message, kind: GcStatusKind.error),
                 GcButton(
                   label: 'Retry progress',
                   autofocus: widget.focus == null,
                   focusNode: widget.focus,
-                  onPressed: () => _bloc.add(_HistoryIntent.reload),
+                  onPressed: () => _bloc.add(result.retry),
                 ),
               ],
             );
+          final state = (result as _HistoryReady).value;
           final position = state.position;
           return GcForm(
             children: [

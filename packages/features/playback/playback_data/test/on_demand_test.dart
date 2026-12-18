@@ -87,6 +87,82 @@ final class _DelayedSeek extends SessionPlayer {
 }
 
 void main() {
+  test(
+    'resume failures preserve the checkpoint and release the tune',
+    () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Item')])
+        ..commit();
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+      );
+      const item = OnDemandTarget('1', 'Item', format: 'mp4');
+      Future<void> check(ResumeStep step, String code) async {
+        final driver = _DelayedSeek();
+        addTearDown(driver.dispose);
+        final finished = <bool>[];
+        final session = XtreamOnDemandSession(
+          driver,
+          db,
+          vault,
+          OriginPolicy(),
+          beginHistory: (_) {
+            if (step == ResumeStep.read)
+              throw const ResumeFailure(ResumeStep.read, ProgressCause.storage);
+            if (step == ResumeStep.open) throw StateError('sensitive-fixture');
+            if (step == ResumeStep.restart)
+              throw const ResumeFailure(ResumeStep.restart, ProgressCause.busy);
+            return (
+              resume: const Duration(seconds: 50),
+              observe: (_, _) => fail('No confirmed position'),
+              flush: () => fail('No confirmed position'),
+              finish: finished.add,
+            );
+          },
+        );
+        addTearDown(session.stop);
+        final result = session.play(item, () => true).last;
+        await Future<void>.delayed(Duration.zero);
+        if (step != ResumeStep.read &&
+            step != ResumeStep.open &&
+            step != ResumeStep.restart) {
+          if (step != ResumeStep.unavailable) driver.tracks(true);
+          await Future<void>.delayed(Duration.zero);
+          if (step == ResumeStep.ended) driver.ended(driver.tune);
+          if (step == ResumeStep.interrupted)
+            driver.fail(driver.tune, PlayerFailure.decode);
+        }
+        final event = await result;
+        expect(event.phase, OnDemandPhase.failed);
+        expect(event.resumeFailure?.step, step);
+        expect(event.resumeFailure?.code, code);
+        expect(event.information, isNull);
+        expect(event.toString(), isNot(contains('sensitive-fixture')));
+        if (finished.isNotEmpty) {
+          expect(finished, [false]);
+          expect(driver.tune.active, isFalse);
+        }
+      }
+
+      for (final (step, code) in [
+        (ResumeStep.read, 'W105'),
+        (ResumeStep.open, 'W400'),
+        (ResumeStep.restart, 'W502'),
+        (ResumeStep.ended, 'R104'),
+        (ResumeStep.interrupted, 'R105'),
+      ]) {
+        await check(step, code);
+      }
+      await Future.wait([
+        check(ResumeStep.timeout, 'R102'),
+        check(ResumeStep.unavailable, 'R101'),
+      ]);
+    },
+  );
   group('manual seek and player ownership', () {
     const item = OnDemandTarget('1', 'Item', format: 'mp4');
     late _DelayedSeek driver;
@@ -217,9 +293,14 @@ void main() {
         );
         addTearDown(session.stop);
         final phases = <OnDemandPhase>[];
+        final problems = <String>[];
         final subscription = session
             .play(const OnDemandTarget('1', 'Item', format: 'mp4'), () => true)
-            .listen((value) => phases.add(value.phase));
+            .listen((value) {
+              phases.add(value.phase);
+              if (value.resumeFailure case final failure?)
+                problems.add(failure.code);
+            });
         addTearDown(subscription.cancel);
         await Future<void>.delayed(Duration.zero);
         expect(phases, isNot(contains(OnDemandPhase.playing)));
@@ -233,6 +314,7 @@ void main() {
         expect(phases, isNot(contains(OnDemandPhase.playing)));
         if (reject) {
           expect(phases.last, OnDemandPhase.failed);
+          expect(problems, ['R103']);
         } else {
           expect(driver.seeks, [saved]);
           driver.sample(start + 2);

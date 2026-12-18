@@ -24,6 +24,7 @@ void main() {
       phase: OnDemandPhase.playing,
       position: position,
       information: null,
+      resumeFailure: null,
       seek: true,
     );
     use.toggle(playing);
@@ -31,6 +32,7 @@ void main() {
       phase: OnDemandPhase.paused,
       position: position,
       information: null,
+      resumeFailure: null,
       seek: true,
     ));
     use.jump(playing, false);
@@ -39,6 +41,7 @@ void main() {
       phase: OnDemandPhase.playing,
       position: position,
       information: null,
+      resumeFailure: null,
       seek: false,
     ), true);
     use.stop();

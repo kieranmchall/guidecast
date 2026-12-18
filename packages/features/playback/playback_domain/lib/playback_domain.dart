@@ -94,7 +94,49 @@ final class PlaybackInformation {
   }
 }
 
+/// The host translates local history errors without forwarding exception text.
+enum ProgressCause {
+  invalid('01'),
+  busy('02'),
+  closed('03'),
+  finished('04'),
+  storage('05'),
+  migration('06'),
+  inaccessible('07'),
+  unknown('00');
+
+  const ProgressCause(this.suffix);
+  final String suffix;
+}
+
+enum ResumeStep {
+  read('W1'),
+  open('W4'),
+  restart('W5'),
+  unavailable('R101'),
+  timeout('R102'),
+  rejected('R103'),
+  ended('R104'),
+  interrupted('R105'),
+  unknown('R100');
+
+  const ResumeStep(this.code);
+  final String code;
+}
+
+final class ResumeFailure implements Exception {
+  const ResumeFailure(this.step, [this.cause]);
+  final ResumeStep step;
+  final ProgressCause? cause;
+  String get code => switch (step) {
+    ResumeStep.read || ResumeStep.open || ResumeStep.restart =>
+      '${step.code}${(cause ?? ProgressCause.unknown).suffix}',
+    _ => step.code,
+  };
+}
+
 typedef OnDemandProgress = ({
+  ResumeFailure? resumeFailure,
   PlaybackInformation? information,
   OnDemandPhase phase,
   Duration position,

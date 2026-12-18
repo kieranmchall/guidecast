@@ -37,7 +37,38 @@ abstract interface class FavouriteRepository {
 typedef ViewingId = ({String listing, String? episode});
 typedef ViewingState = ({Duration? position, bool watched});
 
-enum HistoryFailure implements Exception { unavailable }
+enum HistoryOperation {
+  read('W1'),
+  markWatched('W2'),
+  markUnwatched('W3'),
+  open('W4'),
+  restart('W5'),
+  checkpoint('W6');
+
+  const HistoryOperation(this.prefix);
+  final String prefix;
+}
+
+enum HistoryCause {
+  invalid('01'),
+  busy('02'),
+  closed('03'),
+  finished('04'),
+  storage('05'),
+  migration('06'),
+  inaccessible('07'),
+  unknown('00');
+
+  const HistoryCause(this.suffix);
+  final String suffix;
+}
+
+final class HistoryFailure implements Exception {
+  const HistoryFailure(this.operation, this.cause);
+  final HistoryOperation operation;
+  final HistoryCause cause;
+  String get code => '${operation.prefix}${cause.suffix}';
+}
 
 abstract interface class HistoryRepository {
   ViewingState read(ViewingId id);

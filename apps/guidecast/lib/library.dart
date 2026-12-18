@@ -96,10 +96,31 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           session.vault,
           session.origins,
           beginHistory: (item) {
-            final recorder = _history.begin((
-              listing: item.providerId,
-              episode: item.episode?.id,
-            ), restart: item.restart);
+            late final ViewingSession recorder;
+            try {
+              recorder = _history.begin((
+                listing: item.providerId,
+                episode: item.episode?.id,
+              ), restart: item.restart);
+            } on HistoryFailure catch (failure) {
+              throw ResumeFailure(
+                switch (failure.operation) {
+                  HistoryOperation.read => ResumeStep.read,
+                  HistoryOperation.restart => ResumeStep.restart,
+                  _ => ResumeStep.open,
+                },
+                switch (failure.cause) {
+                  HistoryCause.invalid => ProgressCause.invalid,
+                  HistoryCause.busy => ProgressCause.busy,
+                  HistoryCause.closed => ProgressCause.closed,
+                  HistoryCause.finished => ProgressCause.finished,
+                  HistoryCause.storage => ProgressCause.storage,
+                  HistoryCause.migration => ProgressCause.migration,
+                  HistoryCause.inaccessible => ProgressCause.inaccessible,
+                  HistoryCause.unknown => ProgressCause.unknown,
+                },
+              );
+            }
             return (
               resume: recorder.resume,
               observe: recorder.observe,

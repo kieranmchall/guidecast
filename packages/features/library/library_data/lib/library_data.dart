@@ -102,37 +102,55 @@ final class StoredFavourites implements FavouriteRepository {
   });
 }
 
+T _historyAction<T>(HistoryOperation operation, T Function() action) {
+  try {
+    return action();
+  } on HistoryFailure {
+    rethrow;
+  } catch (error) {
+    throw HistoryFailure(operation, switch (error) {
+      DatabaseFailure.invalid => HistoryCause.invalid,
+      DatabaseFailure.busy => HistoryCause.busy,
+      DatabaseFailure.closed => HistoryCause.closed,
+      DatabaseFailure.finished => HistoryCause.finished,
+      DatabaseFailure.storage => HistoryCause.storage,
+      DatabaseFailure.migration => HistoryCause.migration,
+      _ => HistoryCause.unknown,
+    });
+  }
+}
+
 final class StoredHistory implements HistoryRepository {
   StoredHistory(LocalDatabase database) : _store = database.progress;
   final ProgressStore _store;
 
-  T _use<T>(ViewingId id, T Function(ProgressKey) action) {
-    try {
-      final episode = id.episode;
-      return action(
-        episode == null
-            ? ProgressKey.movie(id.listing)
-            : ProgressKey.episode(id.listing, episode),
-      );
-    } on DatabaseFailure {
-      throw HistoryFailure.unavailable;
-    }
-  }
+  ProgressKey _key(ViewingId id) => id.episode == null
+      ? ProgressKey.movie(id.listing)
+      : ProgressKey.episode(id.listing, id.episode!);
 
   @override
-  ViewingState read(ViewingId id) => _use(id, (key) {
-    final row = _store.read(key);
+  ViewingState read(ViewingId id) => _historyAction(HistoryOperation.read, () {
+    final row = _store.read(_key(id));
     return (position: row?.position, watched: row?.watched ?? false);
   });
 
   @override
-  void mark(ViewingId id, DateTime? watchedAt) => _use(id, (key) {
-    if (!_store.markWatched(key, watchedAt)) throw HistoryFailure.unavailable;
-  });
+  void mark(ViewingId id, DateTime? watchedAt) {
+    final operation = watchedAt == null
+        ? HistoryOperation.markUnwatched
+        : HistoryOperation.markWatched;
+    _historyAction(operation, () {
+      if (!_store.markWatched(_key(id), watchedAt)) {
+        throw HistoryFailure(operation, HistoryCause.inaccessible);
+      }
+    });
+  }
 
   @override
-  HistoryWriter begin(ViewingId id, {required bool restart}) =>
-      _use(id, (key) => _StoredWriter(_store.begin(key, restart: restart)));
+  HistoryWriter begin(ViewingId id, {required bool restart}) => _historyAction(
+    restart ? HistoryOperation.restart : HistoryOperation.open,
+    () => _StoredWriter(_store.begin(_key(id), restart: restart)),
+  );
 }
 
 final class _StoredWriter implements HistoryWriter {
@@ -140,18 +158,15 @@ final class _StoredWriter implements HistoryWriter {
   final ProgressWriter _writer;
 
   @override
-  bool save(Duration? position, DateTime at) {
-    try {
-      if (position == Duration.zero) return _writer.clearPosition();
-      return _writer.save(
-        position == null
-            ? WatchProgress.watched(at)
-            : WatchProgress.resume(position, at),
-      );
-    } on DatabaseFailure {
-      throw HistoryFailure.unavailable;
-    }
-  }
+  bool save(Duration? position, DateTime at) =>
+      _historyAction(HistoryOperation.checkpoint, () {
+        if (position == Duration.zero) return _writer.clearPosition();
+        return _writer.save(
+          position == null
+              ? WatchProgress.watched(at)
+              : WatchProgress.resume(position, at),
+        );
+      });
 
   @override
   void close() => _writer.close();

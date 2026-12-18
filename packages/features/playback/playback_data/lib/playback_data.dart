@@ -65,7 +65,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
     PlaybackInformation? information;
     var position = Duration.zero;
     var phase = OnDemandPhase.loading;
-    void report(OnDemandPhase next) {
+    void report(OnDemandPhase next, [ResumeFailure? problem]) {
       if (out.isClosed) return;
       phase = next;
       final active =
@@ -73,6 +73,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
       if (active && resume != null) return;
       out.add((
         phase: phase,
+        resumeFailure: problem,
         position: position,
         seek: seek,
         information: active ? information : null,
@@ -80,8 +81,18 @@ final class XtreamOnDemandSession implements OnDemandSession {
       if (phase.terminal) _release(ended: phase == OnDemandPhase.ended);
     }
 
+    void resumeFailed(ResumeFailure problem) {
+      if (!permitted()) return report(OnDemandPhase.denied);
+      report(OnDemandPhase.failed, problem);
+    }
+
     void failure(Object reason) {
       if (!permitted()) return report(OnDemandPhase.denied);
+      // Drivers can report a decode error while the seek is pending.
+      // That alone does not establish rejection of the seek command.
+      if (resumeSent && resume != null && reason == PlayerFailure.decode) {
+        return resumeFailed(const ResumeFailure(ResumeStep.interrupted));
+      }
       report(switch (reason) {
         PlayerFailure.authentication => OnDemandPhase.rejected,
         PlayerFailure.refused ||
@@ -100,15 +111,28 @@ final class XtreamOnDemandSession implements OnDemandSession {
         return;
       _resumeDeadline ??= Timer(
         _resumeTimeout,
-        () => report(OnDemandPhase.failed),
+        () => resumeFailed(
+          ResumeFailure(
+            resumeSent ? ResumeStep.timeout : ResumeStep.unavailable,
+          ),
+        ),
       );
       // Some containers expose seeking only after the first playback event.
       if (!seek) return;
       try {
         _engine.seek(target);
         resumeSent = true;
+      } on PlayerFailure catch (reason) {
+        if (reason == PlayerFailure.unsupported) {
+          return resumeFailed(const ResumeFailure(ResumeStep.rejected));
+        }
+        if (reason == PlayerFailure.unavailable ||
+            reason == PlayerFailure.closed) {
+          return resumeFailed(const ResumeFailure(ResumeStep.unavailable));
+        }
+        failure(reason);
       } catch (_) {
-        report(OnDemandPhase.failed);
+        resumeFailed(const ResumeFailure(ResumeStep.unknown));
       }
     }
 
@@ -128,7 +152,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
           }
           if (out.isClosed) return;
           if (phase == PlaybackPhase.ended && resume != null) {
-            report(OnDemandPhase.failed);
+            resumeFailed(const ResumeFailure(ResumeStep.ended));
             return;
           }
           if (phase == PlaybackPhase.paused) _history?.flush();
@@ -189,7 +213,15 @@ final class XtreamOnDemandSession implements OnDemandSession {
           return report(OnDemandPhase.unsupported);
         }
         if (!permitted()) return report(OnDemandPhase.denied);
-        _history = beginHistory?.call(item);
+        try {
+          _history = beginHistory?.call(item);
+        } on ResumeFailure catch (problem) {
+          return resumeFailed(problem);
+        } catch (_) {
+          return resumeFailed(
+            ResumeFailure(item.restart ? ResumeStep.restart : ResumeStep.open),
+          );
+        }
         resume = _history?.resume;
         await _engine.open(MediaKind.onDemand, (tune) async {
           if (out.isClosed || !tune.active) throw PlayerFailure.cancelled;
@@ -272,6 +304,7 @@ final class XtreamOnDemandSession implements OnDemandSession {
   void stop() {
     _output?.add((
       phase: OnDemandPhase.cancelled,
+      resumeFailure: null,
       position: Duration.zero,
       seek: false,
       information: null,

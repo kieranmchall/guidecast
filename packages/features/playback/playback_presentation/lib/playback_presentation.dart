@@ -10,10 +10,11 @@ import 'package:playback_domain/playback_domain.dart';
 
 part 'overlay.dart';
 
-enum _Control { play, toggle, rewind, forward }
+enum _Control { play, startOver, toggle, rewind, forward }
 
 const _opening = (
   phase: OnDemandPhase.loading,
+  resumeFailure: null,
   position: Duration.zero,
   seek: false,
   information: null,
@@ -29,10 +30,15 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
       final current = state;
       try {
         switch (event) {
+          case _Control.startOver:
           case _Control.play:
             _subscription?.cancel();
             emit(_opening);
-            final restart = _restart || current.phase == OnDemandPhase.ended;
+            final restart =
+                _restart ||
+                event == _Control.startOver ||
+                current.phase == OnDemandPhase.ended ||
+                current.resumeFailure?.step == ResumeStep.restart;
             _restart = false;
             _subscription = watch
                 .start(restart ? item.fromStart() : item, allowed)
@@ -49,6 +55,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
         watch.stop();
         emit((
           phase: OnDemandPhase.failed,
+          resumeFailure: null,
           position: Duration.zero,
           seek: false,
           information: null,
@@ -69,6 +76,21 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
   }
 }
 
+String _resumeMessage(ResumeFailure failure) {
+  final explanation = switch (failure.step) {
+    ResumeStep.read => 'Couldn’t read watch progress.',
+    ResumeStep.open => 'Couldn’t open watch progress.',
+    ResumeStep.restart => 'Couldn’t clear the saved position.',
+    ResumeStep.unavailable => 'Seeking is unavailable.',
+    ResumeStep.timeout => 'Timed out reaching the saved position.',
+    ResumeStep.rejected => 'The player rejected the saved position.',
+    ResumeStep.ended => 'Playback ended before the saved position.',
+    ResumeStep.interrupted => 'Playback stopped while resuming.',
+    ResumeStep.unknown => 'Couldn’t resume from the saved position.',
+  };
+  return '$explanation (${failure.code})';
+}
+
 Future<void> showOnDemand(
   BuildContext context,
   WatchOnDemand watch,
@@ -87,11 +109,15 @@ Future<void> showOnDemand(
         bloc: player,
         builder: (_, progress) {
           final phase = progress.phase;
+          final problem = progress.resumeFailure;
           final kind = item.episode == null ? 'movie' : 'episode';
           final message = switch (phase) {
             OnDemandPhase.loading => 'Opening $kind…',
             OnDemandPhase.buffering => 'Buffering…',
-            OnDemandPhase.failed => 'Couldn’t play this $kind.',
+            OnDemandPhase.failed =>
+              problem == null
+                  ? 'Couldn’t play this $kind.'
+                  : _resumeMessage(problem),
             OnDemandPhase.denied => 'Access to this $kind is restricted.',
             OnDemandPhase.redirectBlocked =>
               'Playback blocked by security policy.',
@@ -117,6 +143,11 @@ Future<void> showOnDemand(
                   label: phase == OnDemandPhase.failed ? 'Retry' : 'Replay',
                   focusNode: primary,
                   onPressed: () => player.add(_Control.play),
+                ),
+              if (problem != null && problem.step != ResumeStep.restart)
+                GcButton(
+                  label: 'Start over',
+                  onPressed: () => player.add(_Control.startOver),
                 ),
               if (message == null) ...[
                 GcButton(
