@@ -38,6 +38,53 @@ final class ManageProtection {
     }
   }
 
+  /// Permission to edit the account never grants access to a group.
+  /// A background transition or relock retires even a completed PIN check.
+  bool Function() accountGuard() {
+    final generation = _generation;
+    return () => !_closed && _away == null && generation == _generation;
+  }
+
+  Future<Decision> authorizeAccount(String current) {
+    final valid = accountGuard();
+    if (_pending != null || !valid()) return Future.value(Decision.cancelled);
+    Future<Decision> authorize() async {
+      try {
+        final required = await configured();
+        if (!valid()) return Decision.cancelled;
+        if (!required) return Decision.accepted;
+        final result = await _verify(current, () => !valid());
+        if (!valid()) return Decision.cancelled;
+        if (result == Decision.accepted) {
+          _store.record((failures: 0, retryAfter: null));
+        }
+        return result;
+      } catch (_) {
+        return Decision.unavailable;
+      }
+    }
+
+    return _pending = authorize().whenComplete(() {
+      _pending = null;
+    });
+  }
+
+  Future<Decision> _verify(String current, bool Function() expired) async {
+    if (!validPin(current)) return Decision.invalid;
+    final attempts = _store.attempts;
+    if (attempts.retryAfter?.isAfter(now()) ?? false) return Decision.throttled;
+    final valid = await _store.matches(current);
+    if (expired()) return Decision.cancelled;
+    if (!valid) {
+      final updated = failedAttempt(attempts.failures, now());
+      _store.record(updated);
+      return updated.retryAfter == null
+          ? Decision.incorrect
+          : Decision.throttled;
+    }
+    return Decision.accepted;
+  }
+
   Future<Decision> submit(
     Challenge request, {
     String current = '',
@@ -71,19 +118,8 @@ final class ManageProtection {
       if (action == Action.setPin) {
         if (await configured()) return Decision.unavailable;
       } else {
-        if (!validPin(current)) return Decision.invalid;
-        final attempts = _store.attempts;
-        if (attempts.retryAfter?.isAfter(now()) ?? false)
-          return Decision.throttled;
-        final valid = await _store.matches(current);
-        if (expired()) return Decision.cancelled;
-        if (!valid) {
-          final updated = failedAttempt(attempts.failures, now());
-          _store.record(updated);
-          return updated.retryAfter == null
-              ? Decision.incorrect
-              : Decision.throttled;
-        }
+        final result = await _verify(current, expired);
+        if (result != Decision.accepted) return result;
       }
       if (expired()) return Decision.cancelled;
       _store.record((failures: 0, retryAfter: null));

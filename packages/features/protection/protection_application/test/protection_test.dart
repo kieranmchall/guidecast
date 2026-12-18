@@ -67,6 +67,44 @@ void main() {
     policy = session();
   });
   tearDown(() => policy.close());
+  test(
+    'account authorization shares throttling and never unlocks a group',
+    () async {
+      expect(await policy.authorizeAccount(''), Decision.accepted);
+      store.synthetic = '1234';
+      store.protected.add(a);
+      expect(await policy.authorizeAccount(''), Decision.invalid);
+      expect(await policy.authorizeAccount('1234'), Decision.accepted);
+      expect(store.grants, isEmpty);
+      for (var i = 0; i < 2; i++) {
+        expect(await policy.authorizeAccount('1111'), Decision.incorrect);
+      }
+      expect(await policy.submit(open, current: '1111'), Decision.throttled);
+      expect(await policy.authorizeAccount('1234'), Decision.throttled);
+      expect(store.grants, isEmpty);
+    },
+  );
+
+  test(
+    'pending PIN and verified edit expire on background or relock',
+    () async {
+      store.synthetic = '1234';
+      final guard = policy.accountGuard();
+      final verification = store.delayed = Completer<bool>();
+      final attempt = policy.authorizeAccount('1234');
+      await Future<void>.delayed(Duration.zero);
+      expect(await policy.submit(open, current: '1234'), Decision.cancelled);
+      policy.background(policy.relock);
+      verification.complete(true);
+      expect(await attempt, Decision.cancelled);
+      policy.resume();
+      expect(guard(), isFalse);
+      final second = policy.accountGuard();
+      policy.relock();
+      expect(second(), isFalse);
+    },
+  );
+
   test('backgrounding while deriving a replacement preserves the existing verifier', () async {
     store.synthetic = '1234';
     final ready = store.ready = Completer<void>();
