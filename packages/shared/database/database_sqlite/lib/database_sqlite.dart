@@ -1326,15 +1326,20 @@ final class _SqliteStore implements LocalDatabase {
     final total = count(kind);
     if (total == null) return null;
     return _storage(() {
-      final where = _filter(LibraryPage(kind, group: group));
-      if (where == '1') return total;
-      return _db.select(
-            'SELECT COUNT(*) n FROM channels c WHERE c.kind=? AND $where',
-            [
-              kind.name,
-              if (group != null && group != LibraryPage.favourites) group,
-            ],
-          ).single['n']
+      final page = LibraryPage(kind, group: group);
+      final grouped = group != null && group != LibraryPage.favourites;
+      final source = grouped
+          ? groupedSource(
+              includeHidden: false,
+              restricted: hasProtection || resetPending,
+            )
+          : _filter(page);
+      if (!grouped && source == '1') return total;
+      final from = grouped ? source : 'channels c WHERE c.kind=? AND $source';
+      return _db.select('SELECT COUNT(*) n FROM $from', [
+            kind.name,
+            if (grouped) group,
+          ]).single['n']
           as int;
     });
   }
@@ -1352,12 +1357,21 @@ final class _SqliteStore implements LocalDatabase {
     return _storage(() {
       // Start with the saved keys. An empty or sparse favourites shelf
       // must not walk the entire catalogue on every local invalidation.
-      final source = page.group == LibraryPage.favourites
+      final grouped =
+          page.group != null && page.group != LibraryPage.favourites;
+      final source = grouped
+          ? groupedSource(
+              includeHidden: page.includeHidden,
+              restricted: hasProtection || resetPending,
+            )
+          : page.group == LibraryPage.favourites
           ? '''favourites f CROSS JOIN channels c ON c.kind=f.kind AND c.id=f.id
              WHERE f.kind=? AND $_allowed'''
           : 'channels c WHERE c.kind=? AND ${_filter(page)}';
       final rows = _db.select(
-        '''
+        grouped
+            ? groupedPageSql(source)
+            : '''
         WITH slice AS (SELECT c.* FROM $source ORDER BY c.position LIMIT ? OFFSET ?)
         SELECT s.*,m.group_id FROM slice s LEFT JOIN memberships m
         ON s.kind=m.kind AND s.id=m.id ORDER BY s.position,m.position

@@ -60,6 +60,20 @@ void main() {
           .map((r) => r['detail'])
           .join('\n');
 
+      for (final restricted in [false, true]) {
+        final group = groupedSource(
+          includeHidden: false,
+          restricted: restricted,
+        );
+        for (final plan in [
+          explain('SELECT COUNT(*) FROM $group', ['live', 'group']),
+          explain(groupedPageSql(group), ['live', 'group', 5, 0]),
+        ]) {
+          expect(plan, contains('by_group (kind=? AND group_id=?)'));
+          expect(plan, isNot(contains('SCAN selected')));
+          expect(plan, isNot(contains('SCAN c')));
+        }
+      }
       final search = explain(programmeSearchSql, ['first', 7, 0]);
       final guide = explain(guideWindowSql, ['provider', 'a', 1, 0, 100]);
       final titles = explain(titleSearchSql, ['movies', 'film', 7, 0]);
@@ -165,6 +179,55 @@ void main() {
       );
       db.reset();
       expect(inspect.select('SELECT 1 FROM guide_search'), isEmpty);
+    },
+  );
+
+  test(
+    'group-first pages respect order, hidden groups, shared locks and reset',
+    () {
+      final dir = Directory.systemTemp.createTempSync('guidecast_group_page_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final db = openLocalDatabase('${dir.path}/library.sqlite');
+      addTearDown(db.close);
+      const kind = LibraryKind.movies;
+      final main = LibraryKey(kind, 'a'), other = LibraryKey(kind, 'b');
+      db.beginSection(kind)
+        ..stage([
+          GroupRow('a', 'A'),
+          GroupRow('b', 'B'),
+          ListingRow('99', 'Shared', groups: ['b', 'a']),
+          ListingRow('1', 'First', groups: ['a']),
+          ListingRow('42', 'Other', groups: ['b']),
+          ListingRow('12', 'Last', groups: ['a']),
+        ])
+        ..commit();
+      List<ListingRow> page({bool hidden = false, int offset = 0}) =>
+          db.listings(
+            LibraryPage(
+              kind,
+              group: 'a',
+              limit: 2,
+              offset: offset,
+              includeHidden: hidden,
+            ),
+          );
+      expect(db.visibleCount(kind, group: 'a'), 3);
+      expect(page().map((row) => row.id), ['99', '1']);
+      expect(page().first.groups, ['b', 'a']);
+      expect(page(offset: 2).single.id, '12');
+      db.setProtected(other, enabled: true);
+      expect(db.visibleCount(kind, group: 'a'), 2);
+      expect(page(offset: 1).single.id, '12');
+      db.changeGroup(main, GroupChange.hide);
+      expect(db.visibleCount(kind, group: 'a'), 0);
+      expect(page(), isEmpty);
+      expect(page(hidden: true).map((r) => r.id), ['1', '12']);
+      db.unlockGroup(other);
+      expect(page(hidden: true).first.id, '99');
+      db.relockGroups();
+      expect(page(hidden: true).first.id, '1');
+      db.reset(keepPending: true);
+      expect(page(hidden: true), isEmpty);
     },
   );
 }

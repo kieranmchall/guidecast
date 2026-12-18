@@ -36,8 +36,9 @@ on Debian 13, Linux 6.18.64 x86-64, AMD EPYC 9V74, four shared CPU cores
 of quota and a 16 GiB memory limit. SQLite ran on tmpfs, excluding physical
 disk latency. Both snapshots contained 20,000 channels, 100,000 movies,
 20,000 series and 1,000,000 slots. Independent SQLite counts agreed.
-The later fixture safety patch changes opt-in, paths and preflight checks
-only. The queries, publication code, inputs and timing probes are unchanged.
+This baseline predates the fixture guard, grouped page optimisation and
+stricter raster and playback probes. Do not count it as validation of the
+new continuity assertions.
 
 The shared host was busy during this AOT run. Import took 16.576 s and
 refresh took 22.039 s. The seeded file occupied 176,934,912 bytes. Peak
@@ -65,6 +66,7 @@ channel. On the full fixture a pilot query was still running after 62 seconds.
 
 | Query | Relevant plan steps with SQLite v14 schema |
 | --- | --- |
+| Grouped page and count | `by_group (kind=? AND group_id=?)`, then per-listing joins. The page sorts provider order keys before loading metadata. |
 | Listing substring | `SEARCH c USING INDEX sqlite_autoindex_channels_1 (kind=?)` in provider order, then page |
 | Programme candidates | `SEARCH z USING PRIMARY KEY (channel=?)`, `station_sources (channel=?)` |
 | Programme matches | `by_interval (source=? AND channel=?)`, duplicate guard on `(source,channel,start)` |
@@ -136,8 +138,9 @@ original directory by absolute path.
 
 The desktop window is 1024 × 768 and the TV layout is 1280 × 720. The host
 uses a fake vault, an offline catalogue transport and one loopback stream.
-The clock starts immediately before process launch. Readiness requires a
-rasterised first frame, Home tiles and active focus. Arrow inputs enter through
+The clock starts immediately before process launch. Readiness uses the
+first raster finish that matches a painted frame with Home tiles and a
+focused control. Arrow inputs enter through
 Flutter key data. Search starts at the text field change callback. Each
 rendered sample pairs the observed transition with the corresponding Flutter
 frame’s raster finish time. Missing frames, incorrect guide selection or lost focus
@@ -152,14 +155,19 @@ Search UI paint. The idle `search_us` series includes Search UI paint.
 The scrolling run reports how many of the 100 actions started before
 publication completed.
 
-Playback evidence covers the selected audio track, changing decoded video
-frames, player generations, playback position and request counts. Silent
-output cannot verify what a listener heard. The Linux TV layout does not
+The current probe requires active audio selection, the playing phase and a
+single generation throughout the measurement. It matches changed image
+identities under the mounted video preview to completed raster timings.
+Both the rendered image and player position must advance during publication
+and again after it completes. Report the longest, leading and trailing
+gaps for each. A gap over one second fails this synthetic continuity check.
+The shorter gaps remain visible in the output. Silent playback cannot
+verify what a listener heard. The Linux TV layout does not
 measure an Android TV device. The primary Mac and a lower-end physical TV
 remain optional device checks using the same counts and targets.
 
 
-### Cloud release observations
+### Cloud release baseline at `e151896`
 
 The host used Flutter release mode on a virtual Linux display with software
 rendering. The desktop and TV layouts ran on the same machine. Each launch
@@ -187,7 +195,8 @@ in-playback search series reached 909.871 ms.
 
 For desktop / TV scrolling respectively, refresh took 29.867 / 30.630 s,
 position advanced 30.920 / 31.760 s and 756 / 794 changed video frames were
-observed. The largest measured frame gaps were 265.663 / 165.738 ms. Each
+observed in the decoded feed. Those samples did not establish repaint.
+The largest measured frame gaps were 265.663 / 165.738 ms. Each
 run used one playlist open, one player generation and 21 segment requests,
 with audio selected, no phase transitions during the measured interval
 and no player failure. Silent playback leaves audible continuity unverified.
@@ -195,5 +204,10 @@ and no player failure. Silent playback leaves audible continuity unverified.
 A separate synthetic SQL comparison of 100 paged offsets in one group
 measured live listing p95 of 24.02 ms and movie listing p95 of 143.18 ms.
 Starting from the group membership index yielded identical sample rows at
-4.20 ms and 28.50 ms respectively. This is a potential follow-up. The
-comparison does not establish the cause of the periodic desktop stalls.
+4.20 ms and 28.50 ms respectively. This comparison motivated the grouped
+query change. These are SQL prototype timings. They do not establish the
+cause of the periodic desktop stalls.
+
+A follow-up instrumented guide run still measured 121.08 ms p95. Of the
+15 inputs over 100 ms, 13 coincided with CPU throttling and one coincided
+with a media segment request. These correlations do not identify a cause.

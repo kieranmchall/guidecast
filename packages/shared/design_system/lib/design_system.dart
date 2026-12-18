@@ -45,3 +45,4 @@ export 'src/video.dart'
         GcVideoPicture,
         GcVideoComposer,
         GcVideoFeed;
+export 'src/release_probe.dart' show GcReleaseProbe;

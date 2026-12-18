@@ -74,3 +74,30 @@ AND NOT EXISTS (
 )
 ORDER BY c.position,p.start,p.rowid LIMIT ? OFFSET ?
 ''';
+
+// A (kind, id, group_id) membership is unique. Starting at the group
+// avoids probing every listing of that kind for a small visible page.
+// Keep the full lock predicate across ALL memberships, before pagination.
+String groupedSource({required bool includeHidden, required bool restricted}) =>
+    '''
+memberships selected CROSS JOIN channels c
+  ON c.kind=selected.kind AND c.id=selected.id
+LEFT JOIN group_preferences gp
+  ON gp.kind=selected.kind AND gp.id=selected.group_id
+WHERE selected.kind=? AND selected.group_id=?
+  ${includeHidden ? '' : 'AND COALESCE(gp.hidden,0)=0'}
+  ${restricted ? 'AND $allowedListing' : ''}
+''';
+
+// Only sort keys for the requested group. Join the listing metadata and
+// all memberships after slicing so a shared listing occupies one slot.
+String groupedPageSql(String source) =>
+    '''
+WITH slice AS (
+  SELECT c.kind,c.position FROM $source ORDER BY c.position LIMIT ? OFFSET ?
+)
+SELECT c.*,m.group_id FROM slice s CROSS JOIN channels c
+ON c.kind=s.kind AND c.position=s.position
+LEFT JOIN memberships m ON m.kind=c.kind AND m.id=c.id
+ORDER BY c.position,m.position
+''';

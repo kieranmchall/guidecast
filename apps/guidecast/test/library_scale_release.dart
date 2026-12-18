@@ -1,9 +1,7 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show FramePhase, KeyData, KeyEventType;
 
 import 'package:design_system/design_system.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -13,11 +11,11 @@ import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
-import 'package:player_mpv/surface.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
+import 'library_scale_continuity.dart';
 import 'library_scale_fixture.dart';
 
 // Run only in the disposable directory described in LIBRARY_SCALE.md.
@@ -62,22 +60,11 @@ final class _Source {
 }
 
 final _clock = Stopwatch()..start();
-final _app = WidgetsFlutterBinding.ensureInitialized();
-final _rasters = <int, int>{};
+final _app = GcReleaseProbe();
+
 final _samples = <({String label, int input, int frame})>[];
 
 int _stamp() => DateTime.now().microsecondsSinceEpoch;
-List<T> _find<T extends Widget>() {
-  final result = <T>[];
-  void visit(Element e) {
-    if (e.widget is T) result.add(e.widget as T);
-    e.visitChildren(visit);
-  }
-
-  visit(_app.rootElement!);
-  return result;
-}
-
 Never _fail(String stage) {
   stderr.writeln('Benchmark failed during $stage');
   exit(1);
@@ -91,27 +78,8 @@ Future<void> _until(String stage, bool Function() done) async {
   }
 }
 
-void _tap(LogicalKeyboardKey key, PhysicalKeyboardKey physical) {
-  for (final type in [KeyEventType.down, KeyEventType.up]) {
-    _app.platformDispatcher.onKeyData!(
-      KeyData(
-        timeStamp: _clock.elapsed,
-        type: type,
-        physical: physical.usbHidUsage,
-        logical: key.keyId,
-        character: null,
-        synthesized: true,
-      ),
-    );
-  }
-}
-
 void _sample(String label, int input) {
-  _samples.add((
-    label: label,
-    input: input,
-    frame: _app.platformDispatcher.frameData.frameNumber,
-  ));
+  _samples.add((label: label, input: input, frame: _app.frameNumber));
 }
 
 Future<void> _home(int count) async {
@@ -119,9 +87,9 @@ Future<void> _home(int count) async {
     final prior = FocusManager.instance.primaryFocus;
     final begin = _stamp();
     if (i.isEven) {
-      _tap(LogicalKeyboardKey.arrowRight, PhysicalKeyboardKey.arrowRight);
+      _app.right();
     } else {
-      _tap(LogicalKeyboardKey.arrowLeft, PhysicalKeyboardKey.arrowLeft);
+      _app.left();
     }
     await Future<void>.delayed(Duration.zero);
     await _app.endOfFrame;
@@ -132,8 +100,10 @@ Future<void> _home(int count) async {
   }
 }
 
-void _navigate(String label) =>
-    _find<GcNavigationItem>().firstWhere((e) => e.label == label).onPressed();
+void _navigate(String label) => _app
+    .find<GcNavigationItem>()
+    .firstWhere((e) => e.label == label)
+    .onPressed();
 
 const _queries = [
   'Programme 000025',
@@ -177,7 +147,8 @@ Future<void> _playingSearch(
 
 Future<void> _search() async {
   _navigate('Search');
-  GcTextField? field() => _find<GcTextField>()
+  GcTextField? field() => _app
+      .find<GcTextField>()
       .where((f) => f.label == 'Search your library')
       .firstOrNull;
   await _until('search field', () => field() != null);
@@ -187,7 +158,7 @@ Future<void> _search() async {
     input.onChanged!(query);
     await _until(
       'search result',
-      () => _find<GcTile>().any((t) => t.label.startsWith(query)),
+      () => _app.find<GcTile>().any((t) => t.label.startsWith(query)),
     );
     _sample('search', begin);
     await Future<void>.delayed(const Duration(milliseconds: 180));
@@ -201,39 +172,20 @@ Future<void> _live(
   int count,
   bool search,
 ) async {
-  final events = <PlayerEvent>[];
-  final frames = <int>[];
-  var last = 0;
-  player.events.listen(events.add);
-  final picture = mpvSurface(player)(_app.rootElement!) as GcVideoPicture;
-  picture.feed.frames.listen((frame) {
-    final bytes = frame?.rgba;
-    if (bytes == null) return;
-    var hash = 1;
-    for (var i = 0; i < bytes.length; i += 492) {
-      hash = (hash * 31 + bytes[i]) & 0x7fffffff;
-    }
-    if (last != hash) {
-      frames.add(_stamp());
-      last = hash;
-    }
-  });
+  final events = <ObservedEvent>[];
+  _app.watching = true;
+  final frames = _app.frames;
+  player.events.listen((event) => events.add((at: _stamp(), event: event)));
   _navigate('Live TV');
-  await _until('groups', () => _find<GcGroupsPane>().isNotEmpty);
-  _find<GcGroupsPane>().first.select('g1');
-  await _until('timeline', () => _find<GcTimeline>().isNotEmpty);
-  GcTimeline grid() => _find<GcTimeline>().single;
+  await _until('groups', () => _app.find<GcGroupsPane>().isNotEmpty);
+  _app.find<GcGroupsPane>().first.select('g1');
+  await _until('timeline', () => _app.find<GcTimeline>().isNotEmpty);
+  GcTimeline grid() => _app.find<GcTimeline>().single;
   await Future<void>.delayed(const Duration(milliseconds: 300));
   grid().focusNode.requestFocus();
   await _app.endOfFrame;
   grid().activate();
-  await _until(
-    'preview',
-    () =>
-        frames.length > 15 &&
-        events.whereType<TracksChanged>().any((e) => e.audio != null),
-  );
-  final before = events.length;
+  await _until('preview', () => frames.length > 15 && previewReady(events));
   final begin = _stamp();
   var finish = 0;
   final publish = populateScale(session.database, refresh: true).then((_) {
@@ -242,7 +194,7 @@ Future<void> _live(
   for (var i = 0; i < count; i++) {
     final id = (101 + 100 * i).toString().padLeft(6, '0');
     final action = _stamp();
-    _tap(LogicalKeyboardKey.arrowDown, PhysicalKeyboardKey.arrowDown);
+    _app.down();
     await _until(
       'channel move',
       () => grid().description.contains('Channel $id'),
@@ -255,31 +207,29 @@ Future<void> _live(
   await publish;
   await Future<void>.delayed(const Duration(milliseconds: 1200));
   if (!grid().focusNode.hasPrimaryFocus) _fail('final guide focus');
-  final played = events.skip(before);
-  final positions = played
-      .whereType<PositionChanged>()
-      .map((e) => e.position.inMilliseconds)
-      .toList();
-  final fresh = frames.where((f) => f >= begin).toList();
-  int largest = 0;
-  for (int i = 1; i < fresh.length; i++) {
-    final diff = fresh[i] - fresh[i - 1];
-    if (diff > largest) largest = diff;
-  }
-  final generations = events.map((e) => e.generation).toSet().length;
-  final progress = positions.isEmpty ? 0 : positions.last - positions.first;
+  _app.watching = false;
+  final end = _stamp();
+  final captured = events.toList();
+  await _until('preview raster', () => _app.rasters.containsKey(frames.last));
+  final evidence = Continuity(
+    captured,
+    [
+      for (final id in frames)
+        if (_app.rasters[id] case final int at) at,
+    ],
+    begin,
+    finish,
+    end,
+  );
+  final video = evidence.pictures, position = evidence.positions;
   stdout.writeln(
     'refresh_us=${finish - begin} concurrent_inputs=${_samples.where((p) => p.input < finish).length} '
-    'frames=${fresh.length} largest_gap_us=$largest progress_ms=$progress '
-    'opens=${source.opens} segments=${source.segments} generations=$generations '
-    'phase_changes=${played.whereType<PhaseChanged>().length}',
+    'frames=${video.count} largest_gap_us=${video.largest} leading_us=${video.leading} trailing_us=${video.trailing} '
+    'progress_ms=${evidence.progress} position_gap_us=${position.largest} position_leading_us=${position.leading} position_trailing_us=${position.trailing} '
+    'opens=${source.opens} segments=${source.segments} generations=${evidence.generations} '
+    'phase_changes=${evidence.phaseChanges} audio=${evidence.audio}',
   );
-  if (source.opens != 1 ||
-      source.unexpected != 0 ||
-      generations != 1 ||
-      progress <= 0 ||
-      fresh.length < 2 ||
-      events.whereType<PlaybackFailed>().isNotEmpty)
+  if (source.opens != 1 || source.unexpected != 0 || !evidence.ok)
     _fail('continuous playback');
   session.playback.stop();
   await source.server.close(force: true);
@@ -296,14 +246,7 @@ Future<void> main() async {
   final count = int.parse(Platform.environment['BENCH_ACTIONS'] ?? '0');
   final live = Platform.environment['BENCH_LIVE'] == '1';
   final search = Platform.environment['BENCH_QUERY'] == 'yes';
-  FlutterError.onError = (_) => _fail('Flutter');
-  _app.addTimingsCallback((timings) {
-    for (final frame in timings) {
-      _rasters[frame.frameNumber] = frame.timestampInMicroseconds(
-        FramePhase.rasterFinishWallTime,
-      );
-    }
-  });
+  _app.attach(() => _fail('Flutter'));
   final source = _Source();
   if (live) await source.start();
   final policy = live
@@ -346,14 +289,9 @@ Future<void> main() async {
       ),
     ),
   );
-  await _app.waitUntilFirstFrameRasterized;
-  await _until(
-    'Home',
-    () =>
-        _find<GcTile>().isNotEmpty &&
-        FocusManager.instance.primaryFocus?.context != null,
-  );
-  stdout.writeln('ready_us=${_stamp() - start}');
+  await _until('focused Home raster', () => _app.homeFrame != null);
+  final homeFrame = _app.homeFrame!;
+  stdout.writeln('ready_us=${_app.rasters[homeFrame]! - start}');
   await Future<void>.delayed(const Duration(milliseconds: 350));
   if (live) {
     await _live(session, player, source, count, search);
@@ -363,7 +301,7 @@ Future<void> main() async {
   }
   await Future<void>.delayed(const Duration(milliseconds: 1300));
   for (final point in _samples) {
-    final raster = _rasters[point.frame];
+    final raster = _app.rasters[point.frame];
     if (raster == null || raster < point.input) _fail('missing raster');
     stdout.writeln('${point.label}_us=${raster - point.input}');
   }
