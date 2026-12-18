@@ -32,6 +32,89 @@ void main() {
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
+      '$platform paging Series does not scroll the page back to a focused movie',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(920, 480);
+        addTearDown(tester.view.reset);
+        final db = MemoryDatabase();
+        addTearDown(db.close);
+        for (final family in [LibraryKind.movies, LibraryKind.series]) {
+          db.beginSection(family)
+            ..stage([
+              for (var i = 0; i < 90; i++)
+                ListingRow('$i', 'Cloud ${family.name} $i'),
+            ])
+            ..commit();
+        }
+        final field = FocusNode();
+        addTearDown(field.dispose);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Search',
+              body: LibrarySearch(
+                source: StoredSearch(db),
+                field: field,
+                back: () {},
+                loadPoster: (_) => LocalPoster(null, (_) async => null),
+                open: (context, _) async => GcDetails.open(
+                  context,
+                  const GcStatus(message: 'Selected'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(GcTextField), 'Cloud');
+        await tester.pumpAndSettle();
+        final opener = find.widgetWithText(GcPosterCard, 'Cloud movies 0');
+        await tester.ensureVisible(opener);
+        await tester.pumpAndSettle();
+        await tester.tap(opener);
+        await tester.pumpAndSettle();
+        expect(find.text('Selected'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(tester.widget<GcPosterCard>(opener).focusNode?.hasFocus, isTrue);
+        final third = find.text('Cloud movies 3');
+        final x = tester.getTopLeft(third).dx;
+        for (final delta in [325.0, -325.0]) {
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: tester.getCenter(third),
+              scrollDelta: Offset(delta, 0),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.getTopLeft(third).dx, delta > 0 ? x - delta : x);
+        }
+        final series = find.widgetWithText(GcResultRow, 'Series');
+        await tester.ensureVisible(series);
+        await tester.pumpAndSettle();
+        expect(opener.hitTestable(), findsNothing);
+        final y = tester.getTopLeft(series).dy;
+        for (var step = 0; step < 10; step++) {
+          await tester.sendEventToBinding(
+            PointerScrollEvent(
+              position: tester.getCenter(series),
+              scrollDelta: const Offset(824, 0),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            tester.getTopLeft(series).dy,
+            y,
+            reason: 'Series scroll step $step',
+          );
+        }
+        expect(find.text('Cloud series 49'), findsOneWidget);
+        expect(opener.hitTestable(), findsNothing);
+      },
+    );
+    testWidgets(
       '$platform reaches every poster both ways and restores each row under details',
       (tester) async {
         tester.view.devicePixelRatio = 1;

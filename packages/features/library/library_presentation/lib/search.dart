@@ -78,8 +78,10 @@ class _SearchState extends State<LibrarySearch> {
   bool _opening = false;
   final _opener = FocusNode();
   SearchHit? _anchor;
-  // Widget diagnostics must never stringify a listing, feed or station.
-  final _keys = <SearchHit, Object>{};
+  // Rebuilding a focused card on a page read can reveal it again even
+  // after the user has scrolled away. Retain only unchanged cards within
+  // the current bounded windows. Inherited text and layout still update.
+  final _cards = <SearchHit, ({Widget card, FocusNode? focus})>{};
   final _positions = <SearchKind, GcResultMemory>{};
   SearchQuery? _generation;
   bool _restore = false;
@@ -101,7 +103,7 @@ class _SearchState extends State<LibrarySearch> {
   void _attach() {
     _opening = false;
     _anchor = null;
-    _keys.clear();
+    _cards.clear();
     _positions.clear();
     _restore = false;
     final owner = _bloc = _SearchBloc(SearchLibrary(widget.source));
@@ -161,10 +163,18 @@ class _SearchState extends State<LibrarySearch> {
       feed: _Matches(row.count, (index) {
         final hit = row.at(index);
         if (hit == null) return null;
-        final key = ValueKey(_keys.putIfAbsent(hit, Object.new));
         final focus = hit == _anchor ? _opener : null;
-        void open() => _bloc.add(_Select(view, hit));
-        return posters
+        final prior = _cards[hit];
+        if (prior != null && prior.focus == focus) return prior.card;
+        // Keep titles and station identifiers out of widget diagnostics.
+        final key = prior?.card.key ?? ValueKey(Object());
+        final query = view.query;
+        void open() {
+          final current = _bloc.state;
+          if (identical(current.query, query)) _bloc.add(_Select(current, hit));
+        }
+
+        final card = posters
             ? GcPosterCard(
                 key: key,
                 artworkKey: key,
@@ -184,6 +194,8 @@ class _SearchState extends State<LibrarySearch> {
                 symbol: GcSymbol.live,
                 onPressed: open,
               );
+        _cards[hit] = (card: card, focus: focus);
+        return card;
       }, (first, last) => _bloc.search.reveal(view, kind, first, last)),
     );
   }
@@ -206,11 +218,11 @@ class _SearchState extends State<LibrarySearch> {
         builder: (_, view) {
           if (!identical(_generation, view.query)) {
             _generation = view.query;
-            _keys.clear();
+            _cards.clear();
           }
           bool contains(SearchHit? hit) =>
               hit != null && view.rows[hit.kind]?.hits.contains(hit) == true;
-          _keys.removeWhere((hit, _) => !contains(hit));
+          _cards.removeWhere((hit, _) => !contains(hit));
           if (view.phase != SearchPhase.loading) {
             if (!contains(_anchor)) _anchor = null;
             if (_restore) {
