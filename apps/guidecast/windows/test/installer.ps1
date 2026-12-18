@@ -47,7 +47,8 @@ $install = Join-Path $work 'Test Install'
 $marker = Join-Path $profileDir 'installer-test.txt'
 $sentinel = [Guid]::NewGuid().ToString('N')
 
-function Invoke-GuidecastSetup($Package, [int]$Expected) {
+function Invoke-GuidecastSetup($Package, [int]$Expected, [string]$Destination = $install,
+                               [string]$Refusal = 'Guidecast downgrade refused.') {
     $setup = $Package.Installer
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLowerInvariant()
     $sidecar = (Get-Content -LiteralPath "$setup.sha256" -Raw).TrimEnd()
@@ -56,10 +57,10 @@ function Invoke-GuidecastSetup($Package, [int]$Expected) {
     }
     Assert-GuidecastUnsigned $setup
     $log = Join-Path $work "$([Guid]::NewGuid().ToString('N')).log"
-    $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /DIR="{0}" /LOG="{1}"' -f $install, $log
+    $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /DIR="{0}" /LOG="{1}"' -f $Destination, $log
     $process = Start-Process -FilePath $setup -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -ne $Expected) { throw "Unexpected setup result $($process.ExitCode)." }
-    if ($Expected -eq 7 -and !(Select-String -LiteralPath $log -SimpleMatch 'Guidecast downgrade refused.' -Quiet)) {
+    if ($Expected -eq 7 -and !(Select-String -LiteralPath $log -SimpleMatch $Refusal -Quiet)) {
         throw 'The older version failed for an unexpected reason.'
     }
 }
@@ -141,7 +142,15 @@ try {
     }
     Assert-GuidecastInstalled $newer
     Assert-GuidecastMarker
-    Write-Host 'Downgrade refused with the newer files and profile intact.'
+    $alternate = Join-Path $work 'Other Install'
+    Invoke-GuidecastSetup $older 7 $alternate 'Guidecast installation location change refused.'
+    if ((Test-Path -LiteralPath $alternate) -or
+        (Compare-Object -ReferenceObject $before -DifferenceObject @(Get-InstalledHashes))) {
+        throw 'An alternate installation path bypassed downgrade protection.'
+    }
+    Assert-GuidecastInstalled $newer
+    Assert-GuidecastMarker
+    Write-Host 'In-place and alternate-directory downgrades refused with the newer files and profile intact.'
 
     $uninstaller = Join-Path $install 'unins000.exe'
     $removal = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
