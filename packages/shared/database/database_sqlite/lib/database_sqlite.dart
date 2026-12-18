@@ -4,6 +4,8 @@ import 'dart:isolate';
 import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+part 'channel_switching.dart';
+
 part 'src/load.dart';
 part 'search.dart';
 
@@ -1298,6 +1300,10 @@ final class _SqliteStore implements LocalDatabase {
 
   @override
   late final LibrarySearchIndex search = _SqlSearch(this);
+
+  @override
+  ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group}) =>
+      _liveChannel(this, id, lookup, group);
 
   @override
   List<ListingRow> listings(LibraryPage page) {

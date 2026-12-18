@@ -17,7 +17,7 @@ final class _Feed implements LiveTransport, VideoFailureSource {
   TrackResult selectTrack(PlaybackTrack choice) =>
       fail('unexpected track selection');
   @override
-  PlaybackInformation? get information => null;
+  PlaybackInformation? information;
   @override
   LiveIncompatibility? incompatibility;
   final calls = <String>[];
@@ -37,6 +37,36 @@ final class _Feed implements LiveTransport, VideoFailureSource {
     if (active) current.close();
     active = false;
   }
+}
+
+final class _Directory implements ChannelDirectory {
+  final ids = ['41', '42', '43'];
+  final start = DateTime.utc(2026);
+  @override
+  LiveChannel? adjacent(String id, {required bool forward}) {
+    final rows = ids;
+    final index = rows.indexOf(id);
+    final next = forward
+        ? index + 1
+        : index < 0
+        ? rows.length - 1
+        : index - 1;
+    return next < 0 || next >= rows.length ? null : accessible(rows[next]);
+  }
+
+  @override
+  LiveChannel? inGroup(String id) => ids.contains(id) ? accessible(id) : null;
+
+  @override
+  LiveChannel? accessible(String id) =>
+      ids.contains(id) ? LiveChannel(id, label: 'Station $id') : null;
+  @override
+  ChannelProgrammes programmes(String id) => (
+    current: 'Current $id',
+    next: 'Following $id',
+    start: start,
+    end: start.add(const Duration(hours: 1)),
+  );
 }
 
 final class _Picture implements GcVideoComposer {
@@ -246,6 +276,162 @@ void main() {
       },
     );
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform switches retain the session, successful history and two-stage Back',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final feed = _Feed();
+        final directory = _Directory();
+        final session = PlaybackSession(feed);
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Guide',
+              body: LiveBrowser(
+                session: session,
+                directory: directory,
+                now: () => directory.start.add(const Duration(minutes: 15)),
+                surface: (_) => const GcStatus(message: 'Synthetic picture'),
+                channels: (play, preview) => GcSectionsList(
+                  children: [
+                    GcButton(
+                      label: 'Tune',
+                      onPressed: () => play('41', 'Station 41'),
+                    ),
+                    if (preview != null)
+                      GcVideoSlot(
+                        surface: preview,
+                        label: 'Preview',
+                        onPressed: () => play(session.channelId!, 'Active'),
+                      ),
+                  ],
+                ),
+                openSettings: () => fail('Unexpected settings'),
+              ),
+            ),
+          ),
+        );
+        Future<void> tap(String label) async {
+          await tester.tap(find.text(label));
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> key(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> picture(String id) async {
+          feed.information = PlaybackInformation(
+            feed.calls.length,
+            'Station $id',
+          );
+          feed.current.add(LiveEvent.playing);
+          await tester.pumpAndSettle();
+        }
+
+        final choose = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        await tap('Tune');
+        await picture('41');
+        await tap('Tune');
+        expect(find.textContaining('Current 41'), findsOneWidget);
+        await key(choose);
+        expect(find.text('Previous channel'), findsNothing);
+        await tap('Channel down');
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls, ['41', '42']);
+        await picture('42');
+        expect(find.textContaining('Current 42'), findsOneWidget);
+        expect(find.textContaining('25%'), findsOneWidget);
+        expect(find.textContaining('Following 42'), findsOneWidget);
+        expect(find.textContaining('Current 41'), findsNothing);
+        final path = Platform.environment['GUIDECAST_EVIDENCE'];
+        if (path != null) {
+          final shot = captureImage(tester.element(find.byType(GcApp)));
+          await tester.runAsync(() async {
+            final image = await shot;
+            final bytes = await image.toByteData();
+            image.dispose();
+            await File('$path/$platform-switch.rgba')
+                .writeAsBytes(bytes!.buffer.asUint8List());
+          });
+        }
+        await tester.pump(GcVideoSlot.inactivity);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Current 42'), findsNothing);
+        await key(choose);
+        await tap('Channel down');
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls, ['41', '42', '43']);
+        feed.current.add(LiveEvent.failed);
+        await tester.pumpAndSettle();
+        await tap('Previous channel');
+        expect(feed.calls, ['41', '42', '43', '41']);
+        feed.current.add(LiveEvent.failed);
+        await tester.pumpAndSettle();
+        await tap('Previous channel');
+        expect(feed.calls.last, '42');
+        await picture('42');
+        await key(LogicalKeyboardKey.escape);
+        await key(LogicalKeyboardKey.arrowUp);
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls.last, '41');
+        expect(find.text('Channel down').hitTestable(), findsOneWidget);
+        await key(LogicalKeyboardKey.arrowDown);
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls.last, '42');
+        feed.current.add(LiveEvent.buffering);
+        await tester.pumpAndSettle();
+        await tap('Channel down');
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls.last, '43');
+        final before = List.of(feed.calls);
+        final held = await tester.startGesture(
+          tester.getCenter(find.text('Channel up')),
+        );
+        feed.current.add(LiveEvent.failed);
+        await tester.pumpAndSettle();
+        await held.up();
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls, before);
+        expect(find.text('Retry'), findsOneWidget);
+        await tap('Previous channel');
+        expect(feed.calls.last, '41');
+        await picture('41');
+        await key(LogicalKeyboardKey.escape);
+        expect(find.textContaining('Current 41'), findsNothing);
+        expect(find.text('Tune').hitTestable(), findsNothing);
+        await key(LogicalKeyboardKey.escape);
+        expect(find.text('Tune').hitTestable(), findsOneWidget);
+        expect(feed.active, isTrue);
+        expect(feed.calls, [
+          '41',
+          '42',
+          '43',
+          '41',
+          '42',
+          '41',
+          '42',
+          '43',
+          '41',
+        ]);
+      },
+    );
+
     testWidgets(
       '$platform display failure offers a manual retry and clears on recovery',
       (tester) async {

@@ -33,9 +33,30 @@ import 'package:protection_data/protection_data.dart';
 import 'package:protection_domain/protection_domain.dart';
 import 'package:protection_presentation/protection_presentation.dart';
 
+import 'channel_directory.dart';
 import 'guidecast.dart';
 import 'search.dart';
 import 'video.dart';
+
+ProgressCause _progressCause(HistoryCause cause) => switch (cause) {
+  HistoryCause.invalid => ProgressCause.invalid,
+  HistoryCause.busy => ProgressCause.busy,
+  HistoryCause.closed => ProgressCause.closed,
+  HistoryCause.finished => ProgressCause.finished,
+  HistoryCause.storage => ProgressCause.storage,
+  HistoryCause.migration => ProgressCause.migration,
+  HistoryCause.inaccessible => ProgressCause.inaccessible,
+  HistoryCause.unknown => ProgressCause.unknown,
+};
+
+EpisodeCheckpoint episodeCheckpoint(ViewingSession recorder) {
+  final failure = recorder.checkpointFailure;
+  if (failure != null)
+    return EpisodeCheckpoint.failed(_progressCause(failure.cause));
+  return recorder.completionRecorded
+      ? const EpisodeCheckpoint.recorded()
+      : const EpisodeCheckpoint.stale();
+}
 
 class SignedInLibrary extends StatefulWidget {
   const SignedInLibrary({
@@ -63,6 +84,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
   WatchOnDemand? _watch;
+  ({Object token, EpisodeCheckpoint result})? _completedEpisode;
   GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
   late ManageFavourites _favourites;
@@ -71,6 +93,16 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   late ProviderGuide _providerGuide;
   GuideBloc? _guide;
   WatchGuideWindow? _window;
+  late GuideChannels _channels;
+  String? _liveGroup;
+
+  bool _available(String id) =>
+      mounted &&
+      !_resetting &&
+      !_lockedOut &&
+      _protection?.policy.mayOpen((family: Family.live, id: id), const []) ==
+          true;
+
   CorrectSchedule? _corrections;
   final _navigation = ScheduleNavigation();
   ExtraGuideBloc? _extra;
@@ -102,6 +134,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           session.vault,
           session.origins,
           beginHistory: (item) {
+            _completedEpisode = null;
             late final ViewingSession recorder;
             try {
               recorder = _history.begin((
@@ -109,29 +142,25 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 episode: item.episode?.id,
               ), restart: item.restart);
             } on HistoryFailure catch (failure) {
-              throw ResumeFailure(
-                switch (failure.operation) {
-                  HistoryOperation.read => ResumeStep.read,
-                  HistoryOperation.restart => ResumeStep.restart,
-                  _ => ResumeStep.open,
-                },
-                switch (failure.cause) {
-                  HistoryCause.invalid => ProgressCause.invalid,
-                  HistoryCause.busy => ProgressCause.busy,
-                  HistoryCause.closed => ProgressCause.closed,
-                  HistoryCause.finished => ProgressCause.finished,
-                  HistoryCause.storage => ProgressCause.storage,
-                  HistoryCause.migration => ProgressCause.migration,
-                  HistoryCause.inaccessible => ProgressCause.inaccessible,
-                  HistoryCause.unknown => ProgressCause.unknown,
-                },
-              );
+              throw ResumeFailure(switch (failure.operation) {
+                HistoryOperation.read => ResumeStep.read,
+                HistoryOperation.restart => ResumeStep.restart,
+                _ => ResumeStep.open,
+              }, _progressCause(failure.cause));
             }
             return (
               resume: recorder.resume,
               observe: recorder.observe,
               flush: recorder.flush,
-              finish: recorder.finish,
+              finish: (ended) {
+                recorder.finish(ended);
+                if (ended && item.episode != null) {
+                  _completedEpisode = (
+                    token: item.selectionToken,
+                    result: episodeCheckpoint(recorder),
+                  );
+                }
+              },
             );
           },
         ),
@@ -205,8 +234,16 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         ),
         now: widget.now,
       );
+      final schedule = RefreshGuide(guide, now: widget.now);
+      _liveGroup = null;
+      _channels = GuideChannels(
+        session.database,
+        schedule,
+        () => _liveGroup,
+        _available,
+      );
       _guide = GuideBloc(
-        RefreshGuide(guide, now: widget.now),
+        schedule,
         catalogue.stream
             .map((state) => state[Shelf.live]?.page)
             .distinct()
@@ -432,14 +469,15 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       },
       back: back,
       select: (id) {
-        if (shelf == Shelf.live) _window?.selectGroup(id);
+        if (shelf == Shelf.live) {
+          _liveGroup = id;
+          _window?.selectGroup(id);
+        }
         bloc.add(SelectGroup(shelf, id));
       },
       child: child,
     );
-    bool available(String id) =>
-        protection.policy.mayOpen(key(Shelf.live, id), const []);
-    final selection = SelectProgramme(_session!.playback, available);
+    final selection = SelectProgramme(_session!.playback, _available);
     OnDemandTarget target(Listing item) =>
         OnDemandTarget(item.id.providerId, item.title, format: item.format);
     OnDemandTarget episodeTarget(Listing show, Episode episode) =>
@@ -499,14 +537,44 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           show.id.shelf == Shelf.series &&
           episode.id.series == show.id &&
           episodeTarget(show, episode).supported,
-      playEpisode: (context, show, episode, allowed, restart) => showOnDemand(
-        context,
-        _watch!,
-        episodeTarget(show, episode),
-        _video!,
-        allowed,
-        restart: restart,
-      ),
+      playEpisode:
+          (
+            context,
+            show,
+            episode,
+            allowed,
+            restart,
+            following,
+            advanced,
+          ) => showOnDemand(
+            context,
+            _watch!,
+            episodeTarget(show, episode),
+            _video!,
+            allowed,
+            restart: restart,
+            episodes: (
+              recorded: (finished) {
+                final saved = _completedEpisode;
+                return saved != null && saved.token == finished.selectionToken
+                    ? saved.result
+                    : const EpisodeCheckpoint.stale();
+              },
+              following: (finished) {
+                final window = following(finished.streamId);
+                if (window == null || window.current.id.series != show.id)
+                  return null;
+                final current = episodeTarget(show, window.current);
+                if (current.episode != finished.episode ||
+                    current.format != finished.format)
+                  return null;
+                final next = window.next;
+                if (next != null && next.id.series != show.id) return null;
+                return (next: next == null ? null : episodeTarget(show, next));
+              },
+              advanced: advanced,
+            ),
+          ),
       canPlay: (item) =>
           item.id.shelf == Shelf.movies && target(item).supported,
       playMovie: (context, item, allowed, restart) => showOnDemand(
@@ -541,6 +609,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         },
         live: (back, settings) => LiveBrowser(
           session: _session!.playback,
+          directory: _channels,
+          now: widget.now,
           surface: _video!,
           openSettings: settings,
           channels: (play, preview) => groups(
@@ -568,7 +638,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                       favourite(Shelf.live, back, id, title, compact: compact),
                   onTune: (id, label) =>
                       selection.activate(id, label, widget.onTune ?? play),
-                  allowed: available,
+                  allowed: _available,
                   notice: notice,
                 ),
               ),
@@ -590,7 +660,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             now: widget.now,
             catalogue: (shelf) => catalogue(shelf, field),
             selection: selection,
-            available: available,
+            available: _available,
             onTune: widget.onTune,
             preview: widget.livePreview,
           ),
