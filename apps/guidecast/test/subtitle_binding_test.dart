@@ -402,6 +402,24 @@ void main() {
           now.add(const Duration(hours: 1)),
         ),
       );
+      // An offer can outlive sign-in without ever starting a download.
+      await renew();
+      service.pending = null;
+      await activate();
+      expect(find.text('Choose file 1').hitTestable(), findsOneWidget);
+      now = now.add(const Duration(hours: 1));
+      await activate();
+      expect(service.chosen, hasLength(3));
+      expect(
+        find
+            .text(
+              'Sign-in expired. Reconnect OpenSubtitles in Settings, then search again and choose a file. (OS710)',
+            )
+            .hitTestable(),
+        findsOneWidget,
+      );
+      await capture('choice-expired', 'Search');
+
       await renew();
       final removed = await begin();
       // Simulate a concurrent Settings change through the host's own account
@@ -432,12 +450,12 @@ void main() {
             .hitTestable(),
         findsOneWidget,
       );
-      expect(service.queries, hasLength(5));
+      expect(service.queries, hasLength(6));
       await capture('missing', 'Search');
 
       await renew();
       final late = await begin();
-      expect(service.queries, hasLength(6));
+      expect(service.queries, hasLength(7));
       expect(player.commands, ['open']);
       expect(await handle.read(VaultKey.login), same(provider));
       expect(network.requests, 0);

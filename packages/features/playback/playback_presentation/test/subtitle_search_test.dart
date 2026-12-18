@@ -628,7 +628,7 @@ void main() {
           for (final (error, guidance) in [
             (
               SubtitleSearchProblem.downloadExpired,
-              'Reconnect OpenSubtitles in Settings. (OS710)',
+              'Sign-in expired. Reconnect OpenSubtitles in Settings, then search again and choose a file. (OS710)',
             ),
             (
               SubtitleSearchProblem.downloadQuota,

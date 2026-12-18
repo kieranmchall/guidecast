@@ -39,8 +39,7 @@ String _searchIssue(SubtitleSearchProblem error) {
     SubtitleSearchProblem.stale => 'Results changed. Search again.',
     SubtitleSearchProblem.noReceiver =>
       'This player cannot use external subtitles. Go back to the track menu.',
-    SubtitleSearchProblem.downloadExpired =>
-      'Sign-in expired during download. Reconnect OpenSubtitles in Settings.',
+    SubtitleSearchProblem.downloadExpired => 'Sign-in expired. Reconnect OpenSubtitles in Settings, then search again and choose a file.',
     SubtitleSearchProblem.downloadQuota =>
       'Download limit reached. Try again later.',
     SubtitleSearchProblem.downloadOffline =>
