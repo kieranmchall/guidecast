@@ -12,7 +12,7 @@ import 'package:playback_presentation/playback_presentation.dart';
 
 final class _Feed implements LiveTransport {
   @override
-  PlaybackInformation? get information => null;
+  PlaybackInformation? information;
   @override
   LiveIncompatibility? incompatibility;
   final calls = <String>[];
@@ -32,6 +32,26 @@ final class _Feed implements LiveTransport {
     if (active) current.close();
     active = false;
   }
+}
+
+final class _Directory implements ChannelDirectory {
+  final ids = ['41', '42', '43'];
+  final start = DateTime.utc(2026);
+  @override
+  int? indexOf(String id) => ids.contains(id) ? ids.indexOf(id) : null;
+  @override
+  LiveChannel? at(int index) =>
+      index >= ids.length ? null : accessible(ids[index]);
+  @override
+  LiveChannel? accessible(String id) =>
+      ids.contains(id) ? LiveChannel(id, label: 'Station $id') : null;
+  @override
+  ChannelProgrammes programmes(String id) => (
+    current: 'Current $id',
+    next: 'Following $id',
+    start: start,
+    end: start.add(const Duration(hours: 1)),
+  );
 }
 
 final class _Picture implements GcVideoComposer {
@@ -69,6 +89,118 @@ void main() {
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform switches retain the session, successful history and two-stage Back',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final feed = _Feed();
+        final directory = _Directory();
+        final session = PlaybackSession(feed);
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Guide',
+              body: LiveBrowser(
+                session: session,
+                directory: directory,
+                now: () => directory.start.add(const Duration(minutes: 15)),
+                surface: (_) => const GcStatus(message: 'Synthetic picture'),
+                channels: (play, preview) => GcSectionsList(
+                  children: [
+                    GcButton(
+                      label: 'Tune',
+                      onPressed: () => play('41', 'Station 41'),
+                    ),
+                    if (preview != null)
+                      GcVideoSlot(
+                        surface: preview,
+                        label: 'Preview',
+                        onPressed: () => play(session.channelId!, 'Active'),
+                      ),
+                  ],
+                ),
+                openSettings: () => fail('Unexpected settings'),
+              ),
+            ),
+          ),
+        );
+        Future<void> tap(String label) async {
+          await tester.tap(find.text(label));
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> key(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> picture(String id) async {
+          feed.information = PlaybackInformation(
+            feed.calls.length,
+            'Station $id',
+          );
+          feed.current.add(LiveEvent.playing);
+          await tester.pumpAndSettle();
+        }
+
+        final choose = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        await tap('Tune');
+        await picture('41');
+        await tap('Tune');
+        expect(find.textContaining('Current 41'), findsOneWidget);
+        await key(choose);
+        expect(find.text('Previous channel'), findsNothing);
+        await tap('Channel down');
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls, ['41', '42']);
+        await picture('42');
+        expect(find.textContaining('Current 42'), findsOneWidget);
+        expect(find.textContaining('25%'), findsOneWidget);
+        expect(find.textContaining('Following 42'), findsOneWidget);
+        expect(find.textContaining('Current 41'), findsNothing);
+        final path = Platform.environment['GUIDECAST_EVIDENCE'];
+        if (path != null) {
+          final shot = captureImage(tester.element(find.byType(GcApp)));
+          await tester.runAsync(() async {
+            final image = await shot;
+            final bytes = await image.toByteData();
+            image.dispose();
+            await File('$path/$platform-switch.rgba')
+                .writeAsBytes(bytes!.buffer.asUint8List());
+          });
+        }
+        await tester.pump(GcVideoSlot.inactivity);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Current 42'), findsNothing);
+        await key(choose);
+        await tap('Channel down');
+        await tester.pump(ChannelSwitching.settle);
+        await tester.pumpAndSettle();
+        expect(feed.calls, ['41', '42', '43']);
+        feed.current.add(LiveEvent.failed);
+        await tester.pumpAndSettle();
+        await tap('Previous channel');
+        expect(feed.calls, ['41', '42', '43', '41']);
+        await picture('41');
+        await key(LogicalKeyboardKey.escape);
+        expect(find.textContaining('Current 41'), findsNothing);
+        expect(find.text('Tune').hitTestable(), findsNothing);
+        await key(LogicalKeyboardKey.escape);
+        expect(find.text('Tune').hitTestable(), findsOneWidget);
+        expect(feed.active, isTrue);
+        expect(feed.calls, ['41', '42', '43', '41']);
+      },
+    );
+
     testWidgets(
       '$platform stop before the first full-screen frame restores the guide',
       (tester) async {

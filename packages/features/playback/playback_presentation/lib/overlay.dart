@@ -58,6 +58,7 @@ class PlaybackOverlay extends StatefulWidget {
     required this.controls,
     this.message,
     this.information,
+    this.switching,
     this.announceEveryTune = true,
     this.shape = GcPictureShape.automatic,
     this.terminal = false,
@@ -70,6 +71,7 @@ class PlaybackOverlay extends StatefulWidget {
   final List<Widget> Function(FocusNode primary) controls;
   final String? message;
   final PlaybackInformation? information;
+  final ChannelSwitching? switching;
 
   /// Live switches announce each generation. A film or episode retry stays
   /// in the same full-screen presentation and does not consume an extra Back.
@@ -133,6 +135,17 @@ class _OverlayState extends State<PlaybackOverlay> {
     super.dispose();
   }
 
+  String? _programme() {
+    final banner = widget.switching?.banner;
+    if (banner == null) return null;
+    final progress = banner.progress;
+    return [
+      'Now · ${banner.current ?? 'No listing'}',
+      if (progress != null) '${(progress * 100).floor()}%',
+      'Next · ${banner.next ?? 'No listing'}',
+    ].join('   ');
+  }
+
   void _back() {
     if (widget.submenu != null) {
       widget.closeSubmenu!();
@@ -155,6 +168,7 @@ class _OverlayState extends State<PlaybackOverlay> {
           ? null
           : widget.information;
       final actions = widget.controls(_primary);
+      final programme = info == null ? null : _programme();
       return GcBack(
         onBack: _back,
         child: GcPlaybackInput(
@@ -179,7 +193,7 @@ class _OverlayState extends State<PlaybackOverlay> {
                 (visible || widget.message != null
                     ? GcTransportBar(
                         key: const ValueKey('transport-controls'),
-                        message: widget.message,
+                        message: widget.message ?? programme,
                         actions: [
                           ...actions,
                           GcButton(
@@ -190,7 +204,9 @@ class _OverlayState extends State<PlaybackOverlay> {
                           ),
                         ],
                       )
-                    : null),
+                    : programme == null
+                    ? null
+                    : GcTransportBar(message: programme, actions: const [])),
           ),
         ),
       );
@@ -218,6 +234,7 @@ class AspectPlayback extends StatefulWidget {
     required this.exit,
     this.message,
     this.information,
+    this.switching,
     this.announceEveryTune = true,
     this.terminal = false,
   });
@@ -227,6 +244,7 @@ class AspectPlayback extends StatefulWidget {
   final void Function() exit;
   final String? message;
   final PlaybackInformation? information;
+  final ChannelSwitching? switching;
   final bool announceEveryTune;
   final bool terminal;
   @override
@@ -267,6 +285,7 @@ class _AspectState extends State<AspectPlayback> {
           exit: widget.exit,
           message: widget.message,
           information: widget.information,
+          switching: widget.switching,
           announceEveryTune: widget.announceEveryTune,
           terminal: widget.terminal,
           returnFocus: _launcher,
