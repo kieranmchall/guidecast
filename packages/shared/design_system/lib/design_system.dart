@@ -23,6 +23,8 @@ export 'src/navigation.dart'
         GcGroupFeed,
         GcListingFeed,
         GcPosterFeed,
+        GcPosterLoader,
+        GcPosterCard,
         GcBrowseShell,
         GcBrowseMemory,
         GcGroupsPane,

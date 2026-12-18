@@ -242,10 +242,11 @@ void main() {
         );
         Future<void> returnTo(Finder opener) async {
           await back();
-          expect(
-            tester.widget<GcTile>(opener).focusNode!.hasPrimaryFocus,
-            isTrue,
-          );
+          expect(switch (tester.widget(opener)) {
+            GcTile(:final focusNode) ||
+            GcPosterCard(:final focusNode) => focusNode!.hasPrimaryFocus,
+            _ => false,
+          }, isTrue);
         }
 
         expect(find.text('Explore'), findsOneWidget);
@@ -278,7 +279,10 @@ void main() {
         expect(find.text('Life on the coast.'), findsOneWidget);
         expect(find.text('Season 2'), findsOneWidget);
         await returnTo(show);
-        final recent = tile(HomeShelf.newMovies, 'The crossing');
+        final recent = find.descendant(
+          of: shelf(HomeShelf.newMovies),
+          matching: find.widgetWithText(GcPosterCard, 'The crossing'),
+        );
         await tap(recent);
         expect(find.text('A long voyage.'), findsOneWidget);
         await tap(find.text('Remove from favourites'));
