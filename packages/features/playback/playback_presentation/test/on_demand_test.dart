@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show Offset, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
@@ -28,6 +28,7 @@ final class _Refusal implements OnDemandSession {
       resumeFailure: failure,
       phase: phase,
       position: Duration.zero,
+      duration: null,
       seek: false,
     ));
   }
@@ -44,6 +45,16 @@ final class _Timing extends _Refusal implements SubtitleAdjustment {
   _Timing() : super(OnDemandPhase.playing);
   final progress = StreamController<OnDemandProgress>();
   Duration offset = Duration.zero;
+  Duration position = const Duration(seconds: 12);
+  final seeks = <Duration>[];
+
+  @override
+  void seek(Duration target) {
+    seeks.add(target);
+    position = target;
+    active(true);
+  }
+
   TimingProblem? problem;
   final writes = <Duration>[];
 
@@ -62,7 +73,8 @@ final class _Timing extends _Refusal implements SubtitleAdjustment {
     ),
     resumeFailure: null,
     phase: phase,
-    position: const Duration(seconds: 12),
+    position: position,
+    duration: const Duration(minutes: 2),
     seek: true,
   ));
 
@@ -83,6 +95,71 @@ final class _Timing extends _Refusal implements SubtitleAdjustment {
     }
     return (offset: offset, problem: null);
   }
+}
+
+/// Keep reported time independent of commands to simulate delayed samples.
+final class _Screening implements OnDemandSession {
+  final events = StreamController<OnDemandProgress>();
+  final seeks = <Duration>[];
+  final pauses = <bool>[];
+  int opens = 0;
+  Duration position = Duration.zero;
+  Duration? duration;
+  bool seekable = true;
+  late PlaybackInformation information;
+
+  @override
+  Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
+    information = PlaybackInformation(
+      ++opens,
+      item.identity,
+      codec: 'H.264',
+      width: 1280,
+      height: 720,
+      fps: 24,
+      tracks: const [],
+    );
+    report();
+    return events.stream;
+  }
+
+  void report() => events.add((
+    information: information,
+    resumeFailure: null,
+    phase: pauses.lastOrNull == true
+        ? OnDemandPhase.paused
+        : OnDemandPhase.playing,
+    position: position,
+    duration: duration,
+    seek: seekable,
+  ));
+
+  @override
+  void pause(bool value) {
+    pauses.add(value);
+    report();
+  }
+
+  @override
+  void seek(Duration position) => seeks.add(position);
+  @override
+  void stop() => events.close();
+  @override
+  TrackResult selectTrack(PlaybackTrack choice) =>
+      fail('Unexpected track selection');
+}
+
+Future<void> _capture(WidgetTester tester, String name) async {
+  final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+  if (directory == null) return;
+  final shot = captureImage(tester.element(find.byType(GcApp)));
+  await tester.runAsync(() async {
+    final image = await shot;
+    final bytes = await image.toByteData();
+    image.dispose();
+    await File('$directory/$name.rgba')
+        .writeAsBytes(bytes!.buffer.asUint8List());
+  });
 }
 
 void main() {
@@ -169,17 +246,39 @@ void main() {
       await press(activate);
       await press(activate);
       expect(find.textContaining('+0.1 s · Later'), findsOneWidget);
-      final directory = Platform.environment['GUIDECAST_EVIDENCE'];
-      if (directory != null) {
-        final shot = captureImage(tester.element(find.byType(GcApp)));
-        await tester.runAsync(() async {
-          final image = await shot;
-          final bytes = await image.toByteData();
-          image.dispose();
-          await File('$directory/$platform-timing.rgba')
-              .writeAsBytes(bytes!.buffer.asUint8List());
-        });
+      await _capture(tester, '$platform-timing');
+      await back();
+      expect(find.text('Subtitle timing'), findsOneWidget);
+      expect(find.text('0:12'), findsOneWidget);
+      expect(find.text('2:00'), findsOneWidget);
+      expect(session.seeks, isEmpty);
+      if (tv) {
+        await press(LogicalKeyboardKey.arrowUp);
+        await press(LogicalKeyboardKey.arrowRight);
+      } else {
+        final track = tester.getRect(find.byKey(const ValueKey('seek-track')));
+        await tester.tapAt(track.centerLeft + Offset(track.width * .75, 0));
+        await tester.pumpAndSettle();
       }
+      final target = tv
+          ? const Duration(seconds: 22)
+          : const Duration(seconds: 90);
+      expect(session.seeks, [target]);
+      expect(find.text(tv ? '0:22' : '1:30'), findsOneWidget);
+      expect(session.writes.map((d) => d.inMilliseconds), [-100, 0, 100]);
+      await _capture(tester, '$platform-seek-with-timing');
+      await press(LogicalKeyboardKey.arrowDown);
+      expect(
+        tester
+            .widget<GcButton>(find.widgetWithText(GcButton, 'Subtitle timing'))
+            .focusNode!
+            .hasFocus,
+        isTrue,
+      );
+      await press(activate);
+      expect(find.textContaining('+0.1 s · Later'), findsOneWidget);
+      expect(session.attempts, 1);
+      expect(tester.element(find.text('Picture')), same(picture));
       await tester.pump(GcVideoSlot.inactivity + const Duration(seconds: 1));
       await tester.tap(find.text('Reset'));
       await tester.pumpAndSettle();
@@ -205,12 +304,153 @@ void main() {
       expect(find.text('Earlier'), findsNothing);
       expect(find.text('Subtitle timing'), findsNothing);
       expect(session.writes, hasLength(4));
+      expect(session.seeks, [target]);
       expect(session.attempts, 1);
       expect(tester.element(find.text('Picture')), same(picture));
       await back();
       await back();
       await closed;
     });
+    testWidgets(
+      '$platform on-demand timeline follows the player through pause and seek',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: const GcStatus(message: 'Library'),
+          ),
+        );
+        final session = _Screening();
+        final closed = showOnDemand(
+          tester.element(find.text('Library')),
+          WatchOnDemand(session),
+          OnDemandTarget(
+            '42',
+            tv ? 'Coastlines' : 'The expedition',
+            format: tv ? 'mkv' : 'mp4',
+            episode: tv
+                ? (id: '2', title: 'The crossing', number: 2, season: 1)
+                : null,
+          ),
+          (_) => const GcStatus(message: 'Synthetic picture'),
+          () => true,
+        );
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> sample(Duration position) async {
+          session.position = position;
+          session.report();
+          await tester.pumpAndSettle();
+        }
+
+        void unavailable() {
+          expect(find.byType(GcSeekBar), findsNothing);
+          expect(find.textContaining('10 seconds'), findsNothing);
+          expect(find.text('Pause'), findsOneWidget);
+        }
+
+        await tester.pumpAndSettle();
+        final choose = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        await press(choose);
+        unavailable();
+        session.duration = Duration.zero;
+        await sample(Duration.zero);
+        unavailable();
+        const total = Duration(hours: 2);
+        session.duration = total;
+        session.seekable = false;
+        await sample(Duration.zero);
+        unavailable();
+        session.seekable = true;
+        await sample(Duration.zero);
+        expect(find.text('0:00'), findsOneWidget);
+        expect(find.text('2:00:00'), findsOneWidget);
+        expect(session.opens, 1);
+        expect(session.seeks, isEmpty);
+        expect(session.pauses, isEmpty);
+
+        await sample(const Duration(minutes: 37, seconds: 18));
+        expect(find.text('37:18'), findsOneWidget);
+        await press(choose);
+        expect(session.pauses, [true]);
+        await press(LogicalKeyboardKey.arrowUp);
+        const right = LogicalKeyboardKey.arrowRight;
+        const left = LogicalKeyboardKey.arrowLeft;
+        await tester.sendKeyDownEvent(right);
+        for (var i = 0; i < 5; i++) {
+          await tester.sendKeyRepeatEvent(right);
+        }
+        await tester.pumpAndSettle();
+        await tester.pump(GcVideoSlot.inactivity);
+        await tester.pumpAndSettle();
+        expect(find.text('Seek to 38:18'), findsOneWidget);
+        expect(find.text('37:18'), findsOneWidget);
+        expect(find.text('Resume'), findsOneWidget);
+        expect(session.seeks, isEmpty);
+        await _capture(tester, '$platform-seek-focused');
+        await tester.sendKeyUpEvent(right);
+        await tester.pumpAndSettle();
+        expect(session.seeks, [const Duration(minutes: 38, seconds: 18)]);
+        // Repeated individual presses accumulate even before the player replies.
+        await press(left);
+        await press(left);
+        expect(session.seeks.last, const Duration(minutes: 37, seconds: 58));
+        await sample(session.seeks.last);
+        expect(find.text('37:58'), findsOneWidget);
+        expect(find.textContaining('Seek to'), findsNothing);
+        await press(LogicalKeyboardKey.arrowDown);
+        await press(choose);
+        expect(session.pauses, [true, false]);
+        expect(find.text('Pause'), findsOneWidget);
+
+        final track = tester.getRect(find.byKey(const ValueKey('seek-track')));
+        await tester.tapAt(track.centerLeft + Offset(track.width * .75, 0));
+        await tester.pumpAndSettle();
+        const target = Duration(hours: 1, minutes: 30);
+        expect(session.seeks.last, target);
+        expect(find.text('Seek to 1:30:00'), findsOneWidget);
+        expect(find.text('37:58'), findsOneWidget);
+        await _capture(tester, '$platform-seek-target');
+        await sample(target);
+        await sample(target + const Duration(seconds: 2));
+        expect(find.text('1:30:02'), findsOneWidget);
+        expect(find.textContaining('Seek to'), findsNothing);
+        await _capture(tester, '$platform-seek-playing');
+
+        await sample(total - const Duration(seconds: 3));
+        await press(right);
+        expect(session.seeks.last, total);
+        await sample(total);
+        await sample(const Duration(seconds: 4));
+        await press(left);
+        expect(session.seeks.last, Duration.zero);
+        await sample(Duration.zero);
+        final count = session.seeks.length;
+        await tester.sendKeyDownEvent(right);
+        session.seekable = false;
+        await sample(Duration.zero);
+        await tester.sendKeyUpEvent(right);
+        await tester.pumpAndSettle();
+        unavailable();
+        expect(session.seeks, hasLength(count));
+        expect(session.pauses, [true, false]);
+        expect(session.opens, 1);
+        await press(LogicalKeyboardKey.escape);
+        expect(find.text('Pause'), findsNothing);
+        await press(LogicalKeyboardKey.escape);
+        await closed;
+      },
+    );
     testWidgets(
       '$platform completion failures stay redacted and never advance',
       (tester) async {
@@ -317,16 +557,8 @@ void main() {
             restart ? findsNothing : findsOneWidget,
           );
           expect(session.starts, [restart]);
-          final directory = Platform.environment['GUIDECAST_EVIDENCE'];
-          if (directory != null && problem.step == ResumeStep.timeout) {
-            final shot = captureImage(tester.element(find.byType(GcApp)));
-            await tester.runAsync(() async {
-              final image = await shot;
-              final bytes = await image.toByteData();
-              image.dispose();
-              await File('$directory/$platform-resume.rgba')
-                  .writeAsBytes(bytes!.buffer.asUint8List());
-            });
+          if (problem.step == ResumeStep.timeout) {
+            await _capture(tester, '$platform-resume');
           }
           final activate = tv
               ? LogicalKeyboardKey.select

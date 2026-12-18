@@ -9,6 +9,7 @@ final class _SqlSearch implements LibrarySearchIndex {
     String query, {
     required int offset,
     required int limit,
+    Map<SearchSection, int>? offsets,
   }) async {
     store._check();
     // Read-only work stays off the UI isolate. Grants live in an in-memory
@@ -28,7 +29,14 @@ final class _SqlSearch implements LibrarySearchIndex {
         stale = true;
     });
     try {
-      final result = await _snapshot(store._path, grants, query, offset, limit);
+      final result = await _snapshot(
+        store._path,
+        grants,
+        query,
+        limit,
+        offsets ??
+            {for (final section in SearchSection.values) section: offset},
+      );
       store._check();
       if (stale) throw DatabaseFailure.finished;
       return result;
@@ -58,6 +66,7 @@ final class _SqlSearch implements LibrarySearchIndex {
           for (final r in rows)
             if (r['group_id'] case final String id) id,
         ],
+        artwork: row['artwork'] as String?,
         summary: row['summary'] as String?,
         rating: row['rating'] as String?,
         year: row['year'] as String?,
@@ -99,8 +108,8 @@ Future<LibraryMatches> _snapshot(
   String path,
   List<(String, String)> grants,
   String query,
-  int offset,
   int limit,
+  Map<SearchSection, int> offsets,
 ) => Isolate.run(
   () => _storage(() {
     final db = sqlite3.open(path, mode: OpenMode.readOnly);
@@ -130,20 +139,26 @@ Future<LibraryMatches> _snapshot(
           titles: const <LibraryKind, List<LibraryMatch>>{},
           programmes: const <LibraryMatch>[],
         );
-      LibraryPage page(LibraryKind kind) =>
-          LibraryPage(kind, limit: limit, offset: offset);
+      LibraryPage page(SearchSection section) => LibraryPage(
+        section.family ?? LibraryKind.live,
+        limit: limit,
+        offset: offsets[section]!,
+      );
       return (
         visible: true,
         titles: {
-          for (final kind in LibraryKind.values)
-            kind: _titles(db, page(kind), query),
+          for (final section in offsets.keys)
+            if (section.family case final family?)
+              family: _titles(db, page(section), query),
         },
-        programmes: _titles(
-          db,
-          page(LibraryKind.live),
-          query,
-          programmes: true,
-        ),
+        programmes: offsets.containsKey(SearchSection.programmes)
+            ? _titles(
+                db,
+                page(SearchSection.programmes),
+                query,
+                programmes: true,
+              )
+            : const <LibraryMatch>[],
       );
     } finally {
       db.close();

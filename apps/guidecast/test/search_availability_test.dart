@@ -5,7 +5,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show FocusManager, Offset, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -251,10 +251,13 @@ void main() {
                 }
                 await tester.pumpAndSettle();
                 expect(find.text('ViSiBle'), findsOneWidget);
-                final opener = find.widgetWithText(GcTile, label);
+                final focus = FocusManager.instance.primaryFocus!.context!;
                 expect(
-                  tester.widget<GcTile>(opener).focusNode?.hasFocus,
-                  isTrue,
+                  find.descendant(
+                    of: find.byWidget(focus.widget),
+                    matching: find.text(label),
+                  ),
+                  findsOneWidget,
                   reason: label,
                 );
               }
@@ -305,13 +308,18 @@ void main() {
                 expect(find.text('Saved $type'), findsOneWidget);
                 await goBack('Visible $type');
               }
-              await choose(find.text('More results'));
+              expect(find.text('More results'), findsNothing);
+              final row = find.widgetWithText(GcResultRow, 'Visible movies');
+              await tester.ensureVisible(row);
+              await tester.pumpAndSettle();
+              await tester.drag(row, const Offset(-650, 0));
+              await tester.pumpAndSettle();
               await choose(find.text('Visible movie 8'));
               expect(find.text('Saved title 8'), findsOneWidget);
               publish();
               await tester.pumpAndSettle();
               await goBack('Visible movie 8');
-              expect(find.text('Previous results'), findsOneWidget);
+              expect(find.text('Previous results'), findsNothing);
               expect(player.commands.skip(before), ['open', 'stop']);
               expect(network.requests, requests);
             }

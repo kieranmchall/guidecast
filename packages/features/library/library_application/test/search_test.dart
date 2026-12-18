@@ -7,6 +7,7 @@ import 'package:test/test.dart';
 final class _Delayed implements SearchSource {
   final updates = StreamController<void>.broadcast(sync: true);
   final requests = <StreamController<SearchPage>>[];
+  final queries = <SearchQuery>[];
   bool visible = true;
   Object? failure;
   @override
@@ -21,6 +22,7 @@ final class _Delayed implements SearchSource {
   Stream<SearchPage> read(SearchQuery query) {
     final request = StreamController<SearchPage>(sync: true);
     requests.add(request);
+    queries.add(query);
     return request.stream;
   }
 }
@@ -48,7 +50,7 @@ void main() {
     pending.add(SearchPage(true, hits: [private]));
     source.requests.last.add(SearchPage(true));
     expect(views.last.phase, SearchPhase.noMatches);
-    expect(views.every((view) => view.page?.hits.isEmpty ?? true), isTrue);
+    expect(views.every((view) => view.rows.isEmpty), isTrue);
   });
 
   test('validate once, stop on storage failure, bound a stale re-read and ignore old effects', () async {
@@ -96,60 +98,96 @@ void main() {
     expect(search.select(views.last, hit), isTrue);
   });
 
-  test(
-    'rapid paging, stale actions, refresh and a shrinking last page',
-    () async {
-      final data = _Delayed();
-      final search = SearchLibrary(data);
-      final views = <SearchView>[];
-      search.start(views.add);
-      search.edit('movie');
-      const hit = (
-        kind: SearchKind.movie,
-        id: '1',
-        title: 'Movie',
-        channel: null,
-        start: null,
-        slot: null,
+  test('independent windows stay bounded, discard late work and recover from shrinkage', () async {
+    final source = _Delayed();
+    final search = SearchLibrary(source);
+    final views = <SearchView>[];
+    addTearDown(source.updates.close);
+    addTearDown(search.close);
+    const movie = SearchKind.movie, series = SearchKind.series;
+    SearchPage respond(int i, {int count = 500}) {
+      final query = source.queries[i];
+      final offsets = query.offsets ?? {movie: 0, series: 0};
+      final page = SearchPage(
+        true,
+        hits: [
+          for (final entry in offsets.entries)
+            for (
+              var n = entry.value;
+              n < entry.value + query.size && n < count;
+              n++
+            )
+              (
+                kind: entry.key,
+                id: '$n',
+                title: 'Item $n',
+                channel: null,
+                start: null,
+                slot: null,
+              ),
+        ],
+        continued: [
+          for (final entry in offsets.entries)
+            if (entry.value + query.size < count) entry.key,
+        ],
       );
-      final page = SearchPage(true, hits: [hit], more: true);
-      data.requests.last.add(page);
-      final first = views.last;
-      search.next(first);
-      search.next(first);
-      search.next(views.last);
-      expect(views.last.query.offset, SearchQuery.limit);
-      expect(data.requests, hasLength(3));
-      data.requests.last.add(page);
-      final second = views.last;
-      search.next(first);
-      expect(views.last, same(second));
-      data.updates.add(null);
-      expect(views.last.query.offset, SearchQuery.limit);
-      data.requests.last.add(page);
-      expect(views.last.query.offset, SearchQuery.limit);
-      search.next(second);
-      expect(views.last.phase, SearchPhase.results);
-      data.updates.add(null);
-      data.requests.last.add(SearchPage(true));
-      final empty = views.last;
-      expect(empty.phase, SearchPhase.noMatches);
-      expect(empty.previous, isTrue);
-      search.previous(empty);
-      search.previous(empty);
-      expect(views.last.query.offset, 0);
-      data.requests.last.add(SearchPage(true, hits: [hit]));
-      final last = views.last;
-      search.next(last);
-      expect(views.last, same(last));
-      search.edit('different');
-      search.next(first);
-      expect(views.last.query.text, 'different');
-      expect(views.last.query.offset, 0);
-      await search.close();
-      await data.updates.close();
-    },
-  );
+      source.requests[i].add(page);
+      return page;
+    }
+
+    search.start(views.add);
+    search.edit('item');
+    respond(1);
+    final first = views.last;
+    final movieEnd = first.rows[movie]!.count - 1;
+    search.reveal(first, movie, movieEnd - 4, movieEnd);
+    search.reveal(first, movie, movieEnd - 4, movieEnd);
+    search.reveal(first, series, movieEnd - 4, movieEnd);
+    expect(source.requests, hasLength(4));
+    expect(source.queries[2].offsets!.keys, [movie]);
+    expect(source.queries[3].offsets!.keys, [series]);
+    respond(3);
+    final shows = views.last.rows[series]!;
+    respond(2);
+    expect(views.last.rows[series], same(shows));
+    expect(search.select(first, first.rows[series]!.at(0)!), isTrue);
+    for (var j = 0; j < 5; j++) {
+      final row = views.last.rows[movie]!;
+      search.reveal(views.last, movie, row.count - 5, row.count - 1);
+      final next = source.requests.length - 1;
+      respond(next);
+      final updated = views.last.rows[movie]!;
+      expect(updated.hits.length, lessThanOrEqualTo(48));
+      expect(updated.at(row.count - 1), row.hits.last);
+      expect(updated.at(row.count)!.id, '${row.count}');
+      expect(views.last.rows[series], same(shows));
+    }
+    final later = views.last;
+    expect(later.rows[movie]!.offset, greaterThan(0));
+    search.reveal(later, movie, 0, 5);
+    respond(source.requests.length - 1);
+    expect(views.last.rows[movie]!.at(0)!.id, '0');
+    expect(views.last.rows[movie]!.count, later.rows[movie]!.count);
+    search.reveal(views.last, movie, 80, 84);
+    respond(source.requests.length - 1);
+    expect(views.last.rows[movie]!.at(81)!.id, '81');
+    source.updates.add(null);
+    expect(views.last.phase, SearchPhase.loading);
+    respond(source.requests.length - 1, count: 2);
+    expect(source.queries.last.offsets![movie], 0);
+    respond(source.requests.length - 1, count: 2);
+    expect(views.last.rows[movie]!.count, 2);
+    expect(search.select(later, later.rows[movie]!.hits.first), isFalse);
+    search.edit('item');
+    respond(source.requests.length - 1);
+    search.reveal(views.last, movie, movieEnd - 4, movieEnd);
+    final pending = source.requests.last;
+    search.edit('different');
+    expect(pending.hasListener, isFalse);
+    pending.addError(SearchFailure.busy);
+    expect(views.last.phase, SearchPhase.loading);
+    expect(views.last.query.text, 'different');
+  });
 
   test(
     'late search, erased query and access changes cannot reopen an old hit',

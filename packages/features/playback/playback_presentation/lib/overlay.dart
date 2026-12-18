@@ -57,6 +57,7 @@ class PlaybackOverlay extends StatefulWidget {
     required this.exit,
     required this.controls,
     this.message,
+    this.timeline,
     this.information,
     this.switching,
     this.selectTrack,
@@ -72,6 +73,7 @@ class PlaybackOverlay extends StatefulWidget {
   final void Function() exit;
   final List<Widget> Function(FocusNode primary) controls;
   final String? message;
+  final GcSeekBar? timeline;
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
@@ -333,6 +335,13 @@ class _OverlayState extends State<PlaybackOverlay> {
     if (widget.message != oldWidget.message) {
       if (widget.message != null) _bloc.add(_OverlayIntent.dismiss);
       GcFocus.afterLayout(widget.terminal ? _primary : _picture);
+    } else if (oldWidget.timeline != null &&
+        widget.timeline == null &&
+        _bloc.state == _Layer.controls &&
+        !_choosing &&
+        widget.submenu == null) {
+      // The seek control and both skip actions may have lost focus together.
+      GcFocus.afterLayout(_primary);
     }
   }
 
@@ -438,6 +447,7 @@ class _OverlayState extends State<PlaybackOverlay> {
                     ? GcTransportBar(
                         key: const ValueKey('transport-controls'),
                         message: widget.message ?? programme,
+                        timeline: widget.timeline,
                         actions: [
                           ...actions,
                           if (tracks != null)
@@ -490,6 +500,7 @@ class AspectPlayback extends StatefulWidget {
     required this.controls,
     required this.exit,
     this.message,
+    this.timeline,
     this.information,
     this.switching,
     this.selectTrack,
@@ -503,6 +514,7 @@ class AspectPlayback extends StatefulWidget {
   final List<Widget> Function(FocusNode primary) controls;
   final void Function() exit;
   final String? message;
+  final GcSeekBar? timeline;
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
@@ -654,6 +666,7 @@ class _AspectState extends State<AspectPlayback> {
           surface: widget.surface,
           exit: widget.exit,
           message: widget.message,
+          timeline: widget.timeline,
           information: widget.information,
           switching: widget.switching,
           selectTrack: widget.selectTrack,

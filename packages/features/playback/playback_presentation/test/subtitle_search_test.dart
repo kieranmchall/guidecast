@@ -64,6 +64,7 @@ final class _Playback implements OnDemandSession, PlaybackAccess {
           : const [],
     ),
     position: Duration(seconds: second),
+    duration: null,
     seek: false,
     resumeFailure: null,
   ));

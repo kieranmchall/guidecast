@@ -40,16 +40,21 @@ final class _Failed extends _Intent {
   final SearchFailure failure;
 }
 
-typedef _View = ({HomePage page, SearchFailure? activation});
+typedef _View = ({HomePage page, SearchFailure? activation, Object generation});
 
 final class _HomeBloc extends Bloc<_Intent, _View> {
-  _HomeBloc(ObserveHome feed) : super((page: feed.read(), activation: null)) {
+  _HomeBloc(ObserveHome feed)
+    : super((page: feed.read(), activation: null, generation: Object())) {
     on<_Intent>((event, emit) {
       if (_closed) return;
       // Re-read the precise shortcut before dispatch. A removed favourite,
       // completed episode or replaced listing cannot activate a stale press.
       final next = feed.read();
-      emit((page: next, activation: event is _Failed ? event.failure : null));
+      emit((
+        page: next,
+        activation: event is _Failed ? event.failure : null,
+        generation: event is _Reload ? Object() : state.generation,
+      ));
       if (event is _Open &&
           next.shelves[event.shelf]?.contains(event.card) == true) {
         _requests.add(event);
@@ -80,9 +85,11 @@ class HomeShelves extends StatefulWidget {
     required this.feed,
     required this.fallback,
     required this.open,
+    required this.poster,
     this.shortcuts,
   }) : super(key: ValueKey(feed));
   final ObserveHome feed;
+  final GcPosterLoader Function(HomeCard) poster;
   final FocusNode fallback;
   final Widget? shortcuts;
   final Future<void> Function(BuildContext, HomeCard) open;
@@ -152,6 +159,16 @@ class _HomeState extends State<HomeShelves> {
   Widget _card(HomeShelf shelf, HomeCard card) {
     final anchor = (shelf, card.item, card.episode);
     final node = _focus.putIfAbsent(anchor, FocusNode.new);
+    if (shelf == HomeShelf.newMovies || shelf == HomeShelf.newSeries) {
+      return GcPosterCard(
+        key: ValueKey(node),
+        focusNode: node,
+        label: card.title,
+        artworkKey: ValueKey(_bloc.state.generation),
+        poster: widget.poster(card),
+        onPressed: () => _bloc.add(_Open(shelf, card)),
+      );
+    }
     return GcTile(
       key: ValueKey(node),
       focusNode: node,

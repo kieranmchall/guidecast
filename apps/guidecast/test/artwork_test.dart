@@ -20,6 +20,8 @@ import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
+import 'poster_fixture.dart';
+
 Future<ByteData> font(String name) async {
   final file = File(
     '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/$name',
@@ -39,13 +41,6 @@ void main() {
     )..addFont(font('MaterialIcons-Regular.otf'))).load();
   });
 
-  // Lossless synthetic cards with different palette and a contrasting ring.
-  final coral = base64Decode(
-    'iVBORw0KGgoAAAANSUhEUgAAADAAAABICAIAAAA/EeF8AAAAuklEQVR42u3Yyw2EMAxFUbdFJVM6ElWwmT1UAP7JPNCVsgRzZEeJjW2/RWoZIECAACXXf18fBp2C6zUHuqVUWFahtDyZByU+kHjFoqErJW4DFfdpKEIAVD8XekD19ITi2Ex6/KFsJj3+aDaWHmdAQJ8C9e5oZ0xKBmgEJHRSy91lire9XD+k2DHK9dSKU4fiXKY4uYrO9qJ/P/hhBQgQIECA3gIKNRv1hoSSUTJKRskAAQIECBAgQLV1AIEegJ+PWXUmAAAAAElFTkSuQmCC',
-  );
-  final blue = base64Decode(
-    'iVBORw0KGgoAAAANSUhEUgAAADAAAABICAIAAAA/EeF8AAAAuklEQVR42u3Yyw2EMAxFUfdDU1MrTdAGm9lDBeCfzANdKUswR3aU2NjyW6WWAQIECFBy/fftYdApuF5zoFtKhWUVSsuTeVDiA4lXLBq6UuI2UHGfhiIEQPVzoQdUT08ojs2kxx/KZtLjj2Zj6XEGBPQpUO+OdsakZIBGQEIntdxdpnjby/VDih2jXE+tOHUozmWKk6vobC/694MfVoAAAQIE6C2gULNRb0goGSWjZJQMECBAgAABAlRbBwF9F/2OWDfBAAAAAElFTkSuQmCC',
-  );
   final saved = DateTime.utc(2026, 12, 17, 12);
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
@@ -228,8 +223,15 @@ void main() {
             );
         }
 
-        Future<void> verifyCard(String label, List<int> expected) async {
-          final target = tester.getCenter(find.text(label));
+        Future<void> verifyCard(
+          String label,
+          List<int> expected, {
+          Finder? inRow,
+        }) async {
+          final title = find.text(label);
+          final target = tester.getCenter(
+            inRow == null ? title : find.descendant(of: inRow, matching: title),
+          );
           final width = tester.view.physicalSize.width.toInt();
           final offset =
               (width * (target.dy.round() - 60) + target.dx.round()) * 4;
@@ -320,6 +322,33 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.text('Item 1'), findsNothing);
           await verifyCard('Item 2', navy);
+        }
+        // Search uses the same signed-in poster source for both families.
+        await tester.tap(find.byTooltip('Search'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(GcTextField), 'Item 1');
+        // The signed-in SQLite query runs in its own isolate. Advance real
+        // I/O as well as the widget clock before checking rendered rows.
+        for (
+          var step = 0;
+          step < 50 && find.byType(GcResultRow).evaluate().isEmpty;
+          step++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        expect(find.byType(GcResultRow), findsNWidgets(2));
+        for (final label in ['Movies', 'Series']) {
+          final row = find.widgetWithText(GcResultRow, label);
+          await tester.ensureVisible(row);
+          await tester.pumpAndSettle();
+          final title = find.descendant(of: row, matching: find.text('Item 1'));
+          await tester.ensureVisible(title);
+          await tester.pumpAndSettle();
+          await verifyCard('Item 1', red, inRow: row);
         }
         expect(unsafe, 0);
         expect(relative, greaterThan(0));

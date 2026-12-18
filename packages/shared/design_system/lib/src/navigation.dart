@@ -9,6 +9,7 @@ import 'foundations.dart';
 import 'layout.dart';
 
 part 'browse.dart';
+part 'result_row.dart';
 
 /// Native Back uses the route's pop protocol. Escape and remote key events
 /// only reach this layer when it owns focus. A dialog gets first refusal.
@@ -270,7 +271,14 @@ class _ShelfState extends State<GcShelf> {
         ),
         LayoutBuilder(
           builder: (context, constraints) {
-            final width = roles.shelfWidth(context, constraints.maxWidth);
+            final available = constraints.maxWidth;
+            final width = widget.children.firstOrNull is GcPosterCard
+                ? _posterWidth(
+                    available,
+                    roles,
+                    _posterColumns(available, roles),
+                  )
+                : roles.shelfWidth(context, available);
             return Wrap(
               spacing: roles.cardGap,
               runSpacing: roles.cardGap,
@@ -302,9 +310,11 @@ class GcTile extends StatelessWidget {
     required this.onPressed,
     this.detail,
     this.focusNode,
+    this.inRow = false,
   });
   final String label;
   final String? detail;
+  final bool inRow;
   final GcSymbol symbol;
   final VoidCallback onPressed;
   final FocusNode? focusNode;
@@ -357,7 +367,14 @@ class GcTile extends StatelessWidget {
                             size: roles.symbolExtent,
                             color: scheme.primary,
                           ),
-                          Expanded(child: Text(label, style: text.titleMedium)),
+                          Expanded(
+                            child: Text(
+                              label,
+                              style: text.titleMedium,
+                              maxLines: inRow ? browse.labelLines : null,
+                              overflow: inRow ? TextOverflow.ellipsis : null,
+                            ),
+                          ),
                           Icon(Icons.chevron_right, color: roles.muted),
                         ],
                       )
@@ -377,10 +394,14 @@ class GcTile extends StatelessWidget {
                           Text(
                             label,
                             style: text.headlineSmall?.copyWith(color: ink),
+                            maxLines: inRow ? browse.labelLines : null,
+                            overflow: inRow ? TextOverflow.ellipsis : null,
                           ),
                           Text(
                             subtitle,
                             style: text.bodyLarge?.copyWith(color: ink),
+                            maxLines: inRow ? browse.labelLines : null,
+                            overflow: inRow ? TextOverflow.ellipsis : null,
                           ),
                         ],
                       ),

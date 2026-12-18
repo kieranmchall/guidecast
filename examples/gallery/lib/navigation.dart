@@ -11,6 +11,14 @@ import 'package:flutter/widgets.dart'
 
 void main() => runApp(const GcApp(home: ShelfGallery()));
 
+class _SamplePoster implements GcPosterLoader {
+  @override
+  String get detail => 'Artwork unavailable';
+  @override
+  get load =>
+      (Future<void> released) async => null;
+}
+
 /// Display-only samples, independent of account and catalogue packages.
 class ShelfGallery extends StatefulWidget {
   const ShelfGallery({super.key});
@@ -21,23 +29,26 @@ class ShelfGallery extends StatefulWidget {
 class _ShelfGalleryState extends State<ShelfGallery> {
   final _menu = FocusNode();
   final _tile = FocusNode();
-  bool _checking = false;
+  final _poster = FocusNode();
+  FocusNode? _opener;
   @override
   void dispose() {
     _menu.dispose();
     _tile.dispose();
+    _poster.dispose();
     super.dispose();
   }
 
   void _back() {
-    setState(() => _checking = false);
-    GcFocus.afterLayout(_tile);
+    final opener = _opener;
+    setState(() => _opener = null);
+    if (opener != null) GcFocus.afterLayout(opener);
   }
 
   @override
   Widget build(BuildContext context) => GcBack(
-    onBack: _checking ? _back : null,
-    child: _checking
+    onBack: _opener != null ? _back : null,
+    child: _opener != null
         ? GcScreenCheck(
             title: 'Display check',
             exitLabel: 'Exit full screen',
@@ -71,7 +82,21 @@ class _ShelfGalleryState extends State<ShelfGallery> {
                       symbol: GcSymbol.live,
                       detail: 'Screen check',
                       focusNode: _tile,
-                      onPressed: () => setState(() => _checking = true),
+                      onPressed: () => setState(() => _opener = _tile),
+                    ),
+                  ],
+                ),
+                GcShelf(
+                  title: 'Recently added movies',
+                  fallback: _menu,
+                  children: [
+                    GcPosterCard(
+                      key: const ValueKey('sample'),
+                      label: 'Test pattern film',
+                      poster: _SamplePoster(),
+                      artworkKey: const ValueKey('fallback'),
+                      focusNode: _poster,
+                      onPressed: () => setState(() => _opener = _poster),
                     ),
                   ],
                 ),

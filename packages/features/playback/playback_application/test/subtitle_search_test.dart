@@ -20,6 +20,7 @@ final class _Player implements OnDemandSession, SubtitlePlaybackAccess {
         phase: OnDemandPhase.paused,
         position: const Duration(seconds: 9),
         information: PlaybackInformation(7, item.identity, fps: 24),
+        duration: null,
         seek: false,
         resumeFailure: null,
       ));

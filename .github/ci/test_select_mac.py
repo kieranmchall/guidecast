@@ -3,6 +3,17 @@ from unittest.mock import patch
 
 from select_mac import ALL, plan, selection
 
+WIDGET = b"apps/guidecast/test/keyboard_test.dart"
+DEVICE = b"final device = tv ? 'android' : 'macos';"
+PRESS = b"await tester.sendKeyEvent(key, platform: device);"
+INLINE = b"await tester.sendKeyEvent(code, platform: tv ? 'android' : 'macos');"
+
+
+def widget(*lines):
+    return b"\n".join((b"import 'package:flutter_test/flutter_test.dart';",
+                       b"void main() {", b"  testWidgets('keys', (tester) async {",
+                       *lines, b"  });", b"}"))
+
 
 class Selection(unittest.TestCase):
     def test_representative_inputs_from_owner_replay(self):
@@ -114,6 +125,7 @@ class Selection(unittest.TestCase):
         test = b"apps/guidecast/test/guide_logo_test.dart\0"
         sqlite = b"+import 'package:database_sqlite/database_sqlite.dart';"
         for path, delta, expected in [
+            (test, b"", ALL),
             (lib, b"+import 'dart:ffi';", ALL),
             (lib, sqlite, ALL),
             (lib, b"-import 'package:sqlite3/sqlite3.dart';", ALL),
@@ -123,6 +135,90 @@ class Selection(unittest.TestCase):
         ]:
             with self.subTest(path=path, delta=delta):
                 git.side_effect = [b"false", b"b" * 40, path, delta]
+                self.assertEqual(plan("a" * 40, "c" * 40)[0], expected)
+
+    @patch("select_mac.git")
+    def test_simulated_keyboard_additions_and_removals(self, git):
+        # #119 and #121 use a local device. #159 passes the platform inline.
+        held = [b"await tester.sendKey" + kind + b"Event(down, platform: device);"
+                for kind in (b"Down", b"Repeat", b"Up")]
+        for sign, revision in [(b"-", "b" * 40), (b"+", "c" * 40)]:
+            for line, source in [(DEVICE, widget(DEVICE, PRESS, *held)),
+                                 (DEVICE, widget(DEVICE, PRESS)), (INLINE, widget(INLINE))]:
+                with self.subTest(sign=sign, line=line):
+                    git.side_effect = [b"false", b"b" * 40, WIDGET + b"\0", sign + b"  " + line, source]
+                    self.assertEqual(plan("a" * 40, "c" * 40)[0], set())
+                    git.assert_called_with("cat-file", "blob", revision + ":" + WIDGET.decode())
+
+    @patch("select_mac.git")
+    def test_ambiguous_callback_scope_on_either_side(self, git):
+        cases = [
+            (DEVICE, widget(PRESS).replace(b"void main", DEVICE + b"\nvoid main")),
+            (DEVICE, widget(b"{", DEVICE, b"}", PRESS)),
+            (INLINE, widget() + b"\nFuture<void> other() async {\n" + INLINE + b"\n}"),
+        ]
+        for lines in [(INLINE,), (DEVICE, PRESS)]:
+            for source in [
+                widget(b"final tester = NativeKeyboard(widgetTester);", *lines)
+                .replace(b"(tester)", b"(widgetTester)"),
+                widget(b"Future<void> key(NativeKeyboard tester) async {", *lines, b"}"),
+                widget(b"tester = NativeKeyboard(tester);", *lines),
+                widget(*lines).replace(b"void main", b"void testWidgets(String label, Function cb) {}\nvoid main"),
+                widget(*lines).replace(b"  testWidgets", b"  native.\n  testWidgets"),
+                widget(*lines).replace(b"  testWidgets", b"  native. // comment ;\n  testWidgets"),
+                widget(*lines).replace(b"void main", b"class Case extends Harness {\nvoid main") + b"\n}",
+                widget(*lines).replace(b"void main", b"void wrapper() {\nvoid main") + b"\n}",
+                widget(*lines).replace(b"void main", b"void main() {\n}\nvoid other"),
+                widget(*lines).replace(b"void main", b"void other"),
+                widget(*lines).replace(b"void main", b"part 'helpers.dart';\nvoid main"),
+                widget(b"/*", *lines, b"*/"),
+                widget(b"const example = '''", *lines, b"''';"),
+                widget(b'const example = """', *lines, b'""";'),
+            ]:
+                cases.append((lines[0], source))
+        for sign in (b"+", b"-"):
+            for line, source in cases:
+                with self.subTest(sign=sign, source=source):
+                    git.side_effect = [b"false", b"b" * 40, WIDGET + b"\0", sign + line, source]
+                    self.assertEqual(plan("a" * 40, "c" * 40)[0], ALL)
+
+    @patch("select_mac.git")
+    def test_ambiguous_keyboard_input_needs_all_suites(self, git):
+        for line, source in [
+            (DEVICE, widget(DEVICE)),
+            (DEVICE, widget(DEVICE, PRESS, b"if (device == actualPlatform) return;")),
+            (DEVICE, widget(DEVICE, b"await other.sendKeyEvent(key, platform: device);")),
+            (DEVICE, OSError()),
+            (INLINE, INLINE),
+            (INLINE, b"\xff"),
+            (INLINE.replace(b"tester.", b"other."), None),
+            (INLINE.replace(b"code", b"macOS"), None),
+            (INLINE + b" check('macos');", None),
+            (INLINE + b" if (Platform.isMacOS) return;", None),
+            (DEVICE + b"\n+" + PRESS + b"\n+if (Platform.operatingSystem == 'macos')", None),
+            (INLINE + b"\n-import 'dart:ffi';", None),
+            (INLINE + b"\n+final target = TargetPlatform.macOS;", None),
+            (INLINE + b"\n+final channel = MethodChannel('native');", None),
+        ]:
+            with self.subTest(line=line):
+                git.side_effect = [b"false", b"b" * 40, WIDGET + b"\0", b"+" + line, source]
+                self.assertEqual(plan("a" * 40, "c" * 40)[0], ALL)
+
+    @patch("select_mac.git")
+    def test_keyboard_input_does_not_mask_other_paths_or_moves(self, git):
+        for other, delta, expected in [
+            (b"apps/guidecast/lib/keyboard.dart", b"+" + INLINE, ALL),
+            (b"apps/guidecast/test/helper.dart", b"+" + INLINE, ALL),
+            (b"packages/shared/network/network_dio/test/client_test.dart", b"+" + INLINE, ALL),
+            (b"apps/guidecast/test/other_test.dart", b"-if (Platform.isMacOS)", ALL),
+            (b"apps/guidecast/test/other_test.dart", b"+import 'package:player_mpv/player_mpv.dart';", ALL),
+            (b"packages/shared/database/database_sqlite/lib/search.dart", None, {"sqlite"}),
+            (b"unknown/keyboard_test.dart", None, ALL),
+            (b".github/ci/select_mac.py", None, ALL),
+        ]:
+            with self.subTest(other=other, delta=delta):
+                paths = WIDGET + b"\0" + other + b"\0"
+                git.side_effect = [b"false", b"b" * 40, paths, b"-" + INLINE, widget(INLINE), delta]
                 self.assertEqual(plan("a" * 40, "c" * 40)[0], expected)
 
 

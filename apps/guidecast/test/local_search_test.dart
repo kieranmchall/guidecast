@@ -4,8 +4,9 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show FocusNode, Size;
+import 'package:flutter/widgets.dart' show FocusNode, Size, Offset;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guidecast/home.dart';
 import 'package:library_data/search.dart';
 import 'package:library_domain/search.dart';
 import 'package:library_presentation/search.dart';
@@ -58,7 +59,7 @@ void main() {
     )..addFont(font('MaterialIcons-Regular.otf'))).load();
   });
   testWidgets(
-    'later empty pages can return and source replacement forgets the prior library',
+    'shrinking rows recover and source replacement forgets the prior library',
     (tester) async {
       final first = MemoryDatabase(), second = MemoryDatabase();
       addTearDown(first.close);
@@ -71,6 +72,7 @@ void main() {
             home: GcPage(
               title: 'Search',
               body: LibrarySearch(
+                loadPoster: (_) => LocalPoster(null, (_) async => null),
                 source: StoredSearch(db),
                 field: field,
                 back: () {},
@@ -94,10 +96,8 @@ void main() {
       await mount(first);
       await tester.enterText(find.byType(GcTextField), 'Orchid');
       await tester.pumpAndSettle();
-      final more = find.text('More results');
-      await tester.ensureVisible(more);
-      await tester.pumpAndSettle();
-      await tester.tap(more);
+      expect(find.text('More results'), findsNothing);
+      await tester.drag(find.byType(GcResultRow), const Offset(-560, 0));
       await tester.pumpAndSettle();
       expect(find.text('Orchid 6'), findsOneWidget);
       replace(7);
@@ -105,9 +105,8 @@ void main() {
       expect(find.text('Orchid 6'), findsOneWidget);
       replace(1);
       await tester.pumpAndSettle();
-      expect(find.textContaining('No more matches'), findsOneWidget);
-      await tester.tap(find.text('Previous results'));
-      await tester.pumpAndSettle();
+      expect(find.text('Orchid 6'), findsNothing);
+      expect(find.text('Previous results'), findsNothing);
       expect(find.text('Orchid 0'), findsOneWidget);
       await mount(second);
       replace(8);
@@ -137,6 +136,7 @@ void main() {
             home: GcPage(
               title: 'Search',
               body: LibrarySearch(
+                loadPoster: (_) => LocalPoster(null, (_) async => null),
                 source: source,
                 field: field,
                 back: () {},
@@ -153,7 +153,7 @@ void main() {
         await tester.enterText(find.byType(GcTextField), 'Synthetic');
         await tester.pumpAndSettle();
         expect(source.reads, 2);
-        final tile = find.byType(GcTile);
+        final tile = find.byType(GcPosterCard);
         Future<void> recover(String code) async {
           expect(find.textContaining(code), findsOneWidget);
           expect(find.textContaining('synthetic-marker'), findsNothing);
@@ -163,7 +163,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.text('Synthetic'), findsOneWidget);
           expect(find.text('Synthetic title'), findsOneWidget);
-          final key = tester.widget<GcTile>(tile).key.toString();
+          final key = tester.widget<GcPosterCard>(tile).key.toString();
           expect(key, isNot(contains('Synthetic title')));
           expect(key, isNot(contains('fixture-id')));
         }
@@ -182,7 +182,7 @@ void main() {
         await tester.tap(tile);
         await tester.pumpAndSettle();
         expect(attempts, 3);
-        expect(tester.widget<GcTile>(tile).focusNode?.hasFocus, isTrue);
+        expect(tester.widget<GcPosterCard>(tile).focusNode?.hasFocus, isTrue);
       },
     );
     testWidgets(
@@ -203,6 +203,7 @@ void main() {
             home: GuidecastNavigation(
               movies: (_) => const GcStatus(message: 'Local movies'),
               search: (field, back) => LibrarySearch(
+                loadPoster: (_) => LocalPoster(null, (_) async => null),
                 source: search,
                 field: field,
                 back: back,
@@ -286,7 +287,9 @@ void main() {
           await tester.enterText(field, 'NoRtH');
           await tester.pumpAndSettle();
           expect(find.text('North protected'), findsNothing);
-          expect(find.byType(GcTile), findsNWidgets(4));
+          expect(find.byType(GcTile), findsOneWidget);
+          expect(find.byType(GcChannelCard), findsOneWidget);
+          expect(find.byType(GcPosterCard), findsNWidgets(2));
           final path = Platform.environment['GUIDECAST_EVIDENCE'];
           if (path != null && home) {
             final image = captureImage(tester.element(find.byType(GcApp)));

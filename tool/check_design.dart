@@ -58,6 +58,7 @@ Future<void> main() async {
           'hostlib' => '$hostPath/lib/test/case.dart',
           'host' => '$hostPath/lib/case.dart',
           'library' => '$design/lib/src/case.dart',
+          'seekbar' => '$design/lib/src/seek_bar.dart',
           'foundation' => '$design/lib/src/foundations.dart',
           'domain' => 'lib/schedule.dart',
           'consumer' => 'examples/gallery/lib/case.dart',

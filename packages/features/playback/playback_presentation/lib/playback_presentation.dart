@@ -21,12 +21,28 @@ String _subtitleRetirement(TrackResult failure) =>
 String _displayError(VideoProblem problem) =>
     'Video output failed (${problem.code}). Retry playback or exit.';
 
-enum _Control { play, advance, startOver, toggle, rewind, forward }
+sealed class _PlayerCommand {}
+
+enum _Control implements _PlayerCommand {
+  play,
+  advance,
+  startOver,
+  toggle,
+  rewind,
+  forward,
+}
+
+final class _Seek implements _PlayerCommand {
+  _Seek(this.target, this.generation);
+  final Duration target;
+  final int? generation;
+}
 
 const _opening = (
   phase: OnDemandPhase.loading,
   resumeFailure: null,
   position: Duration.zero,
+  duration: null,
   seek: false,
   information: null,
 );
@@ -44,7 +60,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
         return;
       if (!_revoked || progress.phase == OnDemandPhase.denied) emit(progress);
     });
-    on<_Control>((event, emit) {
+    on<_PlayerCommand>((event, emit) {
       if (!_validate()) return;
       final current = state;
       try {
@@ -77,6 +93,9 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
             });
           case _Control.toggle:
             watch.toggle(current);
+          case _Seek(:final target, :final generation):
+            if (generation == current.information?.generation)
+              watch.seek(current, target);
           case _Control.rewind:
           case _Control.forward:
             watch.jump(current, event == _Control.forward);
@@ -87,6 +106,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
           phase: OnDemandPhase.failed,
           resumeFailure: null,
           position: Duration.zero,
+          duration: null,
           seek: false,
           information: null,
         ));
@@ -114,6 +134,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
       phase: OnDemandPhase.denied,
       resumeFailure: null,
       position: Duration.zero,
+      duration: null,
       seek: false,
       information: null,
     ));
@@ -240,8 +261,19 @@ Future<void> showOnDemand(
                     item.episode == null ? 'Movie ended.' : 'Episode ended.',
                   _ => null,
                 };
+          final limit = progress.seekLimit;
+          final generation = progress.information?.generation;
           return AspectPlayback(
             aspect: aspect,
+            timeline: limit == null
+                ? null
+                : GcSeekBar(
+                    key: ValueKey(generation),
+                    position: progress.position,
+                    total: limit,
+                    step: WatchOnDemand.skip,
+                    onSeek: (target) => player.add(_Seek(target, generation)),
+                  ),
             surface: surface,
             exit: close,
             message: message,
@@ -274,11 +306,12 @@ Future<void> showOnDemand(
                 ),
               if (message == null) ...[
                 GcButton(
+                  key: const ValueKey('pause-playback'),
                   label: phase == OnDemandPhase.paused ? 'Resume' : 'Pause',
                   focusNode: primary,
                   onPressed: () => player.add(_Control.toggle),
                 ),
-                if (progress.seek) ...[
+                if (limit != null) ...[
                   GcButton(
                     label: 'Back 10 seconds',
                     onPressed: () => player.add(_Control.rewind),

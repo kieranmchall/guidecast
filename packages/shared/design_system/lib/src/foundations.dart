@@ -1,7 +1,10 @@
+import 'dart:math' show max;
+
 import 'package:material_ui/material_ui.dart';
 
 /// A single deadline governs entry information and recalled controls.
 const playbackInactivity = Duration(seconds: 5);
+const seekFeedback = Duration(seconds: 2);
 const guideBackHold = Duration(milliseconds: 500);
 const guideBackRepeat = Duration(milliseconds: 200);
 const _informationLines = 2;
@@ -17,6 +20,7 @@ const _jumbo = 64.0;
 const _minimumColumns = 1;
 const _maximumColumns = 3;
 const _tileWidth = 232.0;
+const _programmeGaps = 3;
 const _artExtent = 108.0;
 const _transportOpacity = 0.76;
 const _artOpacity = 0.24;
@@ -50,6 +54,37 @@ class Roles extends ThemeExtension<Roles> {
   final bool tv;
   final double panelInset;
   double get artExtent => _artExtent;
+  int get channelDetailLines => _minimumColumns;
+
+  double resultHeight(BuildContext context, {required bool programmes}) {
+    final text = Theme.of(context).textTheme;
+    double line(TextStyle? style) {
+      final painter = TextPainter(
+        text: TextSpan(text: 'A', style: style),
+        textScaler: MediaQuery.textScalerOf(context),
+        textDirection: Directionality.of(context),
+      );
+      final height = painter.preferredLineHeight.ceilToDouble();
+      painter.dispose();
+      return height;
+    }
+
+    final padding = EdgeInsets.all(panelInset).vertical;
+    if (programmes) {
+      return padding +
+          brandExtent +
+          sectionGap +
+          metadataGap * _programmeGaps +
+          line(text.headlineSmall) * browse.labelLines +
+          line(text.bodyLarge) * browse.labelLines;
+    }
+    // Allow a wrapped channel name or one line each of name and metadata.
+    // Measure both styles independently for non-linear accessibility scales.
+    final name = line(text.titleMedium);
+    final summary = name + metadataGap + line(text.bodyMedium);
+    return padding + max(symbolExtent, max(name * informationLines, summary));
+  }
+
   double get brandExtent => _section;
   double get symbolExtent => _large;
   double get artOpacity => _artOpacity;
@@ -108,6 +143,17 @@ class Roles extends ThemeExtension<Roles> {
   Color get selected => scheme.secondaryContainer;
   Color get scrim => scheme.scrim;
   double get transportOpacity => _transportOpacity;
+  double get seekTrack => tv ? _small : _unit;
+  double get playheadRadius => tv ? _medium : _small;
+  Color get seekRemaining => scheme.outline;
+  Color get seekElapsed => scheme.primary;
+  Color get playhead => scheme.onSurface;
+  Color get seekTarget => scheme.tertiary;
+  TextStyle? seekLabel(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return tv ? text.headlineSmall : text.titleMedium;
+  }
+
   Color get muted => scheme.onSurfaceVariant;
 
   static Roles of(BuildContext context) =>

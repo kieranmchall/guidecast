@@ -94,6 +94,8 @@ void main() {
                   ),
                   HomeShelves(
                     feed: feed,
+                    poster: (_) =>
+                        fail('Only recently added titles load artwork'),
                     fallback: fallback,
                     open: (_, card) async {
                       if (routeError case final error?) throw error;

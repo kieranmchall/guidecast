@@ -84,16 +84,27 @@ final class StoredSearch implements SearchSource {
       final window = await _db.search.read(
         query.text,
         offset: query.offset,
-        limit: SearchQuery.limit + 1,
+        limit: query.size + 1,
+        offsets: query.offsets == null
+            ? null
+            : {
+                for (final entry in query.offsets!.entries)
+                  switch (entry.key) {
+                    SearchKind.movie => SearchSection.movies,
+                    SearchKind.series => SearchSection.series,
+                    SearchKind.channel => SearchSection.channels,
+                    SearchKind.programme => SearchSection.programmes,
+                  }: entry.value,
+              },
       );
       final hits = <SearchHit>[];
-      var more = false;
+      final continued = <SearchKind>{};
       for (final kind in SearchKind.values) {
         final rows = kind == SearchKind.programme
             ? window.programmes
             : window.titles[_section(kind)] ?? const <LibraryMatch>[];
-        if (rows.length > SearchQuery.limit) more = true;
-        for (final row in rows.take(SearchQuery.limit)) {
+        if (rows.length > query.size) continued.add(kind);
+        for (final row in rows.take(query.size)) {
           hits.add((
             kind: kind,
             id: row.id,
@@ -104,7 +115,7 @@ final class StoredSearch implements SearchSource {
           ));
         }
       }
-      return SearchPage(window.visible, hits: hits, more: more);
+      return SearchPage(window.visible, hits: hits, continued: continued);
     } on DatabaseFailure catch (error) {
       throw _failure(error);
     }

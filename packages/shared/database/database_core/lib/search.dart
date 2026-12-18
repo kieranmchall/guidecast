@@ -22,12 +22,26 @@ typedef LibraryMatches = ({
   List<LibraryMatch> programmes,
 });
 
+/// Each title family and the guide have independent cursors.
+enum SearchSection {
+  channels(LibraryKind.live),
+  programmes(null),
+  movies(LibraryKind.movies),
+  series(LibraryKind.series);
+
+  const SearchSection(this.family);
+  final LibraryKind? family;
+}
+
 abstract interface class LibrarySearchIndex {
   /// One bounded page per family from the same local read snapshot.
+  /// With [offsets], only scan the requested sections at their own offsets.
+  /// Without it, read every section from [offset].
   Future<LibraryMatches> read(
     String query, {
     required int offset,
     required int limit,
+    Map<SearchSection, int>? offsets,
   });
   ListingRow? listing(LibraryKey key);
   bool contains(String live, String title, DateTime start, LibrarySlot slot);

@@ -132,7 +132,9 @@ Future<void> _playingSearch(
         final result = view;
         if (result?.failure != null) _fail('playback search');
         return result?.query.text == query.toLowerCase() &&
-            result?.page?.hits.any((hit) => hit.title.startsWith(query)) ==
+            result?.rows.values.any(
+                  (row) => row.hits.any((hit) => hit.title.startsWith(query)),
+                ) ==
                 true;
       });
       stdout.writeln(
@@ -158,7 +160,10 @@ Future<void> _search() async {
     input.onChanged!(query);
     await _until(
       'search result',
-      () => _app.find<GcTile>().any((t) => t.label.startsWith(query)),
+      () =>
+          _app.find<GcChannelCard>().any((t) => t.label.startsWith(query)) ||
+          _app.find<GcTile>().any((t) => t.label.startsWith(query)) ||
+          _app.find<GcPosterCard>().any((t) => t.label.startsWith(query)),
     );
     _sample('search', begin);
     await Future<void>.delayed(const Duration(milliseconds: 180));

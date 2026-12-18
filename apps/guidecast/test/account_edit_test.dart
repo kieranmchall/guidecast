@@ -127,6 +127,8 @@ void main() {
       final favourite = LibraryKey(movies, '1');
       final movie = ProgressKey.movie('1');
       final lateArtwork = Completer<NetworkResponse>();
+      final replacementArtwork = Completer<NetworkResponse>();
+      var replacementRequests = 0;
       var delayed = false;
       // Synthetic blue PNG reused from the guide logo fixture.
       final poster = base64Decode(
@@ -187,6 +189,10 @@ void main() {
           connect: (policy) => ScopedNetworkClient(
             FakeNetworkTransport((request, _) {
               if (request.uri.path == '/poster.png') {
+                if (!identical(db, databases.first)) {
+                  replacementRequests++;
+                  return replacementArtwork.future;
+                }
                 artwork++;
                 return NetworkResponse(
                   200,
@@ -432,9 +438,20 @@ void main() {
       expect(clean.progress.read(movie), isNull);
       expect(clean.isSaved(favourite), isFalse);
       expect(clean.guideSettings('1')?.channel ?? 0, 0);
-      final before = artwork;
+      // Home now displays the replacement account’s own poster. Keep it
+      // pending until the old image and late completion are both excluded.
+      expect(replacementRequests, 1);
+      // Use a different image while keeping the same title, ID and path.
+      final replacement = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAADAAAAAYCAYAAAC8/X7cAAAAQUlEQVR4nO3PIQEAIADAMGoQgv6hCAEhEBdM3H9jrzkeO2Wv8wAAAAAA7QBAPQBQDwDUAwD1AEA9AFAPANQD3wMuBvdZCHoAwlIAAAAASUVORK5CYII=',
+      );
+      replacementArtwork.complete(
+        NetworkResponse(200, NetworkHeaders({}), Stream.value(replacement)),
+      );
+      await tester.pumpAndSettle();
+      await waitForDecode();
       await tap('Movies');
-      expect(artwork, greaterThan(before));
+      expect(replacementRequests, 1);
       await waitForDecode();
       await tap('Settings');
       await tap('Sign out');

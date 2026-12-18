@@ -1,6 +1,7 @@
 /// Guidecast's visual boundary. Consumers supply content, state and actions.
 library;
 
+export 'src/channel_card.dart' show GcChannelCard;
 export 'src/controls.dart'
     show
         GcButton,
@@ -23,8 +24,13 @@ export 'src/navigation.dart'
         GcGroupFeed,
         GcListingFeed,
         GcPosterFeed,
+        GcPosterLoader,
+        GcPosterCard,
         GcBrowseShell,
         GcBrowseMemory,
+        GcResultRow,
+        GcResultFeed,
+        GcResultMemory,
         GcGroupsPane,
         GcCollection,
         GcNavigationBar,
@@ -35,6 +41,7 @@ export 'src/navigation.dart'
         GcScreenCheck,
         GcSectionsList;
 export 'src/release_probe.dart' show GcReleaseProbe;
+export 'src/seek_bar.dart' show GcSeekBar;
 export 'src/timeline.dart'
     show GcGuideActions, GcTimeline, GcTimeRow, GcTimeCell, GcGuideViewport;
 export 'src/video.dart'
