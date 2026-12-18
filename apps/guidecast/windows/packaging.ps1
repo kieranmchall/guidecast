@@ -69,6 +69,25 @@ function Copy-GuidecastWithChecksum([string]$Source, [string]$Installer, [string
     }
 }
 
+# Both private packaging and the disposable Windows host upgrade test use
+# the same installer definition, version resource and checksum path.
+function New-GuidecastInstaller(
+    [string]$Compiler, [string]$Stage, [string]$Version, [string]$FileVersion,
+    [string]$BuildDir, [string]$Output
+) {
+    $Stage = [IO.Path]::GetFullPath($Stage)
+    $BuildDir = [IO.Path]::GetFullPath($BuildDir)
+    $installer = "Guidecast-$Version-windows-x64-unsigned.exe"
+    $null = [IO.Directory]::CreateDirectory($BuildDir)
+    & $Compiler /Qp "/DStage=$Stage" "/DVersion=$Version" "/DFileVersion=$FileVersion" "/O$BuildDir" "$AppRoot/windows/installer.iss"
+    if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+    Assert-GuidecastUnsigned "$BuildDir/$installer"
+    if ((Get-Item -LiteralPath "$BuildDir/$installer").VersionInfo.FileVersionRaw -ne [version]$FileVersion) {
+        throw 'Installer version mismatch.'
+    }
+    Copy-GuidecastWithChecksum $BuildDir $installer $Output
+}
+
 # Explicit Windows 10/11 inbox dependencies and API contracts. Never infer OS
 # availability from PATH or System32 on a developer PC. Review new imports
 # against the minimum supported Windows version before adding names here.

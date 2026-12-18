@@ -30,14 +30,19 @@ Name: "{userprograms}\Guidecast"; Filename: "{app}\guidecast.exe"; WorkingDir: "
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Previous: Int64;
+  Previous, Candidate: Int64;
 begin
   Result := '';
-  if FileExists(ExpandConstant('{app}\guidecast.exe')) then
+  if not StrToVersion('{#FileVersion}', Candidate) then
+    Result := 'Cannot verify this installer version. Keep your current installation.'
+  else if FileExists(ExpandConstant('{app}\guidecast.exe')) then
   begin
     if not GetPackedVersion(ExpandConstant('{app}\guidecast.exe'), Previous) then
       Result := 'Cannot verify the existing Guidecast version. Keep your current installation.'
-    else if ComparePackedVersion(Previous, StrToVersion('{#FileVersion}')) > 0 then
+    else if ComparePackedVersion(Previous, Candidate) > 0 then
+    begin
+      Log('Guidecast downgrade refused.');
       Result := 'A newer Guidecast version is already installed. Keep it to protect your library.';
+    end;
   end;
 end;

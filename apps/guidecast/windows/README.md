@@ -17,6 +17,8 @@ The host test uses the Windows vault and a loopback server that shuts down befor
 
 [Packaging fixtures](test/packaging.ps1) use the same [validation and staging code](packaging.ps1) as the installer. They check SHA-256 verification, ZIP entries and traversal, AMD64 headers, staging in a new directory, rejection of unbundled DLLs and sidecar contents using inert files. No decoder is loaded or installer generated during this check.
 
+The separate [installer test](test/installer.ps1) runs only on a fresh GitHub-hosted Windows runner in the owner's pull request job. It uses Inno Setup 6.7.3 and the production installer script to package two versions of the unsigned x64 host. It checks both checksums, a clean per-user install, the Start shortcut, file hashes, an in-place upgrade, refusal of the older installer and uninstall. A disposable marker in the local profile must survive upgrade, downgrade refusal and removal. The test refuses any existing profile or installation. It does not launch the app or bundle a decoder. Standard-user behaviour, actual library migration and playback with the reviewed media package need separate evidence.
+
 ## Create a local installer
 
 Increment [version.txt](version.txt) for each new build. Use three numeric components plus a positive build number, such as `0.1.0+1`. The fourth Win32 version field is the build number. Keep the stable installer AppId and data location across upgrades.

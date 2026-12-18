@@ -36,11 +36,7 @@ try {
         }
     }
 
-    $null = [IO.Directory]::CreateDirectory("$Work/output")
-    & $InnoCompiler /Qp "/DStage=$Stage" "/DVersion=$Version" "/DFileVersion=$FileVersion" "/O$Work/output" "$PSScriptRoot/installer.iss"
-    if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
-    Assert-GuidecastUnsigned "$Work/output/$Installer"
-    Copy-GuidecastWithChecksum "$Work/output" $Installer $Output
+    New-GuidecastInstaller $InnoCompiler $Stage $Version $FileVersion "$Work/output" $Output
     Write-Host "Built $Installer and its SHA-256 file. No signing or publication performed."
 } finally {
     Remove-Item -LiteralPath $Work -Recurse -Force
