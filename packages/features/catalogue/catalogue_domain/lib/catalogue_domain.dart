@@ -134,3 +134,22 @@ abstract interface class TitleRepository {
   Future<Uint8List?> poster(Listing movie, {Future<void>? released});
   void dispose();
 }
+
+/// Follow the same numeric order as the episode list, including its stable
+/// tie-breaks. Unknown seasons and specials require an explicit selection.
+Episode? nextRegularEpisode(List<Season> seasons, EpisodeId finished) {
+  if (finished.series.shelf != Shelf.series) return null;
+  var found = false;
+  for (final season in seasons) {
+    if ((season.number ?? specialSeason) <= specialSeason) continue;
+    for (final episode in season.episodes) {
+      if (episode.id.series != finished.series ||
+          episode.season != season.number ||
+          episode.number == 0)
+        continue;
+      if (found && episode.id != finished) return episode;
+      if (episode.id == finished) found = true;
+    }
+  }
+  return null;
+}

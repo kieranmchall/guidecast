@@ -60,6 +60,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
   WatchOnDemand? _watch;
+  Object? _completedEpisode;
   GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
   late ManageFavourites _favourites;
@@ -96,6 +97,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           session.vault,
           session.origins,
           beginHistory: (item) {
+            _completedEpisode = null;
             late final ViewingSession recorder;
             try {
               recorder = _history.begin((
@@ -125,7 +127,14 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
               resume: recorder.resume,
               observe: recorder.observe,
               flush: recorder.flush,
-              finish: recorder.finish,
+              finish: (ended) {
+                recorder.finish(ended);
+                if (ended &&
+                    item.episode != null &&
+                    recorder.completionRecorded) {
+                  _completedEpisode = item.selectionToken;
+                }
+              },
             );
           },
         ),
@@ -502,14 +511,33 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 show.id.shelf == Shelf.series &&
                 episode.id.series == show.id &&
                 episodeTarget(show, episode).supported,
-            playEpisode: (context, show, episode, allowed, restart) =>
-                showOnDemand(
+            playEpisode:
+                (
+                  context,
+                  show,
+                  episode,
+                  allowed,
+                  restart,
+                  following,
+                  advanced,
+                ) => showOnDemand(
                   context,
                   _watch!,
                   episodeTarget(show, episode),
                   _video!,
                   allowed,
                   restart: restart,
+                  episodes: (
+                    recorded: (finished) =>
+                        _completedEpisode == finished.selectionToken,
+                    following: (finished) {
+                      final next = following(finished.streamId);
+                      if (next == null || next.id.series != show.id)
+                        return null;
+                      return episodeTarget(show, next);
+                    },
+                    advanced: advanced,
+                  ),
                 ),
             canPlay: (item) =>
                 item.id.shelf == Shelf.movies && target(item).supported,

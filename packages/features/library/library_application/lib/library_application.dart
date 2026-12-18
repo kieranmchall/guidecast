@@ -207,6 +207,10 @@ final class ViewingSession {
   Timer? _timer;
   Duration? _position, _saved;
   bool _closed = false, _complete = false;
+  bool _recorded = false;
+
+  /// Only this session's successful watched write can authorise progression.
+  bool get completionRecorded => _recorded;
 
   void observe(Duration position, Duration? duration) {
     if (_closed || position.isNegative) return;
@@ -227,6 +231,7 @@ final class ViewingSession {
     if (!_complete && (position == null || position == _saved)) return;
     try {
       final active = _writer.save(_complete ? null : position, _now());
+      _recorded = active && _complete;
       _saved = position;
       if (!active || _complete) _close();
     } on HistoryFailure {
