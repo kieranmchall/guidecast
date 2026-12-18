@@ -247,6 +247,33 @@ typedef PlaybackHistory = ({
   void Function(bool ended) finish,
 });
 
+/// A playback route may outlive the engine, e.g. a retry or next episode.
+/// Revalidate its selection even while the transport has no active stream.
+abstract interface class PlaybackAccess {
+  Stream<void> get accessChanges;
+}
+
+enum LiveAccessFailure {
+  unavailable('L101'),
+  invalid('L102'),
+  busy('L103'),
+  closed('L104'),
+  finished('L105'),
+  storage('L106'),
+  migration('L107'),
+  unknown('L100');
+
+  const LiveAccessFailure(this.code);
+  final String code;
+}
+
+abstract interface class LiveAccess implements PlaybackAccess {
+  LiveAccessFailure? restriction(LiveChannel channel);
+
+  /// First local denial for this attempt, retained until the owner stops it.
+  LiveAccessFailure? get accessFailure;
+}
+
 abstract interface class OnDemandSession implements TrackSelection {
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed);
   void pause(bool value);
