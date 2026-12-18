@@ -36,15 +36,17 @@ final class _SubtitlePlayback {
     bool current() {
       try {
         final session = watch._session;
+        // Only the owner may consult the player. Its access check reports
+        // denial and releases this tune, so it must precede the local check.
         return watch._playback == this &&
             watch.episodes.session == _session &&
             _latest?.generation == info.generation &&
             info.identity == item.identity &&
-            allowed() &&
             (session is! SubtitlePlaybackAccess ||
                 (session as SubtitlePlaybackAccess).canSearchSubtitles(
                   info.generation,
-                ));
+                )) &&
+            allowed();
       } catch (_) {
         return false;
       }

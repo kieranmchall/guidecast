@@ -7,8 +7,13 @@ import 'package:test/test.dart';
 
 final class _Player implements OnDemandSession, SubtitlePlaybackAccess {
   bool active = true;
+  int checks = 0;
   @override
-  bool canSearchSubtitles(int generation) => generation == 7 && active;
+  bool canSearchSubtitles(int generation) {
+    checks++;
+    return generation == 7 && active;
+  }
+
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) =>
       Stream.value((
@@ -218,8 +223,10 @@ void main() {
       expect(active.single(), isFalse);
       lookup.choose((await results()).single);
       watch.episodes.invalidate();
+      final checks = player.checks;
       expect(active.last(), isFalse);
       expect(watch.openSubtitleSearch(info), isNull);
+      expect(player.checks, checks);
     },
   );
 

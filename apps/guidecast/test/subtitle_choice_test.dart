@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -47,11 +48,15 @@ final class _Directory implements SubtitleDirectory {
 }
 
 void main() {
-  Future<void> verify({required bool download}) async {
+  Future<void> verify(
+    String format, {
+    required bool download,
+    bool inFlight = false,
+  }) async {
     final db = MemoryDatabase();
     addTearDown(db.close);
     db.beginSection(LibraryKind.movies)
-      ..stage([ListingRow('1', 'Orbit', format: 'mp4')])
+      ..stage([ListingRow('1', 'Orbit', format: format)])
       ..commit();
     final vault = FakeVaultStore().open(VaultAccount.generate());
     addTearDown(vault.close);
@@ -59,9 +64,26 @@ void main() {
       ProviderCredentials('https://fixture.invalid', 'test', 'synthetic'),
     );
     final directory = _Directory();
-    final player = ScriptedPlayer();
+    final video = 'a' * 64;
+    var identified = 0;
+    final player = inFlight
+        ? ScriptedPlayer(
+            videoFingerprint: video,
+            fileDigest: (_) {
+              identified++;
+              return 'b' * 64;
+            },
+          )
+        : ScriptedPlayer();
     addTearDown(player.dispose);
-    final session = XtreamOnDemandSession(player, db, vault, OriginPolicy());
+    final session = XtreamOnDemandSession(
+      player,
+      db,
+      vault,
+      OriginPolicy(),
+      resolveSubtitle: inFlight ? (_) => null : null,
+    );
+    late StreamController<List<int>> chunks;
     final watch = WatchOnDemand(
       session,
       subtitles: directory,
@@ -69,13 +91,17 @@ void main() {
           ? null
           : session.preparedSubtitles(directory.read),
       downloadSubtitle: download
-          ? session.downloadedSubtitles(directory.fetch)
+          ? session.downloadedSubtitles(
+              inFlight
+                  ? (file, {required cancelled}) => chunks.stream
+                  : directory.fetch,
+            )
           : null,
     );
     addTearDown(watch.stop);
     final events = <OnDemandProgress>[];
     var allowed = true;
-    const item = OnDemandTarget('1', 'Orbit', format: 'mp4');
+    final item = OnDemandTarget('1', 'Orbit', format: format);
     final sub = watch.start(item, () => allowed).listen(events.add);
     addTearDown(sub.cancel);
     Future<void> flush() => Future<void>.delayed(Duration.zero);
@@ -83,6 +109,57 @@ void main() {
     const position = Duration(seconds: 4);
     player.advance(position);
     await flush();
+
+    void stillPlaying() {
+      expect(events.last.phase, OnDemandPhase.playing);
+      expect(events.last.position, position);
+      expect(player.commands, ['open']);
+      expect(player.seeks, isEmpty);
+    }
+
+    void denied() {
+      expect(events.last.phase, OnDemandPhase.denied);
+      expect(events.last.information, isNull);
+      expect(
+        events.where((e) => e.phase == OnDemandPhase.denied),
+        hasLength(1),
+      );
+      expect(player.commands, ['open', 'stop']);
+      expect(player.seeks, isEmpty);
+    }
+
+    if (inFlight) {
+      final key = (item: ProgressKey.movie('1'), fingerprint: video);
+      for (final cancel in [true, false]) {
+        chunks = StreamController<List<int>>();
+        final lookup = watch.openSubtitleSearch(events.last.information!)!;
+        final offers = await lookup.search(title: 'Orbit', language: 'en');
+        final result = lookup.chooseAsync(offers!.first);
+        final bytes = directory.read(directory.files.first)!;
+        chunks.add(bytes.sublist(0, 4));
+        await flush();
+        expect(chunks.hasListener, isTrue);
+        stillPlaying();
+        if (cancel) {
+          lookup.cancel();
+        } else {
+          // No host stop or database event. The second chunk observes denial.
+          allowed = false;
+        }
+        chunks.add(bytes.sublist(4));
+        expect(await result, isFalse);
+        await chunks.close();
+        await flush();
+        expect(identified, 0);
+        expect(db.subtitleChoices.read(key)?.selected, isFalse);
+        if (cancel) {
+          stillPlaying();
+        } else {
+          denied();
+        }
+      }
+      return;
+    }
 
     List<PlaybackTrack> tracks() => events.last.information!.tracks!
         .where((track) => track.subtitle)
@@ -141,6 +218,7 @@ void main() {
     await flush();
     expect(selected(), 2);
     expect(tracks(), hasLength(4));
+    stillPlaying();
     final revoked = await prepare(0);
     allowed = false;
     await expectLater(
@@ -148,18 +226,22 @@ void main() {
       throwsA(SubtitleSearchProblem.selectionDenied),
     );
     expect(directory.reads, [1, 2, 3, 0, 1]);
-    expect(events.last.phase, OnDemandPhase.playing);
-    expect(events.last.position, position);
-    expect(player.commands, ['open']);
-    expect(player.seeks, isEmpty);
+    await flush();
+    denied();
   }
 
-  test(
-    'prepared choices reach the exact active movie and preserve playback on failure',
-    () => verify(download: false),
-  );
-  test(
-    'download only the selected result, retry, switch and turn off on one tune',
-    () => verify(download: true),
-  );
+  for (final format in ['mp4', 'mkv']) {
+    test(
+      '$format prepared choices preserve the movie on failure and stop on revocation',
+      () => verify(format, download: false),
+    );
+    test(
+      '$format selected downloads preserve the tune until access is revoked',
+      () => verify(format, download: true),
+    );
+    test(
+      '$format cancellation keeps playback but revocation between chunks stops it once',
+      () => verify(format, download: true, inFlight: true),
+    );
+  }
 }
