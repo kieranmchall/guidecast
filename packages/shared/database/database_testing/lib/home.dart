@@ -47,19 +47,18 @@ List<UnfinishedRow> _unfinished(MemoryDatabase db, int limit) {
   return List.unmodifiable(
     entries.take(limit).map((entry) {
       final key = entry.key.listing;
-      final title = db._rows[key.kind]!
-          .singleWhere((r) => r.id == key.id)
-          .title;
-      final episode = entry.key.episodeId;
+      final row = db._rows[key.kind]!.singleWhere((r) => r.id == key.id);
+      final episode = entry.key.episodeId == null
+          ? null
+          : db._episodes[(key.id, row.title)]!.rows.singleWhere(
+              (e) => e.id == entry.key.episodeId,
+            );
       return (
         listing: key,
-        title: title,
-        episodeId: episode,
-        episodeTitle: episode == null
-            ? null
-            : db._episodes[(key.id, title)]!.rows
-                  .singleWhere((e) => e.id == episode)
-                  .title,
+        title: row.title,
+        format: episode == null ? row.format : episode.format,
+        episodeId: episode?.id,
+        episodeTitle: episode?.title,
         position: entry.value.position!,
       );
     }),
@@ -139,7 +138,7 @@ void _homeContract(LocalDatabase Function() open) {
           pilot = ProgressKey.episode('1', '1');
       final next = ProgressKey.episode('1', '2');
       db.beginSection(movies)
-        ..stage([ListingRow('1', 'Movie')])
+        ..stage([ListingRow('1', 'Movie', format: 'mp4')])
         ..commit();
       db.beginSection(series)
         ..stage([
@@ -148,7 +147,10 @@ void _homeContract(LocalDatabase Function() open) {
           ListingRow('1', 'Show', groups: ['a', 'b']),
         ])
         ..commit();
-      final rows = [EpisodeRow('1', 'Pilot'), EpisodeRow('2', 'Second')];
+      final rows = [
+        EpisodeRow('1', 'Pilot', format: 'mkv'),
+        EpisodeRow('2', 'Second'),
+      ];
       db.cacheEpisodes('1', 'Show', rows);
       void save(ProgressKey key, DateTime at) => db.progress
           .begin(key)
@@ -160,6 +162,11 @@ void _homeContract(LocalDatabase Function() open) {
         'Pilot',
         'Second',
         null,
+      ]);
+      expect(db.unfinishedTitles(3).map((row) => row.format), [
+        'mkv',
+        null,
+        'mp4',
       ]);
       save(movie, second.add(const Duration(microseconds: 1)));
       expect(db.unfinishedTitles(1).single.listing, movie.listing);

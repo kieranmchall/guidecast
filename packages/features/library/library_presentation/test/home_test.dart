@@ -1,0 +1,197 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:design_system/design_system.dart';
+import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
+import 'package:flutter/widgets.dart' show FocusNode, Size;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:library_application/home.dart';
+import 'package:library_domain/home.dart';
+import 'package:library_domain/library_domain.dart';
+import 'package:library_presentation/home.dart';
+
+final class _Library implements HomeRepository {
+  final updates = StreamController<void>.broadcast();
+  @override
+  Stream<void> get changes => updates.stream;
+  bool broken = false;
+  final rows = <HomeShelf, List<HomeCard>>{};
+
+  @override
+  List<HomeCard> read(HomeShelf shelf, int limit) {
+    if (broken && shelf == HomeShelf.movies)
+      throw const HomeFailure(HomeShelf.movies, HistoryCause.storage);
+    return rows[shelf] ?? const [];
+  }
+}
+
+HomeCard _card(
+  String name, {
+  GroupFamily family = GroupFamily.movies,
+  String? episode,
+  Duration? progress,
+}) => (
+  item: (family: family, id: name),
+  title: name,
+  format: progress == null ? null : 'mp4',
+  position: progress,
+  episode: episode,
+  episodeTitle: episode,
+);
+
+void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    Future<ByteData> font(String name) async {
+      final file = File(
+        '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/$name',
+      );
+      return ByteData.sublistView(await file.readAsBytes());
+    }
+
+    await (FontLoader('Roboto')
+          ..addFont(font('Roboto-Regular.ttf'))
+          ..addFont(font('Roboto-Medium.ttf')))
+        .load();
+    await (FontLoader(
+      'MaterialIcons',
+    )..addFont(font('MaterialIcons-Regular.otf'))).load();
+  });
+
+  for (final tv in [false, true]) {
+    final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform stale presses, reordering, recovery and empty fallback',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final data = _Library();
+        addTearDown(data.updates.close);
+        final fallback = FocusNode();
+        addTearDown(fallback.dispose);
+        final launches = <HomeCard>[];
+        final done = Completer<void>();
+        var allowed = true;
+        final feed = ObserveHome(data, (_) => allowed);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Explore',
+              body: GcSectionsList(
+                children: [
+                  GcButton(
+                    label: 'Home',
+                    focusNode: fallback,
+                    autofocus: true,
+                    onPressed: () {},
+                  ),
+                  HomeShelves(
+                    feed: feed,
+                    fallback: fallback,
+                    open: (_, card) async {
+                      launches.add(card);
+                      await done.future;
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(fallback.hasFocus, isTrue);
+        expect(find.byType(GcShelf), findsNothing);
+        final episode = _card(
+          'The estuary',
+          family: GroupFamily.series,
+          episode: 'Harbour lights',
+          progress: const Duration(minutes: 12),
+        );
+        final movie = _card('Journey', progress: const Duration(seconds: 20));
+        data.rows[HomeShelf.unfinished] = [movie, episode];
+        data.rows[HomeShelf.channels] = [
+          _card('Coast', family: GroupFamily.live),
+        ];
+        data.rows[HomeShelf.movies] = [_card('Voyage')];
+        Future<void> changed() async {
+          data.updates.add(null);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> capture(String stage) async {
+          final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+          if (directory == null) return;
+          final shot = captureImage(tester.element(find.byType(GcApp)));
+          await tester.runAsync(() async {
+            final image = await shot;
+            final bytes = await image.toByteData();
+            image.dispose();
+            await File('$directory/$platform-home-$stage.rgba.gz')
+                .writeAsBytes(gzip.encode(bytes!.buffer.asUint8List()));
+          });
+        }
+
+        await changed();
+        expect(find.text('Harbour lights · Resume from 12:00'), findsOneWidget);
+        expect(launches, isEmpty);
+        await press(LogicalKeyboardKey.arrowDown);
+        await press(LogicalKeyboardKey.arrowRight);
+        GcTile tile(String title) =>
+            tester.widget<GcTile>(find.widgetWithText(GcTile, title));
+        expect(tile('The estuary').focusNode!.hasFocus, isTrue);
+        await capture('shelves');
+        await press(tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter);
+        expect(launches, [episode]);
+        data.rows[HomeShelf.unfinished] = [episode, movie];
+        await changed();
+        done.complete();
+        await tester.pumpAndSettle();
+        expect(tile('The estuary').focusNode!.hasFocus, isTrue);
+        expect(launches, [episode]);
+
+        final stale = tile('The estuary').onPressed;
+        data.rows[HomeShelf.unfinished] = [movie];
+        stale();
+        await tester.pumpAndSettle();
+        expect(launches, [episode]);
+        expect(find.text('The estuary'), findsNothing);
+        expect(tile('Journey').focusNode!.hasFocus, isTrue);
+        data.broken = true;
+        await changed();
+        expect(
+          find.textContaining('Check local storage and try again. (HM305)'),
+          findsOneWidget,
+        );
+        expect(find.text('Voyage'), findsNothing);
+        await capture('failure');
+        data.broken = false;
+        await tester.tap(find.text('Retry Home'));
+        await tester.pumpAndSettle();
+        expect(find.text('Voyage'), findsOneWidget);
+        await tester.tap(find.text('Journey'));
+        await tester.pumpAndSettle();
+        expect(launches, [episode, movie]);
+        final relocked = tile('Journey').onPressed;
+        allowed = false;
+        relocked();
+        await tester.pumpAndSettle();
+        expect(launches, [episode, movie]);
+        expect(find.byType(GcTile), findsNothing);
+        expect(fallback.hasFocus, isTrue);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+        await tester.pumpAndSettle();
+        expect(data.updates.hasListener, isFalse);
+      },
+    );
+  }
+}
