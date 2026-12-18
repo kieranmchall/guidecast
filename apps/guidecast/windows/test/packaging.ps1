@@ -80,7 +80,42 @@ try {
     foreach ($name in 'stale.dll', 'data/account.id', 'data/icudtl.dat', 'data/app.so', 'data/flutter_assets/AssetManifest.bin') {
         [IO.File]::WriteAllText("$hostDir/$name", 'synthetic')
     }
+    $manifest = 'data/flutter_assets/NativeAssetsManifest.json'
+    $vault = 'package:vault_platform/src/windows_records.dart'
+    $sqlite = 'package:sqlite3/src/ffi/libsqlite3.g.dart'
+    $assets = @{
+        $vault = @('absolute', 'guidecast_credentials.dll')
+        $sqlite = @('absolute', 'sqlite3.dll')
+        'unrelated' = @('absolute', 'other.dll')
+    }
+    $fixture = @{'native-assets' = @{windows_x64 = $assets}}
+    $original = ConvertTo-Json -InputObject $fixture -Depth 8
+    foreach ($bad in 'missing', 'other-name', 'wrong-mode', 'extra-element') {
+        $invalid = $original | ConvertFrom-Json -AsHashtable
+        $items = $invalid['native-assets']['windows_x64']
+        switch ($bad) {
+            'missing' { $items.Remove($vault) }
+            'other-name' { $items[$sqlite][1] = 'other.dll' }
+            'wrong-mode' { $items[$vault][0] = 'system' }
+            'extra-element' { $items[$sqlite] += 'extra' }
+        }
+        $before = ConvertTo-Json -InputObject $invalid -Depth 8
+        [IO.File]::WriteAllText("$root/invalid.json", $before)
+        Assert-Refused 'Cannot bind the installed Windows storage libraries.' {
+            Set-GuidecastAssetBindings "$root/invalid.json"
+        }
+        if ([IO.File]::ReadAllText("$root/invalid.json") -cne $before) { throw 'Changed invalid bindings.' }
+    }
+    [IO.File]::WriteAllText("$hostDir/$manifest", $original)
     Copy-GuidecastStage $hostDir "$root/media" $stage
+    $staged = [IO.File]::ReadAllText("$stage/$manifest") | ConvertFrom-Json -AsHashtable
+    $bound = $staged['native-assets']['windows_x64']
+    if (($bound[$vault] -join ' ') -cne 'system guidecast_credentials.dll' -or
+        ($bound[$sqlite] -join ' ') -cne 'system sqlite3.dll' -or
+        ($bound['unrelated'] -join ' ') -cne 'absolute other.dll' -or
+        [IO.File]::ReadAllText("$hostDir/$manifest") -cne $original) {
+        throw 'Staging did not isolate the Windows storage bindings.'
+    }
     Assert-Refused 'Installer staging directory must be new.' { Copy-GuidecastStage $hostDir "$root/media" $stage }
     foreach ($name in 'stale.dll', 'data/account.id', 'include') {
         if (Test-Path -LiteralPath "$stage/$name") { throw 'Unexpected staged file.' }

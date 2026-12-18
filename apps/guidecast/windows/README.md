@@ -61,13 +61,15 @@ Close Guidecast and run the installer as the same standard user. Launch Guidecas
 
 ## Storage and recovery
 
+Before starting Flutter, the Windows runner loads the credential and SQLite DLLs from its own directory and verifies their locations. Dependencies resolve only from that directory and Windows System32. A loaded DLL alone cannot establish account restoration. The installer check also requires the host to open the specific library named by the saved login.
+
 The native runner resolves the current profile's Local AppData known folder and locks the Guidecast directory against a second process. It accepts no command-line storage override. The random installation handle, per-library SQLite database and settings reside in `%LOCALAPPDATA%\Guidecast`. They need no Mac data, cloud identity or roaming profile.
 
 Windows Credential Manager holds the provider login, optional guide address and salted PIN verifier. Each target includes the current user SID, an opaque handle and a fixed slot. WinCred's [local persistence](https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentialw) retains records for later sessions of the same user on this machine. The adapter first encrypts each value with current-user DPAPI bound to its exact target. No plaintext fallback exists. As with other same-user storage, this does not protect against malicious software running as that user.
 
 Short values use one atomic write. Longer values up to the vault's encoded 64 KiB limit switch between two bounded sets of encrypted pieces with a single final write. A failed or interrupted replacement can leave inactive encrypted pieces. Individual deletion first replaces the active item with an encrypted deletion marker. The adapter sweeps both sets and removes the marker last. After an interruption the next read retries cleanup and treats the value as missing. A database rollback can restore the old value. Full reset requires every deletion to succeed. The existing database reset barrier and an encrypted pending marker prevent partial cleanup from exposing the old library. Retry after restoring storage access. Do not remove account metadata manually. An empty database and opaque installation handle may remain after a completed reset.
 
-For a startup failure, quote only the displayed code. Its optional suffix identifies profile lookup (`P`), folder creation (`D`), folder validation (`I`) or the instance lock (`L`). For example, `W103L` means another instance holds the lock, `W104L` means access was denied and `W110L` indicates a drive or I/O error. Unknown native errors retain the stage under `W107`. No path or raw Windows error appears in the code.
+For a startup failure, quote only the displayed code. Its optional suffix identifies profile lookup (`P`), folder creation (`D`), folder validation (`I`), the instance lock (`L`), the credential component (`V`) or SQLite (`B`). For example, `W103L` means another instance holds the lock, `W104L` means access was denied and `W110L` indicates a drive or I/O error. Component errors identify missing files (`W111`), invalid files or locations (`W112`) and denied access (`W113`). Unknown errors retain the stage under `W114` for loading a component or `W107` for opening a profile. No path or raw Windows error appears in the code.
 
 ## Installed validation still required
 

@@ -149,7 +149,8 @@ function Invoke-GuidecastFixture([string]$Step) {
 }
 
 # Classify only the two app-local native assets on the exact process we
-# started. Do not emit paths, raw module names or manifest contents.
+# started. Preloading alone cannot prove a vault read or database access.
+# Do not emit paths, raw module names or manifest contents.
 function Get-GuidecastLibraryStatus([Diagnostics.Process]$App) {
     $mapping = 'manifest-unavailable'
     try {
@@ -158,9 +159,9 @@ function Get-GuidecastLibraryStatus([Diagnostics.Process]$App) {
         $assets = $manifest['native-assets']['windows_x64']
         $vault = $assets['package:vault_platform/src/windows_records.dart']
         $sqlite = $assets['package:sqlite3/src/ffi/libsqlite3.g.dart']
-        $mapping = if (($vault -join ' ') -cne 'absolute guidecast_credentials.dll') {
+        $mapping = if (($vault -join ' ') -cne 'system guidecast_credentials.dll') {
             'vault-mapping-unexpected'
-        } elseif (($sqlite -join ' ') -cne 'absolute sqlite3.dll') {
+        } elseif (($sqlite -join ' ') -cne 'system sqlite3.dll') {
             'sqlite-mapping-unexpected'
         } else { 'manifest-verified' }
     } catch { $mapping = 'manifest-unavailable' }

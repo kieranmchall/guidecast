@@ -33,6 +33,34 @@ function Expand-GuidecastMedia([string]$MediaArchive, [string]$MediaSha256, [str
     Assert-GuidecastX64 "$Destination/libmpv-2.dll"
 }
 
+# Flutter 3.50.3 emits bare Windows DLL names as absolute paths. Dart's
+# absolute loader uses LOAD_WITH_ALTERED_SEARCH_PATH, which requires a full
+# path. Only for these two modules pinned by the runner, ask LoadLibraryW
+# to reuse their handles under the application + System32 search policy.
+function Set-GuidecastAssetBindings([string]$Manifest) {
+    try {
+        $data = [IO.File]::ReadAllText($Manifest) | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+        $assets = $data['native-assets']['windows_x64']
+        $expected = @{
+            'package:vault_platform/src/windows_records.dart' = 'guidecast_credentials.dll'
+            'package:sqlite3/src/ffi/libsqlite3.g.dart' = 'sqlite3.dll'
+        }
+        foreach ($id in $expected.Keys) {
+            $entry = $assets[$id]
+            if ($entry -isnot [array] -or $entry.Length -ne 2 -or
+                $entry[0] -isnot [string] -or $entry[0] -cne 'absolute' -or
+                $entry[1] -isnot [string] -or $entry[1] -cne $expected[$id]) {
+                throw 'Unexpected binding.'
+            }
+            $entry[0] = 'system'
+        }
+        $json = ConvertTo-Json -InputObject $data -Depth 16 -Compress -WarningAction Stop
+        [IO.File]::WriteAllText($Manifest, $json)
+    } catch {
+        throw 'Cannot bind the installed Windows storage libraries.'
+    }
+}
+
 function Copy-GuidecastHost([string]$Runner, [string]$Stage) {
     if (Test-Path -LiteralPath $Stage) { throw 'Installer staging directory must be new.' }
     $null = [IO.Directory]::CreateDirectory($Stage)
@@ -51,6 +79,7 @@ function Copy-GuidecastHost([string]$Runner, [string]$Stage) {
     foreach ($asset in 'app.so', 'icudtl.dat', 'flutter_assets') {
         Copy-Item -LiteralPath "$Runner/data/$asset" -Destination "$Stage/data" -Recurse
     }
+    Set-GuidecastAssetBindings "$Stage/data/flutter_assets/NativeAssetsManifest.json"
 }
 
 function Copy-GuidecastStage([string]$Runner, [string]$Media, [string]$Stage) {

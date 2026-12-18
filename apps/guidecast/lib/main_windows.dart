@@ -62,6 +62,22 @@ enum WindowsStartup implements Exception {
   io(
     'W110',
     'Windows could not read or write the local data folder. Check the drive and reopen Guidecast.',
+  ),
+  componentMissing(
+    'W111',
+    'A required Windows component is missing. Reinstall the complete Guidecast package.',
+  ),
+  componentInvalid(
+    'W112',
+    'A Windows component is invalid. Reinstall the complete Guidecast x64 package.',
+  ),
+  componentDenied(
+    'W113',
+    'Windows denied access to a required component. Check installation permissions and reopen Guidecast.',
+  ),
+  componentLoad(
+    'W114',
+    'A required Windows component could not load. Repair the Guidecast installation and reopen it.',
   );
 
   const WindowsStartup(this.code, this.guidance);
@@ -74,7 +90,9 @@ enum WindowsStep {
   profile('P'),
   directory('D'),
   inspect('I'),
-  lock('L');
+  lock('L'),
+  vault('V'),
+  database('B');
 
   const WindowsStep(this.suffix);
   final String suffix;
@@ -115,8 +133,18 @@ Directory windowsProfile(List<String> arguments) {
       'directory' => WindowsStep.directory,
       'inspect' => WindowsStep.inspect,
       'lock' => WindowsStep.lock,
+      'vault' => WindowsStep.vault,
+      'database' => WindowsStep.database,
       _ => throw const WindowsStartupIssue(WindowsStartup.unknown),
     };
+    if (step == WindowsStep.vault || step == WindowsStep.database) {
+      throw WindowsStartupIssue(switch (reason) {
+        'missing' => WindowsStartup.componentMissing,
+        'invalid' => WindowsStartup.componentInvalid,
+        'denied' => WindowsStartup.componentDenied,
+        _ => WindowsStartup.componentLoad,
+      }, step);
+    }
     final cause = switch (reason) {
       'missing' => WindowsStartup.profile,
       'invalid' => WindowsStartup.invalid,

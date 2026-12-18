@@ -61,9 +61,54 @@ static_assert(std::string_view(ProfileCause(ERROR_DISK_FULL)) == "full");
 static_assert(std::string_view(ProfileCause(ERROR_IO_DEVICE)) == "io");
 static_assert(std::string_view(ProfileCause(ERROR_GEN_FAILURE)) == "unknown");
 
+// Flutter's release manifest names the two bundled DLLs by basename. Load
+// them from beside this executable before Flutter starts any Dart isolates.
+// Keep our references until process exit, including across isolate shutdown.
+std::filesystem::path ModulePath(HMODULE module) {
+  std::vector<wchar_t> buffer(32768);
+  const auto capacity = static_cast<DWORD>(buffer.size());
+  const DWORD count = GetModuleFileNameW(module, buffer.data(), capacity);
+  if (!count || count >= capacity) return {};
+  return std::filesystem::path(buffer.data());
+}
+
+const char* LoadLocalAsset(const std::filesystem::path& root,
+                           const wchar_t* name) {
+  if (!root.is_absolute()) return "invalid";
+  const auto path = root / name;
+  const DWORD attributes = GetFileAttributesW(path.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES) return ProfileCause(GetLastError());
+  if (attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) {
+    return "invalid";
+  }
+  const HMODULE module = LoadLibraryExW(
+      path.c_str(), nullptr,
+      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!module) {
+    const DWORD error = GetLastError();
+    if (error == ERROR_BAD_EXE_FORMAT) return "invalid";
+    if (error == ERROR_MOD_NOT_FOUND) return "missing";
+    return ProfileCause(error);
+  }
+  if (GetModuleHandleW(name) != module ||
+      CompareStringOrdinal(path.c_str(), -1, ModulePath(module).c_str(), -1,
+                           TRUE) != CSTR_EQUAL) {
+    return "invalid";
+  }
+  return nullptr;
+}
+
 // Refuse a second process even in a different desktop session. The lock is
 // outside the binary install tree. Windows releases it on process termination.
 std::vector<std::string> OpenProfile(HANDLE* lock) {
+  const auto root_dir = ModulePath(nullptr).parent_path();
+  if (const auto cause = LoadLocalAsset(root_dir, L"guidecast_credentials.dll")) {
+    return {"failure", "vault", cause};
+  }
+  if (const auto cause = LoadLocalAsset(root_dir, L"sqlite3.dll")) {
+    return {"failure", "database", cause};
+  }
+
   PWSTR local = nullptr;
   const HRESULT status = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0,
                                               nullptr, &local);
