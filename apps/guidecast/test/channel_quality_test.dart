@@ -181,6 +181,7 @@ void main() {
 
         await tap('Live TV');
         await tap('News');
+        final channelLane = tester.getRect(find.text('Channel'));
         final step =
             tester.getTopLeft(find.text('Station 2')).dy -
             tester.getTopLeft(find.text('Station 1')).dy;
@@ -208,6 +209,7 @@ void main() {
         expect(find.text(first), findsOneWidget);
         expect(find.text(second), findsOneWidget);
         expect(find.text('720×576'), findsOneWidget);
+        expect(tester.getRect(find.text('Channel')), channelLane);
         final a = tester.getRect(find.text(first)),
             b = tester.getRect(find.text(second));
         expect(a.left, b.left);
@@ -236,10 +238,15 @@ void main() {
         for (var i = 0; i < 12; i++) {
           await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
           await tester.pumpAndSettle();
+          expect(tester.getRect(find.text('Channel')), channelLane);
         }
         expect(find.text(first), findsNothing);
         expect(find.text('Station 13'), findsOneWidget);
+        await evidence('unwatched');
         await tap('Favourites');
+        final favouritesLane = tester.getRect(find.text('Channel'));
+        expect(favouritesLane.left, channelLane.left);
+        expect(favouritesLane.right, channelLane.right);
         expect(find.text(first), findsOneWidget);
         expect(find.text(second), findsNothing);
         db.setProtected(LibraryKey(LibraryKind.live, 'g'), enabled: true);

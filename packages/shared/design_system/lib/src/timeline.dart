@@ -434,11 +434,7 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                 child: LayoutBuilder(
                   builder: (context, box) {
                     final narrow = roles.stackSections(context, box.maxWidth);
-                    final lane = roles.timelineLabel(
-                      box.maxWidth,
-                      narrow,
-                      metadata: widget.rows.any((row) => row.quality != null),
-                    );
+                    final lane = roles.timelineLabel(box.maxWidth, narrow);
                     final track = box.maxWidth - lane;
                     final height = roles.timelineRow(context);
                     final labels = roles.timelineTicks(narrow);
@@ -454,20 +450,19 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                 padding: EdgeInsetsDirectional.only(
                                   end: roles.iconGap,
                                 ),
-                                child: Row(
-                                  spacing: roles.iconGap,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    SizedBox.square(
-                                      dimension: roles.symbolExtent,
-                                      child: logo(row),
-                                    ),
-                                    Expanded(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
+                                    Row(
+                                      spacing: roles.iconGap,
+                                      children: [
+                                        SizedBox.square(
+                                          dimension: roles.symbolExtent,
+                                          child: logo(row),
+                                        ),
+                                        Expanded(
+                                          child: Text(
                                             row.label,
                                             style: font.titleSmall?.copyWith(
                                               color: active
@@ -479,23 +474,22 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                                 ? roles.timelineLines
                                                 : roles.timelineSingleLine,
                                           ),
-                                          if (row.quality case final quality?)
-                                            Text(
-                                              quality,
-                                              style:
-                                                  (roles.tv
-                                                          ? font.bodyMedium
-                                                          : font.bodySmall)
-                                                      ?.copyWith(
-                                                        color: roles.muted,
-                                                      ),
-                                              maxLines:
-                                                  roles.timelineSingleLine,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                        ],
-                                      ),
+                                        ),
+                                      ],
                                     ),
+                                    // Share the full channel lane with the logo and title.
+                                    // Paging never moves the time axis.
+                                    if (row.quality case final quality?)
+                                      Text(
+                                        quality,
+                                        style:
+                                            (roles.tv
+                                                    ? font.bodyMedium
+                                                    : font.bodySmall)
+                                                ?.copyWith(color: roles.muted),
+                                        maxLines: roles.timelineSingleLine,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                   ],
                                 ),
                               ),
