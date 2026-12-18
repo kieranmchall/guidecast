@@ -94,8 +94,9 @@ void main() {
     () async {
       final db = MemoryDatabase();
       addTearDown(db.close);
+      final film = ListingRow('1', 'Film', format: 'mp4');
       db.beginSection(LibraryKind.movies)
-        ..stage([ListingRow('1', 'Film')])
+        ..stage([film])
         ..commit();
       final vault = FakeVaultStore().open(VaultAccount.generate());
       addTearDown(vault.close);
@@ -107,8 +108,8 @@ void main() {
       final session = XtreamOnDemandSession(driver, db, vault, OriginPolicy());
       addTearDown(session.stop);
       // Separate selections of the same film must have distinct identity.
-      // ignore: prefer_const_constructors
-      OnDemandTarget select() => OnDemandTarget('1', 'Film', format: 'mp4');
+      OnDemandTarget select() =>
+          OnDemandTarget(film.id, film.title, format: film.format);
       final item = select();
       for (final target in [
         item.fromStart(),
