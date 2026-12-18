@@ -4,6 +4,7 @@ import 'search.dart';
 export 'guide.dart';
 export 'search.dart';
 
+part 'home.dart';
 part 'progress.dart';
 
 enum DatabaseFailure implements Exception {
@@ -147,6 +148,13 @@ final class CatalogueTransaction {
 /// non-replaying invalidations. Re-read a bounded page after each commit.
 abstract interface class LocalDatabase {
   ProgressStore get progress;
+
+  /// Filter access and availability before applying the limit.
+  List<UnfinishedRow> unfinishedTitles(
+    int limit, {
+    bool Function(UnfinishedRow)? supported,
+  });
+  List<ListingRow> recentTitles(LibraryKind kind, int limit);
 
   /// Protection is independent of group order and hidden status. Grants
   /// expire with this handle and must never be persisted or shared.

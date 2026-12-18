@@ -22,3 +22,9 @@ The playback repository should flush the previous item, call `begin(key)` once p
 ## Verification
 
 Run `./tool/check.sh` for memory and temporary file contract tests, host consumers, boundary fixtures and the migration, reopen, publication failure and 20,000-channel checks. Mac CI also runs the SQLite suite and host tests. Minimum OS and device performance checks remain part of platform validation.
+
+## Home queries
+
+Schema 13 indexes recent titles and positive watch positions. Movies and series use a provider date (epoch seconds, epoch milliseconds or ISO date/time, with UTC for missing offsets). Missing or invalid dates fall back to the first successful local import of that typed ID. Older installations only have the last successful section timestamp, so migration uses that when available. Unknown publication times sort at the epoch. Ties use title and ID. A temporarily absent listing retains only its first import time in the date table. Reset clears it.
+
+Both queries filter locks and the pending reset barrier before taking the requested number of rows. Recently added excludes hidden listings. A favourite can still be resumed from a hidden group. Unfinished episodes must exist in their parent series’ current cache. Cache replacement, checkpoints and watched edits invalidate the progress projection.

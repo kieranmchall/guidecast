@@ -588,6 +588,15 @@ void main() {
     final group = XtreamMapper(Shelf.movies, true, login);
     expect(group.parse('{"category_id":0}').title, 'Group 0');
   });
+  test('metadata-only changes never become addition dates', () {
+    for (final shelf in [Shelf.movies, Shelf.series]) {
+      final mapper = XtreamMapper(shelf, false, login);
+      final item = mapper.parse(
+        '{"name":"Returning","series_id":1,"stream_id":1,"last_modified":"2027-01-01"}',
+      ) as ListingRow;
+      expect(item.added, isNull);
+    }
+  });
   test('normalise spaced separators only in display titles', () {
     final item = live.parse(
       '{"stream_id":5,"name":"News // Local   //  HD","plot":"A // B"}',

@@ -523,17 +523,31 @@ class CatalogueList extends StatelessWidget {
   Future<void> openSaved(
     BuildContext context,
     Listing item,
-    bool Function() current,
-  ) async {
+    bool Function() current, {
+    String? resumeEpisode,
+  }) async {
     final titles = bloc.titles;
-    bool accessible(Listing item) =>
-        current() && (allowed?.call(item) ?? false);
+    bool accessible(Listing item) {
+      try {
+        return current() && (allowed?.call(item) ?? false);
+      } catch (_) {
+        return false;
+      }
+    }
+
     if (titles == null ||
         shelf == Shelf.live ||
         item.id.shelf != shelf ||
         !accessible(item))
       return;
-    await _showDetails(context, item, titles, accessible, savedOnly: true);
+    await _showDetails(
+      context,
+      item,
+      titles,
+      accessible,
+      savedOnly: true,
+      resumeEpisode: resumeEpisode,
+    );
   }
 
   Future<void> _showDetails(
@@ -542,6 +556,7 @@ class CatalogueList extends StatelessWidget {
     BrowseTitles titles,
     bool Function(Listing) accessible, {
     required bool savedOnly,
+    String? resumeEpisode,
   }) async {
     if (bloc._openDetails != null) return;
     var requested = false, restart = false;
@@ -589,6 +604,90 @@ class CatalogueList extends StatelessWidget {
               }
 
               if (shelf == Shelf.series) {
+                Future<void> playSelected(
+                  Episode episode,
+                  bool fromStart,
+                  void Function(String) advanced, {
+                  bool Function()? recheck,
+                }) async {
+                  final permitted = recheck ?? allowed;
+                  if (permitted() && episode.id.series == item.id) {
+                    await playEpisode?.call(
+                      dialog,
+                      item,
+                      episode,
+                      permitted,
+                      fromStart,
+                      (id) {
+                        if (!dialog.mounted || !allowed()) return null;
+                        final seasons = titles.cached(item)?.seasons;
+                        if (seasons == null) return null;
+                        return nextRegularEpisode(seasons, (
+                          series: item.id,
+                          providerId: id,
+                        ));
+                      },
+                      advanced,
+                    );
+                  }
+                }
+
+                // A direct resume has no season pages to pop through. Use
+                // the same history actions and playback path as the browser.
+                if (resumeEpisode != null) {
+                  Episode? find(TitleDetails? details) => details?.seasons
+                      ?.expand((season) => season.episodes)
+                      .where(
+                        (e) =>
+                            e.id.series == item.id &&
+                            e.id.providerId == resumeEpisode,
+                      )
+                      .firstOrNull;
+                  final episode = find(state.details);
+                  final actions = viewingActions;
+                  // Revalidate the exact episode on rebuild and immediately
+                  // before dispatch. The same ID may now have another title.
+                  bool valid() =>
+                      dialog.mounted &&
+                      allowed() &&
+                      episode == find(titles.cached(item));
+                  if (episode == null ||
+                      actions == null ||
+                      !valid() ||
+                      canPlayEpisode?.call(item, episode) != true) {
+                    return GcForm(
+                      children: [
+                        const GcStatus(
+                          message: 'This episode is no longer available.',
+                        ),
+                        GcButton(
+                          label: 'Back to Home',
+                          autofocus: true,
+                          onPressed: () => GcTheatre.dismissDetails(dialog),
+                        ),
+                      ],
+                    );
+                  }
+                  return GcPanel(
+                    title: item.title,
+                    child: GcForm(
+                      children: [
+                        GcStatus(message: _episodeLabel(episode)),
+                        actions(item, episode, null, valid, (restart) async {
+                          if (requested || !valid()) return;
+                          requested = true;
+                          await playSelected(
+                            episode,
+                            restart,
+                            (_) {},
+                            recheck: valid,
+                          );
+                          if (dialog.mounted) GcTheatre.dismissDetails(dialog);
+                        }),
+                      ],
+                    ),
+                  );
+                }
                 return _SeriesView(
                   key: ValueKey(state.details?.seasons),
                   item: item,
@@ -597,27 +696,7 @@ class CatalogueList extends StatelessWidget {
                       canPlayEpisode?.call(item, episode) == true,
                   viewingActions: viewingActions,
                   allowed: allowed,
-                  play: (episode, fromStart, advanced) async {
-                    if (allowed() && episode.id.series == item.id) {
-                      await playEpisode?.call(
-                        dialog,
-                        item,
-                        episode,
-                        allowed,
-                        fromStart,
-                        (id) {
-                          if (!dialog.mounted || !allowed()) return null;
-                          final seasons = titles.cached(item)?.seasons;
-                          if (seasons == null) return null;
-                          return nextRegularEpisode(seasons, (
-                            series: item.id,
-                            providerId: id,
-                          ));
-                        },
-                        advanced,
-                      );
-                    }
-                  },
+                  play: playSelected,
                   info: state,
                   refresh: () => info.add(_TitleAction.refresh),
                 );
@@ -687,6 +766,7 @@ class CatalogueList extends StatelessWidget {
     }
     if (removed && context.mounted) GcFocus.afterLayout(back);
     if (requested &&
+        shelf == Shelf.movies &&
         context.mounted &&
         play != null &&
         !info.revoked &&
