@@ -26,10 +26,11 @@ void _publish(LocalDatabase db) {
   db.beginSection(LibraryKind.movies)
     ..stage([
       GroupRow('g', 'Group'),
+      GroupRow('second', 'Shared'),
       ListingRow(
         '1',
         'The crossing',
-        groups: ['g'],
+        groups: ['g', 'second'],
         format: 'mp4',
         summary: 'A long voyage.',
         added: '2027-01-01',
@@ -407,7 +408,11 @@ void main() {
         expect(tile(HomeShelf.movies, 'The crossing'), findsOneWidget);
         db.relockGroups();
         await tester.pumpAndSettle();
-        expect(find.text('The crossing'), findsNothing);
+        expect(find.text('The crossing', skipOffstage: false), findsNothing);
+        expect(
+          find.bySemanticsLabel(RegExp('The crossing|A long voyage')),
+          findsNothing,
+        );
         expect(network.requests, 0);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
         await tester.pumpAndSettle();

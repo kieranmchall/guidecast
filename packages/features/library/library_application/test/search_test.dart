@@ -26,6 +26,31 @@ final class _Delayed implements SearchSource {
 }
 
 void main() {
+  test('relock discards a search page already in flight', () async {
+    final source = _Delayed();
+    final search = SearchLibrary(source);
+    final views = <SearchView>[];
+    addTearDown(source.updates.close);
+    addTearDown(search.close);
+    search.start(views.add);
+    search.edit('station');
+    final pending = source.requests.last;
+    const private = (
+      kind: SearchKind.channel,
+      id: '1',
+      title: 'Private station',
+      channel: null,
+      start: null,
+      slot: null,
+    );
+    source.visible = false;
+    source.updates.add(null);
+    pending.add(SearchPage(true, hits: [private]));
+    source.requests.last.add(SearchPage(true));
+    expect(views.last.phase, SearchPhase.noMatches);
+    expect(views.every((view) => view.page?.hits.isEmpty ?? true), isTrue);
+  });
+
   test('validate once, stop on storage failure, bound a stale re-read and ignore old effects', () async {
     const hit = (
       kind: SearchKind.movie,
