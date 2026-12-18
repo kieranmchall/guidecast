@@ -38,12 +38,14 @@ class GuidecastNavigation extends StatefulWidget {
     this.live,
     this.movies,
     this.series,
+    this.search,
   });
   final Widget? status;
   final bool Function()? leaveGuide;
   final Widget? extraGuide, protection, challenge;
   final Widget Function(FocusNode, void Function())? live;
   final Widget Function(FocusNode)? movies, series;
+  final Widget Function(FocusNode, void Function())? search;
   @override
   State<GuidecastNavigation> createState() => _NavigationState();
 }
@@ -164,7 +166,9 @@ class _NavigationState extends State<GuidecastNavigation> {
                     Section.live => _status('No channels in your library yet.'),
                     Section.movies => _status('No movies in your library yet.'),
                     Section.series => _status('No series in your library yet.'),
-                    Section.search => _status('Search isn’t available yet.'),
+                    Section.search =>
+                      widget.search?.call(_focus[Anchor.back]!, _back) ??
+                          _status('Search isn’t available yet.'),
                   },
                 ),
         ),

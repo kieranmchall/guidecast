@@ -1,6 +1,8 @@
 import 'guide.dart';
+import 'search.dart';
 
 export 'guide.dart';
+export 'search.dart';
 
 enum DatabaseFailure implements Exception {
   invalid,
@@ -180,6 +182,14 @@ abstract interface class LocalDatabase {
   bool isSaved(LibraryKey key);
   void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);
+
+  /// Search includes hidden groups. Any locked membership still excludes the
+  /// entire listing and its associated programmes before paging.
+  List<LibraryMatch> searchTitles(
+    LibraryPage page,
+    String query, {
+    bool programmes = false,
+  });
   bool visibleMovie(String id, String title);
   bool visibleSeries(String id, String title);
   SeriesCache? seriesDetails(String id, String title);

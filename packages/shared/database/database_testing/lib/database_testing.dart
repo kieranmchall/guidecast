@@ -440,6 +440,68 @@ final class MemoryDatabase implements LocalDatabase {
       : _visible(LibraryPage(kind, group: group)).length;
 
   @override
+  List<LibraryMatch> searchTitles(
+    LibraryPage page,
+    String query, {
+    bool programmes = false,
+  }) {
+    _check();
+    if (page.group != null ||
+        query.length > 1024 ||
+        (programmes && page.kind != LibraryKind.live))
+      throw DatabaseFailure.invalid;
+    final term = query.toLowerCase();
+    Iterable<LibraryMatch> matches() sync* {
+      for (final row in _visible(LibraryPage(page.kind, includeHidden: true))) {
+        if (!programmes) {
+          if (row.title.toLowerCase().contains(term)) {
+            yield (id: row.id, title: row.title, channel: null, start: null);
+          }
+          continue;
+        }
+        final settings = guideSettings(row.id)!;
+        final id = settings.manual?.id ?? guideIdFor(row.id);
+        if (id == null) continue;
+        final source =
+            settings.manual?.source ??
+            (hasStation(GuideSource.provider, id)
+                ? GuideSource.provider
+                : GuideSource.extra);
+        if (!hasStation(source, id)) continue;
+        final minutes =
+            settings.channel +
+            (source == GuideSource.provider
+                ? settings.provider
+                : settings.extra);
+        final shows =
+            _schedules[source]!
+                .whereType<GuideInterval>()
+                .where(
+                  (show) =>
+                      show.channel == id &&
+                      show.title.toLowerCase().contains(term),
+                )
+                .indexed
+                .toList()
+              ..sort((a, b) {
+                final byStart = a.$2.start.compareTo(b.$2.start);
+                return byStart == 0 ? a.$1.compareTo(b.$1) : byStart;
+              });
+        for (final (_, show) in shows) {
+          yield (
+            id: row.id,
+            title: show.title,
+            channel: row.title,
+            start: show.start.add(Duration(minutes: minutes)),
+          );
+        }
+      }
+    }
+
+    return List.unmodifiable(matches().skip(page.offset).take(page.limit));
+  }
+
+  @override
   List<ListingRow> listings(LibraryPage page) =>
       List.unmodifiable(_visible(page).skip(page.offset).take(page.limit));
 
@@ -573,6 +635,77 @@ final class MemoryDatabase implements LocalDatabase {
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  test('search filters before paging and uses corrected, unambiguous local programmes', () {
+    final db = open();
+    db.beginSection(LibraryKind.live)
+      ..stage([
+        GroupRow('1', 'Public'),
+        GroupRow('2', 'Protected'),
+        ListingRow('1', 'À la carte', groups: ['1', '2'], guideId: 'a'),
+        ListingRow('2', 'À la fête', groups: ['1'], guideId: 'b'),
+        ListingRow('3', 'Classic', groups: ['1'], guideId: 'c'),
+      ])
+      ..commit();
+    final start = DateTime.utc(2026);
+    for (final source in GuideSource.values) {
+      db.beginGuide(source)
+        ..stage([
+          for (final id in ['a', 'b', 'c']) ...[
+            GuideStation(id),
+            GuideInterval(
+              id,
+              start,
+              start.add(const Duration(hours: 1)),
+              'Night $id ${source.name}',
+            ),
+          ],
+        ])
+        ..commit(start);
+    }
+    db.saveGuideSettings(
+      '2',
+      const GuideSettings(provider: 10, extra: 30, channel: -5),
+    );
+    db.saveGuideSettings(
+      '3',
+      const GuideSettings(
+        provider: 10,
+        extra: 30,
+        manual: (source: GuideSource.extra, id: 'a'),
+      ),
+    );
+    db.setProtected(LibraryKey(LibraryKind.live, '2'), enabled: true);
+    db.changeGroup(LibraryKey(LibraryKind.live, '1'), GroupChange.hide);
+    final page = LibraryPage(LibraryKind.live, limit: 1);
+    expect(db.searchTitles(page, 'à LA').single.id, '2');
+    expect(db.searchTitles(page, '%'), isEmpty);
+    expect(
+      db.searchTitles(LibraryPage(LibraryKind.live), 'NIGHT', programmes: true),
+      [
+        (
+          id: '2',
+          title: 'Night b provider',
+          channel: 'À la fête',
+          start: start.add(const Duration(minutes: 5)),
+        ),
+      ],
+    );
+    db.unlockGroup(LibraryKey(LibraryKind.live, '2'));
+    expect(
+      db
+          .searchTitles(
+            LibraryPage(LibraryKind.live, offset: 2),
+            'night',
+            programmes: true,
+          )
+          .single
+          .title,
+      'Night a extra',
+    );
+    db.relockGroups();
+    expect(db.searchTitles(page, 'Night a', programmes: true), isEmpty);
+  });
+
   test(
     'channel video follows accessible stable IDs and clears on reset',
     () async {
