@@ -35,6 +35,26 @@ import 'channel_directory.dart';
 import 'guidecast.dart';
 import 'video.dart';
 
+ProgressCause _progressCause(HistoryCause cause) => switch (cause) {
+  HistoryCause.invalid => ProgressCause.invalid,
+  HistoryCause.busy => ProgressCause.busy,
+  HistoryCause.closed => ProgressCause.closed,
+  HistoryCause.finished => ProgressCause.finished,
+  HistoryCause.storage => ProgressCause.storage,
+  HistoryCause.migration => ProgressCause.migration,
+  HistoryCause.inaccessible => ProgressCause.inaccessible,
+  HistoryCause.unknown => ProgressCause.unknown,
+};
+
+EpisodeCheckpoint episodeCheckpoint(ViewingSession recorder) {
+  final failure = recorder.checkpointFailure;
+  if (failure != null)
+    return EpisodeCheckpoint.failed(_progressCause(failure.cause));
+  return recorder.completionRecorded
+      ? const EpisodeCheckpoint.recorded()
+      : const EpisodeCheckpoint.stale();
+}
+
 class SignedInLibrary extends StatefulWidget {
   const SignedInLibrary({
     super.key,
@@ -61,6 +81,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
   WatchOnDemand? _watch;
+  ({Object token, EpisodeCheckpoint result})? _completedEpisode;
   GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
   late ManageFavourites _favourites;
@@ -107,6 +128,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           session.vault,
           session.origins,
           beginHistory: (item) {
+            _completedEpisode = null;
             late final ViewingSession recorder;
             try {
               recorder = _history.begin((
@@ -114,29 +136,25 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 episode: item.episode?.id,
               ), restart: item.restart);
             } on HistoryFailure catch (failure) {
-              throw ResumeFailure(
-                switch (failure.operation) {
-                  HistoryOperation.read => ResumeStep.read,
-                  HistoryOperation.restart => ResumeStep.restart,
-                  _ => ResumeStep.open,
-                },
-                switch (failure.cause) {
-                  HistoryCause.invalid => ProgressCause.invalid,
-                  HistoryCause.busy => ProgressCause.busy,
-                  HistoryCause.closed => ProgressCause.closed,
-                  HistoryCause.finished => ProgressCause.finished,
-                  HistoryCause.storage => ProgressCause.storage,
-                  HistoryCause.migration => ProgressCause.migration,
-                  HistoryCause.inaccessible => ProgressCause.inaccessible,
-                  HistoryCause.unknown => ProgressCause.unknown,
-                },
-              );
+              throw ResumeFailure(switch (failure.operation) {
+                HistoryOperation.read => ResumeStep.read,
+                HistoryOperation.restart => ResumeStep.restart,
+                _ => ResumeStep.open,
+              }, _progressCause(failure.cause));
             }
             return (
               resume: recorder.resume,
               observe: recorder.observe,
               flush: recorder.flush,
-              finish: recorder.finish,
+              finish: (ended) {
+                recorder.finish(ended);
+                if (ended && item.episode != null) {
+                  _completedEpisode = (
+                    token: item.selectionToken,
+                    result: episodeCheckpoint(recorder),
+                  );
+                }
+              },
             );
           },
         ),
@@ -522,14 +540,47 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 show.id.shelf == Shelf.series &&
                 episode.id.series == show.id &&
                 episodeTarget(show, episode).supported,
-            playEpisode: (context, show, episode, allowed, restart) =>
-                showOnDemand(
+            playEpisode:
+                (
+                  context,
+                  show,
+                  episode,
+                  allowed,
+                  restart,
+                  following,
+                  advanced,
+                ) => showOnDemand(
                   context,
                   _watch!,
                   episodeTarget(show, episode),
                   _video!,
                   allowed,
                   restart: restart,
+                  episodes: (
+                    recorded: (finished) {
+                      final saved = _completedEpisode;
+                      return saved != null &&
+                              saved.token == finished.selectionToken
+                          ? saved.result
+                          : const EpisodeCheckpoint.stale();
+                    },
+                    following: (finished) {
+                      final window = following(finished.streamId);
+                      if (window == null || window.current.id.series != show.id)
+                        return null;
+                      final current = episodeTarget(show, window.current);
+                      if (current.episode != finished.episode ||
+                          current.format != finished.format)
+                        return null;
+                      final next = window.next;
+                      if (next != null && next.id.series != show.id)
+                        return null;
+                      return (
+                        next: next == null ? null : episodeTarget(show, next),
+                      );
+                    },
+                    advanced: advanced,
+                  ),
                 ),
             canPlay: (item) =>
                 item.id.shelf == Shelf.movies && target(item).supported,

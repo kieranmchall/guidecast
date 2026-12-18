@@ -16,6 +16,12 @@ final class _ChooseEpisode extends _Browse {
 
 final class _Up extends _Browse {}
 
+final class _ReturnToList extends _Browse {
+  _ReturnToList(this.season, this.id);
+  final Season season;
+  final String id;
+}
+
 String _seasonLabel(Season season) => switch (season.number) {
   null => 'Other episodes',
   specialSeason => 'Specials',
@@ -34,6 +40,8 @@ final class _SeriesBloc extends Bloc<_Browse, _Selection> {
         case _ChooseEpisode(:final episode):
           if (state.season?.episodes.contains(episode) == true)
             emit((season: state.season, episode: episode, restore: null));
+        case _ReturnToList(:final season, :final id):
+          emit((season: season, episode: null, restore: id));
         case _Up():
           final current = state;
           if (current.episode case final episode?) {
@@ -65,7 +73,7 @@ class _SeriesView extends StatefulWidget {
   final Listing item;
   final Widget? favourite;
   final bool Function(Episode) supports;
-  final Future<void> Function(Episode, bool) play;
+  final Future<void> Function(Episode, bool, void Function(String)) play;
   final Widget Function(
     Listing,
     Episode?,
@@ -90,8 +98,16 @@ class _SeriesViewState extends State<_SeriesView> {
     if (_playing || _bloc.state.episode != episode) return;
     _playing = true;
     try {
-      await widget.play(episode, restart);
-      if (mounted && _bloc.state.episode == episode) _back();
+      var latest = episode.id.providerId;
+      await widget.play(episode, restart, (id) => latest = id);
+      if (!mounted || _bloc.state.episode != episode) return;
+      for (final season in widget.info.details?.seasons ?? const <Season>[]) {
+        if (season.episodes.any((e) => e.id.providerId == latest)) {
+          _bloc.add(_ReturnToList(season, latest));
+          return;
+        }
+      }
+      _back();
     } finally {
       _playing = false;
     }

@@ -9,11 +9,12 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 
 part 'overlay.dart';
+part 'next_episode.dart';
 
 String _displayError(VideoProblem problem) =>
     'Video output failed (${problem.code}). Retry playback or exit.';
 
-enum _Control { play, startOver, toggle, rewind, forward }
+enum _Control { play, advance, startOver, toggle, rewind, forward }
 
 const _opening = (
   phase: OnDemandPhase.loading,
@@ -33,21 +34,32 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
       final current = state;
       try {
         switch (event) {
+          case _Control.advance:
           case _Control.startOver:
           case _Control.play:
+            if (event == _Control.advance) {
+              final next = _pending;
+              _pending = null;
+              if (next == null || !currentSession || !allowed()) return;
+              item = next;
+            }
             _subscription?.cancel();
             emit(_opening);
             final restart =
                 _restart ||
                 event == _Control.startOver ||
-                current.phase == OnDemandPhase.ended ||
+                current.phase == OnDemandPhase.ended &&
+                    event != _Control.advance ||
                 current.resumeFailure?.step == ResumeStep.restart;
             _restart = false;
-            _subscription = watch
-                .start(restart ? item.fromStart() : item, allowed)
-                .listen((value) {
-                  if (!isClosed) add(value);
-                });
+            final stream = watch.start(
+              restart ? item.fromStart() : item,
+              allowed,
+            );
+            _session = watch.episodes.session;
+            _subscription = stream.listen((value) {
+              if (!isClosed) add(value);
+            });
           case _Control.toggle:
             watch.toggle(current);
           case _Control.rewind:
@@ -68,13 +80,22 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
   }
   bool _restart;
   final WatchOnDemand watch;
-  final OnDemandTarget item;
+  int? _session;
+  OnDemandTarget item;
+  OnDemandTarget? _pending;
+  bool get currentSession => !isClosed && _session == watch.episodes.session;
+  void advance(OnDemandTarget next) {
+    if (!currentSession || _pending != null) return;
+    _pending = next;
+    add(_Control.advance);
+  }
+
   final bool Function() allowed;
   StreamSubscription<OnDemandProgress>? _subscription;
   @override
   Future<void> close() async {
     _subscription?.cancel();
-    watch.stop();
+    if (currentSession) watch.stop();
     await super.close();
   }
 }
@@ -101,6 +122,7 @@ Future<void> showOnDemand(
   GcVideoSurface surface,
   bool Function() allowed, {
   bool restart = false,
+  EpisodeSequence? episodes,
 }) async {
   final player = _OnDemandPlayer(watch, item, allowed, restart);
   final aspect = PlaybackAspect();
@@ -112,6 +134,16 @@ Future<void> showOnDemand(
         bloc: player,
         builder: (_, progress) {
           final phase = progress.phase;
+          if (phase == OnDemandPhase.ended &&
+              player.item.episode != null &&
+              episodes != null) {
+            return _EpisodeEnd(
+              key: ValueKey(player.item.selectionToken),
+              player: player,
+              episodes: episodes,
+              exit: close,
+            );
+          }
           final problem = progress.resumeFailure;
           final kind = item.episode == null ? 'movie' : 'episode';
           final videoProblem = phase.videoProblem;

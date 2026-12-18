@@ -3,17 +3,20 @@ import 'dart:async';
 import 'package:playback_domain/playback_domain.dart';
 
 part 'channel_switching.dart';
+part 'next_episode.dart';
 
 /// Detail retrieval is independent of playback eligibility.
 final class WatchOnDemand {
   WatchOnDemand(this._session);
   final OnDemandSession _session;
+  final episodes = EpisodeCountdown();
   static const skip = Duration(seconds: 10);
 
-  Stream<OnDemandProgress> start(
-    OnDemandTarget item,
-    bool Function() allowed,
-  ) => _session.play(item, allowed);
+  Stream<OnDemandProgress> start(OnDemandTarget item, bool Function() allowed) {
+    episodes.invalidate();
+    return _session.play(item, allowed);
+  }
+
   void toggle(OnDemandProgress progress) {
     if (progress.phase == OnDemandPhase.playing ||
         progress.phase == OnDemandPhase.paused) {
@@ -31,7 +34,10 @@ final class WatchOnDemand {
 
   TrackResult selectTrack(PlaybackTrack choice) => _session.selectTrack(choice);
 
-  void stop() => _session.stop();
+  void stop() {
+    episodes.invalidate();
+    _session.stop();
+  }
 }
 
 /// Resolve a current programme (including a gap) after the guide has checked
