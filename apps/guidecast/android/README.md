@@ -5,8 +5,14 @@ The entry point is `lib/main_android.dart`. It opens the existing sign-in and
 library screens through `GuidecastRoot`. The TV home screen uses the Leanback
 launcher and banner. A touch screen is optional. Use Up and Down to move
 between fields, Select to reopen the system keyboard, and Back to dismiss it.
+Declining consent or retrying a rejected login keeps the editor contents.
 The shared network policy still requires explicit approval for each HTTP
 origin. Android framework cleartext traffic stays disabled.
+
+This setup build supports browsing only. Selecting a channel or a movie
+reports `VIDEO-OUTPUT` before resolving a media address or contacting a media
+server. Press Back to return to the library. Android playback depends on the
+separate TV player binding.
 
 ## Local data
 
@@ -21,7 +27,9 @@ on a serial background queue. Android Keystore creates one non-exportable
 AES-256 key per random account ID. AES-GCM protects each slot with a fresh IV
 and authenticates the account and slot. Only ciphertext, the IV and a version
 byte reach the staged file. A synced write and atomic rename replace the old
-record. Missing keys, corrupt data and access failures cannot fall back to a
+record. A missing key for existing ciphertext, a damaged envelope or an
+invalid GCM tag marks the record invalid. Denial and temporary unavailability
+are separate errors. None generate a replacement key or fall back to a
 plaintext store. An interrupted clear leaves a pending marker that blocks
 reads and writes until cleanup succeeds. Android secure-window and autofill
 settings reduce disclosure through screenshots, recents and saved input.

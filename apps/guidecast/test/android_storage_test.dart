@@ -1,15 +1,28 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:account_application/account_application.dart';
+import 'package:database_core/database_core.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, MethodCall, MethodChannel, PlatformException;
 import 'package:flutter/widgets.dart' show Size;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guidecast/account.dart';
 import 'package:guidecast/android_storage.dart';
+import 'package:guidecast/main.dart' show GuidecastRoot;
 import 'package:guidecast/main_android.dart';
+import 'package:network_core/network_core.dart';
+import 'package:network_testing/network_testing.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_data/playback_data.dart';
+import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_presentation/playback_presentation.dart';
+import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
+import 'package:vault_testing/vault_testing.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -136,6 +149,147 @@ void main() {
     });
   }
 
+  Future<void> key(WidgetTester tester, LogicalKeyboardKey key) async {
+    await tester.sendKeyEvent(key);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> visitField(
+    WidgetTester tester,
+    int index, {
+    String? expected,
+    String? edit,
+  }) async {
+    final focus = index < 2
+        ? tester
+              .widget<GcTextField>(find.byType(GcTextField).at(index))
+              .focusNode!
+        : tester
+              .widget<GcPasswordField>(find.byType(GcPasswordField))
+              .focusNode!;
+    expect(focus.hasFocus, isTrue, reason: 'Field $index focus');
+    await key(tester, LogicalKeyboardKey.select);
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+    // Compare what the editor actually sent the IME, never the page's draft.
+    // A failed expectation must not print the field contents.
+    if (expected != null) {
+      expect(
+        tester.testTextInput.editingState?['text'] == expected,
+        isTrue,
+        reason: 'Field $index retained its draft',
+      );
+    }
+    if (edit != null) {
+      tester.testTextInput.enterText(edit);
+      await tester.pump();
+    }
+    await key(tester, LogicalKeyboardKey.arrowDown);
+  }
+
+  void tv(WidgetTester tester) {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(tester.view.reset);
+  }
+
+  testWidgets('TV setup declines live and movie playback before media lookup', (
+    tester,
+  ) async {
+    tv(tester);
+    var requests = 0, reads = 0, resolutions = 0;
+    final home = privateHome();
+    final server = (await tester.runAsync(() async {
+      final listener = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      listener.listen((request) {
+        requests++;
+        request.response.close();
+      });
+      return listener;
+    }))!;
+    addTearDown(() => server.close(force: true));
+    handle((call) async {
+      if (call.method == 'directory') return home.path;
+      if (call.method != 'read') throw failure('failed');
+      reads++;
+      return utf8.encode(
+        jsonEncode(['http://127.0.0.1:${server.port}', 'viewer', marker]),
+      );
+    });
+    final root = (await androidTvApp()).home as GuidecastRoot;
+    addTearDown(root.onClose);
+    expect(await tester.runAsync(root.signIn.restore), isA<SignedIn>());
+    final session = root.openSession!();
+    addTearDown(session.close);
+    expect(reads, 1);
+    for (final kind in MediaKind.values) {
+      await expectLater(
+        session.player.open(kind, (_) async {
+          resolutions++;
+          throw PlayerFailure.source;
+        }),
+        throwsA(PlayerFailure.videoOutput),
+      );
+    }
+    session.database.beginSection(LibraryKind.live)
+      ..stage([ListingRow('1', 'Station')])
+      ..commit();
+    session.database.beginSection(LibraryKind.movies)
+      ..stage([ListingRow('2', 'Movie', format: 'mp4')])
+      ..commit();
+    await tester.pumpWidget(
+      GcApp(
+        tv: true,
+        home: LiveBrowser(
+          session: session.playback,
+          surface: root.video!,
+          openSettings: () {},
+          channels: (select, _) => GcPage(
+            title: 'Library',
+            body: GcButton(
+              label: 'Station',
+              autofocus: true,
+              onPressed: () => select('1', 'Station'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> verifyAndReturn() async {
+      expect(find.textContaining('VIDEO-OUTPUT'), findsOneWidget);
+      expect(find.textContaining('Press Back to browse'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Library'), findsOneWidget);
+      expect(find.textContaining('VIDEO-OUTPUT'), findsNothing);
+    }
+
+    await key(tester, LogicalKeyboardKey.select);
+    await verifyAndReturn();
+    session.playback.stop();
+    final watch = WatchOnDemand(
+      XtreamOnDemandSession(
+        session.player,
+        session.database,
+        session.vault,
+        session.origins,
+      ),
+    );
+    final closed = showOnDemand(
+      tester.element(find.byType(GcPage)),
+      watch,
+      const OnDemandTarget('2', 'Movie', format: 'mp4'),
+      root.video!,
+      () => true,
+    );
+    await tester.pumpAndSettle();
+    await verifyAndReturn();
+    await closed;
+    expect(resolutions, 0);
+    expect(reads, 1, reason: 'Only the initial offline account restoration');
+    expect(requests, 0);
+  });
+
   testWidgets('TV setup uses system text input, Down, Select and native Back', (
     tester,
   ) async {
@@ -147,9 +301,7 @@ void main() {
       writes++;
       return Uint8List(0);
     });
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1280, 720);
-    addTearDown(tester.view.reset);
+    tv(tester);
     await tester.pumpWidget(await androidTvApp());
     // Earlier non-widget calls may own the serialized transport's last Future.
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
@@ -161,38 +313,88 @@ void main() {
           ? 'Unexpected recovery page'
           : 'Pending account restore',
     );
-    for (final (step, value) in [
-      'http://example.invalid',
-      'viewer',
-      marker,
-    ].indexed) {
-      final focus = step < 2
-          ? tester
-                .widget<GcTextField>(find.byType(GcTextField).at(step))
-                .focusNode!
-          : tester
-                .widget<GcPasswordField>(find.byType(GcPasswordField))
-                .focusNode!;
-      expect(focus.hasFocus, isTrue, reason: 'Field $step focus');
-      await tester.sendKeyEvent(LogicalKeyboardKey.select);
-      await tester.pumpAndSettle();
-      expect(
-        tester.testTextInput.hasAnyClients,
-        isTrue,
-        reason: 'Field $step input',
-      );
-      tester.testTextInput.enterText(value);
-      await tester.pump();
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await tester.pumpAndSettle();
+    const draft = ['http://example.invalid', 'viewer', marker];
+    for (final (index, value) in draft.indexed) {
+      await visitField(tester, index, edit: value);
     }
-    await tester.sendKeyEvent(LogicalKeyboardKey.select);
-    await tester.pumpAndSettle();
+    await key(tester, LogicalKeyboardKey.select);
     expect(find.text('Use an insecure connection?'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Sign in to Guidecast'), findsOneWidget);
     expect(find.text('Use an insecure connection?'), findsNothing);
+    for (final (index, value) in draft.indexed) {
+      await visitField(tester, index, expected: value);
+    }
     expect(writes, 0);
+  });
+
+  testWidgets('TV retry after a delayed rejection uses the edited draft', (
+    tester,
+  ) async {
+    const draft = ['https://example.invalid/base', 'viewer', marker];
+    const corrected = 'synthetic-correction';
+    final release = Completer<void>();
+    final matched = <bool>[];
+    final host = AccountHost(
+      privateHome(),
+      openVault: FakeVaultStore().open,
+      connect: (policy) => ScopedNetworkClient(
+        FakeNetworkTransport((request, _) async {
+          final uri = request.uri;
+          matched.add(
+            uri.origin + uri.path == '${draft.first}/player_api.php' &&
+                uri.queryParameters['username'] == draft[1] &&
+                uri.queryParameters['password'] ==
+                    (matched.isEmpty ? marker : corrected),
+          );
+          await release.future;
+          return NetworkResponse(401, NetworkHeaders({}), const Stream.empty());
+        }),
+        policy,
+        NetworkLimits(),
+      ),
+    );
+    tv(tester);
+    await tester.pumpWidget(
+      GcApp(
+        tv: true,
+        home: GuidecastRoot(signIn: host.signIn, onClose: host.close),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final (index, value) in draft.indexed) {
+      await visitField(tester, index, edit: value);
+    }
+    await key(tester, LogicalKeyboardKey.select);
+    expect(matched, [true]);
+    expect(find.text('Checking your account…'), findsOneWidget);
+    expect(
+      tester.widget<GcPasswordField>(find.byType(GcPasswordField)).onChanged,
+      isNull,
+    );
+    release.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Sign-in rejected'), findsOneWidget);
+    expect(
+      tester
+          .widget<GcPasswordField>(find.byType(GcPasswordField))
+          .focusNode!
+          .hasFocus,
+      isTrue,
+    );
+    await key(tester, LogicalKeyboardKey.arrowUp);
+    await key(tester, LogicalKeyboardKey.arrowUp);
+    for (final (index, value) in draft.indexed) {
+      await visitField(
+        tester,
+        index,
+        expected: value,
+        edit: index == 2 ? corrected : null,
+      );
+    }
+    await key(tester, LogicalKeyboardKey.select);
+    expect(matched, [true, true]);
+    expect(find.textContaining('Sign-in rejected'), findsOneWidget);
   });
 }

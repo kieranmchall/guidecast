@@ -19,13 +19,15 @@ public final class VaultStoreTest {
     private static final class TestKeys implements VaultStore.Keys {
         final Map<String, SecretKey> aliases = new HashMap<>();
         boolean denied;
+        boolean unavailable;
 
         private void check() {
             if (denied) throw new SecurityException(MARKER);
         }
 
-        public SecretKey find(String name) {
+        public SecretKey find(String name) throws GeneralSecurityException {
             check();
+            if (unavailable) throw new GeneralSecurityException(MARKER);
             return aliases.get(name);
         }
 
@@ -90,19 +92,33 @@ public final class VaultStoreTest {
         Files.createDirectory(login.resolveSibling("login.stage"));
         fails("failed", () -> store.perform("replace", FIRST, "login", new byte[1]));
         require(Arrays.equals(next, Files.readAllBytes(login)));
-        // Authenticated context binds the slot even with the same key.
-        Files.write(guide, next);
-        fails("failed", () -> reopened.perform("read", FIRST, "guide", null));
-        original[original.length - 1] ^= 1;
-        Files.write(guide, original);
-        fails("failed", () -> reopened.perform("read", FIRST, "guide", null));
+        // Corrupt lengths, envelope version, slot identity and tag are all
+        // invalid records, never missing logins or transient access errors.
+        byte[] wrongVersion = Files.readAllBytes(guide);
+        wrongVersion[0]++;
+        byte[] wrongTag = Files.readAllBytes(guide);
+        wrongTag[wrongTag.length - 1] ^= 1;
+        for (byte[] damaged : new byte[][]{new byte[0], new byte[29], new byte[65566],
+                                           wrongVersion, next, wrongTag}) {
+            Files.write(guide, damaged);
+            fails("invalid", () -> reopened.perform("read", FIRST, "guide", null));
+            require(Arrays.equals(damaged, Files.readAllBytes(guide)));
+        }
         store.perform("delete", FIRST, "guide", null);
         store.perform("delete", FIRST, "guide", null);
         fails("missing", () -> reopened.perform("read", FIRST, "guide", null));
         // Do not generate another key over a library whose key cannot be found.
-        VaultStore lost = new VaultStore(root, new TestKeys());
-        fails("inaccessible", () -> lost.perform("read", FIRST, "login", null));
-        fails("inaccessible", () -> lost.perform("replace", FIRST, "guide", record()));
+        TestKeys missing = new TestKeys();
+        VaultStore lost = new VaultStore(root, missing);
+        fails("invalid", () -> lost.perform("read", FIRST, "login", null));
+        fails("invalid", () -> lost.perform("replace", FIRST, "guide", record()));
+        fails("invalid", () -> lost.perform("replace", FIRST, "login", record()));
+        require(missing.aliases.isEmpty());
+        keys.unavailable = true;
+        fails("inaccessible", () -> store.perform("read", FIRST, "login", null));
+        fails("inaccessible", () -> store.perform("replace", FIRST, "login", record()));
+        keys.unavailable = false;
+        require(Arrays.equals(record(), store.perform("read", FIRST, "login", null)));
         keys.denied = true;
         fails("denied", () -> store.perform("read", FIRST, "login", null));
         fails("denied", () -> store.perform("replace", FIRST, "login", new byte[1]));

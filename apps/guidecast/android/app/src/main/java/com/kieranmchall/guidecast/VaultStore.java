@@ -10,7 +10,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.GeneralSecurityException;
-import java.security.InvalidKeyException;
 import java.util.Arrays;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
@@ -84,7 +83,7 @@ final class VaultStore {
             } catch (SecurityException denied) {
                 throw new Failure("denied");
             } catch (AEADBadTagException corrupt) {
-                throw new Failure("failed");
+                throw new Failure("invalid");
             } catch (GeneralSecurityException unavailable) {
                 throw new Failure("inaccessible");
             } catch (IOException | RuntimeException error) {
@@ -103,11 +102,11 @@ final class VaultStore {
             throws Failure, GeneralSecurityException, IOException {
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) throw new Failure("missing");
         long length = Files.size(file);
-        if (length <= OVERHEAD || length > OVERHEAD + LIMIT) throw new Failure("failed");
+        if (length <= OVERHEAD || length > OVERHEAD + LIMIT) throw new Failure("invalid");
         byte[] record = Files.readAllBytes(file);
-        if (record.length != length || record[0] != VERSION) throw new Failure("failed");
+        if (record.length != length || record[0] != VERSION) throw new Failure("invalid");
         SecretKey key = keys.find(alias);
-        if (key == null) throw new InvalidKeyException();
+        if (key == null) throw new Failure("invalid");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, key,
                 new GCMParameterSpec(TAG_BYTES * 8, record, 1, IV_BYTES));
@@ -122,8 +121,10 @@ final class VaultStore {
         if (key == null) {
             // A lost or inaccessible key must never orphan the other slots.
             for (String name : SLOTS) {
-                if (!Files.notExists(file.resolveSibling(name), LinkOption.NOFOLLOW_LINKS)) {
-                    throw new InvalidKeyException();
+                Path existing = file.resolveSibling(name);
+                if (Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) throw new Failure("invalid");
+                if (!Files.notExists(existing, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new Failure("inaccessible");
                 }
             }
             key = keys.generate(alias);

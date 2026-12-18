@@ -61,10 +61,12 @@ class GuidecastRoot extends StatefulWidget {
     required this.signIn,
     required this.onClose,
     this.openSession,
+    this.video,
     this.editor,
     this.now = DateTime.now,
   });
   final GuidecastSession Function()? openSession;
+  final GcVideoSurface? video;
   final SignIn signIn;
   final EditAccount? editor;
   final DateTime Function() now;
@@ -100,6 +102,7 @@ class _SetupState extends State<GuidecastRoot> {
             editor: widget.editor,
             onReplaced: () => setState(() => _generation = UniqueKey()),
             openSession: widget.openSession!,
+            video: widget.video,
             now: widget.now,
             onReset: () => _bloc.add(LocalResetCompleted()),
           ),

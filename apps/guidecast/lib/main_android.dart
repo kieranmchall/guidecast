@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart' show runApp;
+import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
 import 'account.dart';
@@ -21,11 +22,15 @@ Future<GcApp> androidTvApp() async {
         signIn: host.signIn,
         editor: host.editor,
         onClose: host.close,
+        video: (_) => GcVideoPicture.placeholder(
+          'Video is unavailable in this TV setup build. Press Back to browse.',
+        ),
         openSession: () => GuidecastSession(
           host.activePolicy,
           account: host.account,
           databasePath: '${home.path}/${host.libraryId}.sqlite',
           openVault: openAndroidVault,
+          createPlayer: (_) => _SetupPlayer(),
         ),
       ),
     );
@@ -45,4 +50,23 @@ Future<GcApp> androidTvApp() async {
       ),
     );
   }
+}
+
+/// The desktop native bridge has no Android build. Keep the normal player
+/// events and VIDEO-OUTPUT recovery path, but never request a media source.
+final class _SetupPlayer extends SessionPlayer {
+  @override
+  Future<int> open(MediaKind kind, ResolveSource resolve) =>
+      super.open(kind, (_) async => throw PlayerFailure.videoOutput);
+
+  @override
+  void load(Tune tune, MediaSource source) => throw PlayerFailure.videoOutput;
+  @override
+  void release() {}
+  @override
+  void setPaused(bool paused) => throw PlayerFailure.unavailable;
+  @override
+  void setPosition(Duration position) => throw PlayerFailure.unavailable;
+  @override
+  void setTrack(TrackKind kind, int? id) => throw PlayerFailure.unavailable;
 }
