@@ -62,11 +62,15 @@ final class GcTimeCell {
 
 final class GcTimeRow {
   const GcTimeRow({
+    this.key,
     required this.label,
     required this.cells,
     this.logo,
     this.quality,
   });
+
+  /// Channel identity within one publication and access generation.
+  final Key? key;
   final String label;
   final String? quality;
   final Uint8List? logo;
@@ -367,8 +371,12 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                       onTap: widget.openPreview?.open,
                                       child: ExcludeFocus(
                                         child: IgnorePointer(
-                                          child: Builder(
-                                            builder: widget.preview!,
+                                          // The preview changes every video frame.
+                                          // Keep its paints local to the surface.
+                                          child: RepaintBoundary(
+                                            child: Builder(
+                                              builder: widget.preview!,
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -668,7 +676,13 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                 ],
                               ),
                             ),
-                            for (final channel in widget.rows) row(channel),
+                            // A scroll can move a retained row without
+                            // repainting its unchanged labels and cells.
+                            for (final channel in widget.rows)
+                              RepaintBoundary(
+                                key: channel.key,
+                                child: row(channel),
+                              ),
                           ],
                         ),
                         if (nowVisible)

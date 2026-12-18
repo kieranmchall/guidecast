@@ -1,0 +1,96 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:design_system/design_system.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guide_application/guide_application.dart';
+import 'package:guide_domain/guide_domain.dart';
+import 'package:guide_presentation/guide_presentation.dart';
+
+class _Schedule implements ScheduleSource {
+  final updates = StreamController<void>.broadcast(sync: true);
+  final requests = <Completer<Uint8List?>>[];
+  String title = 'First programme';
+  @override
+  Stream<void> get changes => updates.stream;
+  @override
+  bool hasEarlier(String id, DateTime before) => false;
+  @override
+  void cancelLogos() {}
+  @override
+  Future<Uint8List?> logo(String id) {
+    final request = Completer<Uint8List?>();
+    requests.add(request);
+    return request.future;
+  }
+
+  @override
+  List<GuideChannel> readWindow(
+    String? group,
+    int offset,
+    int limit,
+    DateTime from,
+    DateTime until,
+  ) => [
+    (
+      id: '1',
+      label: 'Channel',
+      quality: null,
+      slots: scheduleSlots(from, until, [Programme(title, from, until)]),
+    ),
+  ];
+}
+
+void main() {
+  for (final tv in [false, true]) {
+    testWidgets(
+      'an absent logo does not rebuild or preserve stale actions, tv=$tv',
+      (tester) async {
+        final source = _Schedule();
+        final window = WatchGuideWindow(source, now: () => DateTime.utc(2027));
+        addTearDown(window.dispose);
+        addTearDown(source.updates.close);
+        final tunes = <String>[];
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcGuideViewport(
+              child: ScheduleBrowser(
+                navigation: ScheduleNavigation(),
+                window: window,
+                allowed: (_) => true,
+                onTune: (id, _) => tunes.add(id),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        GcTimeline grid() => tester.widget<GcTimeline>(find.byType(GcTimeline));
+        final original = grid();
+        source.requests.single.complete(null);
+        await tester.pumpAndSettle();
+        expect(identical(grid(), original), isTrue);
+
+        // No asynchronous invalidation has reached the UI yet. Activation
+        // still rereads the current programme before it can start playback.
+        source.title = 'Replacement';
+        original.activate();
+        await tester.pumpAndSettle();
+        expect(tunes, isEmpty);
+        expect(grid().description, contains('Replacement'));
+        expect(source.requests, hasLength(1));
+        final prior = grid();
+        source.updates.add(null);
+        await tester.pumpAndSettle();
+        expect(source.requests, hasLength(2));
+        prior.activate();
+        await tester.pumpAndSettle();
+        expect(tunes, isEmpty);
+        source.requests.last.complete(null);
+        grid().activate();
+        await tester.pumpAndSettle();
+        expect(tunes, ['1']);
+      },
+    );
+  }
+}

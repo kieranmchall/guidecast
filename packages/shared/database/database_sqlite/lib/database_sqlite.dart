@@ -560,11 +560,18 @@ final class _SqliteStore implements LocalDatabase {
     _events.add(DatabaseChange.groups);
   }
 
+  // Five fixed statements, scoped to this connection. Reuse the compiled
+  // query only. Always read the current memberships, grants and programme
+  // intervals, even before asynchronous change notifications arrive.
+  final _guideReads = <String, PreparedStatement>{};
+  ResultSet _guideRows(String sql, List<Object> arguments) =>
+      _guideReads.putIfAbsent(sql, () => _db.prepare(sql)).select(arguments);
+
   @override
   bool canAccessListing(LibraryKey key) {
     _check();
     return _storage(
-      () => _db.select(
+      () => _guideRows(
         'SELECT 1 FROM channels c WHERE c.kind=? AND c.id=? AND $_allowed',
         [key.kind.name, key.id],
       ).isNotEmpty,
@@ -710,25 +717,30 @@ final class _SqliteStore implements LocalDatabase {
 
   @override
   GuideSettings? guideSettings(String liveId) {
-    if (!canAccessListing(LibraryKey(LibraryKind.live, liveId))) return null;
+    final key = LibraryKey(LibraryKind.live, liveId);
+    _check();
     return _storage(() {
-      final row = _db.select('SELECT * FROM guide_mapping WHERE live=?', [
-        liveId,
-      ]).firstOrNull;
-      final offsets = {
-        for (final o in _db.select('SELECT * FROM guide_offsets'))
-          o['source']: o['minutes'] as int,
-      };
+      final row = _guideRows(
+        '''
+        SELECT m.source,m.station,m.minutes,
+          (SELECT minutes FROM guide_offsets WHERE source='provider') AS provider,
+          (SELECT minutes FROM guide_offsets WHERE source='extra') AS extra
+        FROM channels c LEFT JOIN guide_mapping m ON m.live=c.id
+        WHERE c.kind='live' AND c.id=? AND $_allowed
+      ''',
+        [key.id],
+      ).firstOrNull;
+      if (row == null) return null;
       return GuideSettings(
-        manual: row?['source'] == null
+        manual: row['source'] == null
             ? null
             : (
-                source: GuideSource.values.byName(row!['source'] as String),
+                source: GuideSource.values.byName(row['source'] as String),
                 id: row['station'] as String,
               ),
-        channel: row?['minutes'] as int? ?? 0,
-        provider: offsets['provider'] ?? 0,
-        extra: offsets['extra'] ?? 0,
+        channel: row['minutes'] as int? ?? 0,
+        provider: row['provider'] as int? ?? 0,
+        extra: row['extra'] as int? ?? 0,
       );
     });
   }
@@ -792,15 +804,13 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     return _storage(
       () =>
-          _db
-                  .select(
-                    '''
+          _guideRows(
+                '''
       SELECT guide_id FROM channels c WHERE c.kind='live' AND c.id=? AND c.guide_id IS NOT NULL AND $_allowed
       AND NOT EXISTS (SELECT 1 FROM channels x WHERE x.kind='live' AND x.guide_id=c.guide_id AND x.id<>c.id)
     ''',
-                    [liveId],
-                  )
-                  .firstOrNull?['guide_id']
+                [liveId],
+              ).firstOrNull?['guide_id']
               as String?,
     );
   }
@@ -904,7 +914,7 @@ final class _SqliteStore implements LocalDatabase {
   bool hasStation(GuideSource source, String channel) {
     _check();
     return _storage(
-      () => _db.select(
+      () => _guideRows(
         'SELECT 1 FROM guide_stations s WHERE source=? AND channel=? AND occurrences=1 AND $_visibleStation',
         [source.name, channel],
       ).isNotEmpty,
@@ -938,23 +948,21 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     return _storage(
       () => List.unmodifiable(
-        _db
-            .select(guideWindowSql, [
-              window.source.name,
-              window.channel,
-              window.end.microsecondsSinceEpoch,
-              window.start.microsecondsSinceEpoch,
-              window.limit,
-            ])
-            .map(
-              (row) => GuideInterval(
-                window.channel,
-                _instant(row['start']),
-                _instant(row['stop']),
-                row['title'] as String,
-                description: row['description'] as String?,
-              ),
-            ),
+        _guideRows(guideWindowSql, [
+          window.source.name,
+          window.channel,
+          window.end.microsecondsSinceEpoch,
+          window.start.microsecondsSinceEpoch,
+          window.limit,
+        ]).map(
+          (row) => GuideInterval(
+            window.channel,
+            _instant(row['start']),
+            _instant(row['stop']),
+            row['title'] as String,
+            description: row['description'] as String?,
+          ),
+        ),
       ),
     );
   }
@@ -1560,7 +1568,16 @@ final class _SqliteStore implements LocalDatabase {
     } finally {
       progress.invalidate();
       _events.close();
-      _storage(_db.close);
+      _storage(() {
+        try {
+          for (final query in _guideReads.values) {
+            query.close();
+          }
+        } finally {
+          _guideReads.clear();
+          _db.close();
+        }
+      });
     }
   }
 }

@@ -55,6 +55,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
   bool _closed = false;
   Object _epoch = Object();
   final _pending = <String, Object>{};
+  final _missingLogos = <String>{};
   void _send(_Intent event) {
     if (!_closed) add(event);
   }
@@ -62,6 +63,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
   void _reload() {
     _epoch = Object();
     _pending.clear();
+    _missingLogos.clear();
     _send(_Refresh());
   }
 
@@ -87,6 +89,12 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
       if (previous == null ||
           !previous.channels.any((row) => row.id == event.id))
         return;
+      // A row starts with a fallback. An absent logo needs no new
+      // projection or access checks for every other visible channel.
+      if (event.bytes == null) {
+        _missingLogos.add(event.id);
+        return;
+      }
       emit((
         view: previous,
         logos: Map.unmodifiable({...state.logos, event.id: event.bytes}),
@@ -105,12 +113,14 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
       };
       final visible = view.channels.map((channel) => channel.id).toSet();
       _pending.removeWhere((id, _) => !visible.contains(id));
+      if (event is _Refresh) _missingLogos.clear();
+      _missingLogos.removeWhere((id) => !visible.contains(id));
       final logos = <String, Uint8List?>{};
       for (final channel in view.channels) {
         final id = channel.id;
         if (event is! _Refresh && state.logos.containsKey(id)) {
           logos[id] = state.logos[id];
-        } else if (!_pending.containsKey(id)) {
+        } else if (!_pending.containsKey(id) && !_missingLogos.contains(id)) {
           // Returning to a recently evicted channel must not accept its
           // original, cancelled image request.
           final request = _pending[id] = Object();
@@ -443,6 +453,7 @@ class _BrowserState extends State<ScheduleBrowser> {
           rows: [
             for (final row in data.channels)
               GcTimeRow(
+                key: ValueKey((epoch, row.id)),
                 label: row.label,
                 quality: row.quality,
                 logo: state.logos[row.id],
