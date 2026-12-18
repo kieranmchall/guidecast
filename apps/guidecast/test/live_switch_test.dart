@@ -263,7 +263,7 @@ void main() {
             if (progress.phase.terminal) {
               terminal.complete(progress.phase);
             } else if (progress.phase == OnDemandPhase.playing &&
-                progress.seek &&
+                progress.seekLimit != null &&
                 !ready.isCompleted) {
               ready.complete(progress);
             }

@@ -298,8 +298,20 @@ void main() {
                   opening++;
               });
               addTearDown(listener.cancel);
+              Duration? observed, saved;
               final watch = WatchOnDemand(
-                XtreamOnDemandSession(engine, db, vault, policy),
+                XtreamOnDemandSession(
+                  engine,
+                  db,
+                  vault,
+                  policy,
+                  beginHistory: (_) => (
+                    resume: null,
+                    observe: (position, _) => observed = position,
+                    flush: () => saved = observed,
+                    finish: (_) {},
+                  ),
+                ),
               );
               addTearDown(watch.stop);
               final pending = StreamIterator(watch.start(item, () => true));
@@ -314,11 +326,20 @@ void main() {
                 throw StateError('Playback stopped');
               }
 
-              final first = await next();
+              var first = await next();
               expect(first.phase, OnDemandPhase.playing);
               expect(first.seek, isTrue);
+              while (first.duration == null) {
+                first = await next();
+                expect(first.phase, OnDemandPhase.playing);
+              }
+              expect(first.seekLimit!.inMilliseconds, closeTo(18000, 100));
               final prior = ranges;
-              watch.jump(first, true);
+              if (delegated) {
+                watch.jump(first, true);
+              } else {
+                watch.seek(first, first.seekLimit! * .75);
+              }
               if (invalid) {
                 OnDemandPhase? failure;
                 while (await pending.moveNext()) {
@@ -330,12 +351,38 @@ void main() {
                 expect(opening, 1);
                 return;
               }
-              while (true) {
-                final event = await next();
+              var event = await next();
+              while (event.position.inMilliseconds <=
+                  (delegated ? 10200 : 13250)) {
                 expect(event.phase, OnDemandPhase.playing);
-                if (event.position.inMilliseconds > 10200) break;
+                event = await next();
               }
+              expect(event.phase, OnDemandPhase.playing);
               expect(ranges, greaterThan(prior));
+              if (!delegated) {
+                expect(event.position.inMilliseconds, closeTo(13500, 500));
+                expect(saved!.inMilliseconds, closeTo(13500, 500));
+                watch.toggle(event);
+                while (event.phase == OnDemandPhase.playing) {
+                  event = await next();
+                }
+                expect(event.phase, OnDemandPhase.paused);
+                const rewind = Duration(seconds: 4);
+                watch.seek(event, rewind);
+                do {
+                  event = await next();
+                  expect(event.phase, OnDemandPhase.paused);
+                } while ((event.position - rewind).abs() >
+                    const Duration(milliseconds: 250));
+                expect(saved!.inMilliseconds, closeTo(4000, 250));
+                watch.toggle(event);
+                while (event.phase == OnDemandPhase.paused ||
+                    event.position <= const Duration(milliseconds: 4250)) {
+                  event = await next();
+                  expect(event.phase.terminal, isFalse);
+                }
+                expect(event.phase, OnDemandPhase.playing);
+              }
               expect(generations, hasLength(1));
               expect(starts, 1);
               expect(redirects, delegated ? starts + ranges : 0);

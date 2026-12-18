@@ -29,11 +29,22 @@ final class WatchOnDemand {
   }
 
   void jump(OnDemandProgress progress, bool forward) {
-    if (!progress.seek) return;
-    final target = forward
-        ? progress.position + skip
-        : progress.position - skip;
-    _session.seek(target.isNegative ? Duration.zero : target);
+    seek(
+      progress,
+      forward ? progress.position + skip : progress.position - skip,
+    );
+  }
+
+  void seek(OnDemandProgress progress, Duration target) {
+    final limit = progress.seekLimit;
+    if (limit == null) return;
+    _session.seek(
+      target.isNegative
+          ? Duration.zero
+          : target > limit
+          ? limit
+          : target,
+    );
   }
 
   TrackResult selectTrack(PlaybackTrack choice) => _session.selectTrack(choice);

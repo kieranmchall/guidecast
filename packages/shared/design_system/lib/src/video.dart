@@ -467,7 +467,13 @@ abstract final class GcTheatre {
 }
 
 class GcTransportBar extends StatelessWidget {
-  const GcTransportBar({super.key, required this.actions, this.message});
+  const GcTransportBar({
+    super.key,
+    required this.actions,
+    this.message,
+    this.timeline,
+  });
+  final Widget? timeline;
   final String? message;
   final List<Widget> actions;
   @override
@@ -491,8 +497,15 @@ class GcTransportBar extends StatelessWidget {
               spacing: roles.controlGap,
               runSpacing: roles.controlGap,
               children: [
+                ?timeline,
                 if (message case final value?) GcStatus(message: value),
-                for (final action in actions) IntrinsicWidth(child: action),
+                // Keep action state (including the painted focus ring) with
+                // its button when a late duration adds or removes seeking.
+                for (final action in actions)
+                  IntrinsicWidth(
+                    key: action.key == null ? null : ValueKey(action.key),
+                    child: action,
+                  ),
               ],
             ),
           ),
