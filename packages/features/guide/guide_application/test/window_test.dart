@@ -31,6 +31,7 @@ class _Source implements ScheduleSource {
         (
           id: '$i',
           label: 'Station $i',
+          quality: null,
           slots: scheduleSlots(from, until, [
             if (i.isEven)
               Programme(

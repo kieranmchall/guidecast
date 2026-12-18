@@ -82,7 +82,12 @@ List<GuideSlot> scheduleSlots(
   return List.unmodifiable(result);
 }
 
-typedef GuideChannel = ({String id, String label, List<GuideSlot> slots});
+typedef GuideChannel = ({
+  String id,
+  String label,
+  String? quality,
+  List<GuideSlot> slots,
+});
 
 abstract interface class ScheduleSource {
   bool hasEarlier(String id, DateTime before);
