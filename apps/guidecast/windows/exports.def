@@ -1,0 +1,13 @@
+LIBRARY guidecast_mpv
+EXPORTS
+    gc_create
+    gc_destroy
+    gc_want
+    gc_feed
+    gc_event
+    gc_status
+    gc_track
+    gc_language
+    gc_command
+    gc_draw
+    gc_frame_rate
