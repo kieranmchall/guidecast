@@ -64,6 +64,9 @@ Future<void> openLocalResult(
         rating: row.rating,
       ),
       allowed,
+      // A selected Home series opens the normal season browser. Search and
+      // direct resume must keep using the exact local result.
+      loadMissing: fromHome && shelf == Shelf.series && resumeEpisode == null,
       resumeEpisode: resumeEpisode,
     );
     if (failure case final error?) throw error;

@@ -449,7 +449,7 @@ class CatalogueList extends StatelessWidget {
             item,
             titles,
             accessible,
-            savedOnly: false,
+            loadMissing: true,
           );
         }
 
@@ -520,11 +520,13 @@ class CatalogueList extends StatelessWidget {
   );
 
   /// A local result can sit outside the current catalogue page. Its caller
-  /// must revalidate the exact hit. Only explicit playback may leave storage.
+  /// must revalidate the exact hit. Stay local unless the user has selected
+  /// a shortcut that should fetch missing details as in the library.
   Future<void> openSaved(
     BuildContext context,
     Listing item,
     bool Function() current, {
+    bool loadMissing = false,
     String? resumeEpisode,
   }) async {
     final titles = bloc.titles;
@@ -546,7 +548,7 @@ class CatalogueList extends StatelessWidget {
       item,
       titles,
       accessible,
-      savedOnly: true,
+      loadMissing: loadMissing,
       resumeEpisode: resumeEpisode,
     );
   }
@@ -556,7 +558,7 @@ class CatalogueList extends StatelessWidget {
     Listing item,
     BrowseTitles titles,
     bool Function(Listing) accessible, {
-    required bool savedOnly,
+    required bool loadMissing,
     String? resumeEpisode,
   }) async {
     if (bloc._openDetails != null) return;
@@ -572,7 +574,7 @@ class CatalogueList extends StatelessWidget {
     final info = bloc._openDetails = _TitleBloc(
       titles,
       item,
-      loadMissing: !savedOnly,
+      loadMissing: loadMissing,
     );
     try {
       await GcDetails.open(
@@ -585,7 +587,7 @@ class CatalogueList extends StatelessWidget {
               if (state == null ||
                   info.revoked ||
                   bloc.isClosed ||
-                  (!savedOnly && !titles.visible(item)) ||
+                  (loadMissing && !titles.visible(item)) ||
                   !accessible(item)) {
                 info.revoke();
                 return GcForm(
