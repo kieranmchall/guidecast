@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:account_data/subtitles.dart' show SubtitleAuthenticator;
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:network_core/network_core.dart';
@@ -22,6 +23,7 @@ final class GuidecastSession {
     CredentialVault Function(VaultAccount) openVault = createCredentialVault,
     PlayerEngine Function(OriginPolicy)? createPlayer,
     MpvDiagnostics? diagnostics,
+    SubtitleAuthenticator? subtitleAuthenticator,
     NetworkClient Function(OriginPolicy) connect = createNetworkClient,
   }) {
     final database = openDatabase(databasePath);
@@ -33,6 +35,7 @@ final class GuidecastSession {
           final video = diagnostics ?? MpvDiagnostics();
           final session = GuidecastSession._(
             origins,
+            subtitleAuthenticator,
             network,
             vault,
             database,
@@ -59,6 +62,7 @@ final class GuidecastSession {
 
   GuidecastSession._(
     this.origins,
+    this.subtitleAuthenticator,
     this.network,
     this.vault,
     this.database,
@@ -66,6 +70,7 @@ final class GuidecastSession {
   );
 
   final OriginPolicy origins;
+  final SubtitleAuthenticator? subtitleAuthenticator;
   final NetworkClient network;
   final CredentialVault vault;
   final LocalDatabase database;

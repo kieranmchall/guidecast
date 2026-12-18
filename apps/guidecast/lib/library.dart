@@ -1,4 +1,6 @@
 import 'package:account_application/account_application.dart';
+import 'package:account_application/subtitles.dart';
+import 'package:account_data/subtitles.dart';
 import 'package:account_domain/account_domain.dart';
 import 'package:account_presentation/account_presentation.dart';
 import 'package:catalogue_application/catalogue_application.dart';
@@ -170,6 +172,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   final _navigation = ScheduleNavigation();
   ExtraGuideBloc? _extra;
   ProtectionBloc? _protection;
+  ManageSubtitleAccount? _subtitles;
   bool _resetting = false, _failed = false, _lockedOut = false;
   Future<void>? _resetJob;
   String? _interrupted;
@@ -189,6 +192,14 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _resetJob = _erase();
         return;
       }
+      _subtitles = ManageSubtitleAccount(
+        StoredSubtitleAccount(
+          session.vault,
+          widget.now,
+          authenticator: session.subtitleAuthenticator,
+        ),
+        widget.now,
+      );
       _search = StoredSearch(session.database);
       _history = ManageHistory(StoredHistory(session.database), widget.now);
       _watch = WatchOnDemand(
@@ -414,28 +425,32 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     final editor = widget.editor;
     if (editor == null) return locks;
     final policy = protection.policy;
+    bool Function() guard() {
+      final active = policy.accountGuard();
+      return () => mounted && !_resetting && !_lockedOut && active();
+    }
+
+    Future<EditError?> authorize(String pin) async {
+      try {
+        return switch (await policy.authorizeAccount(pin)) {
+          Decision.accepted => null,
+          Decision.invalid => EditIssue.pinRequired,
+          Decision.incorrect || Decision.mismatch => EditIssue.wrongPin,
+          Decision.throttled => EditIssue.throttled,
+          Decision.cancelled => EditIssue.cancelled,
+          Decision.unavailable => EditIssue.pinUnavailable,
+        };
+      } on PinFailure catch (failure) {
+        return _AccountPinFailure(failure);
+      }
+    }
+
     return GcForm(
       children: [
         AccountSettings(
           editor: editor,
-          guard: () {
-            final active = policy.accountGuard();
-            return () => mounted && !_resetting && !_lockedOut && active();
-          },
-          authorize: (pin) async {
-            try {
-              return switch (await policy.authorizeAccount(pin)) {
-                Decision.accepted => null,
-                Decision.invalid => EditIssue.pinRequired,
-                Decision.incorrect || Decision.mismatch => EditIssue.wrongPin,
-                Decision.throttled => EditIssue.throttled,
-                Decision.cancelled => EditIssue.cancelled,
-                Decision.unavailable => EditIssue.pinUnavailable,
-              };
-            } on PinFailure catch (failure) {
-              return _AccountPinFailure(failure);
-            }
-          },
+          guard: guard,
+          authorize: authorize,
           clear: () {
             setState(() => _resetting = true);
             return _resetJob = _clear();
@@ -457,6 +472,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           },
         ),
         locks,
+        SubtitleSettings(
+          account: _subtitles!,
+          guard: guard,
+          authorize: authorize,
+        ),
       ],
     );
   }
@@ -472,6 +492,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     // Closing invalidates each producer synchronously. View subscriptions
     // may remain attached until the reset frame unmounts the library.
     pin?.close();
+    _subtitles?.close();
     _window?.dispose();
     _extra?.close();
     _guide?.close();
@@ -480,6 +501,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     _bloc?.close();
     _draining = Future.wait<void>([
       if (_extra?.pending case final pending?) pending,
+      if (_subtitles?.pending case final pending?) pending,
       if (pin?.policy.pending case final pending?) pending.then<void>((_) {}),
     ]).then((_) {});
   }
@@ -517,6 +539,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     final pending = _resetJob ?? _draining;
     if (_resetJob == null &&
         _extra?.pending == null &&
+        _subtitles?.pending == null &&
         _protection?.policy.pending == null) {
       session?.close();
     } else {
