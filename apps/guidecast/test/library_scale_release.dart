@@ -161,6 +161,7 @@ Future<void> _search() async {
     await _until(
       'search result',
       () =>
+          _app.find<GcChannelCard>().any((t) => t.label.startsWith(query)) ||
           _app.find<GcTile>().any((t) => t.label.startsWith(query)) ||
           _app.find<GcPosterCard>().any((t) => t.label.startsWith(query)),
     );

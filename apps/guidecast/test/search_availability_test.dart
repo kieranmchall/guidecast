@@ -5,7 +5,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Offset, Size;
+import 'package:flutter/widgets.dart' show FocusManager, Offset, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -251,13 +251,15 @@ void main() {
                 }
                 await tester.pumpAndSettle();
                 expect(find.text('ViSiBle'), findsOneWidget);
-                final opener = find.widgetWithText(GcPosterCard, label);
-                final focus = opener.evaluate().isNotEmpty
-                    ? tester.widget<GcPosterCard>(opener).focusNode
-                    : tester
-                          .widget<GcTile>(find.widgetWithText(GcTile, label))
-                          .focusNode;
-                expect(focus?.hasFocus, isTrue, reason: label);
+                final focus = FocusManager.instance.primaryFocus!.context!;
+                expect(
+                  find.descendant(
+                    of: find.byWidget(focus.widget),
+                    matching: find.text(label),
+                  ),
+                  findsOneWidget,
+                  reason: label,
+                );
               }
 
               if (fromHome) {

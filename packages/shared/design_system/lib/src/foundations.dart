@@ -1,3 +1,5 @@
+import 'dart:math' show max;
+
 import 'package:material_ui/material_ui.dart';
 
 /// A single deadline governs entry information and recalled controls.
@@ -51,9 +53,11 @@ class Roles extends ThemeExtension<Roles> {
   final bool tv;
   final double panelInset;
   double get artExtent => _artExtent;
+  int get channelDetailLines => _minimumColumns;
+
   double resultHeight(BuildContext context, {required bool programmes}) {
     final text = Theme.of(context).textTheme;
-    double lines(TextStyle? style) {
+    double line(TextStyle? style) {
       final painter = TextPainter(
         text: TextSpan(text: 'A', style: style),
         textScaler: MediaQuery.textScalerOf(context),
@@ -61,18 +65,23 @@ class Roles extends ThemeExtension<Roles> {
       );
       final height = painter.preferredLineHeight.ceilToDouble();
       painter.dispose();
-      return height * browse.labelLines;
+      return height;
     }
 
-    return panelInset +
-        panelInset +
-        (programmes
-            ? brandExtent +
-                  sectionGap +
-                  metadataGap * _programmeGaps +
-                  lines(text.headlineSmall) +
-                  lines(text.bodyLarge)
-            : lines(text.titleMedium));
+    final padding = EdgeInsets.all(panelInset).vertical;
+    if (programmes) {
+      return padding +
+          brandExtent +
+          sectionGap +
+          metadataGap * _programmeGaps +
+          line(text.headlineSmall) * browse.labelLines +
+          line(text.bodyLarge) * browse.labelLines;
+    }
+    // Allow a wrapped channel name or one line each of name and metadata.
+    // Measure both styles independently for non-linear accessibility scales.
+    final name = line(text.titleMedium);
+    final summary = name + metadataGap + line(text.bodyMedium);
+    return padding + max(symbolExtent, max(name * informationLines, summary));
   }
 
   double get brandExtent => _section;

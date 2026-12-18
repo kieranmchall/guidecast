@@ -1,6 +1,7 @@
 /// Guidecast's visual boundary. Consumers supply content, state and actions.
 library;
 
+export 'src/channel_card.dart' show GcChannelCard;
 export 'src/controls.dart'
     show
         GcButton,

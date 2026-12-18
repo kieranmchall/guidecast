@@ -287,7 +287,8 @@ void main() {
           await tester.enterText(field, 'NoRtH');
           await tester.pumpAndSettle();
           expect(find.text('North protected'), findsNothing);
-          expect(find.byType(GcTile), findsNWidgets(2));
+          expect(find.byType(GcTile), findsOneWidget);
+          expect(find.byType(GcChannelCard), findsOneWidget);
           expect(find.byType(GcPosterCard), findsNWidgets(2));
           final path = Platform.environment['GUIDECAST_EVIDENCE'];
           if (path != null && home) {

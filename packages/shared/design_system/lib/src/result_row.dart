@@ -109,12 +109,12 @@ class _ResultRowState extends State<GcResultRow> {
                   if (card == null) return const SizedBox.shrink();
                   return Padding(
                     padding: EdgeInsetsDirectional.only(end: roles.cardGap),
-                    child: widget.posters
-                        ? card
-                        : Align(
+                    child: widget.programmes
+                        ? Align(
                             alignment: AlignmentDirectional.topStart,
                             child: card,
-                          ),
+                          )
+                        : card,
                   );
                 },
               ),

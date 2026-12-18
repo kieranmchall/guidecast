@@ -1,5 +1,3 @@
-import 'dart:math' show max;
-
 import 'package:material_ui/material_ui.dart';
 
 import 'focus.dart';
@@ -21,24 +19,8 @@ class GcChannelCard extends StatelessWidget {
   final FocusNode? focusNode;
   final VoidCallback onPressed;
 
-  static double height(BuildContext context) {
-    final roles = Roles.of(context);
-    final text = Theme.of(context).textTheme;
-    final scaler = MediaQuery.textScalerOf(context);
-    final title = text.titleMedium!;
-    final body = text.bodyMedium!;
-    // Scale the two styles independently for non-linear accessibility scales.
-    final nameLine = (scaler.scale(title.fontSize!) * title.height!)
-        .ceilToDouble();
-    final detailLine = (scaler.scale(body.fontSize!) * body.height!)
-        .ceilToDouble();
-    final content = max(
-      nameLine * roles.informationLines,
-      nameLine + roles.metadataGap + detailLine,
-    );
-    return EdgeInsets.all(roles.panelInset).vertical +
-        max(content, roles.symbolExtent);
-  }
+  static double height(BuildContext context) =>
+      Roles.of(context).resultHeight(context, programmes: false);
 
   @override
   Widget build(BuildContext context) {
@@ -80,7 +62,7 @@ class GcChannelCard extends StatelessWidget {
                               color: scheme.onPrimaryContainer,
                             ),
                             maxLines: hasDetail
-                                ? roles.timelineSingleLine
+                                ? roles.channelDetailLines
                                 : roles.informationLines,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -90,7 +72,7 @@ class GcChannelCard extends StatelessWidget {
                               style: text.bodyMedium?.copyWith(
                                 color: scheme.onPrimaryContainer,
                               ),
-                              maxLines: roles.timelineSingleLine,
+                              maxLines: roles.channelDetailLines,
                               overflow: TextOverflow.ellipsis,
                             ),
                         ],
