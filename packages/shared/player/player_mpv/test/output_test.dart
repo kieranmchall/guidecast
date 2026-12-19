@@ -34,6 +34,36 @@ void main() {
     },
   );
 
+  testWidgets('pauses suspend a single active recovery budget', (tester) async {
+    var expired = 0;
+    final recovery = OutputRecovery(
+      () => expired++,
+      activeTime: tester.binding.clock.stopwatch(),
+    );
+    addTearDown(recovery.cancel);
+    recovery.begin(paused: false);
+    for (var i = 0; i < 2; i++) {
+      await tester.pump(const Duration(seconds: 1));
+      recovery.pause(true);
+      await tester.pump(const Duration(seconds: 10));
+      expect(expired, 0);
+      expect(recovery.present(fresh: false), isFalse);
+      recovery.pause(false);
+    }
+    await tester.pump(const Duration(milliseconds: 999));
+    recovery.pause(false);
+    expect(expired, 0);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(expired, 1);
+
+    recovery.begin(paused: true);
+    recovery.pause(false);
+    await tester.pump(const Duration(seconds: 2));
+    expect(recovery.present(fresh: true), isTrue);
+    await tester.pump(OutputRecovery.limit);
+    expect(expired, 1);
+  });
+
   test('one explicit recovery cannot escape its selection', () {
     final retry = OutputRetry(), first = Object(), second = Object();
     expect(retry.take(first), 0);
