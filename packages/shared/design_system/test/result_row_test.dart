@@ -6,7 +6,8 @@ import 'package:material_ui/material_ui.dart';
 final class _Programmes implements GcResultFeed {
   final ranges = <(int, int)>[];
   @override
-  int get count => 1000;
+  final int count;
+  _Programmes([this.count = 1000]);
   @override
   void Function(int, int) get reveal =>
       (first, last) => ranges.add((first, last));
@@ -31,7 +32,7 @@ void main() {
       tester.view.physicalSize = const Size(1440, 880);
       addTearDown(tester.view.reset);
       final memory = GcResultMemory();
-      final feed = _Programmes();
+      final feed = _Programmes(2);
       final fallback = FocusNode();
       addTearDown(fallback.dispose);
       await tester.pumpWidget(
@@ -46,9 +47,7 @@ void main() {
               memory: memory,
               posters: false,
               complete: true,
-              count: 2,
-              card: feed.card,
-              reveal: feed.reveal,
+              feed: feed,
             ),
           ),
         ),

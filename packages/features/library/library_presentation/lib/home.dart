@@ -21,14 +21,32 @@ extension on HomeShelf {
   };
 }
 
+final class _ShelfResults implements GcResultFeed {
+  _ShelfResults(this.count, {required this.card, required this.reveal});
+  @override
+  final int count;
+  @override
+  final Widget? Function(int index) card;
+  @override
+  final void Function(int first, int last) reveal;
+}
+
 typedef _Anchor = (HomeShelf, FavouriteId, String?);
 
 sealed class _Intent {}
 
 final class _Reload extends _Intent {}
 
+final class _Reveal extends _Intent {
+  _Reveal(this.shelf, this.row, this.first, this.last);
+  final HomeShelf shelf;
+  final HomeWindow row;
+  final int first, last;
+}
+
 final class _Open extends _Intent {
-  _Open(this.shelf, this.card);
+  _Open(this.shelf, this.card, this.index);
+  final int index;
   final HomeShelf shelf;
   final HomeCard card;
   _Anchor get anchor => (shelf, card.item, card.episode);
@@ -46,13 +64,42 @@ final class _HomeBloc extends Bloc<_Intent, _View> {
     : super((page: feed.read(), activation: null, generation: Object())) {
     on<_Intent>((event, emit) {
       if (_closed) return;
+      if (event is _Reveal) {
+        if (!identical(state.page.rows[event.shelf], event.row)) return;
+        final next = feed.reveal(
+          state.page,
+          event.shelf,
+          event.first,
+          event.last,
+        );
+        if (!identical(state.page, next)) {
+          emit((
+            page: next,
+            activation: state.activation,
+            generation: state.generation,
+          ));
+        }
+        return;
+      }
       // Re-read the precise shortcut before dispatch. A removed favourite,
       // completed episode or replaced listing cannot activate a stale press.
-      final next = feed.read();
+      // An offscreen keyboard selection can outlive its row's window after
+      // a wheel scroll. Centre the validation read on that selection.
+      final page =
+          event is _Open &&
+              state.page.rows[event.shelf]?.at(event.index) == null
+          ? feed.reveal(state.page, event.shelf, event.index, event.index)
+          : state.page;
+      final next = feed.read(page);
       emit((
         page: next,
         activation: event is _Failed ? event.failure : null,
-        generation: event is _Reload ? Object() : state.generation,
+        generation:
+            event is _Reload ||
+                event is _Open &&
+                    next.shelves[event.shelf]?.contains(event.card) != true
+            ? Object()
+            : state.generation,
       ));
       if (event is _Open &&
           next.shelves[event.shelf]?.contains(event.card) == true) {
@@ -99,6 +146,12 @@ class HomeShelves extends StatefulWidget {
 
 class _HomeState extends State<HomeShelves> {
   late final _bloc = _HomeBloc(widget.feed);
+  final _positions = <HomeShelf, GcResultMemory>{};
+  ({HomeShelf shelf, int index, HomeCard card, Object generation})? _retained;
+  // Reuse unchanged cards as Search does. Rebuilding a focused ring on
+  // every window change would snap the viewport back during wheel travel.
+  final _cards = <_Anchor, ({int index, HomeCard card, Widget tile})>{};
+  Object? _generation;
   final _focus = <_Anchor, FocusNode>{};
   late final StreamSubscription<_Open> _requests;
   bool _opening = false;
@@ -121,6 +174,7 @@ class _HomeState extends State<HomeShelves> {
     if (_opening || !mounted) return;
     _opening = true;
     try {
+      _positions[request.shelf]?.reveal?.call(request.index);
       await widget.open(context, request.card);
     } catch (error) {
       if (mounted) {
@@ -148,24 +202,68 @@ class _HomeState extends State<HomeShelves> {
     super.dispose();
   }
 
-  Widget _shelf(HomeShelf shelf, List<HomeCard> cards) => GcShelf(
-    key: ValueKey(shelf),
-    title: shelf.label,
-    fallback: widget.fallback,
-    children: [for (final card in cards) _card(shelf, card)],
-  );
+  Widget _shelf(HomeShelf shelf, HomeWindow row, Object generation) =>
+      GcShelf.paged(
+        key: ValueKey(shelf),
+        title: shelf.label,
+        fallback: widget.fallback,
+        memory: _positions.putIfAbsent(shelf, GcResultMemory.new),
+        posters: shelf != HomeShelf.channels,
+        complete: row.complete,
+        feed: _ShelfResults(
+          row.count,
+          card: (index) {
+            final prior = _retained;
+            final card =
+                row.at(index) ??
+                (prior != null &&
+                        prior.shelf == shelf &&
+                        prior.index == index &&
+                        identical(prior.generation, generation)
+                    ? prior.card
+                    : null);
+            if (card == null) return null;
+            final key = (shelf, card.item, card.episode);
+            final cached = _cards[key];
+            if (cached != null && cached.card == card && cached.index == index)
+              return cached.tile;
+            final tile = GcResultRow.retainFocus(_card(shelf, card, index), (
+              active,
+            ) {
+              if (active) {
+                _retained = (
+                  shelf: shelf,
+                  index: index,
+                  card: card,
+                  generation: generation,
+                );
+              } else if (_retained?.shelf == shelf &&
+                  _retained?.index == index) {
+                _retained = null;
+              }
+            });
+            _cards[key] = (index: index, card: card, tile: tile);
+            return tile;
+          },
+          reveal: (first, last) {
+            if (mounted && !_bloc.isClosed)
+              _bloc.add(_Reveal(shelf, row, first, last));
+          },
+        ),
+      );
 
-  Widget _card(HomeShelf shelf, HomeCard card) {
+  Widget _card(HomeShelf shelf, HomeCard card, int index) {
     final anchor = (shelf, card.item, card.episode);
     final node = _focus.putIfAbsent(anchor, FocusNode.new);
     if (card.item.family == GroupFamily.live) {
       return GcTile(
+        inRow: true,
         key: ValueKey(node),
         focusNode: node,
         label: card.title,
         detail: 'Live TV · Preview',
         symbol: GcSymbol.live,
-        onPressed: () => _bloc.add(_Open(shelf, card)),
+        onPressed: () => _bloc.add(_Open(shelf, card, index)),
       );
     }
     return GcPosterCard(
@@ -177,7 +275,7 @@ class _HomeState extends State<HomeShelves> {
       continueWatching: shelf == HomeShelf.unfinished
           ? (rating: card.rating)
           : null,
-      onPressed: () => _bloc.add(_Open(shelf, card)),
+      onPressed: () => _bloc.add(_Open(shelf, card, index)),
     );
   }
 
@@ -186,12 +284,24 @@ class _HomeState extends State<HomeShelves> {
     bloc: _bloc,
     builder: (_, view) {
       final page = view.page;
+      if (!identical(_generation, view.generation)) {
+        _generation = view.generation;
+        _cards.clear();
+      }
+      final prior = _retained;
+      if (prior != null &&
+          (!identical(view.generation, prior.generation) ||
+              !page.rows.containsKey(prior.shelf)))
+        _retained = null;
       final visible = {
+        if (_retained case final held?)
+          (held.shelf, held.card.item, held.card.episode),
         for (final entry in page.shelves.entries)
           for (final card in entry.value) (entry.key, card.item, card.episode),
       };
       for (final key
           in _focus.keys.where((key) => !visible.contains(key)).toList()) {
+        _cards.remove(key);
         final node = _focus.remove(key)!;
         if (node.hasFocus && !_opening && !page.shelves.containsKey(key.$1)) {
           GcFocus.afterLayout(widget.fallback);
@@ -237,11 +347,13 @@ class _HomeState extends State<HomeShelves> {
               message:
                   'Save favourites or start a movie or episode to see it here.',
             ),
-          for (final entry in page.shelves.entries)
-            if (!recent.contains(entry.key)) _shelf(entry.key, entry.value),
+          for (final entry in page.rows.entries)
+            if (!recent.contains(entry.key))
+              _shelf(entry.key, entry.value, view.generation),
           if (widget.status case final status?) status,
-          for (final entry in page.shelves.entries)
-            if (recent.contains(entry.key)) _shelf(entry.key, entry.value),
+          for (final entry in page.rows.entries)
+            if (recent.contains(entry.key))
+              _shelf(entry.key, entry.value, view.generation),
         ],
       );
     },

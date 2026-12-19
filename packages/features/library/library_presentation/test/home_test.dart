@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:design_system/design_system.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent, Offset;
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show FocusNode, Size;
 import 'package:flutter_test/flutter_test.dart';
@@ -13,11 +14,15 @@ import 'package:library_domain/search.dart';
 import 'package:library_presentation/home.dart';
 
 final class _MissingPoster implements GcPosterLoader {
+  _MissingPoster([this.delay]);
+  final Future<void>? delay;
   @override
   String? get detail => null;
   @override
-  get load =>
-      (Future<void> released) async => null;
+  get load => (Future<void> released) async {
+    await delay;
+    return null;
+  };
 }
 
 final class _Library implements HomeRepository {
@@ -50,6 +55,23 @@ HomeCard _card(
   episodeTitle: episode,
 );
 
+Future<void> _capture(
+  WidgetTester tester,
+  String platform,
+  String stage,
+) async {
+  final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+  if (directory == null) return;
+  final shot = captureImage(tester.element(find.byType(GcApp)));
+  await tester.runAsync(() async {
+    final image = await shot;
+    final bytes = await image.toByteData();
+    image.dispose();
+    await File('$directory/$platform-home-$stage.rgba.gz')
+        .writeAsBytes(gzip.encode(bytes!.buffer.asUint8List()));
+  });
+}
+
 void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -71,6 +93,170 @@ void main() {
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets('$platform Home shelves page independently and keep focus', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      final data = _Library();
+      addTearDown(data.updates.close);
+      final fallback = FocusNode();
+      addTearDown(fallback.dispose);
+      final device = tv ? 'android' : 'linux';
+      const last = 32;
+      String title(HomeShelf shelf, int i) => '${shelf.name} $i';
+      for (final shelf in HomeShelf.values) {
+        data.rows[shelf] = [
+          for (var i = 0; i <= last; i++)
+            _card(
+              title(shelf, i),
+              family: switch (shelf) {
+                HomeShelf.channels => GroupFamily.live,
+                HomeShelf.series || HomeShelf.newSeries => GroupFamily.series,
+                _ => GroupFamily.movies,
+              },
+              progress: shelf == HomeShelf.unfinished
+                  ? const Duration(minutes: 10)
+                  : null,
+            ),
+        ];
+      }
+      final art = Completer<void>();
+      final launches = <HomeCard>[];
+      var back = Completer<void>();
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: GcPage(
+            title: 'Home',
+            body: GcSectionsList(
+              children: [
+                GcButton(
+                  label: 'Home',
+                  focusNode: fallback,
+                  autofocus: true,
+                  onPressed: () {},
+                ),
+                HomeShelves(
+                  feed: ObserveHome(data, (_) => true),
+                  poster: (_) => _MissingPoster(art.future),
+                  fallback: fallback,
+                  open: (_, card) async {
+                    launches.add(card);
+                    fallback.requestFocus();
+                    await back.future;
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('View more'), findsNothing);
+      expect(find.byType(GcResultRow), findsNWidgets(6));
+      expect(find.byType(GcPosterCard).evaluate().length, lessThan(60));
+      FocusNode node(HomeShelf shelf, int index) {
+        final label = title(shelf, index);
+        return shelf == HomeShelf.channels
+            ? tester
+                  .widget<GcTile>(find.widgetWithText(GcTile, label))
+                  .focusNode!
+            : tester
+                  .widget<GcPosterCard>(
+                    find.widgetWithText(GcPosterCard, label),
+                  )
+                  .focusNode!;
+      }
+
+      Future<void> key(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key, platform: device);
+        await tester.pumpAndSettle();
+      }
+
+      final select = tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter;
+      Future<void> open(HomeShelf shelf, int index) async {
+        await key(select);
+        expect(launches.last, data.rows[shelf]![index]);
+        expect(fallback.hasFocus, isTrue);
+        back.complete();
+        await tester.pumpAndSettle();
+        back = Completer<void>();
+        expect(node(shelf, index).hasFocus, isTrue);
+        expect(find.text(title(shelf, index)).hitTestable(), findsOneWidget);
+      }
+
+      const right = LogicalKeyboardKey.arrowRight;
+      const left = LogicalKeyboardKey.arrowLeft;
+      for (final shelf in HomeShelf.values) {
+        node(shelf, 0).requestFocus();
+        await tester.ensureVisible(find.text(title(shelf, 0)));
+        await tester.pumpAndSettle();
+        await key(left);
+        expect(node(shelf, 0).hasFocus, isTrue);
+        if (shelf == HomeShelf.newSeries || shelf == HomeShelf.channels) {
+          await tester.sendKeyDownEvent(right, platform: device);
+          for (var i = 1; i <= last; i++) {
+            if (i > 1) await tester.sendKeyRepeatEvent(right, platform: device);
+            await tester.pumpAndSettle();
+            expect(node(shelf, i).hasFocus, isTrue, reason: title(shelf, i));
+          }
+          await tester.sendKeyUpEvent(right, platform: device);
+        } else {
+          final position = tester.getCenter(
+            find.byType(GcResultRow).at(shelf.index),
+          );
+          for (var i = 0; i < 3; i++) {
+            await tester.sendEventToBinding(
+              PointerScrollEvent(
+                position: position,
+                scrollDelta: const Offset(100000, 0),
+              ),
+            );
+            await tester.pumpAndSettle();
+          }
+          node(shelf, last).requestFocus();
+          await tester.pumpAndSettle();
+        }
+        await key(right);
+        expect(node(shelf, last).hasFocus, isTrue);
+        if (!art.isCompleted) art.complete();
+        await open(shelf, last);
+        if (shelf == HomeShelf.channels || shelf == HomeShelf.movies) {
+          await _capture(tester, platform, 'paged-${shelf.name}');
+        }
+        await key(left);
+        expect(node(shelf, last - 1).hasFocus, isTrue);
+      }
+      const series = HomeShelf.newSeries;
+      await key(LogicalKeyboardKey.arrowUp);
+      expect(node(HomeShelf.newMovies, last - 1).hasFocus, isTrue);
+      await key(LogicalKeyboardKey.arrowDown);
+      expect(node(series, last - 1).hasFocus, isTrue);
+      final point = tester.getCenter(find.byType(GcResultRow).last);
+      await _capture(tester, platform, 'before-wheel');
+      await tester.trackpadFlingFrom(point, const Offset(360, 0), 1400);
+      await tester.pumpAndSettle();
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: point,
+          scrollDelta: const Offset(-100000, 0),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _capture(tester, platform, 'after-wheel');
+      expect(find.text(title(series, 0)).hitTestable(), findsOneWidget);
+      await open(series, last - 1);
+      data.rows[series] = [];
+      data.updates.add(null);
+      await tester.pumpAndSettle();
+      expect(fallback.hasFocus, isTrue);
+      expect(find.text(title(series, last - 1)), findsNothing);
+    });
+
     testWidgets(
       '$platform stale presses, reordering, recovery and empty fallback',
       (tester) async {
@@ -144,19 +330,6 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        Future<void> capture(String stage) async {
-          final directory = Platform.environment['GUIDECAST_EVIDENCE'];
-          if (directory == null) return;
-          final shot = captureImage(tester.element(find.byType(GcApp)));
-          await tester.runAsync(() async {
-            final image = await shot;
-            final bytes = await image.toByteData();
-            image.dispose();
-            await File('$directory/$platform-home-$stage.rgba.gz')
-                .writeAsBytes(gzip.encode(bytes!.buffer.asUint8List()));
-          });
-        }
-
         await changed();
         expect(find.text('Harbour lights'), findsNothing);
         expect(find.textContaining('Resume from'), findsNothing);
@@ -174,7 +347,7 @@ void main() {
         expect(poster('Journey').focusNode!.hasFocus, isTrue);
         await press(LogicalKeyboardKey.arrowRight);
         expect(poster('The estuary').focusNode!.hasFocus, isTrue);
-        await capture('shelves');
+        await _capture(tester, platform, 'shelves');
         await press(tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter);
         expect(launches, [episode]);
         data.rows[HomeShelf.unfinished] = [episode, movie];
@@ -198,7 +371,7 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('Voyage'), findsNothing);
-        await capture('failure');
+        await _capture(tester, platform, 'failure');
         data.broken = false;
         await tester.tap(find.text('Retry Home'));
         await tester.pumpAndSettle();

@@ -170,7 +170,9 @@ class GcShelf extends StatefulWidget {
     required this.children,
     required this.fallback,
     this.selectedKey,
+    this.posters = false,
   });
+  final bool posters;
   final String title;
   final List<Widget> children;
   final FocusNode fallback;
@@ -184,9 +186,7 @@ class GcShelf extends StatefulWidget {
     required GcResultMemory memory,
     required bool posters,
     required bool complete,
-    required int count,
-    required Widget? Function(int index) card,
-    required void Function(int first, int last) reveal,
+    required GcResultFeed feed,
   }) => LayoutBuilder(
     key: key,
     builder: (context, constraints) {
@@ -197,20 +197,25 @@ class GcShelf extends StatefulWidget {
           : ((width + roles.cardGap) /
                     (roles.shelfWidth(context, width) + roles.cardGap))
                 .round();
-      if (complete && count <= columns) {
+      if (complete && feed.count <= columns) {
         memory._offset = browse.first.toDouble();
         return GcShelf(
           title: title,
           fallback: fallback,
-          children: [for (var i = browse.first; i < count; i++) card(i)!],
+          posters: posters,
+          children: [
+            for (var i = browse.first; i < feed.count; i++) feed.card(i)!,
+          ],
         );
       }
       return GcResultRow(
+        key: memory._row,
         title: title,
         memory: memory,
         posters: posters,
         programmes: !posters,
-        feed: _ShelfResults(count, card, reveal),
+        compact: true,
+        feed: feed,
       );
     },
   );
@@ -314,7 +319,8 @@ class _ShelfState extends State<GcShelf> {
         LayoutBuilder(
           builder: (context, constraints) {
             final available = constraints.maxWidth;
-            final width = widget.children.firstOrNull is GcPosterCard
+            final width =
+                widget.posters || widget.children.firstOrNull is GcPosterCard
                 ? _posterWidth(
                     available,
                     roles,

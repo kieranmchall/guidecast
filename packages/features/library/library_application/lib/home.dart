@@ -11,6 +11,7 @@ final class HomeWindow {
   final int offset, count;
   final List<HomeCard> cards;
   final bool more;
+  bool get complete => offset == 0 && !more;
 
   HomeCard? at(int index) =>
       index < offset ? null : cards.elementAtOrNull(index - offset);
@@ -53,11 +54,11 @@ final class ObserveHome {
     final nearEnd = row.more && last >= row.offset + row.cards.length - limit;
     if (!nearStart && !nearEnd) return page;
     final visible = last - first + 1;
-    final size = (visible + limit * 2).clamp(_window, _maximum);
-    final before = (size - visible) ~/ 2;
+    final capacity = (visible + limit * 2).clamp(_window, _maximum);
+    final before = (capacity - visible) ~/ 2;
     final offset = first > before ? first - before : 0;
-    if (offset == row.offset && row.cards.length == size) return page;
-    return _load(page, only: shelf, offset: offset, size: size);
+    if (offset == row.offset && row.cards.length == capacity) return page;
+    return _load(page, only: shelf, offset: offset, size: capacity);
   }
 
   HomePage _load(
