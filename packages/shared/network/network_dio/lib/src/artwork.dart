@@ -7,12 +7,16 @@ import 'package:network_core/network_core.dart';
 Future<ConnectionTask<Socket>> connectArtwork(
   Uri uri,
   bool Function() active, {
+  Uri? checkedPoster,
   Future<List<InternetAddress>> Function(String) resolve =
       InternetAddress.lookup,
   Future<ConnectionTask<Socket>> Function(InternetAddress, int) connect =
       Socket.startConnect,
 }) async {
-  if (!active() || !OriginPolicy().allowsPublicArtwork(uri))
+  if (!active() ||
+      (checkedPoster == null
+          ? !OriginPolicy().allowsPublicArtwork(uri)
+          : checkedPoster != uri))
     throw NetworkFailure.refused;
   final answers = await resolve(uri.host);
   if (answers.isEmpty) throw NetworkRefusal.noAddress;
@@ -23,10 +27,11 @@ Future<ConnectionTask<Socket>> connectArtwork(
   final pending = await connect(answers.first, uri.port);
   Socket? current;
   var cancelled = false;
-  Future<Socket> secure() async {
+  Future<Socket> open() async {
     final socket = current = await pending.socket;
     try {
       if (cancelled || !active()) throw NetworkFailure.cancelled;
+      if (uri.scheme == 'http') return socket;
       final tls = current = await SecureSocket.secure(socket, host: uri.host);
       if (cancelled || !active()) throw NetworkFailure.cancelled;
       return tls;
@@ -36,7 +41,7 @@ Future<ConnectionTask<Socket>> connectArtwork(
     }
   }
 
-  return ConnectionTask.fromSocket(secure(), () {
+  return ConnectionTask.fromSocket(open(), () {
     cancelled = true;
     current?.destroy();
     pending.cancel();

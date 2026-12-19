@@ -23,6 +23,13 @@ GcPosterArtwork? posterArtwork(PosterResult? result) {
           'source is not allowed. Contact your provider.',
         PosterCause.redirect =>
           'redirect was blocked. Ask your provider for a direct link.',
+        PosterCause.redirectLoop =>
+          'redirects in a loop. Ask your provider for a direct link.',
+        PosterCause.redirectLimit =>
+          'redirects too many times. Ask your provider for a direct link.',
+        PosterCause.redirectDowngrade =>
+          'redirect would use HTTP. Ask your provider for a secure link.',
+        PosterCause.redirectAmbiguous => 'redirect has no clear destination. Ask your provider for a direct link.',
         PosterCause.nonPublicAddress =>
           'server failed the public address check. Contact your provider.',
         PosterCause.noAddress => 'server could not be found. Try again later.',

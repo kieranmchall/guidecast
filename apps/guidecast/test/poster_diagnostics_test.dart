@@ -100,6 +100,25 @@ void main() {
           'redirect was blocked',
           'Ask your provider',
         ),
+        (PosterCause.redirectLoop, 'AR125', 'in a loop', 'Ask your provider'),
+        (
+          PosterCause.redirectLimit,
+          'AR126',
+          'too many times',
+          'Ask your provider',
+        ),
+        (
+          PosterCause.redirectDowngrade,
+          'AR127',
+          'would use HTTP',
+          'secure link',
+        ),
+        (
+          PosterCause.redirectAmbiguous,
+          'AR128',
+          'no clear destination',
+          'Ask your provider',
+        ),
         (
           PosterCause.nonPublicAddress,
           'AR123',
@@ -221,8 +240,8 @@ void main() {
                   'Card A ${entry.value}',
                   groups: ['g'],
                   artwork: refreshed
-                      ? '/replaced.png'
-                      : 'http://static.example.org/private-marker.png',
+                      ? 'http://static.example.org/replaced.png'
+                      : '/blocked.png',
                 ),
                 ListingRow(
                   '2',
@@ -243,6 +262,21 @@ void main() {
           db,
           FakeNetworkTransport((request, _) {
             paths.add(request.uri.path);
+            final location = switch (request.uri.path) {
+              '/blocked.png' => '/private-marker.png?token=fixture',
+              '/replaced.png' => 'http://cdn.example.org/moved.png',
+              '/moved.png' => 'https://images.example.org/safe.png',
+              _ => null,
+            };
+            if (location != null) {
+              return NetworkResponse(
+                302,
+                NetworkHeaders({
+                  'Location': [location],
+                }),
+                const Stream.empty(),
+              );
+            }
             return NetworkResponse(
               200,
               NetworkHeaders({}),
@@ -300,7 +334,9 @@ void main() {
             refreshed ? findsNothing : findsOneWidget,
           );
           if (!refreshed) {
-            expect(find.textContaining('(AR121)'), findsOneWidget);
+            expect(find.textContaining('(AR122)'), findsOneWidget);
+            expect(find.textContaining('Ask your provider'), findsOneWidget);
+            expect(find.textContaining('Refresh the library'), findsNothing);
           }
           expect(find.textContaining('private-marker'), findsNothing);
           // Sample the rendered neighbour and replacement above each title.
@@ -357,7 +393,11 @@ void main() {
           for (final family in families.values) {
             await check('search', family, refreshed);
           }
-          expect(paths, {'/allowed.png', if (refreshed) '/replaced.png'});
+          expect(paths, {
+            '/allowed.png',
+            '/blocked.png',
+            if (refreshed) ...['/replaced.png', '/moved.png', '/safe.png'],
+          });
         }
         expect(player.commands, isEmpty);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
@@ -409,9 +449,17 @@ void main() {
             NetworkResponse(status, NetworkHeaders({}), Stream.value(bytes));
         final marker = utf8.encode('private-marker');
         return switch (request.uri.path) {
-          '/t/p/original/Large.png' => reply(200, Uint8List(512 * 1024 + 1)),
+          '/t/p/original/Large.png' ||
+          '/t/p/w500/Broken.png' => NetworkResponse(
+            307,
+            NetworkHeaders({
+              'location': ['/moved/' + request.uri.pathSegments.last],
+            }),
+            const Stream.empty(),
+          ),
+          '/moved/Large.png' => reply(200, Uint8List(512 * 1024 + 1)),
           '/t/p/w500/Denied.png' => reply(403, marker),
-          '/t/p/w500/Broken.png' => reply(200, marker),
+          '/moved/Broken.png' => reply(200, marker),
           '/t/p/w500/Empty.png' => reply(200, []),
           '/available.png' => reply(200, coral),
           _ => reply(404, marker),

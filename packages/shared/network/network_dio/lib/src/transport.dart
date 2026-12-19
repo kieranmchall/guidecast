@@ -29,8 +29,10 @@ class DioTransport implements NetworkTransport {
   bool _closed = false;
   // A pool-wide active flag cannot distinguish a relock from a different
   // poster still in flight. Own each anonymous connection through completion.
-  Dio _imageClient(CancelToken token) {
-    bool active() => !_closed && !token.isCancelled;
+  Dio _imageClient(CancelToken token, NetworkRequest request) {
+    final poster = request.poster;
+    bool active() =>
+        !_closed && !token.isCancelled && (poster == null || poster.active());
     return Dio(_dio.options.copyWith(headers: const {}))
       ..httpClientAdapter = IOHttpClientAdapter(
         createHttpClient: () => HttpClient()
@@ -40,6 +42,7 @@ class DioTransport implements NetworkTransport {
             return connectArtwork(
               uri,
               active,
+              checkedPoster: poster == null ? null : request.uri,
               resolve: resolve,
               connect: connect,
             );
@@ -53,7 +56,7 @@ class DioTransport implements NetworkTransport {
     Future<void> abort,
   ) async {
     final token = CancelToken();
-    final image = request.publicArtwork ? _imageClient(token) : null;
+    final image = request.publicArtwork ? _imageClient(token, request) : null;
     unawaited(
       abort.then((_) {
         token.cancel();
