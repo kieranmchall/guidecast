@@ -904,6 +904,8 @@ void main() {
               ? 'Access to this episode is restricted.'
               : 'Access to this movie is restricted.',
           OnDemandPhase.unsupported: 'Unsupported video format.',
+          OnDemandPhase.videoConversion:
+              'Video output failed (VIDEO-CONVERSION). Retry playback or exit.',
           OnDemandPhase.videoDraw:
               'Video output failed (VIDEO-DRAW). Retry playback or exit.',
           OnDemandPhase.cancelled: 'Playback stopped.',
@@ -925,7 +927,9 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(find.text(entry.value), findsOneWidget);
-          final recoverable = entry.key == OnDemandPhase.videoDraw;
+          final recoverable =
+              entry.key == OnDemandPhase.videoDraw ||
+              entry.key == OnDemandPhase.videoConversion;
           expect(
             find.text('Retry'),
             recoverable ? findsOneWidget : findsNothing,

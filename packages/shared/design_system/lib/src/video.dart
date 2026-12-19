@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data' show Uint32List;
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -269,6 +270,56 @@ abstract interface class GcVideoFeed {
   get frames;
 }
 
+enum GcVideoConversion { presented, cancelled, failed }
+
+/// Optional feedback for a software renderer. Acknowledge the exact buffer
+/// once the picture has converted, replaced or abandoned it.
+abstract interface class GcSoftwareVideoFeed implements GcVideoFeed {
+  bool Function(Uint8List) get valid;
+  void Function(Uint8List, GcVideoConversion) get complete;
+}
+
+final class _SoftwarePicture {
+  _SoftwarePicture(this.pixels, this.columns, this.rows, this.feed);
+  final Uint8List pixels;
+  final int columns, rows;
+  final GcSoftwareVideoFeed? feed;
+  bool get valid => feed?.valid(pixels) ?? true;
+
+  void release([GcVideoConversion result = GcVideoConversion.cancelled]) =>
+      feed?.complete(pixels, result);
+
+  // Use the same raw RGBA conversion as decodeImageFromPixels, but observe
+  // its Future so an unsuccessful conversion cannot leave the feed waiting.
+  Future<ui.Image> convert() async {
+    if (Size(columns.toDouble(), rows.toDouble()).isEmpty ||
+        pixels.lengthInBytes < columns * rows * Uint32List.bytesPerElement) {
+      throw StateError('Invalid video frame');
+    }
+    final buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
+    try {
+      final descriptor = ui.ImageDescriptor.raw(
+        buffer,
+        width: columns,
+        height: rows,
+        pixelFormat: ui.PixelFormat.rgba8888,
+      );
+      try {
+        final codec = await descriptor.instantiateCodec();
+        try {
+          return (await codec.getNextFrame()).image;
+        } finally {
+          codec.dispose();
+        }
+      } finally {
+        descriptor.dispose();
+      }
+    } finally {
+      buffer.dispose();
+    }
+  }
+}
+
 /// Playback adapters compose the requested shape before adding captions.
 /// A fixed preview only needs [GcVideoFeed].
 abstract interface class GcVideoComposer implements GcVideoFeed {
@@ -312,7 +363,7 @@ final class _PictureState extends State<GcVideoPicture> {
   StreamSubscription<Object?>? _subscription;
   ui.Image? _image;
   ({int id, int columns, int rows})? _texture;
-  Object? _decoding;
+  _SoftwarePicture? _decoding, _queued;
 
   @override
   void initState() {
@@ -379,13 +430,20 @@ final class _PictureState extends State<GcVideoPicture> {
     _place();
     if (_shape == shape) return;
     _shape = shape;
-    _decoding = null;
+    _cancelPictures();
     if (widget.feed case final GcVideoComposer feed) feed.compose(shape);
+  }
+
+  void _cancelPictures() {
+    _decoding?.release();
+    _queued?.release();
+    _decoding = null;
+    _queued = null;
   }
 
   void _clear() {
     _texture = null;
-    _decoding = null;
+    _cancelPictures();
     _image?.dispose();
     _image = null;
   }
@@ -406,31 +464,71 @@ final class _PictureState extends State<GcVideoPicture> {
         if (first) widget.onFirstImage?.call();
         return;
       }
-      // Drop excess frames instead of queuing unbounded decodes.
-      if (_decoding != null) return;
-      final pending = _decoding = Object();
-      ui.decodeImageFromPixels(
+      final feed = widget.feed;
+      final picture = _SoftwarePicture(
         frame.rgba!,
         frame.columns,
         frame.rows,
-        ui.PixelFormat.rgba8888,
-        (image) {
-          if (!mounted || pending != _decoding) {
-            image.dispose();
-            return;
-          }
-          final first = _image == null && _texture == null;
-          final resized =
-              image.width != _image?.width || image.height != _image?.height;
-          setState(() {
-            _clear();
-            _image = image;
-          });
-          if (resized) _place();
-          if (first) widget.onFirstImage?.call();
-        },
+        feed is GcSoftwareVideoFeed ? feed : null,
       );
+      if (_decoding != null) {
+        // A paused resize or caption change may be the final redraw.
+        // Keep only the latest replacement from a paced software feed.
+        if (picture.feed != null && picture.valid) {
+          _queued?.release();
+          _queued = picture;
+        }
+        return;
+      }
+      unawaited(_decode(picture));
     }, onDone: () => setState(_clear));
+  }
+
+  Future<void> _decode(_SoftwarePicture picture) async {
+    _decoding = picture;
+    var result = GcVideoConversion.cancelled;
+    try {
+      if (!picture.valid) return;
+      final ui.Image image;
+      try {
+        image = await picture.convert();
+      } catch (_) {
+        if (picture.feed == null) rethrow;
+        if (mounted && picture == _decoding && picture.valid) {
+          // Report only the failed buffer. Never pass raw decoder errors.
+          result = GcVideoConversion.failed;
+          setState(() {
+            _texture = null;
+            _image?.dispose();
+            _image = null;
+          });
+        }
+        return;
+      }
+      if (!mounted || picture != _decoding || !picture.valid) {
+        image.dispose();
+        return;
+      }
+      final first = _image == null && _texture == null;
+      final resized =
+          image.width != _image?.width || image.height != _image?.height;
+      setState(() {
+        _texture = null;
+        _image?.dispose();
+        _image = image;
+      });
+      result = GcVideoConversion.presented;
+      if (resized) _place();
+      if (first) widget.onFirstImage?.call();
+    } finally {
+      if (picture == _decoding) {
+        _decoding = null;
+        picture.release(result);
+        final next = _queued;
+        _queued = null;
+        if (next != null) unawaited(_decode(next));
+      }
+    }
   }
 
   @override

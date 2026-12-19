@@ -146,6 +146,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       TrackResult.videoRenderer ||
       TrackResult.videoSurface ||
       TrackResult.videoDraw ||
+      TrackResult.videoConversion ||
       TrackResult.videoOutput => "Video output failed. Retry playback or exit.",
       TrackResult.unknown =>
         'Cannot change track. Keep the current selection or choose another.',
