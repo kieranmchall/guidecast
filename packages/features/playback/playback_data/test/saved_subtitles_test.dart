@@ -937,6 +937,66 @@ void main() {
     });
 
     test(
+      'cancelling a prepared delivery prevents attachment and reuse',
+      () async {
+        final stop = Completer<void>.sync();
+        final offer = (await directory.search(
+          query,
+          cancelled: Completer<void>().future,
+        )).single;
+        final attach = await directory.downloadSubtitle!(
+          offer,
+          selection: target.selectionToken,
+          generation: info().generation,
+          current: () => true,
+          cancelled: stop.future,
+        );
+        expect(transfers, 1);
+        final original = selected();
+        stop.complete();
+        expect(attach, throwsA(SubtitleSearchProblem.stale));
+        await settle();
+        expect(inspected, isEmpty);
+        expect(selected(), original);
+        expect(db.subtitleChoices.read(key)?.selected, isFalse);
+        await play();
+        expect(inspected, isEmpty);
+        expect(transfers, 1);
+        await download();
+        expect(transfers, 2);
+        expect(inspected, isNotEmpty);
+      },
+    );
+
+    test(
+      'a failed stop signal retires an issued file before dispatch',
+      () async {
+        final offer = (await directory.search(
+          query,
+          cancelled: Completer<void>().future,
+        )).single;
+        final stop = Completer<void>.sync();
+        final pending = directory.downloadSubtitle!(
+          offer,
+          selection: target.selectionToken,
+          generation: info().generation,
+          current: () => true,
+          cancelled: stop.future,
+        );
+        final retired = expectLater(
+          pending,
+          throwsA(SubtitleSearchProblem.stale),
+        );
+        stop.completeError(StateError('private fixture'));
+        directory.revokeAccess();
+        await retired;
+        await settle();
+        expect(transfers, 0);
+        expect(inspected, isEmpty);
+      },
+    );
+
+    test(
       'only the exact selected file reaches delivery after mapping',
       () async {
         final mapper = OpenSubtitlesSearchMapper();
@@ -2020,6 +2080,69 @@ void main() {
       expect(db.subtitleChoices.read(key)?.digest, second);
       expect(player.commands, ['open']);
       expect(player.seeks, isEmpty);
+    });
+
+    test('an already cancelled download never opens the source', () async {
+      cancel.complete();
+      await settle();
+      await expectLater(
+        download(() => Stream.value(files[second]!)),
+        throwsA(SubtitleSearchProblem.stale),
+      );
+      expect(requests, 0);
+      unchanged();
+    });
+
+    test('cancellation during access validation blocks dispatch', () async {
+      final stop = Completer<void>.sync();
+      final attempt =
+          session.downloadedSubtitles((_, {required cancelled}) {
+            requests++;
+            return Stream.value(files[second]!);
+          })(
+            file,
+            selection: target.selectionToken,
+            generation: info().generation,
+            current: () {
+              if (!stop.isCompleted) stop.complete();
+              return true;
+            },
+            cancelled: stop.future,
+          );
+      await expectLater(attempt, throwsA(SubtitleSearchProblem.stale));
+      expect(requests, 0);
+      unchanged();
+    });
+
+    test('a failed stop signal cannot leak or commit a download', () async {
+      cancel = Completer<void>.sync();
+      final attach = await download(() => Stream.value(files[second]!));
+      cancel.completeError(StateError('private fixture'));
+      expect(attach, throwsA(SubtitleSearchProblem.stale));
+      expect(attach, throwsA(SubtitleSearchProblem.stale));
+      await settle();
+      unchanged();
+    });
+
+    test('current guards the turn before async cancellation arrives', () async {
+      final attach = await download(() => Stream.value(files[second]!));
+      current = false;
+      cancel.complete();
+      expect(attach, throwsA(SubtitleSearchProblem.selectionDenied));
+      await settle();
+      current = true;
+      expect(attach, throwsA(SubtitleSearchProblem.stale));
+      unchanged();
+    });
+
+    test('a cancelled download cannot commit prepared bytes', () async {
+      final attach = await download(() => Stream.value(files[second]!));
+      cancel.complete();
+      await settle();
+      expect(attach, throwsA(SubtitleSearchProblem.stale));
+      expect(SubtitleSearchProblem.stale.code, 'OS701');
+      await settle();
+      unchanged();
     });
 
     test(

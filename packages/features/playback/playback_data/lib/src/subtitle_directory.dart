@@ -224,6 +224,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     SubtitleMetadata query, {
     required Future<void> cancelled,
   }) async {
+    final cancellation = _SubtitleCancellation(cancelled);
     final tune = _session._tune;
     if (_closed || tune == null) throw SubtitleSearchProblem.denied;
     if (_changing) throw SubtitleSearchProblem.sessionChanged;
@@ -240,7 +241,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     );
 
     final revision = ++_revision;
-    return _request(tune, cancelled, (grant, stop) async {
+    return _request(tune, cancellation, (grant, stop) async {
       final List<SubtitleFile> files;
       try {
         final response = await _search(grant, editorial, cancelled: stop);
@@ -298,9 +299,18 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     required bool Function() current,
     required Future<void> cancelled,
   }) async {
+    // The caller can still retire the prepared command after the directory
+    // has released its active request and its internal stop signal.
+    final cancellation = _SubtitleCancellation(cancelled);
     final issued = _issued[file];
     if (issued == null) throw SubtitleSearchProblem.stale;
-    final binding = _SubtitleTransfer(_session, selection, generation, current);
+    final binding = _SubtitleTransfer(
+      _session,
+      selection,
+      generation,
+      current,
+      cancellation: cancellation,
+    );
 
     void validate() {
       if (_closed || _revocationPending)
@@ -319,7 +329,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     }
 
     validate();
-    final document = await _request(issued.tune, cancelled, (
+    final document = await _request(issued.tune, cancellation, (
       grant,
       stop,
     ) async {
@@ -327,7 +337,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
       validate();
       final bytes = await binding.receive(
         () => _delivery!(grant, issued.original, cancelled: stop),
-        stop,
+        _SubtitleCancellation(stop),
       );
       return _serviceDocument(
         bytes,
@@ -349,7 +359,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
   /// A shared lifetime for search and delivery, including both vault reads.
   Future<T> _request<T>(
     Tune tune,
-    Future<void> cancelled,
+    _SubtitleCancellation cancellation,
     Future<T> Function(OpenSubtitlesSession, Future<void>) dispatch, {
     _SubtitleGrant? expected,
   }) async {
@@ -378,8 +388,9 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     }
 
     _abort?.call(SubtitleSearchProblem.stale);
+    if (cancellation.cancelled) throw SubtitleSearchProblem.stale;
     _abort = abort;
-    cancelled.then((_) => abort(SubtitleSearchProblem.stale));
+    cancellation.onCancel = () => abort(SubtitleSearchProblem.stale);
     Timer? expiry;
 
     Future<T> run() async {
@@ -433,6 +444,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
         stop.future.then<T>((_) => throw stopped!),
       ]);
     } finally {
+      cancellation.onCancel = null;
       expiry?.cancel();
       if (_abort == abort) _abort = null;
     }

@@ -11,12 +11,38 @@ enum SubtitleFetchFailure {
   interrupted,
 }
 
+/// Keep only a flag after the operation finishes. A caller may never complete
+/// its cancellation future, so detach callbacks that capture the session.
+final class _SubtitleCancellation {
+  _SubtitleCancellation(Future<void> signal) {
+    unawaited(
+      signal.then<void>((_) => _stop(), onError: (Object _) => _stop()),
+    );
+  }
+
+  bool cancelled = false;
+  void Function()? onCancel;
+
+  void _stop() {
+    if (cancelled) return;
+    cancelled = true;
+    final abort = onCancel;
+    onCancel = null;
+    abort?.call();
+  }
+}
+
 /// Capture one binding before requesting any bytes. Even a track change
 /// on the same video must invalidate a pending attachment.
 final class _SubtitleTransfer {
-  _SubtitleTransfer(this.session, this.selection, this.generation, this.current)
-    : binding = session._tracks,
-      revision = session._saved?.revision;
+  _SubtitleTransfer(
+    this.session,
+    this.selection,
+    this.generation,
+    this.current, {
+    this.cancellation,
+  }) : binding = session._tracks,
+       revision = session._saved?.revision;
 
   final XtreamOnDemandSession session;
   final Object selection;
@@ -24,10 +50,12 @@ final class _SubtitleTransfer {
   final bool Function() current;
   final _TrackBinding? binding;
   final int? revision;
+  final _SubtitleCancellation? cancellation;
   bool get identify =>
       session._saved != null && binding?.event.videoFingerprint != null;
 
   void validate() {
+    if (cancellation?.cancelled == true) throw SubtitleSearchProblem.stale;
     final bound = binding;
     if (bound == null ||
         !identical(bound, session._tracks) ||
@@ -40,15 +68,19 @@ final class _SubtitleTransfer {
     if (!current() || !session.canSearchSubtitles(generation)) {
       throw SubtitleSearchProblem.selectionDenied;
     }
+    // A synchronous access callback can itself retire the request.
+    if (cancellation?.cancelled == true) throw SubtitleSearchProblem.stale;
   }
 
   Future<List<int>> receive(
     Stream<List<int>> Function() open,
-    Future<void> cancelled,
+    _SubtitleCancellation stop,
   ) async {
+    // Let an already completed signal run before spending a download.
+    await null;
     validate();
     _requireAttachment(session._engine, identify);
-    final bytes = await _downloadBytes(open, cancelled, validate);
+    final bytes = await _downloadBytes(open, stop, validate);
     validate();
     return bytes;
   }
@@ -85,6 +117,9 @@ final class _SubtitleTransfer {
 extension PreparedSubtitles on XtreamOnDemandSession {
   /// The source resolves the exact directory result privately. Search never
   /// invokes it. No partial file, location or transport detail reaches the player.
+  /// A synchronous cancellation signal retires prepared bytes in the same
+  /// turn. Until an asynchronous signal arrives, current() must reflect any
+  /// dismissal, including one immediately before the attachment command.
   SubtitleDownloader downloadedSubtitles(
     Stream<List<int>> Function(
       SubtitleFile file, {
@@ -99,15 +134,17 @@ extension PreparedSubtitles on XtreamOnDemandSession {
         required current,
         required cancelled,
       }) async {
+        final stop = _SubtitleCancellation(cancelled);
         final transfer = _SubtitleTransfer(
           this,
           selection,
           generation,
           current,
+          cancellation: stop,
         );
         final bytes = await transfer.receive(
           () => fetch(file, cancelled: cancelled),
-          cancelled,
+          stop,
         );
         return () => transfer.attach(() => SubtitleDocument.subRip(bytes));
       };
@@ -126,7 +163,7 @@ extension PreparedSubtitles on XtreamOnDemandSession {
 /// when a source never sends another event or its cleanup stalls.
 Future<List<int>> _downloadBytes(
   Stream<List<int>> Function() open,
-  Future<void> cancelled,
+  _SubtitleCancellation stop,
   void Function() validate,
 ) async {
   final bytes = <int>[];
@@ -152,7 +189,8 @@ Future<List<int>> _downloadBytes(
     });
   }
 
-  cancelled.then((_) => fail(SubtitleSearchProblem.stale));
+  if (stop.cancelled) throw SubtitleSearchProblem.stale;
+  stop.onCancel = () => fail(SubtitleSearchProblem.stale);
   StreamSubscription<List<int>>? subscription;
   try {
     subscription = open().listen(
@@ -190,6 +228,7 @@ Future<List<int>> _downloadBytes(
     if (bytes.isEmpty) throw SubtitleSearchProblem.downloadEmpty;
     return bytes;
   } finally {
+    stop.onCancel = null;
     final active = subscription;
     if (active != null) Future<void>.sync(active.cancel).ignore();
   }
