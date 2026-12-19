@@ -92,10 +92,21 @@ final class _Service implements SubtitleAuthenticator {
       return reply.future;
     }
     return [
+      if (query.media == SubtitleMedia.movie)
+        SubtitleFile(
+          SubtitleMetadata(
+            query.media,
+            query.title,
+            language: query.language,
+            year: 1982,
+            release: 'Earlier version',
+          ),
+        ),
       match = SubtitleFile(
         SubtitleMetadata(
           query.media,
           query.title,
+          year: query.year,
           number: query.number,
           episodeTitle: query.episodeTitle,
           language: query.language,
@@ -535,6 +546,9 @@ void main() {
       final query = service.queries.single;
       expect(query.title, 'Orbit');
       expect(query.language, 'it');
+      expect(query.year, tv ? null : 2024);
+      expect(find.textContaining('Earlier version'), findsNothing);
+      expect(find.text('Choose file 2'), findsNothing);
       expect(query.media, tv ? SubtitleMedia.episode : SubtitleMedia.movie);
       expect(query.number, tv ? (1, 2) : null);
       expect(query.episodeTitle, tv ? 'Eclipse' : null);
@@ -696,7 +710,7 @@ void main() {
   }
 }
 
-void _seed(LocalDatabase db, DateTime now) {
+void _seed(LocalDatabase db, DateTime now, {String? detailYear}) {
   for (final kind in LibraryKind.values) {
     db.beginSection(kind)
       ..stage([
@@ -705,6 +719,7 @@ void _seed(LocalDatabase db, DateTime now) {
           '1',
           'Orbit',
           groups: ['g'],
+          year: '2024-02-29',
           format: kind == LibraryKind.movies ? 'mp4' : null,
         ),
         if (kind == LibraryKind.movies)
@@ -712,7 +727,11 @@ void _seed(LocalDatabase db, DateTime now) {
       ])
       ..commit(success: now);
   }
-  db.cacheMovie('1', 'Orbit', TitleExtras(summary: 'Summary'));
+  db.cacheMovie(
+    '1',
+    'Orbit',
+    TitleExtras(summary: 'Summary', year: detailYear),
+  );
   db.cacheMovie('2', 'Solstice', TitleExtras(summary: 'Summary'));
   db.cacheEpisodes('1', 'Orbit', [
     EpisodeRow('2', 'Eclipse', season: 1, number: 2, format: 'mkv'),
@@ -1031,7 +1050,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
       connect: (policy) =>
           ScopedNetworkClient(network, policy, NetworkLimits(maxRetries: 0)),
     );
-    _seed(session.database, now);
+    _seed(session.database, now, detailYear: '2023');
     await tester.pumpWidget(
       GcApp(
         tv: tv,
@@ -1092,7 +1111,9 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
     await tap('Audio and subtitles');
     await tap('Search OpenSubtitles');
     await controls.activate();
+    expect(service.queries.last.year, tv ? null : 2023);
     await controls.activate();
+    expect(service.chosen.last, same(service.match));
     service.chunks.add(caption.codeUnits);
     unawaited(service.chunks.close());
     await tester.pumpAndSettle();

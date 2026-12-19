@@ -8,17 +8,37 @@ typedef EpisodeSelection = ({
   int? number,
 });
 
+/// Keep only an unambiguous movie year from a catalogue year or release date.
+/// DateTime normalises overflows, so check the calendar components as well.
+int? movieReleaseYear(String? value) {
+  if (value == null || (value.length != 4 && value.length != 10)) return null;
+  final match = _releaseDate.firstMatch(value);
+  if (match == null) return null;
+  final year = int.parse(match[1]!);
+  if (match[2] == null) return year;
+  final month = int.parse(match[2]!);
+  final day = int.parse(match[3]!);
+  final date = DateTime.utc(year, month, day);
+  return date.year == year && date.month == month && date.day == day
+      ? year
+      : null;
+}
+
+final _releaseDate = RegExp(r'^([1-9][0-9]{3})(?:-([0-9]{2})-([0-9]{2}))?$');
+
 final class OnDemandTarget {
   const OnDemandTarget(
     this.providerId,
     this.title, {
     required this.format,
     this.episode,
+    this.movieYear,
     this.restart = false,
   });
   final String providerId, title;
   final String? format;
   final EpisodeSelection? episode;
+  final int? movieYear;
   final bool restart;
   // Restart changes the history command, not the selected playback. Keep
   // the opaque selection token for a subsequent Retry without replaying
@@ -32,6 +52,7 @@ final class OnDemandTarget {
       title,
       format: format,
       episode: episode,
+      movieYear: movieYear,
       restart: true,
     );
     _selections[copy] = selectionToken;

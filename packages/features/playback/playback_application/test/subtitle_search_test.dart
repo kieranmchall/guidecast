@@ -280,6 +280,60 @@ void main() {
     return (await future)!;
   }
 
+  test(
+    'a remake keeps its own year on restart and retry, never stale hints',
+    () async {
+      const remake = OnDemandTarget(
+        '2',
+        '[Arc] Echo 9X [HD]',
+        format: 'mp4',
+        movieYear: 1982,
+      );
+      for (final selection in [remake, remake.fromStart(), remake]) {
+        final form = watch.openSubtitleSearch(await start(selection))!;
+        expect(selection.selectionToken, same(remake.selectionToken));
+        expect(form.initial.year, 1982);
+        expect(form.initial.movieId, isNull);
+        // The rejected hint cannot silently remove part of this title.
+        expect(form.initial.title, '[Arc] Echo 9X');
+        for (final year in ['1982', '2021', '']) {
+          final future = form.search(
+            title: form.initial.title,
+            language: 'fr',
+            year: year,
+          );
+          final request = directory.sent;
+          expect(request.year, int.tryParse(year));
+          expect(request.movieId, isNull);
+          directory.reply.complete([SubtitleFile(request)]);
+          expect((await future)!.single.year, request.year);
+        }
+      }
+    },
+  );
+
+  test(
+    'a missing movie year stays editable and never carries between tunes',
+    () async {
+      watch = WatchOnDemand(player, subtitles: directory);
+      for (final target in [
+        const OnDemandTarget('1', 'Echo', format: 'mp4', movieYear: 2021),
+        const OnDemandTarget('2', 'Echo', format: 'mp4'),
+        const OnDemandTarget('5', 'Echo', format: 'mp4', movieYear: 99999),
+        const OnDemandTarget(
+          '3',
+          'Echo',
+          format: 'mp4',
+          movieYear: 2020,
+          episode: (id: '4', title: 'Orbit', season: 2, number: 1),
+        ),
+      ]) {
+        final form = watch.openSubtitleSearch(await start(target))!;
+        expect(form.initial.year, target.providerId == '1' ? 2021 : null);
+      }
+    },
+  );
+
   test('prefill and ranking preserve exact file identity across identical alternatives', () async {
     expect(lookup.initial.title, 'Echo 9X');
     expect(lookup.initial.language, 'fr');

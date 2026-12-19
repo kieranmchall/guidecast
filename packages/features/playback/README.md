@@ -116,6 +116,10 @@ these copies.
 When opening a search the host uses the primary system
 language, without script or region, falling back to `en` if unavailable.
 An explicit subtitle language supplied to `WatchOnDemand` takes priority.
+Movie search starts with the year from saved details or, if unavailable,
+the library listing. Only a four-digit year or a valid YYYY-MM-DD release
+date supplies a year. A conflicting year discards stale identity hints.
+Episodes never inherit a series year. The viewer can edit or clear the year.
 The draft keeps edits until the viewer closes it. Reopening uses the
 current language. Edits retire previous results. Search
 requires an explicit action, and only **Choose file** hands off an exact

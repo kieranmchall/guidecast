@@ -62,8 +62,14 @@ final class _SubtitlePlayback {
     } catch (_) {
       // Optional editorial metadata must never interrupt the current tune.
     }
-    final title = subtitleSearchTitle(
-      subtitleText(item.title),
+    final year = switch (item.movieYear) {
+      final int value when row == null && value >= 1000 && value <= 9999 =>
+        value,
+      _ => null,
+    };
+    final name = subtitleText(item.title);
+    var title = subtitleSearchTitle(
+      name,
       feedLabel: subtitleText(hints?.feedLabel),
     );
     if (hints != null &&
@@ -80,6 +86,7 @@ final class _SubtitlePlayback {
                         subtitleText(hints.episodeTitle).toLowerCase() !=
                             subtitleText(row.title).toLowerCase()))) ||
             (hints.year != null && (hints.year! < 1 || hints.year! > 9999)) ||
+            (year != null && hints.year != null && hints.year != year) ||
             cleanSubtitleTitle(hints.title, feedLabel: hints.feedLabel) !=
                 title.toLowerCase() ||
             (hints.number != null &&
@@ -87,6 +94,7 @@ final class _SubtitlePlayback {
                     (row?.number != null &&
                         row!.number != hints.number!.$2))))) {
       hints = null;
+      title = subtitleSearchTitle(name);
     }
     final season = row?.season ?? hints?.number?.$1;
     final episode = row?.number ?? hints?.number?.$2;
@@ -95,7 +103,7 @@ final class _SubtitlePlayback {
       media,
       title,
       language: watch.preferredLanguage,
-      year: row == null ? hints?.year : null,
+      year: row == null ? year ?? hints?.year : null,
       episodeTitle: row == null
           ? null
           : subtitleText(row.title.isEmpty ? hints?.episodeTitle : row.title),

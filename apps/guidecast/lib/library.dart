@@ -747,8 +747,14 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     }
 
     final selection = SelectProgramme(_session!.playback, _available);
-    OnDemandTarget target(Listing item) =>
-        OnDemandTarget(item.id.providerId, item.title, format: item.format);
+    OnDemandTarget target(Listing item, {TitleDetails? details}) =>
+        OnDemandTarget(
+          item.id.providerId,
+          item.title,
+          format: item.format,
+          movieYear:
+              movieReleaseYear(details?.year) ?? movieReleaseYear(item.year),
+        );
     OnDemandTarget episodeTarget(Listing show, Episode episode) =>
         OnDemandTarget(
           show.id.providerId,
@@ -854,7 +860,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       playMovie: (context, item, allowed, restart) => showOnDemand(
         context,
         _watch!,
-        target(item),
+        target(item, details: bloc.titles?.cached(item)),
         _video!,
         allowed,
         restart: restart,
