@@ -92,6 +92,25 @@ void main() {
     }
   });
 
+  test('a full refresh revalidates the trailing edge of a wide viewport', () {
+    final source = _Paged()..size = 80;
+    var allowed = true;
+    final feed = ObserveHome(source, (_) => allowed);
+    const movies = HomeShelf.movies;
+    var page = feed.read();
+    for (final (first, last) in [(0, 5), (0, 20), (10, 30)]) {
+      page = feed.reveal(page, movies, first, last);
+    }
+    final edge = page.rows[movies]!.at(30)!;
+    expect(page.rows[movies]!.offset, 4);
+    expect(page.rows[movies]!.cards, hasLength(33));
+    page = feed.read(page);
+    expect(page.rows[movies]!.at(30), edge);
+    expect(source.reads.every((read) => read.$3 <= 97), isTrue);
+    allowed = false;
+    expect(feed.read(page).rows, isEmpty);
+  });
+
   test('a tail invalidation and a failed shelf do not retain stale cards', () {
     final source = _Paged();
     final feed = ObserveHome(source, (_) => true);

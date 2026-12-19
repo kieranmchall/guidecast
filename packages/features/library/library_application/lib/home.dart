@@ -80,8 +80,10 @@ final class ObserveHome {
       }
       try {
         var start = only == null ? old?.offset ?? 0 : offset;
+        // A full read also validates activation. Keep the entire previously
+        // loaded range so wide displays can open their trailing visible card.
         final length = only == null && old != null && old.count > limit
-            ? _window
+            ? old.cards.length.clamp(_window, _maximum)
             : size;
         // The repository applies visibility, locks and format support before
         // the offset. The host rechecks the same canAccessListing rule and

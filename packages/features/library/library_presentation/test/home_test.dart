@@ -91,6 +91,55 @@ void main() {
     )..addFont(font('MaterialIcons-Regular.otf'))).load();
   });
 
+  testWidgets('wide desktop opens a trailing poster unless relocked', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(3840, 900);
+    addTearDown(tester.view.reset);
+    final data = _Library();
+    addTearDown(data.updates.close);
+    final fallback = FocusNode();
+    addTearDown(fallback.dispose);
+    final movies = List.generate(80, (i) => _card('Film $i'));
+    data.rows[HomeShelf.movies] = movies;
+    var allowed = true;
+    final launches = <HomeCard>[];
+    await tester.pumpWidget(
+      GcApp(
+        home: GcPage(
+          title: 'Home',
+          body: HomeShelves(
+            feed: ObserveHome(data, (_) => allowed),
+            poster: (_) => _MissingPoster(),
+            fallback: fallback,
+            open: (_, card) async {
+              launches.add(card);
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final first = tester.getCenter(find.text('Film 0'));
+    final step = tester.getCenter(find.text('Film 1')).dx - first.dx;
+    await tester.sendEventToBinding(
+      PointerScrollEvent(position: first, scrollDelta: Offset(10 * step, 0)),
+    );
+    await tester.pumpAndSettle();
+    final edge = find.text('Film 30').hitTestable();
+    expect(edge, findsOneWidget);
+    await tester.tap(edge);
+    await tester.pumpAndSettle();
+    expect(launches, [movies[30]]);
+    await _capture(tester, 'wide', 'trailing');
+    allowed = false;
+    await tester.tap(edge);
+    await tester.pumpAndSettle();
+    expect(launches, [movies[30]]);
+    expect(find.byType(GcPosterCard), findsNothing);
+  });
+
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets('$platform Home shelves page independently and keep focus', (
