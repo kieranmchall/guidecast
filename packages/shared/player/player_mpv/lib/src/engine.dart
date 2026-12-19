@@ -15,6 +15,7 @@ import 'unsupported.dart';
 part 'native.dart';
 part 'output_recovery.dart';
 part 'transport.dart';
+part 'input_problem.dart';
 
 /// Only fixed categories may leave the transport, never response data.
 enum MediaStage { connection, headers, response, stream }
@@ -499,6 +500,7 @@ final class _Playback {
           : error is TlsException
           ? PlayerFailure.refused
           : PlayerFailure.transport,
+      inputProblem: input.problem(error),
       unsupported: error == PlayerFailure.unsupported
           ? input.unsupported
           : null,

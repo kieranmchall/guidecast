@@ -20,6 +20,7 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 
 part 'overlay.dart';
+part 'stream_message.dart';
 part 'next_episode.dart';
 part 'media_controls.dart';
 
@@ -334,7 +335,10 @@ Future<void> showOnDemand(
           final problem = progress.resumeFailure;
           final kind = item.episode == null ? 'movie' : 'episode';
           final videoProblem = phase.videoProblem;
-          final message = videoProblem != null
+          final issue = phase.terminal ? watch.streamProblem : null;
+          final message = issue != null
+              ? _streamMessage(issue)
+              : videoProblem != null
               ? _displayError(videoProblem)
               : switch (phase) {
                   OnDemandPhase.loading => 'Opening $kind…',
@@ -344,10 +348,10 @@ Future<void> showOnDemand(
                         ? 'Couldn’t play this $kind.'
                         : _resumeMessage(problem),
                   OnDemandPhase.denied => 'Access to this $kind is restricted.',
-                  OnDemandPhase.redirectBlocked =>
-                    'Playback blocked by security policy.',
+                  OnDemandPhase.redirectBlocked => 'Guidecast couldn’t verify the stream address. Contact your provider. (N0001)',
                   OnDemandPhase.rejected => 'Provider login rejected.',
-                  OnDemandPhase.refused => 'Server refused playback.',
+                  OnDemandPhase.refused =>
+                    'The server refused playback. Try again later. (N0013)',
                   OnDemandPhase.cancelled => 'Playback stopped.',
                   OnDemandPhase.unsupported => 'Unsupported video format.',
                   OnDemandPhase.ended =>
@@ -711,23 +715,23 @@ class _BrowserState extends State<LiveBrowser> {
                     !_bloc.hasPicture && !_terminal(session.status);
                 close();
               },
-              message: switch (status) {
-                LiveStatus.loading => 'Connecting to channel…',
-                LiveStatus.playing || LiveStatus.idle => null,
-                LiveStatus.reconnecting => 'Reconnecting…',
-                LiveStatus.rejected =>
-                  'Login rejected. Check your provider account.',
-                LiveStatus.redirectBlocked =>
-                  'Guidecast blocked a stream redirect for your safety.',
-                LiveStatus.providerLimit =>
-                  'The streaming server is limiting requests. Try again later.',
-                LiveStatus.blocked =>
-                  'Stream refused. Check your server settings.',
-                LiveStatus.failed =>
-                  session.videoProblem != null
-                      ? _displayError(session.videoProblem!)
-                      : _liveFailure(session.incompatibilities),
-              },
+              message: session.streamProblem != null
+                  ? _streamMessage(session.streamProblem!)
+                  : switch (status) {
+                      LiveStatus.loading => 'Connecting to channel…',
+                      LiveStatus.playing || LiveStatus.idle => null,
+                      LiveStatus.reconnecting => 'Reconnecting…',
+                      LiveStatus.rejected =>
+                        'Login rejected. Check your provider account.',
+                      LiveStatus.redirectBlocked => 'Guidecast couldn’t verify the new stream address. Contact your provider. (N0001)',
+                      LiveStatus.providerLimit => 'The streaming server is limiting requests. Try again later.',
+                      LiveStatus.blocked =>
+                        'Stream refused. Check your server settings.',
+                      LiveStatus.failed =>
+                        session.videoProblem != null
+                            ? _displayError(session.videoProblem!)
+                            : _liveFailure(session.incompatibilities),
+                    },
               terminal: _terminal(status),
               controls: (primary) => [
                 if (status == LiveStatus.failed)

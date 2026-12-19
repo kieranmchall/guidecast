@@ -47,7 +47,10 @@ final class _MediaInput {
   // A replacement is usable for one range only, never as a new trust root.
   String? _rangeOrigin;
   String? _strongTag;
+  static final _strongValidator = RegExp(r'^"[\x21\x23-\x7e]*"$');
   bool _openedDirect = false;
+  InputOperation _request = InputOperation.open;
+  InputCause? _cause;
   HttpClient? _mediaClient;
 
   bool _candidate(Uri uri) =>
@@ -139,9 +142,14 @@ final class _MediaInput {
         _mediaOrigin = next.origin;
       } else if (directRange && bound != null && next.origin != bound) {
         final original = Uri.parse(bound);
+        // A port change is a new endpoint. Only TLS plus a strong opening
+        // validator can qualify. Check the returned range and tag before use.
+        final changedPort = next.port != original.port;
         if (next.scheme == original.scheme &&
-            next.port == original.port &&
-            next.host != original.host &&
+            (!changedPort ||
+                (next.scheme == 'https' &&
+                    next.port >= 1024 &&
+                    _strongTag != null)) &&
             _candidate(next)) {
           _rangeOrigin = next.origin;
         }
@@ -223,6 +231,14 @@ final class _MediaInput {
     Uri start, [
     int offset = 0,
   ]) async {
+    final fileRange = _interactiveFile && length > 0;
+    _request = fileRange
+        ? InputOperation.range
+        : start != source.uri
+        ? InputOperation.segment
+        : _operation == UnsupportedOperation.refresh
+        ? InputOperation.refresh
+        : InputOperation.open;
     if (_interactiveFile && _mediaOrigin != null) {
       // The previous response has been cancelled. Discard the pin and any
       // pooled connection before asking the provider for the next range.
@@ -234,6 +250,7 @@ final class _MediaInput {
     for (var hop = 0; hop <= 5; hop++) {
       if (_closed) throw PlayerFailure.cancelled;
       redirectDetail = null;
+      _cause = null;
       stage = MediaStage.connection;
       refusal = MediaRefusal.localPolicy;
       final client = policy.allowsForwarding(source.uri, uri)
@@ -259,7 +276,9 @@ final class _MediaInput {
       // Ask the validated media host for the entire file as a range on
       // the same GET. This needs no second stream or speculative probe.
       final ranged =
-          offset > 0 || (_interactiveFile && uri.origin != source.uri.origin);
+          offset > 0 ||
+          fileRange ||
+          (_interactiveFile && uri.origin != source.uri.origin);
       if (ranged)
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
       stage = MediaStage.headers;
@@ -273,6 +292,7 @@ final class _MediaInput {
           throw PlayerFailure.authentication;
         }
       } else if (status == 401 || status == 403) {
+        if (delegatedResponse) _refuse(MediaRefusal.restricted);
         throw PlayerFailure.authentication;
       }
       // Explicit backoff takes precedence over a redirect or format fallback.
@@ -290,20 +310,27 @@ final class _MediaInput {
         if (locations.length != 1) _refuse(MediaRefusal.invalidRedirect);
         if (hop == 5) _refuse(MediaRefusal.redirectLimit);
         try {
-          final fileRange = _interactiveFile && offset > 0;
           uri = _redirect(
             uri,
             locations.single,
             start == source.uri &&
                 (!fileRange || hop == 0 || _mediaOrigin != null),
-            directRange: fileRange && hop == 0 && uri == source.uri,
+            directRange:
+                fileRange &&
+                hop == 0 &&
+                uri == source.uri &&
+                (offset > 0 ||
+                    (_strongTag != null &&
+                        _mediaOrigin?.startsWith('https:') == true)),
           );
         } catch (_) {
           throw PlayerFailure.refused;
         }
         continue;
       }
+      if (status == 404 || status == 410) _cause = InputCause.unavailable;
       if (_interactiveFile && status >= 400) {
+        if (status == 401 || status == 403) _cause = InputCause.denied;
         if (status == 415) throw PlayerFailure.unsupported;
         throw PlayerFailure.serverRejected;
       }
@@ -326,6 +353,7 @@ final class _MediaInput {
         _refuse(MediaRefusal.restricted);
       }
       if (ranged) {
+        _cause = InputCause.range;
         final encoding = response.headers.value(
           HttpHeaders.contentEncodingHeader,
         );
@@ -336,6 +364,7 @@ final class _MediaInput {
       if (ranged && status == HttpStatus.partialContent) {
         length = _rangeLength(response, offset);
       } else if (offset != 0 ||
+          (fileRange && _rangeOrigin != null) ||
           status != HttpStatus.ok ||
           (ranged &&
               response.headers[HttpHeaders.contentRangeHeader] != null) ||
@@ -345,12 +374,14 @@ final class _MediaInput {
       if (_interactiveFile && uri.origin != source.uri.origin) {
         if (!_delegated(uri)) throw PlayerFailure.refused;
         // Never forward a representation validator to another host.
+        _cause = InputCause.representation;
         if ((_rangeOrigin != null || _openedDirect) &&
             _strongTag != null &&
             response.headers.value(HttpHeaders.etagHeader) != _strongTag) {
           throw PlayerFailure.transport;
         }
       }
+      _cause = null;
       _remaining = status == HttpStatus.partialContent ? length - offset : null;
       stage = MediaStage.stream;
       return (uri: uri, response: response);
@@ -381,7 +412,7 @@ final class _MediaInput {
       if (_interactiveFile && length > 0) {
         _openedDirect = _mediaOrigin == null;
         final tag = reply.response.headers.value(HttpHeaders.etagHeader);
-        if (tag != null && tag.startsWith('"') && tag.endsWith('"')) {
+        if (tag != null && _strongValidator.hasMatch(tag)) {
           _strongTag = tag;
         }
       }
@@ -474,6 +505,7 @@ final class _MediaInput {
         // A rejected target is terminal, including URI and handoff validation
         // failures. Never let those become a format fallback or reconnect.
         try {
+          _cause = InputCause.segment;
           if (_interactive && _mediaOrigin != null && _unsafeReference(line)) {
             throw PlayerFailure.refused;
           }
@@ -487,6 +519,7 @@ final class _MediaInput {
             throw PlayerFailure.refused;
           }
           segments.add(segment);
+          _cause = null;
         } on PlayerFailure {
           rethrow;
         } catch (_) {

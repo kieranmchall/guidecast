@@ -31,6 +31,45 @@ enum PlayerFailure {
   source,
 }
 
+/// Bounded facts about a failed media request. Never carries a URI or headers.
+enum InputOperation { open, refresh, segment, range, read }
+
+enum InputStage { connection, headers, response, manifest, stream }
+
+enum InputCause {
+  policy,
+  tls,
+  missingRedirect,
+  emptyRedirect,
+  invalidRedirect,
+  crossOrigin,
+  sameOriginPolicy,
+  redirectLimit,
+  backoff,
+  rateLimit,
+  denied,
+  unavailable,
+  server,
+  login,
+  hostChange,
+  portChange,
+  schemeChange,
+  onward,
+  unsafe,
+  address,
+  segment,
+  range,
+  representation,
+  interrupted,
+  unknown,
+}
+
+typedef InputProblem = ({
+  InputOperation operation,
+  InputStage stage,
+  InputCause cause,
+});
+
 enum PlaybackPhase { opening, playing, buffering, paused, ended, stopped }
 
 /// Short-lived data-layer input. Never place it in an event or UI state.
@@ -64,6 +103,8 @@ final class Tune {
   bool get active => !_done.isCompleted;
 
   // The opening future may fail before its corresponding event is delivered.
+  InputProblem? _input;
+  InputProblem? get inputProblem => _input;
   UnsupportedMedia? _unsupported;
   UnsupportedMedia? get unsupported => _unsupported;
 }
@@ -96,10 +137,12 @@ final class PlaybackFailed extends PlayerEvent {
     this.failure, {
     this.unsupported,
     this.seekFailure,
+    this.inputProblem,
   });
   final UnsupportedMedia? unsupported;
   final PlayerFailure failure;
   final SeekFailure? seekFailure;
+  final InputProblem? inputProblem;
 }
 
 final class PositionChanged extends PlayerEvent {
@@ -252,8 +295,10 @@ abstract base class SessionPlayer implements PlayerEngine {
     PlayerFailure failure, {
     UnsupportedMedia? unsupported,
     SeekFailure? seekFailure,
+    InputProblem? inputProblem,
   }) {
     if (!identical(tune, _current)) return;
+    tune._input = inputProblem;
     if (tune.kind == MediaKind.live &&
         (failure == PlayerFailure.unsupported ||
             failure == PlayerFailure.decode)) {
@@ -264,6 +309,7 @@ abstract base class SessionPlayer implements PlayerEngine {
         tune.generation,
         failure,
         unsupported: tune.unsupported,
+        inputProblem: inputProblem,
         seekFailure: seekFailure,
       ),
       failure,

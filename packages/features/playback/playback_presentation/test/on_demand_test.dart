@@ -11,7 +11,9 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
-final class _Refusal implements OnDemandSession {
+final class _Refusal implements OnDemandSession, StreamFailureSource {
+  @override
+  StreamProblem? streamProblem;
   _Refusal(this.phase, [this.failure]);
   final ResumeFailure? failure;
   final starts = <bool>[];
@@ -1003,9 +1005,10 @@ void main() {
         );
         await tester.pumpAndSettle();
         for (final entry in {
-          OnDemandPhase.redirectBlocked: 'Playback blocked by security policy.',
+          OnDemandPhase.redirectBlocked: 'Guidecast couldn’t verify the stream address. Contact your provider. (N0001)',
           OnDemandPhase.rejected: 'Provider login rejected.',
-          OnDemandPhase.refused: 'Server refused playback.',
+          OnDemandPhase.refused:
+              'This stream is unavailable. Check the library later. (N6312)',
           OnDemandPhase.denied: tv
               ? 'Access to this episode is restricted.'
               : 'Access to this movie is restricted.',
@@ -1017,6 +1020,13 @@ void main() {
           OnDemandPhase.cancelled: 'Playback stopped.',
         }.entries) {
           final session = _Refusal(entry.key);
+          if (entry.key == OnDemandPhase.refused) {
+            session.streamProblem = const StreamProblem(
+              StreamOperation.resume,
+              StreamStage.response,
+              StreamCause.unavailable,
+            );
+          }
           final closed = showOnDemand(
             tester.element(find.text('Play')),
             WatchOnDemand(session),
@@ -1033,6 +1043,9 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(find.text(entry.value), findsOneWidget);
+          if (entry.key == OnDemandPhase.refused) {
+            await _capture(tester, '$platform-unavailable');
+          }
           final recoverable =
               entry.key == OnDemandPhase.videoDraw ||
               entry.key == OnDemandPhase.videoConversion;

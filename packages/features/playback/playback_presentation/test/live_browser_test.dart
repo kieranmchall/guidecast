@@ -10,7 +10,10 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
-final class _Feed implements LiveTransport, VideoFailureSource {
+final class _Feed
+    implements LiveTransport, VideoFailureSource, StreamFailureSource {
+  @override
+  StreamProblem? streamProblem;
   @override
   VideoProblem? videoProblem;
   @override
@@ -34,6 +37,7 @@ final class _Feed implements LiveTransport, VideoFailureSource {
 
   @override
   void stop() {
+    streamProblem = null;
     if (active) current.close();
     active = false;
   }
@@ -755,13 +759,19 @@ void main() {
         await key(LogicalKeyboardKey.escape);
         expect(feed.active, isFalse);
         for (final refusal in {
-          LiveEvent.redirectBlocked:
-              'Guidecast blocked a stream redirect for your safety.',
+          LiveEvent.redirectBlocked: 'Guidecast couldn’t verify the new stream address. Contact your provider. (N0001)',
           LiveEvent.providerLimit:
-              'The streaming server is limiting requests. Try again later.',
+              'The server is limiting requests. Try again later. (N2310)',
         }.entries) {
           await tester.tap(find.text('Harbour TV'));
           await tester.pumpAndSettle();
+          feed.streamProblem = refusal.key == LiveEvent.providerLimit
+              ? const StreamProblem(
+                  StreamOperation.refresh,
+                  StreamStage.response,
+                  StreamCause.rateLimit,
+                )
+              : null;
           feed.current.add(refusal.key);
           await tester.pumpAndSettle();
           expect(find.text(refusal.value), findsOneWidget);

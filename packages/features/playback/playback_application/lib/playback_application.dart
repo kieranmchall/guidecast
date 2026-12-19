@@ -9,6 +9,10 @@ part 'next_episode.dart';
 final class WatchOnDemand {
   WatchOnDemand(this._session);
   final OnDemandSession _session;
+  StreamProblem? get streamProblem => switch (_session) {
+    StreamFailureSource(:final streamProblem) => streamProblem,
+    _ => null,
+  };
   final episodes = EpisodeCountdown();
   Stream<void> get accessChanges => switch (_session) {
     PlaybackAccess(:final accessChanges) => accessChanges,
@@ -112,6 +116,15 @@ final class PlaybackSession {
   LiveStatus _status = LiveStatus.idle;
   LiveStatus get status => _status;
   LiveChannel? _channel;
+  StreamProblem? _streamProblem;
+  StreamProblem? get streamProblem => switch (_status) {
+    LiveStatus.failed ||
+    LiveStatus.redirectBlocked ||
+    LiveStatus.blocked ||
+    LiveStatus.rejected ||
+    LiveStatus.providerLimit => _streamProblem,
+    _ => null,
+  };
   VideoProblem? _videoProblem;
   VideoProblem? get videoProblem =>
       _status == LiveStatus.failed ? _videoProblem : null;
@@ -153,6 +166,7 @@ final class PlaybackSession {
 
   void _deny(LiveAccessFailure failure) {
     _restriction = failure;
+    _streamProblem = null;
     _forgetChannels();
     _finish(LiveStatus.blocked);
   }
@@ -229,10 +243,15 @@ final class PlaybackSession {
   }
 
   void _start() {
+    _streamProblem = null;
     if (!_checkAccess()) return;
     final generation = _generation;
     void observe(LiveEvent event) {
       if (generation != _generation) return;
+      // Capture the bounded cause before stopping the current transport.
+      if (_transport case StreamFailureSource(:final streamProblem)) {
+        _streamProblem = streamProblem;
+      }
       switch (event) {
         case LiveEvent.playing:
           _issues.clear();

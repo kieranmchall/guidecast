@@ -1,3 +1,5 @@
+export 'stream_problem.dart';
+
 /// The provider's episode ID is independent of list order and display number.
 typedef EpisodeSelection = ({
   String id,
