@@ -177,7 +177,7 @@ final class _Groups extends Bloc<_Intent, _State> {
       add(_Reveal(page));
       return true;
     } on GroupFailure catch (failure) {
-      throw ChannelGroupFailure(ChannelGroupOperation.sidebar, failure.cause);
+      throw failure.sidebar;
     }
   }
 

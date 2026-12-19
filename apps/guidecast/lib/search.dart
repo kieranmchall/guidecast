@@ -31,6 +31,7 @@ Future<void> openLocalResult(
   required Widget Function(String id, String title) playbackFavourite,
   required SelectProgramme selection,
   required bool Function(String) available,
+  required LiveBrowserHandoff handoff,
   required bool Function(String id, String label) guideAccess,
   required Future<bool> Function(BuildContext, String, bool Function())?
   showGroup,
@@ -141,6 +142,7 @@ Future<void> openLocalResult(
             session: session.playback,
             favourite: playbackFavourite,
             transferred: () => transferred,
+            handoff: handoff,
             searchAccess: (id, label) => transferred
                 ? guideAccess(id, label)
                 : label == (hit.channel ?? hit.title) && accessible(id),

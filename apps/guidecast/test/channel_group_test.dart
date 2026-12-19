@@ -191,6 +191,9 @@ void main() {
           await tap(find.text('Coastal news'));
           await tap(find.text('Coastal news'));
           await press(select);
+          await tap(find.text('Aspect ratio · Auto'));
+          await tap(find.text('16:9'));
+          expect(find.text('Aspect ratio · 16:9'), findsOneWidget);
           await tap(find.text(show));
           focused('Coast');
           await press(LogicalKeyboardKey.escape);
@@ -225,10 +228,17 @@ void main() {
             expect(player.commands, ['open', 'stop']);
           } else {
             await press(select);
+            await press(select);
+            expect(find.text('Aspect ratio · 16:9'), findsOneWidget);
+            expect(player.commands, ['open']);
+            await capture('handoff');
+            await press(LogicalKeyboardKey.escape);
             await press(LogicalKeyboardKey.arrowDown);
             await tester.pump(ChannelSwitching.settle);
             await tester.pumpAndSettle();
             expect(find.textContaining('Next on Coast'), findsWidgets);
+            await press(select);
+            expect(find.text('Aspect ratio · Auto'), findsOneWidget);
             expect(
               player.commands.where((event) => event == 'open'),
               hasLength(2),

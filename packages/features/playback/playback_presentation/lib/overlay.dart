@@ -534,7 +534,8 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
 /// Owned by one selected item. Reuse it across preview, full screen and
 /// reconnect. A newly selected item receives a fresh store.
 final class PlaybackAspect extends Bloc<GcPictureShape, GcPictureShape> {
-  PlaybackAspect() : super(GcPictureShape.automatic) {
+  PlaybackAspect() : this._restore(GcPictureShape.automatic);
+  PlaybackAspect._restore(GcPictureShape initial) : super(initial) {
     on<GcPictureShape>(
       (choice, emit) => emit(choice),
       transformer: (events, mapper) => events.asyncExpand(mapper),

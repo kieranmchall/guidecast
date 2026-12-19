@@ -69,9 +69,10 @@ final class StoredGroups implements GroupRepository {
   T _guard<T>(T Function() read, {bool lookup = false}) {
     try {
       return read();
-    } on DatabaseFailure catch (failure) {
+    } catch (failure) {
       if (lookup) throw GroupFailure(_channelGroupCause(failure));
-      throw GroupFailure.unavailable;
+      if (failure is DatabaseFailure) throw GroupFailure.unavailable;
+      rethrow;
     }
   }
 

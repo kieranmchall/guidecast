@@ -580,6 +580,20 @@ final class _LiveBloc extends Cubit<_LiveState> {
   }
 }
 
+/// Shared only by the Search result and the normal guide in one library.
+/// Copy the selected shape, never a bloc that the old route will dispose.
+final class LiveBrowserHandoff {
+  ({Object generation, GcPictureShape shape})? _pending;
+
+  PlaybackAspect _take(PlaybackSession session) {
+    final saved = _pending;
+    _pending = null;
+    return saved != null && saved.generation == session.generation
+        ? PlaybackAspect._restore(saved.shape)
+        : PlaybackAspect();
+  }
+}
+
 /// The guide owns the tune. The modal only borrows its video surface.
 class LiveBrowser extends StatefulWidget {
   const LiveBrowser({
@@ -593,6 +607,7 @@ class LiveBrowser extends StatefulWidget {
     this.showGroup,
     this.searchAccess,
     this.transferred,
+    this.handoff,
     this.now = DateTime.now,
   });
   final PlaybackSession session;
@@ -603,6 +618,7 @@ class LiveBrowser extends StatefulWidget {
 
   /// The normal guide assumes ownership only after an explicit group choice.
   final bool Function()? transferred;
+  final LiveBrowserHandoff? handoff;
   final DateTime Function() now;
   final GcVideoSurface surface;
   final Widget Function(
@@ -618,7 +634,8 @@ class LiveBrowser extends StatefulWidget {
 
 class _BrowserState extends State<LiveBrowser> {
   late final _bloc = _LiveBloc(widget.session, widget.transferred);
-  PlaybackAspect _aspect = PlaybackAspect();
+  late PlaybackAspect _aspect =
+      widget.handoff?._take(widget.session) ?? PlaybackAspect();
   ChannelSwitching? _switching;
   bool _presenting = false;
   bool _dismissedPending = false;
@@ -754,16 +771,27 @@ class _BrowserState extends State<LiveBrowser> {
                   status == LiveStatus.playing &&
                       channel != null &&
                       widget.showGroup != null
-                  ? (context) => widget.showGroup!(
-                      context,
-                      channel,
-                      () =>
+                  ? (context) async {
+                      final moved = await widget.showGroup!(
+                        context,
+                        channel,
+                        () =>
+                            mounted &&
+                            _presenting &&
+                            session.generation == generation &&
+                            session.channelId == channel &&
+                            session.status == LiveStatus.playing,
+                      );
+                      if (moved &&
                           mounted &&
-                          _presenting &&
-                          session.generation == generation &&
-                          session.channelId == channel &&
-                          session.status == LiveStatus.playing,
-                    )
+                          widget.transferred?.call() == true) {
+                        widget.handoff?._pending = (
+                          generation: generation,
+                          shape: _aspect.state,
+                        );
+                      }
+                      return moved;
+                    }
                   : null,
               favourite: status == LiveStatus.playing && channel != null
                   ? widget.favourite?.call(

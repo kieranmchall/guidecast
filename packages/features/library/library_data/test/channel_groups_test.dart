@@ -21,7 +21,7 @@ void main() {
     (DatabaseFailure.migration, '06'),
     (StateError('private-marker'), '00'),
   ]) {
-    test('distinguishes membership and position failure $suffix', () {
+    test('distinguishes membership, position and sidebar failure $suffix', () {
       final store = StoredChannelGroups(_Failure(error));
       Matcher redacted(String stage) => throwsA(
         isA<ChannelGroupFailure>()
@@ -34,6 +34,18 @@ void main() {
       );
       expect(() => store.memberships('3', 0, 7), redacted('1'));
       expect(() => store.position('3', 'g'), redacted('2'));
+      final groups = StoredGroups(_Failure(error), GroupFamily.live);
+      final sidebar = throwsA(
+        isA<GroupFailure>()
+            .having((failure) => failure.sidebar.code, 'code', 'CG3$suffix')
+            .having(
+              (failure) => '${failure.sidebar} $failure',
+              'message',
+              isNot(contains('private-marker')),
+            ),
+      );
+      expect(() => groups.index('g', includeHidden: false), sidebar);
+      expect(() => groups.read(0, 7, includeHidden: false), sidebar);
     });
   }
 }

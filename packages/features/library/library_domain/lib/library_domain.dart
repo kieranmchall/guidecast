@@ -41,6 +41,8 @@ final class GroupFailure implements Exception {
   const GroupFailure(this.cause);
   static const unavailable = GroupFailure(ChannelGroupCause.unknown);
   final ChannelGroupCause cause;
+  ChannelGroupFailure get sidebar =>
+      ChannelGroupFailure(ChannelGroupOperation.sidebar, cause);
 }
 
 typedef Group = ({String id, String title, bool hidden});

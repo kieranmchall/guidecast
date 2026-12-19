@@ -171,6 +171,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   late FindChannelGroup _channelGroups;
   final _groupNavigation = GroupNavigation();
   final _groupPicker = ChannelGroupPicker();
+  final _liveHandoff = LiveBrowserHandoff();
 
   Future<bool> _showChannelGroup(
     BuildContext context,
@@ -207,10 +208,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 if (_groups[Shelf.live]!.selectExact(group) == null)
                   return false;
               } on GroupFailure catch (failure) {
-                throw ChannelGroupFailure(
-                  ChannelGroupOperation.sidebar,
-                  failure.cause,
-                );
+                throw failure.sidebar;
               }
               _favouriteAnchor = null;
               _liveGroup = group;
@@ -1005,6 +1003,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       playbackFavourite: playbackFavourite,
       selection: selection,
       available: _available,
+      handoff: _liveHandoff,
       guideAccess: (id, label) =>
           current() && _channels.accessible(id)?.label == label,
       showGroup: openLive == null
@@ -1038,6 +1037,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         live: (back, settings) => LiveBrowser(
           session: _session!.playback,
           directory: _channels,
+          handoff: _liveHandoff,
           showGroup: _showChannelGroup,
           favourite: playbackFavourite,
           now: widget.now,
