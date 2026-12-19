@@ -33,13 +33,17 @@ final class OutputRetry {
 /// cannot confirm recovery. Paused time does not count against the deadline.
 final class OutputRecovery {
   static const limit = Duration(seconds: 3);
-  OutputRecovery(this._expired);
+  OutputRecovery(this._expired, {Stopwatch? activeTime})
+    : _activeTime = activeTime ?? Stopwatch();
+  final Stopwatch _activeTime;
   final void Function() _expired;
   Timer? _timer;
   bool _visible = false;
   bool _waiting = false;
   bool get waiting => _waiting;
   void begin({required bool paused}) {
+    cancel();
+    _activeTime.reset();
     _visible = false;
     _waiting = true;
     pause(paused);
@@ -48,10 +52,13 @@ final class OutputRecovery {
   void pause(bool paused) {
     if (!_waiting) return;
     if (paused) {
+      _activeTime.stop();
       _timer?.cancel();
       _timer = null;
-    } else {
-      _timer ??= Timer(limit, _expired);
+    } else if (_timer == null) {
+      // A pause suspends this handoff. Only a new handoff gets a full budget.
+      _timer = Timer(limit - _activeTime.elapsed, _expired);
+      _activeTime.start();
     }
   }
 
@@ -64,6 +71,7 @@ final class OutputRecovery {
   }
 
   void cancel() {
+    _activeTime.stop();
     _timer?.cancel();
     _timer = null;
     _waiting = false;
