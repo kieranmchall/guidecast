@@ -143,9 +143,7 @@ void main() {
         // Even with the service unavailable the host prefills the current
         // device language when opening the form, not at session startup.
         language = 'it';
-        await tester.sendKeyEvent(
-          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
-        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await tester.pumpAndSettle();
         await tap(find.text('Audio and subtitles'));
         await tap(find.text('Search OpenSubtitles'));
