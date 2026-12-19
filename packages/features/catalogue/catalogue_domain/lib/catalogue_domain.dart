@@ -12,6 +12,68 @@ enum ImportFailure implements Exception {
   cancelled,
 }
 
+/// Stable diagnostic values. No request, exception text or provider fields.
+enum ImportStep {
+  open('2'),
+  login('3'),
+  groups('4'),
+  listings('5'),
+  publish('6'),
+  read('7');
+
+  const ImportStep(this.digit);
+  final String digit;
+}
+
+enum ImportCause {
+  missing('01'),
+  inaccessible('02'),
+  denied('03'),
+  invalidLogin('04'),
+  secureStorage('05'),
+  cleanup('06'),
+  vaultClosed('07'),
+  unauthorized('11'),
+  forbidden('12'),
+  provider('13'),
+  malformed('14'),
+  empty('15'),
+  offline('21'),
+  timeout('22'),
+  interrupted('23'),
+  tls('24'),
+  refused('25'),
+  invalidResponse('26'),
+  cancelled('27'),
+  clientClosed('28'),
+  busy('31'),
+  storage('32'),
+  migration('33'),
+  invalidData('34'),
+  closed('35'),
+  finished('36'),
+  redirectDisabled('41'),
+  redirectLoop('42'),
+  redirectLimit('43'),
+  redirectDowngrade('44'),
+  redirectAmbiguous('45'),
+  privateReference('46'),
+  noAddress('47'),
+  nonPublicAddress('48'),
+  unknown('99');
+
+  const ImportCause(this.digits);
+  final String digits;
+}
+
+final class ImportIssue implements Exception {
+  const ImportIssue(this.step, this.cause, this.failure);
+  final ImportStep step;
+  final ImportCause cause;
+  final ImportFailure failure;
+  String get code => 'LI${step.digit}${cause.digits}';
+}
+
 typedef ListingId = ({Shelf shelf, String providerId});
 
 /// A display projection, never a playable address or provider payload.
@@ -56,6 +118,7 @@ final class ListingPage {
 
   /// Full published section size, independent of the current filter.
   final int? savedTotal;
+  bool get publishedEmpty => savedTotal == 0;
   final DateTime? lastSuccess;
   String get updated {
     final date = lastSuccess?.toUtc();
