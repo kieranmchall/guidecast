@@ -19,7 +19,32 @@ import 'package:test/test.dart';
 
 import 'fixtures.dart';
 
-/// A moving upper half and black lower half distinguish a real subtitle from
+// Six dim blocks encode the source quarter-second (0–47) in the lower
+// half. They never enter the motion hash or reach the caption threshold.
+const _bits = 6;
+const _block = 16;
+
+// Leave a full block between the clock and the picture. Otherwise MPEG-4
+// compression can change the last rows of an entirely stationary picture.
+final _clockFilter = [
+  for (var bit = 0; bit < _bits; bit++)
+    'drawbox=x=${bit * _block}:y=ih/2+$_block:w=$_block:h=$_block:color=0x606060:t=fill:'
+        "enable='bitand(floor(t*4),${1 << bit})'",
+].join(',');
+
+int _quarter(Frame frame) {
+  final row = frame.rows ~/ 2 + _block + _block ~/ 2;
+  var value = 0;
+  for (var bit = 0; bit < _bits; bit++) {
+    final column = bit * _block + _block ~/ 2;
+    if (frame.rgba![(row * frame.columns + column) * 4] > 48) {
+      value |= 1 << bit;
+    }
+  }
+  return value;
+}
+
+/// A moving upper half and dark lower half distinguish a real subtitle from
 /// bright source pixels, and a changing image from a frozen caption overlay.
 Future<void> _card(Directory directory, {bool timed = false}) async {
   String stamp(int n) => '00:00:${n.toString().padLeft(2, '0')},000';
@@ -49,7 +74,10 @@ Future<void> _card(Directory directory, {bool timed = false}) async {
     '-map',
     '2:s',
     '-vf',
-    'drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=black:t=fill',
+    [
+      'drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=black:t=fill',
+      if (timed) _clockFilter,
+    ].join(','),
     '-c:v',
     'mpeg4',
     // Keep the timed card compact for the local decoder.
@@ -206,6 +234,68 @@ void main() {
     fixture.timedReads.clear();
     fixture.peakTimedReads = 0;
   });
+
+  test(
+    'every timed frame carries its quarter without adding motion or captions',
+    () async {
+      // Match the 216-line fixture's alignment within a 16-row block.
+      // Encode the clock together with a frozen picture so compression
+      // artefacts on either side of the boundary cannot fake movement.
+      const width = _bits * _block;
+      const height = 88;
+      const length = width * height * 4;
+      final encoded = await Process.run('ffmpeg', [
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=black:s=${width}x$height:r=24:d=12',
+        '-vf',
+        _clockFilter,
+        '-c:v',
+        'mpeg4',
+        '-q:v',
+        '16',
+        'clock.mp4',
+      ], workingDirectory: fixture.directory.path);
+      expect(encoded.exitCode, 0);
+      final decoded = await Process.run(
+        'ffmpeg',
+        [
+          '-loglevel',
+          'error',
+          '-i',
+          'clock.mp4',
+          '-pix_fmt',
+          'rgba',
+          '-f',
+          'rawvideo',
+          'pipe:1',
+        ],
+        workingDirectory: fixture.directory.path,
+        stdoutEncoding: null,
+      );
+      expect(decoded.exitCode, 0);
+      final frames = decoded.stdout as List<int>;
+      expect(frames, hasLength(12 * 24 * length));
+      final pixels = Uint8List(length);
+      final Frame still = (
+        textureId: null,
+        rgba: pixels,
+        sourceColumns: width,
+        sourceRows: height,
+        columns: width,
+        rows: height,
+      );
+      final blank = _sample(still);
+      for (var frame = 0; frame < 12 * 24; frame++) {
+        pixels.setRange(0, length, frames, frame * length);
+        expect(_quarter(still), frame ~/ 6, reason: 'Frame $frame');
+        expect(_sample(still), blank);
+      }
+    },
+  );
 
   void verifyTimedStream({bool replacement = false}) {
     // A demuxer can request a nonzero range on the same input, even at
@@ -664,12 +754,12 @@ void main() {
         final history = player.events.listen(events.add);
         addTearDown(history.cancel);
         final positions = events.whereType<PositionChanged>();
-        final samples = <({int ms, bool visible, int motion})>[];
+        final samples = <({int quarter, bool visible, int motion})>[];
         final pictures = framesFor(player).listen((frame) {
-          if (frame == null || positions.isEmpty) return;
+          if (frame == null) return;
           final sample = _sample(frame);
           samples.add((
-            ms: positions.last.position.inMilliseconds,
+            quarter: _quarter(frame),
             visible: sample.cueWidth > 0,
             motion: sample.motion,
           ));
@@ -711,8 +801,15 @@ void main() {
         // Source cues span [2,3), [5,6), [8,9). Check the middle of both
         // the shifted window and the original window on distinct moving frames.
         Future<void> check(int second, bool visible) async {
-          final start = second * 1000 + 250;
-          while (positions.last.position.inMilliseconds < start + 500) {
+          // Position events are sampled less often than pictures and can
+          // arrive ahead of or behind a batch of frames under load. Wait for
+          // both to cross the boundary, then use the picture's own time.
+          final start = second * 4 + 1;
+          final end = start + 2;
+          while (positions.isEmpty ||
+              positions.last.position.inMilliseconds < end * 250 ||
+              samples.isEmpty ||
+              samples.last.quarter < end) {
             if (clock.elapsed > const Duration(seconds: 13) ||
                 events.whereType<PlaybackFailed>().isNotEmpty) {
               fail('Playback interrupted before second $second');
@@ -720,7 +817,7 @@ void main() {
             await Future<void>.delayed(const Duration(milliseconds: 40));
           }
           final window = samples.where(
-            (s) => s.ms >= start && s.ms < start + 500,
+            (s) => s.quarter >= start && s.quarter < end,
           );
           expect(
             window.map((s) => s.motion).toSet().length,
