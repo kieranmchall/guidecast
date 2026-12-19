@@ -379,6 +379,7 @@ Future<void> showOnDemand(
           }
 
           return AspectPlayback(
+            playing: phase == OnDemandPhase.playing,
             playback: message == null ? playback : null,
             systemMedia: player._binding != null,
             aspect: aspect,
@@ -565,15 +566,20 @@ class LiveBrowser extends StatefulWidget {
     required this.channels,
     required this.openSettings,
     this.directory,
+    this.favourite,
     this.searchAccess,
     this.now = DateTime.now,
   });
   final PlaybackSession session;
   final ChannelDirectory? directory;
+  final Widget Function(String id, String title)? favourite;
   final bool Function(String id, String label)? searchAccess;
   final DateTime Function() now;
   final GcVideoSurface surface;
-  final Widget Function(void Function(String, String), GcVideoSurface?)
+  final Widget Function(
+    void Function(String, String, {bool fullScreen}),
+    GcVideoSurface?,
+  )
   channels;
   final void Function() openSettings;
 
@@ -596,7 +602,7 @@ class _BrowserState extends State<LiveBrowser> {
     super.dispose();
   }
 
-  void _select(String id, String label) {
+  void _select(String id, String label, {bool fullScreen = false}) {
     if (_presenting || !mounted) return;
     _dismissedPending = false;
     final session = widget.session;
@@ -618,6 +624,7 @@ class _BrowserState extends State<LiveBrowser> {
                 current: () => mounted && access(id, label),
               ),
       );
+      if (fullScreen) unawaited(_expand());
     }
   }
 
@@ -709,7 +716,15 @@ class _BrowserState extends State<LiveBrowser> {
             // that replaced it, including a retry or a different channel.
             ValueKey<Object> action(String name) =>
                 ValueKey((name, generation));
+            final channel = session.channelId;
             return AspectPlayback(
+              favourite: status == LiveStatus.playing && channel != null
+                  ? widget.favourite?.call(
+                      channel,
+                      session.channelLabel ?? channel,
+                    )
+                  : null,
+              playing: status == LiveStatus.playing,
               aspect: _aspect,
               information: state.information,
               switching: switching,

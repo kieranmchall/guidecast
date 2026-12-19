@@ -21,7 +21,8 @@ final class XtreamTitles implements TitleRepository {
           change == DatabaseChange.reset ||
           change == DatabaseChange.catalogue) {
         _generation++;
-        if (change != DatabaseChange.groups) _references = Expando<String>();
+        if (change != DatabaseChange.groups)
+          _references = Expando<(String?, ArtworkRejection?)>();
         _clearArt();
       }
     });
@@ -34,7 +35,7 @@ final class XtreamTitles implements TitleRepository {
   final OriginPolicy _policy;
   // A long browse can evict the first page's paths while the UI still owns
   // those listings. Associate paths with their projections until released.
-  var _references = Expando<String>();
+  var _references = Expando<(String?, ArtworkRejection?)>();
   // Cache eviction must never revoke another tile's pending read.
   final _art = <_PosterKey, PosterResult>{};
   final _loads = <_PosterKey, _PosterLoad>{};
@@ -44,12 +45,14 @@ final class XtreamTitles implements TitleRepository {
   static const _metadataLimit = 512 * 1024;
   static const _posterLimit = 512 * 1024;
   static final _tmdbOriginal = RegExp(
-    r'^/t/p/original/([a-zA-Z0-9_-]+\.(?:jpe?g|png|webp))$',
+    r'^/t/p/original/((?:[a-zA-Z0-9_-]|%20)+\.(?:jpe?g|jpgv|jpe|jfif|bmp|png|webp))$',
   );
   final _active = <NetworkCall>{};
   bool _closed = false;
-  void _remember(Listing item, String? path) {
-    if (path != null) _references[item] = path;
+  void _remember(Listing item, ListingRow row) {
+    if (row.artwork != null || row.artworkRejection != null) {
+      _references[item] = (row.artwork, row.artworkRejection);
+    }
   }
 
   @override
@@ -91,6 +94,29 @@ final class XtreamTitles implements TitleRepository {
     }
   }
 
+  PosterCause _posterCause(NetworkRefusal? reason) => switch (reason) {
+    NetworkRefusal.redirectDisabled => PosterCause.redirect,
+    NetworkRefusal.redirectLoop => PosterCause.redirectLoop,
+    NetworkRefusal.redirectLimit => PosterCause.redirectLimit,
+    NetworkRefusal.redirectDowngrade => PosterCause.redirectDowngrade,
+    NetworkRefusal.redirectAmbiguous => PosterCause.redirectAmbiguous,
+    NetworkRefusal.privateReference => PosterCause.privateReference,
+    NetworkRefusal.nonPublicAddress => PosterCause.nonPublicAddress,
+    NetworkRefusal.noAddress => PosterCause.noAddress,
+    NetworkRefusal.posterOrigin => PosterCause.blockedOrigin,
+    NetworkRefusal.invalidLiteral => PosterCause.invalidLiteral,
+    NetworkRefusal.restrictedLiteral => PosterCause.restrictedLiteral,
+    NetworkRefusal.posterPort => PosterCause.posterPort,
+    NetworkRefusal.providerMismatch => PosterCause.providerMismatch,
+    NetworkRefusal.redirectInvalidLiteral => PosterCause.redirectInvalidLiteral,
+    NetworkRefusal.redirectRestrictedLiteral =>
+      PosterCause.redirectRestrictedLiteral,
+    NetworkRefusal.redirectPosterPort => PosterCause.redirectPosterPort,
+    NetworkRefusal.redirectProviderMismatch =>
+      PosterCause.redirectProviderMismatch,
+    null => PosterCause.unsafe,
+  };
+
   Future<Uint8List> _read(
     Listing item,
     NetworkRequest request, {
@@ -127,17 +153,7 @@ final class XtreamTitles implements TitleRepository {
       return result.takeBytes();
     } on NetworkFailure catch (failure) {
       if (artwork == null || failure != NetworkFailure.refused) rethrow;
-      throw switch (call.refusal) {
-        NetworkRefusal.redirectDisabled => PosterCause.redirect,
-        NetworkRefusal.redirectLoop => PosterCause.redirectLoop,
-        NetworkRefusal.redirectLimit => PosterCause.redirectLimit,
-        NetworkRefusal.redirectDowngrade => PosterCause.redirectDowngrade,
-        NetworkRefusal.redirectAmbiguous => PosterCause.redirectAmbiguous,
-        NetworkRefusal.privateReference => PosterCause.privateReference,
-        NetworkRefusal.nonPublicAddress => PosterCause.nonPublicAddress,
-        NetworkRefusal.noAddress => PosterCause.noAddress,
-        null => PosterCause.unsafe,
-      };
+      throw _posterCause(call.refusal);
     } finally {
       _active.remove(call);
       artwork?.call = null;
@@ -273,8 +289,16 @@ final class XtreamTitles implements TitleRepository {
     Listing item, {
     Future<void>? released,
   }) async {
-    final path = _references[item];
-    if (path == null || !visible(item)) return null;
+    final reference = _references[item];
+    if (reference == null || !visible(item)) return null;
+    final (path, rejection) = reference;
+    if (path == null) {
+      return PosterResult.failed(PosterStage.original, switch (rejection) {
+        ArtworkRejection.private => PosterCause.importPrivate,
+        ArtworkRejection.invalid => PosterCause.importInvalid,
+        null => PosterCause.unknown,
+      });
+    }
     final key = (item.id, item.title, path);
     final generation = _generation;
     final cached = _art.remove(key);
@@ -341,20 +365,19 @@ final class XtreamTitles implements TitleRepository {
     final access = PosterAccess(
       provider: base,
       active: () => !load.result.isCompleted && visible(load.item),
-      publicReference: ListingRow.publicArtwork,
+      publicReference: ListingRow.publicPoster,
       containsCredential: login.containsCredential,
     );
     NetworkRequest checked(String path) {
-      if (!ListingRow.publicArtwork(path)) throw PosterCause.unsafe;
+      if (!ListingRow.publicPoster(path)) throw PosterCause.unsafe;
       if (login.containsCredential(path)) throw PosterCause.privateReference;
       try {
         final target = base.resolve(path);
         if (login.containsCredential(target.toString())) {
           throw PosterCause.privateReference;
         }
-        if (!_policy.allowsPoster(access, target)) {
-          throw PosterCause.blockedOrigin;
-        }
+        final reason = _policy.posterRefusal(access, target);
+        if (reason != null) throw _posterCause(reason);
         return NetworkRequest.anonymousArtwork(target, poster: access);
       } on FormatException {
         // Port parsing can also fail lazily during the policy check.

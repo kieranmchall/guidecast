@@ -188,6 +188,18 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
 /// would both fire on Android and dismiss two layers at once.
 final class ScheduleNavigation {
   bool Function()? _back;
+  ({String id, String title, int index, DateTime at})? _shortcut;
+
+  /// Consumed by the next guide mount, never by a later refresh.
+  void openChannel(String id, String title, int index, DateTime at) {
+    final request = _shortcut = (id: id, title: title, index: index, at: at);
+    // Another navigation or a PIN challenge may replace this destination
+    // before the guide mounts. Never play on a subsequent ordinary visit.
+    GcFrame.afterLayout(() {
+      if (_shortcut == request) _shortcut = null;
+    });
+  }
+
   bool back() => _back?.call() ?? false;
 }
 
@@ -199,7 +211,7 @@ class ScheduleBrowser extends StatefulWidget {
     required this.window,
     this.initialSlot,
     this.exitToLibrary,
-    this.startInPreview = false,
+    this.playFullScreen,
     this.preview,
     this.openPreview,
     this.corrections,
@@ -211,10 +223,11 @@ class ScheduleBrowser extends StatefulWidget {
   });
   final WatchGuideWindow window;
   final void Function()? exitToLibrary;
-  final bool startInPreview;
+  final void Function(String, String)? playFullScreen;
   final ({String id, DateTime at})? initialSlot;
   final GcVideoSurface? preview;
-  final ({Object generation, void Function() open})? openPreview;
+  final ({String channelId, Object generation, void Function() open})?
+  openPreview;
   final CorrectSchedule? corrections;
   final bool Function(String id) allowed;
   final Widget Function(String id, String title, {required bool compact})?
@@ -228,7 +241,8 @@ class ScheduleBrowser extends StatefulWidget {
 
 class _BrowserState extends State<ScheduleBrowser> {
   final _grid = FocusNode();
-  bool _entered = false, _available = false;
+  bool _available = false;
+  ({String id, String title})? _shortcut;
   late final _ScheduleBloc _bloc;
   late final StreamSubscription<_ScheduleEffect> _effects;
   final _closeDetails = FocusNode();
@@ -276,7 +290,12 @@ class _BrowserState extends State<ScheduleBrowser> {
   void initState() {
     super.initState();
     final slot = widget.initialSlot;
-    if (slot == null) {
+    final shortcut = widget.navigation._shortcut;
+    widget.navigation._shortcut = null;
+    if (shortcut != null) {
+      _shortcut = (id: shortcut.id, title: shortcut.title);
+      widget.window.startAt(shortcut.id, shortcut.at, index: shortcut.index);
+    } else if (slot == null) {
       widget.window.returnToNow();
     } else {
       widget.window.startAt(slot.id, slot.at);
@@ -284,6 +303,16 @@ class _BrowserState extends State<ScheduleBrowser> {
     widget.navigation._back = _back;
     _bloc = _ScheduleBloc(widget.window, _activate);
     _effects = _bloc.effects.listen(_onEffect);
+  }
+
+  @override
+  void didUpdateWidget(ScheduleBrowser oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.openPreview == null &&
+        widget.openPreview != null &&
+        _bloc.state.view?.channels.isEmpty == true) {
+      GcFocus.afterLayout(_grid);
+    }
   }
 
   @override
@@ -345,11 +374,17 @@ class _BrowserState extends State<ScheduleBrowser> {
           // Restore keyboard Back when the unavailable-state button leaves.
           if (visible && !_available) GcFocus.afterLayout(_grid);
           _available = visible;
-          // Consume the explicit Home preview request exactly once. A
-          // failed first read, later refresh or relock must not retune.
-          if (!_entered && widget.startInPreview && visible)
-            _activate(view!, true);
-          _entered = true;
+        }
+        if (_shortcut case final target?) {
+          _shortcut = null;
+          final row = state.view?.current;
+          if (row != null &&
+              row.id == target.id &&
+              row.label == target.title &&
+              widget.allowed(row.id)) {
+            GcFocus.afterLayout(_grid);
+            widget.playFullScreen?.call(row.id, row.label);
+          }
         }
         if (_editing != state.view?.channel) _editing = null;
         if (_detailChannel != state.view?.channel) _detailChannel = null;
@@ -369,9 +404,7 @@ class _BrowserState extends State<ScheduleBrowser> {
             children: [
               const GcStatus(message: 'This listing is no longer available.'),
               GcButton(
-                label: widget.startInPreview
-                    ? 'Back to Home'
-                    : 'Back to Search',
+                label: 'Back to Search',
                 autofocus: true,
                 onPressed: exit,
               ),
@@ -383,6 +416,52 @@ class _BrowserState extends State<ScheduleBrowser> {
           return const GcStatus(message: 'Updating visible channels…');
         }
         if (current == null) {
+          // The final favourite may disappear behind the theatre. Keep
+          // the real preview, Back shortcut and focus target without
+          // projecting a removed listing or offering a new tune.
+          final action = widget.openPreview;
+          if (view != null &&
+              view.channels.isEmpty &&
+              action != null &&
+              widget.preview != null &&
+              widget.allowed(action.channelId)) {
+            const label = 'Expand live preview';
+            return GcTimeline(
+              focusNode: _grid,
+              start: view.from,
+              end: view.until,
+              now: view.now,
+              description: 'No channels in this group.',
+              preview: widget.preview,
+              openPreview: (
+                key: ValueKey(action.generation),
+                open: action.open,
+              ),
+              shortBack: () => GcGroupsPane.focusSelected(context),
+              earlier: () {},
+              later: () {},
+              up: null,
+              down: null,
+              activate: action.open,
+              rows: [
+                GcTimeRow(
+                  label: 'Now playing',
+                  playing: true,
+                  cells: [
+                    GcTimeCell(
+                      key: ValueKey(action.generation),
+                      from: view.from,
+                      until: view.until,
+                      title: label,
+                      selected: true,
+                      unscheduled: true,
+                      choose: action.open,
+                    ),
+                  ],
+                ),
+              ],
+            );
+          }
           return GcSectionsList(
             children: [
               if (state.failed)
@@ -489,6 +568,7 @@ class _BrowserState extends State<ScheduleBrowser> {
               GcTimeRow(
                 key: ValueKey((epoch, row.id)),
                 label: row.label,
+                playing: row.id == previewAction?.channelId,
                 quality: row.quality,
                 logo: state.logos[row.id],
                 cells: [

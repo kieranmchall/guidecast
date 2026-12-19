@@ -11,11 +11,13 @@ class GcChannelCard extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.detail,
+    this.preview = false,
     this.focusNode,
   });
 
   final String label;
   final String? detail;
+  final bool preview;
   final FocusNode? focusNode;
   final VoidCallback onPressed;
 
@@ -28,8 +30,12 @@ class GcChannelCard extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final secondary = detail;
     final hasDetail = secondary != null && secondary.isNotEmpty;
-    return SizedBox(
-      height: height(context),
+    final card = SizedBox(
+      height: roles.resultHeight(
+        context,
+        programmes: false,
+        channelPreview: preview,
+      ),
       child: FocusRing(
         child: Material(
           color: scheme.primaryContainer,
@@ -61,7 +67,7 @@ class GcChannelCard extends StatelessWidget {
                             style: text.titleMedium?.copyWith(
                               color: scheme.onPrimaryContainer,
                             ),
-                            maxLines: hasDetail
+                            maxLines: hasDetail && !preview
                                 ? roles.channelDetailLines
                                 : roles.informationLines,
                             overflow: TextOverflow.ellipsis,
@@ -78,11 +84,12 @@ class GcChannelCard extends StatelessWidget {
                         ],
                       ),
                     ),
-                    Icon(
-                      Icons.chevron_right,
-                      size: roles.symbolExtent,
-                      color: roles.muted,
-                    ),
+                    if (!preview)
+                      Icon(
+                        Icons.chevron_right,
+                        size: roles.symbolExtent,
+                        color: roles.muted,
+                      ),
                   ],
                 ),
               ),
@@ -91,5 +98,8 @@ class GcChannelCard extends StatelessWidget {
         ),
       ),
     );
+    // A populated Home shelf can switch between Wrap and ListView with
+    // the same focused node, without a second focus notification.
+    return preview ? FocusRing.retainActionFocus(card) : card;
   }
 }

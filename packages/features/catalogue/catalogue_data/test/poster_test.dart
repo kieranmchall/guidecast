@@ -96,13 +96,114 @@ void main() {
   }
 
   test(
+    'posters keep one spelling and reject ambiguous or sensitive paths',
+    () async {
+      final mapper = XtreamMapper(Shelf.series, false, login);
+      const invalid = [
+        '/bad%2.jpgv',
+        '/bad%GG.jpgv',
+        '/bad%202%2fmore.jpgv',
+        '/bad%5Cname.jpgv',
+        '/%2520.jpgv',
+        '/a%09b.jpgv',
+        '/a%00b.jpgv',
+        '/a%0Db.jpgv',
+        '/a%3fb.jpgv',
+        '/a%23b.jpgv',
+        '/../x.jpgv',
+        '/safe/%2E%2e/a.jpgv',
+        '/movie/label%20one.jpgv',
+        '/series/a.jpgv',
+        '/live/abc.jpgv',
+        '/play/b.jpgv',
+        '/folder/key%20signature%20data.jpgv',
+        '/abc%20api%20key.jpgv',
+        '/invalid/thing.jpgv?x',
+        '/a.jpgv#x',
+        'https://user@images.invalid/ok.jpgv',
+        'https://bad%20host.invalid/a.jpgv',
+        '/not allowed.jpgv',
+        '/unsupported.svg',
+        '!invalid',
+        '!private',
+      ];
+      for (final (i, raw) in invalid.indexed) {
+        expect(ListingRow.publicPoster(raw), isFalse, reason: "Case $i");
+        final row = mapper.parse(
+          jsonEncode({'series_id': i, 'name': 'Show', 'cover': raw}),
+        ) as ListingRow;
+        expect(row.artwork, isNull);
+        expect(row.artworkRejection, isNotNull);
+      }
+      // Only the mapper knows the active login.
+      final echoed = mapper.parse(
+        jsonEncode({
+          'series_id': 42,
+          'name': 'Show',
+          'cover': '/example-user/card.jpgv',
+        }),
+      ) as ListingRow;
+      expect(echoed.artwork, isNull);
+      expect(echoed.artworkRejection, ArtworkRejection.private);
+      const original = '$_service/original/Scene%20one.jpgv';
+      const small = '$_service/w500/Scene%20one.jpgv';
+      expect(ListingRow.publicArtwork(original), isFalse);
+      db.beginSection(LibraryKind.series)
+        ..stage([
+          mapper.parse(
+            jsonEncode({'series_id': 1, 'name': 'Show', 'cover': original}),
+          ),
+        ])
+        ..commit();
+      await Future<void>.delayed(Duration.zero);
+      final item = catalogue.read(Shelf.series, 0, 1).items.single;
+      reply = (request) =>
+          request.uri.toString() == small ? _reply(404) : _reply(200, [42]);
+      expect(
+        (await titles.loadPoster(item))?.stage,
+        PosterStage.originalAfterMissing,
+      );
+      expectAnonymous([small, original]);
+    },
+  );
+
+  test(
+    'redirect checks decoded credentials before sending any traffic',
+    () async {
+      final mapper = XtreamMapper(Shelf.movies, false, login);
+      db.beginSection(LibraryKind.movies)
+        ..stage([
+          mapper.parse(
+            jsonEncode({
+              'stream_id': 1,
+              'name': 'Movie',
+              'stream_icon': '/a.jpgv',
+            }),
+          ),
+        ])
+        ..commit();
+      await Future<void>.delayed(Duration.zero);
+      await vault.replace(
+        ProviderCredentials(login.server, 'two words', login.password),
+      );
+      final item = catalogue.read(Shelf.movies, 0, 1).items.single;
+      reply = (_) => _redirect('/one/two%20words.jpgv');
+      expect(
+        (await titles.loadPoster(item))?.failure,
+        PosterCause.privateReference,
+      );
+      expectAnonymous(['https://provider.invalid/a.jpgv']);
+    },
+  );
+
+  test(
     'a thumbnail follows relative and cross-host HTTPS hops only once',
     () async {
       final item = await saved();
       const last = 'https://static.example.org/card.jpg';
       reply = (request) => switch (request.uri.path) {
-        '/t/p/w500/Fixture.jpg' => _redirect('../new/Fixture.jpg'),
-        '/t/p/new/Fixture.jpg' => _redirect(last),
+        '/t/p/w500/Fixture.jpg' => _redirect('new/Fixture.jpg'),
+        '/t/p/w500/new/Fixture.jpg' => _redirect(last),
         '/card.jpg' => _reply(200, [42]),
         _ => throw NetworkFailure.invalidResponse,
       };
@@ -110,7 +211,7 @@ void main() {
       expect(result!.stage, PosterStage.thumbnail);
       expect(result.bytes, [42]);
       expect(await titles.poster(item), [42]);
-      expectAnonymous([_small, '$_service/new/Fixture.jpg', last]);
+      expectAnonymous([_small, '$_service/w500/new/Fixture.jpg', last]);
     },
   );
 
@@ -128,14 +229,24 @@ void main() {
         ('/example-user/card.jpg', 'AR220'),
         ('/example-password.jpg', 'AR220'),
         ('/path%2Fitem.png', 'AR222'),
+        ('../new/Fixture.jpg', 'AR222'),
+        ('/safe/../card.jpgv', 'AR222'),
+        ('/%2e%2e/card.jpgv', 'AR222'),
+        ('/art/abc%2520def.jpgv', 'AR222'),
+        ('/art/signed%20key.jpgv', 'AR222'),
+        ('/art/api%20key.jpgv', 'AR222'),
+        ('/art/%0acard.jpgv', 'AR222'),
+        ('/art/bad%20file.jpgv#x', 'AR222'),
         ('/%61.jpg', 'AR222'),
         ('/path//item.png', 'AR222'),
         ('/bad.php', 'AR222'),
         ('https://@static.example.org/card.jpg', 'AR222'),
         ('https://user@static.example.org/card.jpg', 'AR222'),
         ('https://static.example.org:/card.jpg', 'AR222'),
-        ('https://static.example.org:444/card.jpg', 'AR222'),
-        ('https://127.0.0.1/card.jpg', 'AR222'),
+        ('https://static.example.org:444/card.jpg', 'AR235'),
+        ('https://127.0.0.1/card.jpg', 'AR234'),
+        ('https://0x7f.0.0.1/card.jpg', 'AR233'),
+        ('https://[::1]/card.jpg', 'AR234'),
         ('https://host.local/card.jpg', 'AR222'),
         ('https://localhost/card.jpg', 'AR222'),
         ('https://bad\\host.org/card.jpg', 'AR222'),
@@ -221,6 +332,41 @@ void main() {
     expectAnonymous([_small]);
   });
 
+  test(
+    'anonymous literals survive mapping and storage only as static posters',
+    () async {
+      const ipv6 = 'http://[2606:4700:4700::1111]/one.jpg';
+      const ipv4 = 'https://93.184.216.34/two.png';
+      expect(ListingRow.publicArtwork(ipv6), isFalse);
+      final mapper = XtreamMapper(Shelf.movies, false, login);
+      const refs = [
+        ipv6,
+        ipv4,
+        '$ipv6?token=marker',
+        'http://[:::]/a.jpg',
+        'https://[2606:4700:4700::1111]/example-password.jpg',
+      ];
+      db.beginSection(LibraryKind.movies)
+        ..stage([
+          for (final (i, ref) in refs.indexed)
+            mapper.parse(
+              jsonEncode({
+                'stream_id': i,
+                'name': 'Film $i',
+                'stream_icon': ref,
+              }),
+            ),
+        ])
+        ..commit();
+      await Future<void>.delayed(Duration.zero);
+      final items = catalogue.read(Shelf.movies, 0, refs.length).items;
+      for (final (i, item) in items.indexed) {
+        expect(await titles.poster(item), i < 2 ? [1] : isNull);
+      }
+      expectAnonymous([ipv6, ipv4]);
+    },
+  );
+
   test('only original poster keys on the exact service get a width', () async {
     const unchanged = [
       '$_service/w342/Fixture.jpg',
@@ -281,10 +427,12 @@ void main() {
     const badPort = '9999999999999999999999999999999999999999';
     const paths = [
       (null, null),
-      ('http://static.example.org:81/img.jpg', 'AR121'),
-      ('https://static.example.org:9443/img.jpg', 'AR121'),
+      ('http://static.example.org:81/img.jpg', 'AR131'),
+      ('https://static.example.org:9443/img.jpg', 'AR131'),
       ('https://static.example.org:$badPort/img.jpg', 'AR119'),
-      ('https://127.0.0.1/img.jpg', 'AR121'),
+      ('https://0177.0.0.1/img.jpg', 'AR129'),
+      ('https://[::1]/img.jpg', 'AR130'),
+      ('https://127.0.0.1/img.jpg', 'AR130'),
     ];
     final stale = await saved();
     db.beginSection(LibraryKind.movies)

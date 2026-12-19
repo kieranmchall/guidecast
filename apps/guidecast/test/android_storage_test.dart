@@ -4,7 +4,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:account_application/account_application.dart';
+import 'package:account_domain/account_domain.dart';
 import 'package:database_core/database_core.dart';
+import 'package:database_sqlite/database_sqlite.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, MethodCall, MethodChannel, PlatformException;
@@ -22,6 +24,7 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
+import 'package:vault_platform/vault_platform.dart';
 import 'package:vault_testing/vault_testing.dart';
 
 void main() {
@@ -29,6 +32,7 @@ void main() {
   const channel = MethodChannel('guidecast.android/storage');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  group('offline restore', () => _restoreTests(channel));
   const marker = 'injected-private-marker';
   PlatformException failure(String code) =>
       PlatformException(code: code, message: marker, details: marker);
@@ -396,5 +400,191 @@ void main() {
     await key(tester, LogicalKeyboardKey.select);
     expect(matched, [true, true]);
     expect(find.textContaining('Sign-in rejected'), findsOneWidget);
+  });
+}
+
+void _restoreTests(MethodChannel channel) {
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  const marker = 'synthetic-private-detail';
+  late Directory home;
+  late Uint8List? saved;
+  late int requests, writes;
+  String? fault;
+  setUp(() {
+    home = Directory.systemTemp.createTempSync('tv_restore_');
+    requests = writes = 0;
+    saved = null;
+    fault = null;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final args = call.arguments as Map<Object?, Object?>;
+      expect(args['slot'] == 'login', isTrue);
+      if (fault == 'reply') return marker;
+      if (fault case final code?) {
+        throw PlatformException(code: code, message: marker, details: marker);
+      }
+      if (call.method == 'replace') {
+        writes++;
+        saved = Uint8List.fromList(args['record'] as Uint8List);
+        return Uint8List(0);
+      }
+      expect(call.method, 'read');
+      if (saved == null) throw PlatformException(code: 'missing');
+      return saved;
+    });
+  });
+  tearDown(() {
+    messenger.setMockMethodCallHandler(channel, null);
+    home.deleteSync(recursive: true);
+  });
+
+  // The mock method handler normally makes mutable copies. Exercise the
+  // engine's read-only reply contract explicitly at the transport boundary.
+  CredentialVault readOnlyVault(VaultAccount account) =>
+      createAndroidVault(account, (action, id, slot, record) async {
+        expect(slot, 'login');
+        if (action == 'replace') {
+          writes++;
+          saved = Uint8List.fromList(record!);
+          return Uint8List(0).asUnmodifiableView();
+        }
+        expect(action, 'read');
+        return (saved ?? (throw VaultFailure.missing)).asUnmodifiableView();
+      });
+
+  AccountHost open({bool immutable = false}) {
+    final host = AccountHost(
+      home,
+      openVault: immutable ? readOnlyVault : openAndroidVault,
+      connect: (policy) => ScopedNetworkClient(
+        FakeNetworkTransport((_, _) {
+          requests++;
+          return NetworkResponse(
+            200,
+            NetworkHeaders({}),
+            Stream.value(
+              utf8.encode('{"user_info":{"status":"Active","auth":1}}'),
+            ),
+          );
+        }),
+        policy,
+        NetworkLimits(maxRetries: 0),
+      ),
+    );
+    addTearDown(host.close);
+    return host;
+  }
+
+  const login = Login('https://example.invalid', 'viewer', marker);
+
+  test('read-only channel reply restores a valid record offline', () async {
+    saved = utf8.encode(jsonEncode([login.address, login.username, marker]));
+    final result = await open(immutable: true).signIn.restore();
+    expect(result is SignInFailed ? result.storage?.code : null, isNull);
+    expect(result, isA<SignedIn>());
+    expect(requests, 0);
+  });
+
+  test(
+    'read-only save reply and immediate read survive offline reopen',
+    () async {
+      final first = open(immutable: true);
+      expect(await first.signIn.restore(), isA<NeedsSetup>());
+      expect(await first.signIn(login), isA<SignedIn>());
+      final account = first.account;
+      final library = first.libraryId;
+      final vault = readOnlyVault(account);
+      addTearDown(vault.close);
+      expect((await vault.read(VaultKey.login)).library?.id == library, isTrue);
+      // Simulate a first import failing after staging its first page.
+      final path = '${home.path}/$library.sqlite';
+      final database = openLocalDatabase(path);
+      database.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Uncommitted')])
+        ..rollback();
+      database.close();
+      first.close();
+      final next = open(immutable: true);
+      expect(await next.signIn.restore(), isA<SignedIn>());
+      expect(
+        next.account.id == account.id && next.libraryId == library,
+        isTrue,
+      );
+      final reopened = openLocalDatabase(path);
+      addTearDown(reopened.close);
+      expect(reopened.count(LibraryKind.movies), isNull);
+      expect((requests, writes), (1, 1));
+    },
+  );
+
+  test('recover original login after each redacted restore failure', () async {
+    final first = open();
+    expect(await first.signIn(login), isA<SignedIn>());
+    final library = first.libraryId;
+    first.close();
+    final host = open();
+    for (final entry in {
+      'reply': 'SI111',
+      'fileAccess': 'SI112',
+      'fileDenied': 'SI113',
+      'fileRead': 'SI114',
+      'envelope': 'SI116',
+      'keyMissing': 'SI117',
+      'keyDenied': 'SI118',
+      'keyAccess': 'SI119',
+      'authentication': 'SI121',
+      'decrypt': 'SI122',
+      'failed': 'SI105',
+      marker: 'SI105',
+    }.entries) {
+      fault = entry.key;
+      final failure = await host.signIn.restore() as SignInFailed;
+      expect(failure.storage?.code, entry.value);
+      expect(failure.storage.toString(), isNot(contains(marker)));
+      fault = null;
+      expect(await host.signIn.restore(), isA<SignedIn>());
+      expect(host.libraryId == library, isTrue);
+    }
+    messenger.setMockMethodCallHandler(channel, null);
+    final disconnected = await host.signIn.restore() as SignInFailed;
+    expect(disconnected.storage?.code, 'SI110');
+  });
+
+  test(
+    'damaged data or a missing reply during recovery cannot replace the login',
+    () async {
+      final host = open();
+      expect(await host.signIn(login), isA<SignedIn>());
+      final library = host.libraryId;
+      final original = saved;
+      saved = Uint8List.fromList([255]);
+      final corrupt = await host.signIn.restore() as SignInFailed;
+      expect(corrupt.storage?.code, 'SI124');
+      saved = null;
+      final missing = await host.signIn.restore() as SignInFailed;
+      expect(missing.storage?.code, 'SI104');
+      saved = original;
+      expect(await host.signIn.restore(), isA<SignedIn>());
+      expect(host.libraryId == library, isTrue);
+      expect((requests, writes), (1, 1));
+    },
+  );
+
+  test('failed saves never become authenticated sessions', () async {
+    final host = open();
+    for (final entry in {
+      'fileWrite': 'SI315',
+      'keyCreate': 'SI320',
+      'encrypt': 'SI323',
+      'fileDenied': 'SI313',
+      'failed': 'SI305',
+    }.entries) {
+      fault = entry.key;
+      final result = await host.signIn(login) as SignInFailed;
+      expect(result.storage?.code, entry.value);
+      expect(result.storage.toString(), isNot(contains(marker)));
+      expect(saved, isNull);
+    }
+    expect(writes, 0);
   });
 }

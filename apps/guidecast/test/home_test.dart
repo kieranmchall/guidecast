@@ -6,6 +6,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
+import 'package:flutter/gestures.dart' show Offset, PointerScrollEvent;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,7 @@ import 'package:guidecast/home.dart';
 import 'package:library_domain/home.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:playback_presentation/playback_presentation.dart';
 
 import 'home_fixture.dart';
 
@@ -78,6 +80,23 @@ final _red = base64Decode(
 final _blue = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAABgAAAAwCAYAAAALiLqjAAAAOklEQVR4nO3NMREAMAgAMbxUSf1LQUQrgYGF4zL8+olzM4pep2oOAAAAgDFAawAAAAAAAAAAAADWAB8mXuAIS3ZmPgAAAABJRU5ErkJggg==',
 );
+
+Future<void> captureHome(
+  WidgetTester tester,
+  String platform,
+  String stage,
+) async {
+  final folder = Platform.environment['GUIDECAST_EVIDENCE'];
+  if (folder == null) return;
+  final pending = captureImage(tester.element(find.byType(GcApp)));
+  await tester.runAsync(() async {
+    final image = await pending;
+    final data = await image.toByteData();
+    image.dispose();
+    await File('$folder/$platform-home-$stage.rgba.gz')
+        .writeAsBytes(gzip.encode(data!.buffer.asUint8List()));
+  });
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -345,6 +364,178 @@ void main() {
         await tester.pumpAndSettle();
       },
     );
+    LocalDatabase favouriteChannels(WidgetTester tester) {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      final dir = Directory.systemTemp.createTempSync('home_live_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final db = tv
+          ? MemoryDatabase()
+          : openLocalDatabase('${dir.path}/library.sqlite');
+      for (final kind in LibraryKind.values) {
+        db.beginSection(kind).commit(success: _now);
+      }
+      const live = LibraryKind.live;
+      db.beginSection(live)
+        ..stage([
+          GroupRow('g', 'Local channels'),
+          for (var i = 0; i < 32; i++)
+            ListingRow('$i', 'Station $i', groups: ['g']),
+        ])
+        ..commit(success: _now);
+      for (var i = 0; i < 32; i += 2) {
+        db.save(LibraryKey(live, '$i'), enabled: true);
+      }
+      return db;
+    }
+
+    for (final wheel in [false, true]) {
+      testWidgets(
+        '$platform restores the same favourite after ${wheel ? "wheel scrolling" : "an earlier removal"}',
+        (tester) async {
+          final db = favouriteChannels(tester);
+          final player = await mountHome(
+            tester,
+            tv,
+            db,
+            FakeNetworkTransport((_, _) => throw NetworkFailure.offline),
+          );
+          final opener = find.widgetWithText(GcChannelCard, 'Station 2');
+          tester.widget<GcChannelCard>(opener).focusNode!.requestFocus();
+          await tester.pumpAndSettle();
+          if (wheel) {
+            await tester.sendEventToBinding(
+              PointerScrollEvent(
+                position: tester.getCenter(opener),
+                scrollDelta: const Offset(100000, 0),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(opener.hitTestable(), findsNothing);
+          }
+          await tester.sendKeyEvent(
+            tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+          );
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<PlaybackOverlay>(find.byType(PlaybackOverlay))
+                .information
+                ?.identity,
+            'Station 2',
+          );
+          await tester.pump(GcVideoSlot.inactivity);
+          await tester.pumpAndSettle();
+          if (tv) {
+            await tester.binding.handlePopRoute();
+          } else {
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          }
+          await tester.pumpAndSettle();
+          if (!wheel) {
+            db.save(LibraryKey(LibraryKind.live, '0'), enabled: false);
+            await tester.pumpAndSettle();
+          }
+          await tester.tap(find.byTooltip('Home'));
+          await tester.pumpAndSettle();
+          expect(opener.hitTestable(), findsOneWidget);
+          expect(
+            tester.widget<GcChannelCard>(opener).focusNode!.hasPrimaryFocus,
+            isTrue,
+          );
+          expect(player.commands, ['open', 'stop']);
+          await tester.pumpWidget(
+            const GcApp(home: GcStatus(message: 'Closed')),
+          );
+          await tester.pumpAndSettle();
+        },
+      );
+    }
+
+    testWidgets('$platform Home opens the chosen favourite in the live group', (
+      tester,
+    ) async {
+      final db = favouriteChannels(tester);
+      const live = LibraryKind.live;
+      final network = FakeNetworkTransport(
+        (_, _) => throw NetworkFailure.offline,
+      );
+      final player = await mountHome(tester, tv, db, network);
+      Future<void> press(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+
+      Finder card(int id) => find.widgetWithText(GcChannelCard, 'Station $id');
+      tester.widget<GcChannelCard>(card(0)).focusNode!.requestFocus();
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 10; i++) {
+        await press(LogicalKeyboardKey.arrowRight);
+      }
+      expect(
+        tester.widget<GcChannelCard>(card(20)).focusNode!.hasPrimaryFocus,
+        isTrue,
+      );
+      expect(player.commands, isEmpty);
+      await press(tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter);
+      PlaybackOverlay overlay() =>
+          tester.widget<PlaybackOverlay>(find.byType(PlaybackOverlay));
+      expect(overlay().information?.identity, 'Station 20');
+      expect(player.commands, ['open']);
+      expect(overlay().switching, isNotNull);
+      db.save(LibraryKey(live, '30'), enabled: false);
+      await tester.pumpAndSettle();
+      expect(player.commands, ['open']);
+      await press(LogicalKeyboardKey.arrowDown);
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pumpAndSettle();
+      expect(overlay().information?.identity, 'Station 22');
+      expect(player.commands, ['open', 'stop', 'open']);
+      await tester.pump(GcVideoSlot.inactivity);
+      await tester.pumpAndSettle();
+      if (tv) {
+        await tester.binding.handlePopRoute();
+      } else {
+        await press(LogicalKeyboardKey.escape);
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(PlaybackOverlay), findsNothing);
+      final grid = tester.widget<GcTimeline>(find.byType(GcTimeline));
+      expect(
+        grid.rows.map((row) => row.label),
+        containsAll(['Station 20', 'Station 22']),
+      );
+      expect(grid.rows.any((row) => row.label == 'Station 21'), isFalse);
+      expect(grid.rows.singleWhere((row) => row.playing).label, 'Station 22');
+      expect(
+        grid.rows
+            .singleWhere((row) => row.cells.any((cell) => cell.selected))
+            .label,
+        'Station 20',
+      );
+      expect(grid.focusNode.hasPrimaryFocus, isTrue);
+      expect(find.text('Favourites'), findsOneWidget);
+      expect(find.text('Local channels'), findsOneWidget);
+      await captureHome(tester, platform, 'group');
+      expect(find.byTooltip('Movies'), findsOneWidget);
+      expect(player.commands, ['open', 'stop', 'open']);
+      await tester.tap(find.byTooltip('Home'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<GcChannelCard>(card(20)).focusNode!.hasPrimaryFocus,
+        isTrue,
+      );
+      expect(player.commands, ['open', 'stop', 'open', 'stop']);
+      await tester.tap(find.widgetWithText(GcNavigationItem, 'Live TV'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PlaybackOverlay), findsNothing);
+      expect(player.commands, ['open', 'stop', 'open', 'stop']);
+      await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      await tester.pumpAndSettle();
+    });
     testWidgets(
       '$platform signed-in Home is local until activation and restores the opener',
       (tester) async {
@@ -361,19 +552,6 @@ void main() {
           (_, _) => throw NetworkFailure.offline,
         );
         final player = await mountHome(tester, tv, db, network);
-
-        Future<void> capture(String stage) async {
-          final folder = Platform.environment['GUIDECAST_EVIDENCE'];
-          if (folder == null) return;
-          final pending = captureImage(tester.element(find.byType(GcApp)));
-          await tester.runAsync(() async {
-            final image = await pending;
-            final data = await image.toByteData();
-            image.dispose();
-            await File('$folder/$platform-home-$stage.rgba.gz')
-                .writeAsBytes(gzip.encode(data!.buffer.asUint8List()));
-          });
-        }
 
         Future<void> tap(Finder target) async {
           await tester.ensureVisible(target);
@@ -395,7 +573,7 @@ void main() {
         Finder tile(HomeShelf value, String title) => find.descendant(
           of: shelf(value),
           matching: find.widgetWithText(
-            value == HomeShelf.channels ? GcTile : GcPosterCard,
+            value == HomeShelf.channels ? GcChannelCard : GcPosterCard,
             title,
           ),
         );
@@ -406,7 +584,7 @@ void main() {
         Future<void> returnTo(Finder opener) async {
           await back();
           expect(switch (tester.widget(opener)) {
-            GcTile(:final focusNode) ||
+            GcChannelCard(:final focusNode) ||
             GcPosterCard(:final focusNode) => focusNode!.hasPrimaryFocus,
             _ => false,
           }, isTrue);
@@ -435,7 +613,7 @@ void main() {
 
         checkHome();
         expect(find.byType(GcShelf), findsNothing);
-        await capture('empty');
+        await captureHome(tester, platform, 'empty');
         expect(player.commands, isEmpty);
         expect(network.requests, 0);
         _publish(db);
@@ -445,7 +623,7 @@ void main() {
         }
         checkHome();
         expect(find.byType(GcShelf), findsNWidgets(HomeShelf.values.length));
-        await capture('populated');
+        await captureHome(tester, platform, 'populated');
         expect(player.commands, isEmpty);
         expect(network.requests, 0);
         final favourite = tile(HomeShelf.movies, 'The crossing');
@@ -477,7 +655,7 @@ void main() {
           find.widgetWithText(GcButton, 'Resume from 03:00'),
           findsOneWidget,
         );
-        await capture('episode');
+        await captureHome(tester, platform, 'episode');
         await returnTo(episode);
         final movie = unfinished('The crossing');
         await tap(movie);
@@ -488,12 +666,37 @@ void main() {
 
         final channel = tile(HomeShelf.channels, 'Coast TV');
         await tap(channel);
+        expect(find.byType(PlaybackOverlay), findsOneWidget);
+        expect(find.text('Synthetic picture'), findsOneWidget);
+        expect(player.commands, ['open']);
+        await captureHome(tester, platform, 'full-screen');
+        await tester.pump(GcVideoSlot.inactivity);
+        await tester.pumpAndSettle();
+        await back();
+        expect(find.byType(PlaybackOverlay), findsNothing);
         expect(find.byType(GcTimeline), findsOneWidget);
         expect(find.text('Synthetic picture'), findsOneWidget);
         expect(player.commands, ['open']);
-        expect(find.byTooltip('Back to Home'), findsOneWidget);
-        await capture('preview');
-        await returnTo(channel);
+        expect(find.byTooltip('Home'), findsOneWidget);
+        final pane = tester.widget<GcGroupsPane>(find.byType(GcGroupsPane));
+        expect(pane.selected, LibraryPage.favourites);
+        expect(
+          tester
+              .widget<GcTimeline>(find.byType(GcTimeline))
+              .focusNode
+              .hasPrimaryFocus,
+          isTrue,
+        );
+        await captureHome(tester, platform, 'preview');
+        Future<void> homeFromGuide() async {
+          await tap(find.byTooltip('Home'));
+          expect(
+            tester.widget<GcChannelCard>(channel).focusNode!.hasPrimaryFocus,
+            isTrue,
+          );
+        }
+
+        await homeFromGuide();
         expect(player.commands, ['open', 'stop']);
 
         await tap(movie);
@@ -562,10 +765,12 @@ void main() {
         expect(player.commands.last, 'stop');
         expect(find.text('Synthetic picture'), findsNothing);
         expect(find.textContaining('Coast TV'), findsNothing);
+        expect(find.textContaining('Stream refused'), findsOneWidget);
+        await back();
         db.unlockGroup(live);
         await tester.pumpAndSettle();
         expect(player.commands.last, 'stop');
-        await returnTo(channel);
+        await homeFromGuide();
         // The provider replaced the episode under the same stream ID
         // while its details were open. Old buttons must not dispatch.
         await tap(episode);

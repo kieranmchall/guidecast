@@ -322,6 +322,34 @@ void main() {
       }
     });
   }
+  for (final value in ['YES', 'NO']) {
+    test('legacy cache hint $value plays HLS without a TS fallback', () async {
+      playlistOverride =
+          '#EXTM3U\n#EXT-X-TARGETDURATION:6\n'
+          '#EXT-X-ALLOW-CACHE:$value\n#EXTINF:6,\n/stream.ts\n#EXT-X-ENDLIST\n';
+      final session = create(createMpvPlayer(policy, silent: true));
+      expect(await start(session, '7'), LiveStatus.playing);
+      expect(requests, ['/live/test/synthetic/7.m3u8', '/stream.ts']);
+    });
+  }
+  test('legacy cache hint cannot authorise a different media origin', () async {
+    final target = fixtureDestination(base.port);
+    final only = FixtureOnly(base, target);
+    playlistOverride =
+        '#EXTM3U\n#EXT-X-TARGETDURATION:15\n'
+        '#EXT-X-ALLOW-CACHE:YES\n#EXTINF:15,\n$target\n#EXT-X-ENDLIST\n';
+    await IOOverrides.runWithIOOverrides(() async {
+      final engine = createMpvPlayer(policy, silent: true);
+      addTearDown(engine.dispose);
+      final session = PlaybackSession(
+        XtreamLive(engine, vault, policy, db, interactive: true),
+      );
+      addTearDown(session.dispose);
+      expect(await start(session, '7'), LiveStatus.blocked);
+    }, only);
+    expect(only.pinned, 0);
+    expect(requests, ['/live/test/synthetic/7.m3u8']);
+  });
   for (final (playlist, cause) in [
     (null, null),
     (timed, null),

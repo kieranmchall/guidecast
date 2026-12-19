@@ -240,12 +240,7 @@ final class _SavedSubtitles {
 
     try {
       validate();
-      final SubtitleChoice? choice;
-      try {
-        choice = _db.subtitleChoices.read(key);
-      } catch (error) {
-        throw _failure(error, writing: false);
-      }
+      final choice = _readChoice(_db, key);
       if (choice == null) throw SubtitleSearchProblem.readChoiceDenied;
       if (!choice.selected) return;
       session._selections?.preferSavedSubtitle();
@@ -327,7 +322,17 @@ final class _SavedSubtitles {
     }
   }
 
-  SubtitleSearchProblem _failure(Object error, {required bool writing}) {
+  // Map at the read boundary. The final binding check runs inside the
+  // player's attachment callback, which treats untyped errors as file failures.
+  static SubtitleChoice? _readChoice(LocalDatabase db, SubtitleKey key) {
+    try {
+      return db.subtitleChoices.read(key);
+    } catch (error) {
+      throw _failure(error, writing: false);
+    }
+  }
+
+  static SubtitleSearchProblem _failure(Object error, {required bool writing}) {
     final (read, save) = switch (error) {
       DatabaseFailure.invalid => (
         SubtitleSearchProblem.readChoiceInvalid,

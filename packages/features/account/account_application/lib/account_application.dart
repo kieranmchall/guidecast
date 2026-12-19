@@ -23,15 +23,100 @@ final class SignInFailed extends SignInResult {
   final SignInFailure reason;
 }
 
+/// The startup host has no open session. Only a confirmed, full local
+/// reset may retire an unreadable login without first unlocking its library.
+abstract interface class StartupReset {
+  bool get pending;
+  Future<void> erase();
+}
+
+enum ResetStage {
+  interrupted('0'),
+  inspect('1'),
+  mark('2'),
+  library('3'),
+  vault('4'),
+  verify('5'),
+  finish('6'),
+  unknown('9');
+
+  const ResetStage(this.digit);
+  final String digit;
+}
+
+enum ResetCause {
+  pending('0'),
+  denied('1'),
+  unavailable('2'),
+  invalid('3'),
+  missing('4'),
+  failed('5'),
+  closed('6'),
+  incomplete('7'),
+  files('8'),
+  unknown('9'),
+  changed('10'),
+  busy('11');
+
+  const ResetCause(this.digit);
+  final String digit;
+}
+
+final class ResetBlocked extends SignInResult implements Exception {
+  const ResetBlocked(this.stage, this.cause);
+  final ResetStage stage;
+  final ResetCause cause;
+  String get code => 'SR${stage.digit}${cause.digit}';
+}
+
 final class SignIn {
-  const SignIn(this._repository);
+  const SignIn(this._repository, {StartupReset? reset}) : _reset = reset;
   final AccountRepository _repository;
+  final StartupReset? _reset;
+
+  bool get canReset => _reset != null;
+
+  ResetBlocked? _blocked() {
+    try {
+      if (_reset?.pending ?? false) {
+        return const ResetBlocked(ResetStage.interrupted, ResetCause.pending);
+      }
+      return null;
+    } on ResetBlocked catch (failure) {
+      return failure;
+    } catch (_) {
+      return const ResetBlocked(ResetStage.inspect, ResetCause.unknown);
+    }
+  }
+
+  Future<SignInResult> eraseAfterConfirmation() async {
+    try {
+      final reset = _reset;
+      if (reset == null) {
+        return const ResetBlocked(ResetStage.mark, ResetCause.unavailable);
+      }
+      await reset.erase();
+      return const NeedsSetup();
+    } on SignInFailure catch (failure) {
+      return ResetBlocked(
+        ResetStage.inspect,
+        failure == SignInFailure.cancelled
+            ? ResetCause.changed
+            : ResetCause.unknown,
+      );
+    } on ResetBlocked catch (failure) {
+      return failure;
+    } catch (_) {
+      return const ResetBlocked(ResetStage.unknown, ResetCause.unknown);
+    }
+  }
 
   Future<SignInResult> restore() async {
     try {
-      return await _repository.restore()
-          ? const SignedIn()
-          : const NeedsSetup();
+      if (_blocked() case final blocked?) return blocked;
+      final restored = await _repository.restore();
+      if (_blocked() case final blocked?) return blocked;
+      return restored ? const SignedIn() : const NeedsSetup();
     } on LoginStorageError catch (error) {
       return SignInFailed(error.reason, storage: error);
     } on SignInFailure catch (failure) {
@@ -43,6 +128,7 @@ final class SignIn {
 
   Future<SignInResult> call(Login input, {String? approvedOrigin}) async {
     try {
+      if (_blocked() case final blocked?) return blocked;
       final login = input.validate();
       final origin = login.insecureOrigin;
       if (origin != null && approvedOrigin != origin)

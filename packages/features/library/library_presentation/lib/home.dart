@@ -60,8 +60,14 @@ final class _Failed extends _Intent {
 typedef _View = ({HomePage page, SearchFailure? activation, Object generation});
 
 final class _HomeBloc extends Bloc<_Intent, _View> {
-  _HomeBloc(ObserveHome feed)
-    : super((page: feed.read(), activation: null, generation: Object())) {
+  _HomeBloc(ObserveHome feed, int? channelIndex)
+    : super((
+        page: channelIndex == null
+            ? feed.read()
+            : feed.restoreChannel(channelIndex),
+        activation: null,
+        generation: Object(),
+      )) {
     on<_Intent>((event, emit) {
       if (_closed) return;
       if (event is _Reveal) {
@@ -124,8 +130,13 @@ final class _HomeBloc extends Bloc<_Intent, _View> {
   }
 }
 
+/// Remember the opener across a visit to Live TV without holding a listing.
+final class HomeChannelMemory {
+  ({int index, String id, GcResultMemory position})? _opener;
+}
+
 /// Personal shelves complement the shell's always-available destinations.
-/// The host owns detail and preview routes. Only explicit presses reach it.
+/// The host owns detail and playback routes. Only explicit presses reach it.
 class HomeShelves extends StatefulWidget {
   HomeShelves({
     required this.feed,
@@ -133,11 +144,17 @@ class HomeShelves extends StatefulWidget {
     required this.open,
     required this.poster,
     this.status,
+    this.channels,
   }) : super(key: ValueKey(feed));
   final ObserveHome feed;
   final GcPosterLoader Function(HomeCard) poster;
   final FocusNode fallback;
   final Widget? status;
+  final ({
+    HomeChannelMemory memory,
+    void Function(String id, String title, int index) open,
+  })?
+  channels;
   final Future<void> Function(BuildContext, HomeCard) open;
 
   @override
@@ -145,7 +162,7 @@ class HomeShelves extends StatefulWidget {
 }
 
 class _HomeState extends State<HomeShelves> {
-  late final _bloc = _HomeBloc(widget.feed);
+  late final _HomeBloc _bloc;
   final _positions = <HomeShelf, GcResultMemory>{};
   ({HomeShelf shelf, int index, HomeCard card, Object generation})? _retained;
   // Reuse unchanged cards as Search does. Rebuilding a focused ring on
@@ -160,6 +177,22 @@ class _HomeState extends State<HomeShelves> {
   @override
   void initState() {
     super.initState();
+    final memory = widget.channels?.memory;
+    final opener = memory?._opener;
+    _bloc = _HomeBloc(widget.feed, opener?.index);
+    if (memory != null && opener != null) {
+      memory._opener = null;
+      // Removing a neighbour can move the opener within the accessible window.
+      final row = _bloc.state.page.rows[HomeShelf.channels];
+      if (row != null) {
+        for (final (index, card) in row.cards.indexed) {
+          if (card.item.id != opener.id) continue;
+          _positions[HomeShelf.channels] = opener.position;
+          _restore = _Open(HomeShelf.channels, card, row.offset + index);
+          break;
+        }
+      }
+    }
     _requests = _bloc._requests.stream.listen(_open);
   }
 
@@ -175,7 +208,22 @@ class _HomeState extends State<HomeShelves> {
     _opening = true;
     try {
       _positions[request.shelf]?.reveal?.call(request.index);
-      await widget.open(context, request.card);
+      final channels = widget.channels;
+      if (channels != null && request.shelf == HomeShelf.channels) {
+        // Home and the Favourites guide read the same ordered projection.
+        // A refresh can move a validated card inside this window.
+        final row = _bloc.state.page.rows[request.shelf]!;
+        final index = row.offset + row.cards.indexOf(request.card);
+        final id = request.card.item.id;
+        channels.open(id, request.card.title, index);
+        channels.memory._opener = (
+          index: index,
+          id: id,
+          position: _positions[request.shelf]!,
+        );
+      } else {
+        await widget.open(context, request.card);
+      }
     } catch (error) {
       if (mounted) {
         _bloc.add(
@@ -209,6 +257,7 @@ class _HomeState extends State<HomeShelves> {
         fallback: widget.fallback,
         memory: _positions.putIfAbsent(shelf, GcResultMemory.new),
         posters: shelf != HomeShelf.channels,
+        channelPreview: shelf == HomeShelf.channels,
         complete: row.complete,
         feed: _ShelfResults(
           row.count,
@@ -256,13 +305,12 @@ class _HomeState extends State<HomeShelves> {
     final anchor = (shelf, card.item, card.episode);
     final node = _focus.putIfAbsent(anchor, FocusNode.new);
     if (card.item.family == GroupFamily.live) {
-      return GcTile(
-        inRow: true,
+      return GcChannelCard(
+        preview: true,
         key: ValueKey(node),
         focusNode: node,
         label: card.title,
-        detail: 'Live TV · Preview',
-        symbol: GcSymbol.live,
+        detail: 'Watch live',
         onPressed: () => _bloc.add(_Open(shelf, card, index)),
       );
     }

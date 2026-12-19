@@ -5,10 +5,17 @@ part of 'catalogue_presentation.dart';
 GcPosterArtwork? posterArtwork(PosterResult? result) {
   if (result == null) return null;
   final stage = result.stage;
-  final cause = result.failure ?? PosterCause.corrupt;
+  final priorFailure = result.displayFailure;
   return (
-    bytes: result.bytes,
-    explainFailure: () {
+    bytes: priorFailure == null ? result.bytes : null,
+    explainFailure: ([failure]) {
+      final cause =
+          priorFailure ??
+          switch (failure) {
+            GcPosterFailure.animated => PosterCause.animatedImage,
+            GcPosterFailure.oversized => PosterCause.oversized,
+            GcPosterFailure.malformed || null => PosterCause.corrupt,
+          };
       final subject = stage == PosterStage.thumbnail ? 'Thumbnail' : 'Poster';
       final reason = switch (cause) {
         PosterCause.missing => 'is missing. Refresh the library later.',
@@ -30,9 +37,27 @@ GcPosterArtwork? posterArtwork(PosterResult? result) {
         PosterCause.redirectDowngrade =>
           'redirect would use HTTP. Ask your provider for a secure link.',
         PosterCause.redirectAmbiguous => 'redirect has no clear destination. Ask your provider for a direct link.',
+        PosterCause.invalidLiteral =>
+          'uses an invalid IP address. Contact your provider.',
+        PosterCause.restrictedLiteral =>
+          'uses a non-public IP address. Contact your provider.',
+        PosterCause.posterPort =>
+          'uses a blocked web port. Contact your provider.',
+        PosterCause.providerMismatch =>
+          'does not match the approved provider. Contact your provider.',
+        PosterCause.redirectInvalidLiteral => 'redirect uses an invalid IP address. Ask your provider for a direct link.',
+        PosterCause.redirectRestrictedLiteral => 'redirect uses a non-public IP address. Ask your provider for a direct link.',
+        PosterCause.redirectPosterPort => 'redirect uses a blocked web port. Ask your provider for a direct link.',
+        PosterCause.redirectProviderMismatch => 'redirect conflicts with provider approval. Ask your provider for a direct link.',
         PosterCause.nonPublicAddress =>
           'server failed the public address check. Contact your provider.',
         PosterCause.noAddress => 'server could not be found. Try again later.',
+        PosterCause.importInvalid => 'link was rejected during import. Ask your provider for a direct image link.',
+        PosterCause.importPrivate => 'link may contain private data and was not saved. Contact your provider.',
+        PosterCause.unsupportedImage =>
+          'format is unsupported. Ask your provider for a static image.',
+        PosterCause.animatedImage =>
+          'has multiple frames. Ask your provider for a static image.',
         PosterCause.corrupt => 'could not be decoded. Refresh the library.',
         PosterCause.offline => 'download failed. Check your connection.',
         PosterCause.timeout => 'download timed out. Try again later.',

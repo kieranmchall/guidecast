@@ -756,6 +756,10 @@ void main() {
         await key(choose);
         expect(feed.calls, ['41']);
         expect(find.text('Connecting to channel…'), findsOneWidget);
+        bool playing() => tester
+            .widget<GcPlaybackInput>(find.byType(GcPlaybackInput))
+            .fullScreenPlaying;
+        expect(playing(), isFalse);
         expect(find.text('Exit playback'), findsOneWidget);
         feed.current.add(LiveEvent.playing);
         await tester.pumpAndSettle();
@@ -767,12 +771,15 @@ void main() {
         expect(feed.active, isTrue);
         expect(find.text('Exit playback'), findsNothing);
         await capture('playing');
+        expect(playing(), isTrue);
         feed.current.add(LiveEvent.buffering);
         await tester.pumpAndSettle();
         expect(find.text('Reconnecting…'), findsOneWidget);
+        expect(playing(), isFalse);
         feed.current.add(LiveEvent.failed);
         await tester.pumpAndSettle();
         await capture('retry');
+        expect(playing(), isFalse);
         await key(choose);
         expect(feed.calls, ['41', '41']);
         await key(LogicalKeyboardKey.escape);
@@ -783,6 +790,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Test signal'), findsOneWidget);
         expect(find.text('Harbour TV'), findsOneWidget);
+        expect(find.byType(GcPlaybackInput), findsNothing);
         await key(LogicalKeyboardKey.escape);
         expect(feed.active, isFalse);
         for (final refusal in {

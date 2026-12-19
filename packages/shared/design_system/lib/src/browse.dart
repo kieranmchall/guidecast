@@ -29,7 +29,7 @@ typedef _Entry = ({
 /// or decode only on its own placeholder, without carrying raw exceptions.
 typedef GcPosterArtwork = ({
   Uint8List? bytes,
-  String Function()? explainFailure,
+  String Function([GcPosterFailure? failure])? explainFailure,
 });
 
 abstract interface class GcPosterFeed implements GcListingFeed {
@@ -50,6 +50,7 @@ final class GcBrowseMemory {
   final _groupList = GlobalKey<_GroupListState>();
   final _nodes = <_Anchor, FocusNode>{};
   bool _inside = false;
+  bool Function(GuideBackButton, GuidePress)? _guideBack;
   bool back() => _inside && (_groupList.currentState?.focusAll() ?? false);
 
   void restore(FocusNode fallback) {
@@ -302,6 +303,12 @@ class _GroupListState extends State<_GroupList> {
   }
 
   KeyEventResult _move(int index, KeyEvent event) {
+    final button = event.guideButton;
+    if (button != null &&
+        button != GuideBackButton.left &&
+        _memory._guideBack?.call(button, event.guidePress) == true) {
+      return KeyEventResult.handled;
+    }
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final from = _pending ?? index;
     switch (event.logicalKey) {
@@ -468,6 +475,42 @@ class _GroupListState extends State<_GroupList> {
             ),
           );
     return _Scope(_memory, child: ListViewport(child: list));
+  }
+}
+
+enum GuideBackButton { left, escape, remote, browser }
+
+enum GuidePress { down, up, repeat, cancel }
+
+extension GuideBackEvent on KeyEvent {
+  GuideBackButton? get guideButton => switch (logicalKey) {
+    LogicalKeyboardKey.arrowLeft => GuideBackButton.left,
+    LogicalKeyboardKey.escape => GuideBackButton.escape,
+    LogicalKeyboardKey.goBack => GuideBackButton.remote,
+    LogicalKeyboardKey.browserBack => GuideBackButton.browser,
+    _ => null,
+  };
+
+  GuidePress get guidePress {
+    if (synthesized) return GuidePress.cancel;
+    if (this is KeyDownEvent) return GuidePress.down;
+    if (this is KeyUpEvent) return GuidePress.up;
+    return GuidePress.repeat;
+  }
+}
+
+extension GuideGroupInput on BuildContext {
+  // The grid and group list are siblings. Forward only events that reach
+  // this list, so a covered guide cannot intercept another route's Back.
+  VoidCallback? listenForGuideBack(
+    bool Function(GuideBackButton, GuidePress) handle,
+  ) {
+    final memory = _Scope.of(this);
+    if (memory == null) return null;
+    memory._guideBack = handle;
+    return () {
+      if (memory._guideBack == handle) memory._guideBack = null;
+    };
   }
 }
 
@@ -1049,8 +1092,8 @@ class _PosterState extends State<_Poster> {
   @override
   Widget build(BuildContext context) {
     final r = Roles.of(context);
-    Widget fallback(GcPosterArtwork? artwork) {
-      final explanation = artwork?.explainFailure?.call();
+    Widget fallback(GcPosterArtwork? artwork, [GcPosterFailure? failure]) {
+      final explanation = artwork?.explainFailure?.call(failure);
       final icon = Icon(
         Icons.movie_outlined,
         size: r.brandExtent,
@@ -1103,15 +1146,13 @@ class _PosterState extends State<_Poster> {
         final bytes = artwork?.bytes;
         if (bytes == null || bytes.isEmpty) return fallback(artwork);
         return Image(
-          image: ResizeImage(
-            MemoryImage(bytes),
-            width: browse.posterPixels,
-            height: browse.posterHeightPixels,
-            policy: ResizeImagePolicy.fit,
-          ),
+          image: _StaticPoster(bytes),
           fit: BoxFit.cover,
           excludeFromSemantics: true,
-          errorBuilder: (_, _, _) => fallback(artwork),
+          errorBuilder: (_, error, _) => fallback(
+            artwork,
+            error is GcPosterFailure ? error : GcPosterFailure.malformed,
+          ),
         );
       },
     );

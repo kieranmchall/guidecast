@@ -3,7 +3,10 @@
 Choose Live TV, a group and a current programme. The first activation
 starts a preview in the guide. Activate the same channel again to expand
 it, even while connecting. Moving focus leaves the current tune alone.
-In full screen, tap, Enter or Select reveals the controls. Back dismisses
+In full screen, tap, Enter or Select reveals the controls. Choose **Add to
+favourites** or **Remove from favourites** to update the playing channel.
+Focus stays on the action and the picture keeps playing. Switching channels
+updates the label to match the new channel. Back dismisses
 the overlay, then returns to the same guide row with playback continuing.
 Back in the guide stops the preview. Leaving Live TV also stops playback.
 Every tune rechecks visibility, including retries after catalogue refresh.
@@ -139,10 +142,15 @@ An unsuccessful check prevents service dispatch (OS630–OS636). A healthy
 shutdown preserves approved restart files. Without a service, or after the
 directory closes, the host retains any pending revocation and retries before
 closing the library database. The host refuses a replacement
-directory during cleanup, account changes and shutdown. If both durable
-revocation and private file cleanup fail through process exit, the pending
-state cannot survive in memory. Missing or damaged files leave
-the picture running and allow another explicit search.
+directory during cleanup, account changes and shutdown.
+
+Before allowing archive reuse, the SQLite adapter records an opaque
+generation and marks cleanup pending. Only the current owner can mark
+the session clean after successful shutdown. After an interruption or
+an overlapping launch, the next host retires the old links before reuse.
+If the private snapshot cannot be cleared or its adapter is absent,
+cleanup stays pending for a later authorised host. Missing or damaged
+files leave the picture running and allow another explicit search.
 
 While a video is playing, the archive host can keep exact bytes for up
 to eight attached tracks in memory. Reselecting a listed file after Off

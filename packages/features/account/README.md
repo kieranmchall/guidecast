@@ -19,6 +19,39 @@ failed validation leaves the library locked. A successful recovery retains
 the original library identifier, guide and PIN protections. No private
 keychain password is requested by the form.
 
+## Sign out before the library opens
+
+Use **Try again** to retry a saved-login read offline. **Sign out** uses
+the full local reset policy from **Forgot PIN**. It never unlocks a group
+or shows the old library. The confirmation lists what will be erased.
+**Cancel** has initial focus. Back and Cancel return to retry without changes.
+
+The installation has one local library at a time. An unreadable login may
+hide its random identifier. After confirmation, Guidecast marks sign-out
+pending for the installation, removes generated library files and SQLite
+sidecars in its private folder, clears the vault and verifies that the
+login, guide, PIN verifier and OpenSubtitles session are absent. A remaining
+session or a failed verification keeps setup locked until cleanup succeeds.
+Guidecast preserves the installation handle.
+It rejects a linked installation folder and checks the handle again after
+secure storage calls. The pending file becomes an opaque completion token
+in one rename. A confirmation from a previous recovery screen cannot erase
+the new account. A per-installation lock also covers ordinary sign-in,
+Settings replacement and sign-out. Each commit advances the token before
+touching the vault, so an interrupted write cannot revive a stale prompt.
+Validation and confirmation stay outside the lock. Initial setup and
+cancellation create no recovery files. A failed check leaves setup locked.
+The only additional persistent metadata is an empty lock file and a random
+generation ID. Neither contains a login or a provider address.
+
+After interruption, **Resume sign-out** asks for confirmation again.
+Codes beginning with `SR` identify the stage and cause. The first digit
+indicates interruption (0), inspection (1), marking (2), local files (3),
+vault clear (4), verification (5), completion (6) or unknown (9). The
+remaining digits distinguish pending (0), denial (1), unavailable storage
+(2), invalid data (3), missing data (4), failed storage (5), closed
+storage (6), incomplete cleanup (7), filesystem error (8), unknown (9), a stale request (10) or a reset in progress (11).
+
 ## OpenSubtitles in Settings
 
 The account editor exposes a separate **OpenSubtitles account** screen.

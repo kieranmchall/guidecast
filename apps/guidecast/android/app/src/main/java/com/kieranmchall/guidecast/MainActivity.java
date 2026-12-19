@@ -1,6 +1,7 @@
 package com.kieranmchall.guidecast;
 
 import android.content.Context;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
@@ -11,8 +12,6 @@ import io.flutter.plugin.common.MethodChannel;
 import io.flutter.plugin.common.StandardMethodCodec;
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Arrays;
 
 public final class MainActivity extends FlutterActivity {
@@ -22,8 +21,10 @@ public final class MainActivity extends FlutterActivity {
     protected void onCreate(Bundle state) {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         super.onCreate(state);
-        getWindow().getDecorView().setImportantForAutofill(
-                View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getWindow().getDecorView().setImportantForAutofill(
+                    View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        }
     }
 
     @Override
@@ -43,12 +44,14 @@ public final class MainActivity extends FlutterActivity {
             try {
                 File root = app.getNoBackupFilesDir();
                 if (root == null) throw new IOException();
-                Path home = Files.createDirectories(root.toPath().resolve("guidecast"));
+                AndroidVaultFiles files = new AndroidVaultFiles();
+                File home = VaultStore.directory(files, root, "guidecast");
                 if ("directory".equals(call.method)) {
                     result.success(home.toString());
                     return;
                 }
-                VaultStore vault = new VaultStore(home.resolve("vault"), new AndroidKeys());
+                File vaultRoot = VaultStore.directory(files, home, "vault");
+                VaultStore vault = new VaultStore(vaultRoot, new AndroidKeys(), files);
                 output = vault.perform(call.method, call.argument("account"),
                         call.argument("slot"), call.argument("record"));
                 result.success(output);
@@ -57,7 +60,7 @@ public final class MainActivity extends FlutterActivity {
             } catch (SecurityException denied) {
                 result.error("denied", null, null);
             } catch (IOException | RuntimeException failure) {
-                result.error("inaccessible", null, null);
+                result.error("fileAccess", null, null);
             } finally {
                 if (output != null) Arrays.fill(output, (byte) 0);
             }

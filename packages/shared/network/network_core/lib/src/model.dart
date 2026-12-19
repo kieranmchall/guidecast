@@ -26,6 +26,15 @@ enum NetworkRefusal implements Exception {
   privateReference,
   noAddress,
   nonPublicAddress,
+  posterOrigin,
+  invalidLiteral,
+  restrictedLiteral,
+  posterPort,
+  providerMismatch,
+  redirectInvalidLiteral,
+  redirectRestrictedLiteral,
+  redirectPosterPort,
+  redirectProviderMismatch,
 }
 
 /// Immutable, case-insensitive and multi-valued. Only inspect the named values

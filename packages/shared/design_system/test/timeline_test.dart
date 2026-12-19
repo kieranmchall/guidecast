@@ -68,6 +68,121 @@ void main() {
   });
 
   testWidgets(
+    'Back holds expand one current preview and cannot transfer or scroll',
+    (tester) async {
+      final node = FocusNode();
+      addTearDown(node.dispose);
+      final start = DateTime(2027);
+      final end = start.add(const Duration(hours: 1));
+      final events = <String>[];
+      Future<void> render(String? channel) async {
+        await tester.pumpWidget(
+          GcApp(
+            home: GcPage(
+              title: 'Guide',
+              body: GcTimeline(
+                start: start,
+                end: end,
+                now: start,
+                focusNode: node,
+                description: 'Station',
+                preview: channel == null
+                    ? null
+                    : (_) => GcStatus(message: channel),
+                openPreview: channel == null
+                    ? null
+                    : (key: ValueKey(channel), open: () => events.add(channel)),
+                activate: () => fail('Unexpected tune'),
+                earlier: () => events.add('earlier'),
+                later: () => fail('Unexpected movement'),
+                shortBack: () => events.add('back'),
+                up: null,
+                down: null,
+                rows: [
+                  GcTimeRow(
+                    label: 'Focused',
+                    cells: [
+                      GcTimeCell(
+                        from: start,
+                        until: end,
+                        title: 'Programme',
+                        selected: true,
+                        unscheduled: false,
+                        choose: () => fail('Unexpected tune'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+      }
+
+      await render('Playing');
+      node.requestFocus();
+      await tester.pump();
+      const esc = LogicalKeyboardKey.escape;
+      await tester.sendKeyDownEvent(esc);
+      await tester.pump(guideBackHold - const Duration(milliseconds: 1));
+      await tester.sendKeyRepeatEvent(esc);
+      expect(events, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(events, ['Playing']);
+      await tester.sendKeyRepeatEvent(esc);
+      await tester.pump(guideBackHold * 2);
+      await tester.sendKeyUpEvent(esc);
+      expect(events, ['Playing']);
+      await tester.sendKeyEvent(esc);
+      expect(events, ['Playing', 'back']);
+      events.clear();
+      const back = LogicalKeyboardKey.goBack;
+      const physical = PhysicalKeyboardKey.escape;
+      await tester.sendKeyDownEvent(
+        back,
+        physicalKey: physical,
+        platform: 'android',
+      );
+      await tester.sendKeyRepeatEvent(
+        back,
+        physicalKey: physical,
+        platform: 'android',
+      );
+      await tester.pump(guideBackHold);
+      await tester.sendKeyUpEvent(
+        back,
+        physicalKey: physical,
+        platform: 'android',
+      );
+      expect(events, ['Playing']);
+      events.clear();
+      for (final next in ['Replacement', null]) {
+        await tester.sendKeyDownEvent(esc);
+        await render(next);
+        await tester.pump(guideBackHold);
+        await tester.sendKeyRepeatEvent(esc);
+        await tester.sendKeyUpEvent(esc);
+        expect(events, isEmpty);
+      }
+      // Starting playback while Back is already held never steals a scroll.
+      await tester.sendKeyDownEvent(esc);
+      await render('New');
+      await tester.pump(guideBackHold);
+      await tester.sendKeyUpEvent(esc);
+      expect(events, ['earlier']);
+      events.clear();
+      await tester.sendKeyDownEvent(esc);
+      node.unfocus();
+      await tester.pump();
+      node.requestFocus();
+      await tester.pump(guideBackHold);
+      await tester.sendKeyUpEvent(esc);
+      expect(events, isEmpty);
+    },
+  );
+
+  testWidgets(
     'hover follows the visible cell through rebuilds without choosing',
     (tester) async {
       final node = FocusNode();

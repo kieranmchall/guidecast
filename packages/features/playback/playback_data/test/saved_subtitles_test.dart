@@ -79,6 +79,7 @@ final class _Faults implements LocalDatabase {
   Object? readError, saveError, archiveError;
   void Function() revoke = () => fail('Unexpected archive revocation');
   SubtitleBinding? sample;
+  SubtitleChoice choice = const SubtitleChoice.none();
   bool denied = false;
   int reads = 0, writes = 0;
   @override
@@ -94,7 +95,7 @@ final class _Faults implements LocalDatabase {
     read: (key) {
       reads++;
       if (readError case final error?) throw error;
-      return denied ? null : const SubtitleChoice.none();
+      return denied ? null : choice;
     },
     save: (key, choice) {
       writes++;
@@ -1044,7 +1045,8 @@ void main() {
       Future<void> reopen({
         VaultAccount? owner,
         bool staleDigest = false,
-        bool revokeOnDigest = false,
+        LocalDatabase? database,
+        void Function()? onDigest,
         bool supplyArchive = true,
         void Function()? clearInactiveArchive,
         bool reuse = true,
@@ -1054,8 +1056,9 @@ void main() {
         await start(
           enabled: false,
           reader: reader,
+          database: database,
           fileDigest: (file) {
-            if (revokeOnDigest) db.subtitleChoices.revokeArchive();
+            onDigest?.call();
             return staleDigest ? digest : sha256.convert(file.bytes).toString();
           },
         );
@@ -1456,10 +1459,44 @@ void main() {
         expect(archive.reads, 0);
       });
 
+      for (final (failure, code) in [
+        (DatabaseFailure.busy, 'OS902'),
+        (DatabaseFailure.storage, 'OS905'),
+        (StateError('private-marker'), 'OS900'),
+      ]) {
+        test(
+          'binding read after native identification preserves $code',
+          () async {
+            final saved = db.subtitleChoices.read(key)!;
+            final faults = _Faults()
+              ..choice = saved
+              ..sample = saved.binding;
+            await reopen(
+              database: faults,
+              onDigest: () => faults.readError = failure,
+            );
+            expect(archive.reads, 1);
+            expect(faults.readError, same(failure));
+            expect(info().savedSubtitleProblem?.code, code);
+            expect(
+              info().savedSubtitleProblem.toString(),
+              isNot(contains('private-marker')),
+            );
+            expect(selected(), 'Subtitle 1');
+            expect(events.last.phase, OnDemandPhase.playing);
+            expect(faults.writes, 0);
+            await reopen();
+            expect(selected(), 'Subtitle 2');
+            expect(info().savedSubtitleProblem, isNull);
+            expect(transfers, 1);
+          },
+        );
+      }
+
       test(
         'revocation during native identification prevents attachment',
         () async {
-          await reopen(revokeOnDigest: true);
+          await reopen(onDigest: db.subtitleChoices.revokeArchive);
           expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileStale);
           expect(selected(), 'Subtitle 1');
           expect(events.last.phase, OnDemandPhase.playing);

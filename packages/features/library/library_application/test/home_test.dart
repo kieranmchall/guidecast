@@ -58,6 +58,20 @@ final class _Paged implements HomeRepository {
 }
 
 void main() {
+  test('returning to a distant favourite restores only its neighbourhood', () {
+    final source = _Paged()..size = 10000;
+    final feed = ObserveHome(source, (_) => true);
+    final page = feed.restoreChannel(7000);
+    expect(page.rows[HomeShelf.channels]!.at(7000)?.item.id, '7000');
+    expect(source.reads, hasLength(HomeShelf.values.length));
+    expect(source.reads.every((read) => read.$3 <= 97), isTrue);
+    expect(page.rows[HomeShelf.movies]!.offset, 0);
+    source.size = 3;
+    final updated = feed.restoreChannel(7000);
+    expect(updated.rows[HomeShelf.channels]!.at(7000), isNull);
+    expect(updated.rows[HomeShelf.channels]!.at(0)?.item.id, '0');
+  });
+
   test('each shelf scrolls both ways with a bounded independent window', () {
     final source = _Paged();
     final feed = ObserveHome(source, (_) => true);

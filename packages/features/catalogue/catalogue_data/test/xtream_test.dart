@@ -913,6 +913,117 @@ void main() {
       );
       expect(stages, isEmpty);
     });
+    test(
+      'all secure read failures are local and never make provider requests',
+      () async {
+        final store = FakeVaultStore();
+        final reader = store.open(VaultAccount.generate());
+        addTearDown(reader.close);
+        await reader.replace(login);
+        final transport = FakeNetworkTransport(
+          (_, _) => throw StateError('Unexpected request'),
+        );
+        final client = ScopedNetworkClient(
+          transport,
+          OriginPolicy(),
+          NetworkLimits(maxRetries: 0),
+        );
+        addTearDown(client.close);
+        const codes = {
+          VaultFailure.missing: 'LI301',
+          VaultFailure.inaccessible: 'LI302',
+          VaultFailure.denied: 'LI303',
+          VaultFailure.invalid: 'LI304',
+          VaultFailure.failed: 'LI305',
+          VaultFailure.cleanupRequired: 'LI306',
+          VaultFailure.closed: 'LI307',
+        };
+        expect(codes.keys, unorderedEquals(VaultFailure.values));
+        for (final entry in codes.entries) {
+          store.failure = entry.key;
+          for (final detailed in [false, true]) {
+            final repo = XtreamCatalogue(
+              db,
+              client,
+              reader,
+              detailedImportErrors: detailed,
+            );
+            await expectLater(
+              repo.importSection(Shelf.live).drain<void>(),
+              throwsA(
+                detailed
+                    ? isA<ImportIssue>()
+                          .having((e) => e.code, 'code', entry.value)
+                          .having(
+                            (e) => e.failure,
+                            'family',
+                            ImportFailure.storage,
+                          )
+                          .having((e) => e.step, 'step', ImportStep.login)
+                    : ImportFailure.storage,
+              ),
+            );
+          }
+        }
+        expect(transport.requests, 0);
+        expect(db.count(LibraryKind.live), isNull);
+      },
+    );
+
+    test(
+      'typed request and publication failures keep the prior snapshot',
+      () async {
+        final saved = DateTime.utc(2027);
+        db.beginSection(LibraryKind.live)
+          ..stage([ListingRow('a', 'Earlier')])
+          ..commit(success: saved);
+        for (final (error, code) in <(Object?, String)>[
+          (NetworkFailure.offline, 'LI421'),
+          (NetworkFailure.timeout, 'LI422'),
+          (NetworkFailure.tls, 'LI424'),
+          (NetworkFailure.refused, 'LI425'),
+          (NetworkRefusal.nonPublicAddress, 'LI448'),
+          (NetworkFailure.invalidResponse, 'LI426'),
+          (403, 'LI412'),
+          (503, 'LI413'),
+          (null, 'LI615'),
+        ]) {
+          final client = ScopedNetworkClient(
+            FakeNetworkTransport((_, _) {
+              if (error != null && error is! int) throw error;
+              return NetworkResponse(
+                error as int? ?? 200,
+                NetworkHeaders({}),
+                Stream.value(
+                  utf8.encode(error == null ? '[]' : 'private-marker'),
+                ),
+              );
+            }),
+            OriginPolicy(),
+            NetworkLimits(maxRetries: 0),
+          );
+          addTearDown(client.close);
+          final repo = XtreamCatalogue(
+            db,
+            client,
+            vault,
+            detailedImportErrors: true,
+          );
+          await expectLater(
+            repo.importSection(Shelf.live).drain<void>(),
+            throwsA(isA<ImportIssue>().having((e) => e.code, 'code', code)),
+          );
+          expect(db.lastSuccess(LibraryKind.live), saved);
+          expect(
+            db.listings(LibraryPage(LibraryKind.live)).single.title,
+            'Earlier',
+          );
+        }
+        expect(libraryOpenIssue(StateError('private-marker')).code, 'LI299');
+        expect(libraryOpenIssue(DatabaseFailure.migration).code, 'LI233');
+      },
+    );
+
     test('empty arrays publish once with zero rows', () async {
       final repo = setup(() => Stream.value(utf8.encode('[]')));
       expect(await repo.importSection(Shelf.live).toList(), isEmpty);

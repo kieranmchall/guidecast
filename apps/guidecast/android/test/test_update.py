@@ -38,16 +38,28 @@ def result(report=REPORT, code=0, error=""):
     return subprocess.CompletedProcess([], code, report, error)
 
 
-def write_split(path, abi, libraries=LIBRARIES, *, length=None):
+def write_split(path, abi, libraries=LIBRARIES, *, length=None, newer=None):
     elf_class, machine = check.TARGETS[abi]
     elf = bytearray(52 if elf_class == 1 else 64)
     elf[:7] = b"\x7fELF" + bytes([elf_class, 1, 1])
     struct.pack_into("<HHI", elf, 16, 3, machine, 1)
     struct.pack_into("<H", elf, len(elf) - 12, len(elf))
+    # One PT_NOTE segment describing the Android API used at link time.
+    header = len(elf)
+    small = elf_class == 1
+    entry_size = 32 if small else 56
+    struct.pack_into("<I" if small else "<Q", elf, 28 if small else 32, header)
+    struct.pack_into("<HH", elf, 42 if small else 54, entry_size, 1)
+    elf.extend(bytes(entry_size))
+    struct.pack_into("<I", elf, header, 4)
+    struct.pack_into("<I" if small else "<Q", elf, header + (4 if small else 8), len(elf))
+    struct.pack_into("<I" if small else "<Q", elf, header + (16 if small else 32), 24)
+    elf.extend(struct.pack("<III8s", 8, 4, 1, b"Android\0"))
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("res/a1.xml", b"")
         for name in libraries:
-            archive.writestr(f"lib/{abi}/{name}", elf[:length])
+            binary = elf + struct.pack("<I", 26 if name == newer else 25)
+            archive.writestr(f"lib/{abi}/{name}", binary[:length])
 
 
 class UpdateChecks(unittest.TestCase):
@@ -68,7 +80,9 @@ class UpdateChecks(unittest.TestCase):
         self.manifest.set("package", check.APP)
         self.manifest.set(check.NS + "versionCode", "2")
         self.manifest.set(check.NS + "versionName", "0.0.2")
-        ET.SubElement(self.manifest, "uses-sdk", {check.NS + "minSdkVersion": "26"})
+        ET.SubElement(self.manifest, "uses-sdk", {
+            check.NS + "minSdkVersion": "25", check.NS + "targetSdkVersion": "36",
+        })
         self.rules = (check.SOURCE / "res/xml/data_extraction_rules.xml").read_bytes()
         self.enterContext(patch("verify_update.sdk_root", return_value=Path("/fake/sdk")))
         self.run = self.enterContext(patch("subprocess.run", return_value=result()))
@@ -111,7 +125,7 @@ class UpdateChecks(unittest.TestCase):
             self.unsigned()
         self.assertEqual(self.sums.read_text().splitlines(), [check.checksum(p) for p in self.paths])
 
-    def test_both_final_hashes_only_after_verification_on_26_and_26_plus(self):
+    def test_both_final_hashes_only_after_verification_on_25_and_25_plus(self):
         expected = "".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name + "\n"
                            for p in self.paths)
         newer = REPORT.replace("Scheme v3): false", "Scheme v3): true")
@@ -122,9 +136,9 @@ class UpdateChecks(unittest.TestCase):
         self.assertEqual(output.getvalue(), expected)
         signer = Path("/fake/sdk/build-tools/36.0.0/apksigner")
         self.assertEqual([call.args[0] for call in self.run.call_args_list], [
-            [signer, "verify", "--min-sdk-version", "26", *limit,
+            [signer, "verify", "--min-sdk-version", "25", *limit,
              "--verbose", "--print-certs", "-Werr", path]
-            for path in self.paths for limit in (["--max-sdk-version", "26"], [])
+            for path in self.paths for limit in (["--max-sdk-version", "25"], [])
         ])
         self.assertEqual(self.read.call_count, 8)
         self.assertCountEqual(self.paths[0].parent.iterdir(), self.paths)
@@ -172,10 +186,34 @@ class UpdateChecks(unittest.TestCase):
             (self.manifest, check.NS + "versionName", "0.0.3"),
             (self.manifest.find("application"), check.NS + "debuggable", "true"),
             (self.manifest.find("application"), check.NS + "testOnly", "true"),
-            (self.manifest.find("uses-sdk"), check.NS + "minSdkVersion", "27"),
         ):
             with patch.dict(node.attrib, {key: value}):
                 self.rejected()
+
+    def test_both_package_checks_require_exactly_one_api_25_manifest_with_target_36(self):
+        sdk = self.manifest.find("uses-sdk")
+        for field, value, reason in (
+            ("minSdkVersion", "24", "APK minimum SDK mismatch"),
+            ("minSdkVersion", "26", "APK minimum SDK mismatch"),
+            ("targetSdkVersion", "25", "APK target SDK mismatch"),
+        ):
+            with self.subTest(field=field, value=value), patch.dict(sdk.attrib, {check.NS + field: value}):
+                self.assertEqual(self.rejected(), reason)
+                self.assertEqual(self.unsigned_rejected(), reason)
+        self.manifest.remove(sdk)
+        self.assertEqual(self.rejected(), "APK minimum SDK mismatch")
+        self.manifest.extend([sdk, sdk])
+        self.assertEqual(self.unsigned_rejected(), "APK minimum SDK mismatch")
+
+    def test_api_25_requires_v2_on_each_abi_even_with_newer_scheme(self):
+        no_v2 = REPORT.replace("Scheme v2): true", "Scheme v2): false")
+        newer = REPORT.replace("Scheme v3): false", "Scheme v3): true")
+        for index in (0, 2):
+            for invalid in (no_v2, newer):
+                with self.subTest(split=index // 2):
+                    self.run.side_effect = [result(), result(newer)][:index] + [result(invalid)]
+                    self.assertEqual(self.rejected(),
+                                     "Expected one unrotated APK signer matching the trusted certificate")
 
     def test_tv_home_rejects_disabled_or_permission_guarded_launchers(self):
         for path in ("application", "application/activity"):
@@ -281,6 +319,18 @@ class UpdateChecks(unittest.TestCase):
                     with self.assertWarns(UserWarning):
                         write_split(path, abi, (*LIBRARIES, lib))
                     self.assertEqual(self.rejected(), "Duplicate native library")
+            write_split(path, abi)
+
+    def test_native_api_requirement_on_either_abi_blocks_both_packages(self):
+        for abi, path in zip(check.TARGETS, self.paths):
+            for lib in ("libflutter.so", "libsqlite3.so"):
+                with self.subTest(abi=abi, lib=lib):
+                    write_split(path, abi, newer=lib)
+                    self.assertEqual(self.rejected(), "Native library requires newer Android")
+                    self.assertEqual(self.unsigned_rejected(), "Native library requires newer Android")
+            write_split(path, abi, length=54 if abi == "armeabi-v7a" else 66)
+            self.assertEqual(self.rejected(), "Invalid native SDK metadata")
+            self.assertEqual(self.unsigned_rejected(), "Invalid native SDK metadata")
             write_split(path, abi)
 
     def test_truncated_elf_headers_withhold_both_hashes_in_both_modes(self):

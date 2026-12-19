@@ -181,7 +181,7 @@ extension _Archive on SessionSubtitleDirectory {
   }
 
   void _checkBinding(SubtitleKey key, String digest, SubtitleBinding link) {
-    final stored = _session._db.subtitleChoices.read(key);
+    final stored = _SavedSubtitles._readChoice(_session._db, key);
     if (stored?.binding != link || stored?.digest != digest) {
       throw SubtitleSearchProblem.fileStale;
     }

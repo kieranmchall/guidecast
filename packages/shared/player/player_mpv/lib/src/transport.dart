@@ -461,6 +461,11 @@ final class _MediaInput {
           line.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) {
         continue;
       }
+      // Legacy HLS cache hints (removed in version 7) do not change
+      // segment loading. This reader never caches segments for replay.
+      if (line == '#EXT-X-ALLOW-CACHE:YES' || line == '#EXT-X-ALLOW-CACHE:NO') {
+        continue;
+      }
       if (line.startsWith('#EXTINF:')) {
         if (pending) _unsupported(UnsupportedCause.missingSegment);
         pending = true;
