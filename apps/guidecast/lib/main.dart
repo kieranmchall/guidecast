@@ -106,6 +106,7 @@ class _SetupState extends State<GuidecastRoot> {
         : SignedInLibrary(
             key: _generation,
             keepPlayingWhenHidden: Platform.isMacOS,
+            checkExpiryWhenInactive: Platform.isWindows,
             editor: widget.editor,
             onReplaced: () => setState(() => _generation = UniqueKey()),
             openSession: widget.openSession!,

@@ -51,7 +51,9 @@ int main() {
   CHECK(window.Update(activate, true, true).empty());
   CHECK(window.Update(automatic, true, true).empty());
   CHECK(window.Update(automatic, true, true).empty());
-  CHECK(window.Update(resume, true, false).empty());
+  CHECK(window.Update(resume, true, false) == "AppLifecycleState.inactive");
+  CHECK(window.Update(resume, true, false) == "AppLifecycleState.inactive");
+  CHECK(window.Update(automatic, true, false).empty());
   CHECK(window.Update(activate, false, true).empty());
   CHECK(window.Update(activate, true, true) == "AppLifecycleState.resumed");
   CHECK(window.Update(resume, true, true).empty());
@@ -66,6 +68,14 @@ int main() {
   CHECK(PowerLifecycle().Update(resume, true, true).empty());
   CHECK(window.Update(resume, true, true) == "AppLifecycleState.resumed");
   CHECK(window.Update(resume, true, true).empty());
+  // A direct user wake may precede activation or another suspension.
+  CHECK(window.Update(suspend, true, false) == "AppLifecycleState.hidden");
+  CHECK(window.Update(resume, true, false) == "AppLifecycleState.inactive");
+  CHECK(window.Update(suspend, true, false) == "AppLifecycleState.hidden");
+  CHECK(window.Update(activate, true, true).empty());
+  CHECK(window.Update(resume, false, false).empty());
+  CHECK(window.Update(activate, true, true) == "AppLifecycleState.resumed");
+
   // If the user returns to a different foreground app, wait for Guidecast
   // activation. A machine wake by itself must not imply viewer presence.
   CHECK(window.Update(suspend, true, true) == "AppLifecycleState.hidden");

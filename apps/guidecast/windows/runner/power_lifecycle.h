@@ -51,7 +51,13 @@ class PowerLifecycle {
     }
     // Ordinary activation before a wake signal and unattended maintenance
     // must not end the PIN timeout. Wait for an active, visible user window.
-    if (phase_ != Phase::kAwaitingViewer || !visible || !foreground) return {};
+    if (phase_ != Phase::kAwaitingViewer || !visible) return {};
+    // A visible window behind another app needs frames to conceal expired
+    // content. Keep the background timeout until activation.
+    if (!foreground) {
+      if (event == PowerEvent::kUserResume) return "AppLifecycleState.inactive";
+      return {};
+    }
     if (event != PowerEvent::kUserResume && event != PowerEvent::kActivate) {
       return {};
     }

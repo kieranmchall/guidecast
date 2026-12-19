@@ -12,11 +12,15 @@ import 'package:guidecast/library.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
 import 'package:player_testing/player_testing.dart';
+import 'package:protection_presentation/protection_presentation.dart'
+    show ProtectionGate;
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
 import 'home_fixture.dart';
 import 'visibility_trace.dart';
+
+enum _Wake { short, expired, expiredBehind, shortBehind }
 
 enum _Surface {
   preview(LibraryKind.live),
@@ -44,8 +48,9 @@ void main() {
     ),
   );
   for (final surface in _Surface.values) {
-    for (final protected in [false, true]) {
-      final scenario = protected ? 'expired grant' : 'short suspension';
+    for (final wake in _Wake.values) {
+      final scenario = wake.name;
+      final protected = wake != _Wake.short;
       testWidgets('Windows ${surface.name} sleep and wake · $scenario', (
         tester,
       ) async {
@@ -113,6 +118,7 @@ void main() {
           GcApp(
             home: SignedInLibrary(
               now: () => now,
+              checkExpiryWhenInactive: true,
               video: (_) => const GcStatus(message: 'Synthetic picture'),
               openSession: () => GuidecastSession(
                 OriginPolicy(),
@@ -208,8 +214,41 @@ void main() {
         }
 
         // Move wall time without delivering timers, as on a sleeping machine.
-        now = now.add(Duration(minutes: protected ? 5 : 1));
+        final policy = tester
+            .widget<ProtectionGate>(
+              find.byType(ProtectionGate, skipOffstage: false),
+            )
+            .bloc
+            .policy;
+        final shortWake = wake == _Wake.short || wake == _Wake.shortBehind;
+        now = now.add(Duration(minutes: shortWake ? 1 : 5));
+        if (wake == _Wake.expiredBehind || wake == _Wake.shortBehind) {
+          await _send(tester, 'AppLifecycleState.inactive');
+          await _send(tester, 'AppLifecycleState.inactive');
+          expect(policy.accountGuard()(), isFalse);
+          expect(
+            db.groupAccess(group),
+            shortWake ? GroupAccess.unlocked : GroupAccess.locked,
+          );
+          await tester.pump();
+          expect(player.commands, ['open', 'stop']);
+          expect(find.text('Synthetic picture'), findsNothing);
+          expect(find.text('Group protection'), findsNothing);
+          if (shortWake) {
+            // Activation at the original deadline must still relock.
+            now = now.add(const Duration(minutes: 4));
+          } else {
+            expect(
+              find.textContaining('Fixture ${surface.kind.name}'),
+              findsNothing,
+            );
+            expect(find.textContaining('Bulletin'), findsNothing);
+            expect(find.textContaining('Pilot'), findsNothing);
+            expect(find.byType(GcSeekBar), findsNothing);
+          }
+        }
         await _send(tester, resume);
+        expect(policy.accountGuard()(), isTrue);
         if (protected) {
           // No pump yet. Recheck elapsed time before rendering the first frame.
           expect(db.groupAccess(group), GroupAccess.locked);

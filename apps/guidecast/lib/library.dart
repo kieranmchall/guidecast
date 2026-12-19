@@ -128,12 +128,17 @@ class SignedInLibrary extends StatefulWidget {
     this.onTune,
     this.livePreview,
     this.keepPlayingWhenHidden = false,
+    this.checkExpiryWhenInactive = false,
     this.video,
   });
   final DateTime Function() now;
 
   /// macOS can report a fully covered window as hidden even during an app switch.
   final bool keepPlayingWhenHidden;
+
+  /// A visible Windows window can repaint on wake before it gains focus.
+  /// Check elapsed time without ending the background timeout.
+  final bool checkExpiryWhenInactive;
   final GcVideoSurface? video;
 
   /// Supplied only while an active live session owns the preview.
@@ -539,7 +544,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         }
         _protection!.dismissInput();
         _protection!.policy.background(_expire);
-      } else if (widget.keepPlayingWhenHidden &&
+      } else if ((widget.keepPlayingWhenHidden ||
+              widget.checkExpiryWhenInactive) &&
           _protection!.policy.checkExpiry()) {
         _expire();
       }
