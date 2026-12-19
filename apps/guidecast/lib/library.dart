@@ -154,6 +154,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   bool _firstDownload = false;
   String? _openFailure;
   WatchOnDemand? _watch;
+  ViewingId? _recordedEpisode;
   ({Object token, EpisodeCheckpoint result})? _completedEpisode;
   GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
@@ -261,8 +262,17 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
               observe: recorder.observe,
               flush: recorder.flush,
               finish: (ended) {
-                if (identical(_viewing?.recorder, recorder)) _viewing = null;
+                final current = identical(_viewing?.recorder, recorder);
+                if (current) _viewing = null;
                 recorder.finish(ended);
+                if (current &&
+                    recorder.playbackRecorded &&
+                    item.episode != null) {
+                  _recordedEpisode = (
+                    listing: item.providerId,
+                    episode: item.episode?.id,
+                  );
+                }
                 if (ended && item.episode != null) {
                   _completedEpisode = (
                     token: item.selectionToken,
@@ -802,35 +812,43 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             restart,
             following,
             advanced,
-          ) => showOnDemand(
-            context,
-            _watch!,
-            episodeTarget(show, episode),
-            _video!,
-            allowed,
-            restart: restart,
-            episodes: (
-              recorded: (finished) {
-                final saved = _completedEpisode;
-                return saved != null && saved.token == finished.selectionToken
-                    ? saved.result
-                    : const EpisodeCheckpoint.stale();
-              },
-              following: (finished) {
-                final window = following(finished.streamId);
-                if (window == null || window.current.id.series != show.id)
-                  return null;
-                final current = episodeTarget(show, window.current);
-                if (current.episode != finished.episode ||
-                    current.format != finished.format)
-                  return null;
-                final next = window.next;
-                if (next != null && next.id.series != show.id) return null;
-                return (next: next == null ? null : episodeTarget(show, next));
-              },
-              advanced: advanced,
-            ),
-          ),
+          ) async {
+            _recordedEpisode = null;
+            await showOnDemand(
+              context,
+              _watch!,
+              episodeTarget(show, episode),
+              _video!,
+              allowed,
+              restart: restart,
+              episodes: (
+                recorded: (finished) {
+                  final saved = _completedEpisode;
+                  return saved != null && saved.token == finished.selectionToken
+                      ? saved.result
+                      : const EpisodeCheckpoint.stale();
+                },
+                following: (finished) {
+                  final window = following(finished.streamId);
+                  if (window == null || window.current.id.series != show.id)
+                    return null;
+                  final current = episodeTarget(show, window.current);
+                  if (current.episode != finished.episode ||
+                      current.format != finished.format)
+                    return null;
+                  final next = window.next;
+                  if (next != null && next.id.series != show.id) return null;
+                  return (
+                    next: next == null ? null : episodeTarget(show, next),
+                  );
+                },
+                advanced: advanced,
+              ),
+            );
+            final saved = _recordedEpisode;
+            _recordedEpisode = null;
+            return saved?.listing == show.id.providerId ? saved?.episode : null;
+          },
       canPlay: (item) =>
           item.id.shelf == Shelf.movies && target(item).supported,
       playMovie: (context, item, allowed, restart) => showOnDemand(

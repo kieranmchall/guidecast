@@ -31,7 +31,7 @@ final class _ShelfResults implements GcResultFeed {
   final void Function(int first, int last) reveal;
 }
 
-typedef _Anchor = (HomeShelf, FavouriteId, String?);
+typedef _Anchor = (HomeShelf, FavouriteId);
 
 sealed class _Intent {}
 
@@ -49,7 +49,7 @@ final class _Open extends _Intent {
   final int index;
   final HomeShelf shelf;
   final HomeCard card;
-  _Anchor get anchor => (shelf, card.item, card.episode);
+  _Anchor get anchor => (shelf, card.item);
 }
 
 final class _Failed extends _Intent {
@@ -272,7 +272,7 @@ class _HomeState extends State<HomeShelves> {
                     ? prior.card
                     : null);
             if (card == null) return null;
-            final key = (shelf, card.item, card.episode);
+            final key = (shelf, card.item);
             final cached = _cards[key];
             if (cached != null && cached.card == card && cached.index == index)
               return cached.tile;
@@ -302,7 +302,7 @@ class _HomeState extends State<HomeShelves> {
       );
 
   Widget _card(HomeShelf shelf, HomeCard card, int index) {
-    final anchor = (shelf, card.item, card.episode);
+    final anchor = (shelf, card.item);
     final node = _focus.putIfAbsent(anchor, FocusNode.new);
     if (card.item.family == GroupFamily.live) {
       return GcChannelCard(
@@ -336,7 +336,7 @@ class _HomeState extends State<HomeShelves> {
         final row = page.rows[shelf];
         if (row == null) return widget.fallback;
         final card = row.at(index) ?? row.cards.last;
-        final key = (shelf, card.item, card.episode);
+        final key = (shelf, card.item);
         return _focus.putIfAbsent(key, FocusNode.new);
       }
 
@@ -357,10 +357,9 @@ class _HomeState extends State<HomeShelves> {
               );
       }
       final visible = {
-        if (_retained case final held?)
-          (held.shelf, held.card.item, held.card.episode),
+        if (_retained case final held?) (held.shelf, held.card.item),
         for (final entry in page.shelves.entries)
-          for (final card in entry.value) (entry.key, card.item, card.episode),
+          for (final card in entry.value) (entry.key, card.item),
       };
       for (final key
           in _focus.keys.where((key) => !visible.contains(key)).toList()) {

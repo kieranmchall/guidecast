@@ -72,6 +72,27 @@ void main() {
     },
   );
 
+  test('only saved playback can move Last watched', () {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    _seed(db);
+    final library = ManageHistory(StoredHistory(db), _now);
+    const id = (listing: '1', episode: '3');
+    ViewingSession begin() => library.begin(id, restart: false);
+    final unopened = begin()..finish(false);
+    expect(unopened.playbackRecorded, isFalse);
+    final zero = begin()
+      ..observe(Duration.zero, null)
+      ..finish(false);
+    expect(zero.playbackRecorded, isFalse);
+    final stale = begin()..observe(const Duration(seconds: 10), null);
+    final current = begin();
+    stale.finish(false);
+    expect(stale.playbackRecorded, isFalse);
+    current.finish(true);
+    expect(current.playbackRecorded, isTrue);
+  });
+
   for (final episode in [false, true]) {
     test(
       'reopen ${episode ? 'episode' : 'movie'} from SQLite, pause, seek, retry and natural end',

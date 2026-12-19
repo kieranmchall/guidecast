@@ -650,11 +650,11 @@ void main() {
         expect(shelf(HomeShelf.movies), findsOneWidget);
         final episode = unfinished('Lighthouse');
         await tap(episode);
-        expect(find.text('Episode 1 · The beacon'), findsOneWidget);
         expect(
-          find.widgetWithText(GcButton, 'Resume from 03:00'),
+          find.text('Last watched · Episode 1 · The beacon'),
           findsOneWidget,
         );
+        expect(find.textContaining('Resume from'), findsNothing);
         await captureHome(tester, platform, 'episode');
         await returnTo(episode);
         final movie = unfinished('The crossing');
@@ -735,13 +735,19 @@ void main() {
         }
 
         await activate();
-        expect(find.text('Episode 1 · The beacon'), findsOneWidget);
+        expect(
+          find.text('Last watched · Episode 1 · The beacon'),
+          findsOneWidget,
+        );
+        await activate();
+        expect(find.text('Resume from 03:00'), findsOneWidget);
         await activate();
         expect(player.seeks.last, const Duration(minutes: 3));
         player.advance(const Duration(minutes: 4));
         await tester.pumpAndSettle();
         await back();
         if (player.commands.last != 'stop') await back();
+        await back();
         expect(
           tester.widget<GcPosterCard>(episode).focusNode!.hasPrimaryFocus,
           isTrue,
@@ -774,6 +780,7 @@ void main() {
         // The provider replaced the episode under the same stream ID
         // while its details were open. Old buttons must not dispatch.
         await tap(episode);
+        await activate();
         final stale = tester
             .widget<GcButton>(
               find.widgetWithText(GcButton, 'Resume from 04:00'),
@@ -794,11 +801,16 @@ void main() {
         await returnTo(episode);
         expect(find.textContaining('Replacement'), findsNothing);
         await tap(episode);
-        expect(find.text('Episode 1 · Replacement'), findsOneWidget);
+        expect(
+          find.text('Last watched · Episode 1 · Replacement'),
+          findsOneWidget,
+        );
+        await activate();
         expect(
           find.widgetWithText(GcButton, 'Resume from 04:00'),
           findsOneWidget,
         );
+        await back();
         await returnTo(episode);
         final group = LibraryKey(LibraryKind.movies, 'g');
         db.setProtected(group, enabled: true);

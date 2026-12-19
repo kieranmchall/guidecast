@@ -1,7 +1,8 @@
 part of 'database_core.dart';
 
-/// An in-progress item that still exists and is playable. The episode
-/// identity and title come from this series' current local cache.
+/// One playable listing with unfinished progress. For a series the episode
+/// identifies its latest playback. Its own position may be null if completed
+/// while another episode is still unfinished.
 typedef UnfinishedRow = ({
   LibraryKey listing,
   String title,
@@ -9,7 +10,7 @@ typedef UnfinishedRow = ({
   String? format,
   String? episodeId,
   String? episodeTitle,
-  Duration position,
+  Duration? position,
 });
 
 final _epoch = RegExp(r'^[0-9]{1,10}$|^[0-9]{13}$');

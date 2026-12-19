@@ -595,7 +595,9 @@ class CatalogueList extends StatelessWidget {
   playMovie;
   final bool Function(Listing)? canPlay;
   final bool Function(Listing, Episode)? canPlayEpisode;
-  final Future<void> Function(
+
+  /// Returns the last episode with a saved playback checkpoint, if any.
+  final Future<String?> Function(
     BuildContext,
     Listing,
     Episode,
@@ -874,13 +876,13 @@ class CatalogueList extends StatelessWidget {
                   return _locate(seasons, episode.id)?.episode == episode;
                 }
 
-                Future<void> playSelected(
+                Future<String?> playSelected(
                   Episode episode,
                   bool fromStart,
                   void Function(String) advanced,
                 ) async {
                   if (permitted(episode)) {
-                    await playEpisode?.call(
+                    return await playEpisode?.call(
                       dialog,
                       item,
                       episode,
@@ -898,6 +900,7 @@ class CatalogueList extends StatelessWidget {
                       advanced,
                     );
                   }
+                  return null;
                 }
 
                 _EpisodeLocation? shortcut;
