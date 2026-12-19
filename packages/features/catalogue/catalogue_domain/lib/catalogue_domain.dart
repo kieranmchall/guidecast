@@ -124,6 +124,48 @@ typedef TitleDetails = ({
   String? rating,
 });
 
+/// The requested rendition, including the case where a missing thumbnail
+/// led to a second, bounded request for the original.
+enum PosterStage {
+  original('AR1'),
+  thumbnail('AR2'),
+  originalAfterMissing('AR3');
+
+  const PosterStage(this.prefix);
+  final String prefix;
+}
+
+enum PosterCause implements Exception {
+  missing('01'),
+  oversized('02'),
+  denied('03'),
+  unsafe('04'),
+  corrupt('05'),
+  offline('06'),
+  timeout('07'),
+  interrupted('08'),
+  tls('09'),
+  response('10'),
+  invalidResponse('11'),
+  vault('12'),
+  unknown('99');
+
+  const PosterCause(this.suffix);
+  final String suffix;
+  String code(PosterStage stage) => stage.prefix + suffix;
+}
+
+/// Keep the stage on successful transfers too. Decoding can still fail.
+final class PosterResult {
+  const PosterResult.loaded(this.stage, Uint8List this.bytes) : failure = null;
+  const PosterResult.failed(this.stage, PosterCause this.failure)
+    : bytes = null;
+
+  final PosterStage stage;
+  final Uint8List? bytes;
+  final PosterCause? failure;
+}
+
 abstract interface class TitleRepository {
   bool visible(Listing movie);
   TitleDetails? cached(Listing movie);
@@ -131,7 +173,7 @@ abstract interface class TitleRepository {
 
   /// Complete [released] when this tile leaves the grid. Other tiles can
   /// keep a shared read alive until their own demand ends.
-  Future<Uint8List?> poster(Listing movie, {Future<void>? released});
+  Future<PosterResult?> loadPoster(Listing movie, {Future<void>? released});
   void dispose();
 }
 

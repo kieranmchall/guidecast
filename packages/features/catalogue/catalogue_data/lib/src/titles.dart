@@ -2,14 +2,13 @@ part of '../catalogue_data.dart';
 
 typedef _PosterKey = (ListingId, String, String);
 
-enum _PosterFailure implements Exception { missing, oversized }
-
 final class _PosterLoad {
   _PosterLoad(this.item, this.path);
   final Listing item;
   final String path;
   _PosterKey get key => (item.id, item.title, path);
-  final result = Completer<Uint8List?>();
+  var stage = PosterStage.original;
+  final result = Completer<PosterResult?>();
   NetworkCall? call;
   int consumers = 0;
 }
@@ -37,7 +36,7 @@ final class XtreamTitles implements TitleRepository {
   // those listings. Associate paths with their projections until released.
   var _references = Expando<String>();
   // Cache eviction must never revoke another tile's pending read.
-  final _art = <_PosterKey, Uint8List>{};
+  final _art = <_PosterKey, PosterResult>{};
   final _loads = <_PosterKey, _PosterLoad>{};
   final _waiting = <_PosterLoad>{};
   int _loading = 0;
@@ -104,18 +103,22 @@ final class XtreamTitles implements TitleRepository {
     try {
       final response = await call.response;
       if (response.status == 401 || response.status == 403) {
+        if (artwork != null) throw PosterCause.denied;
         throw ImportFailure.denied;
       }
       if (artwork != null &&
           (response.status == 404 || response.status == 410)) {
-        throw _PosterFailure.missing;
+        throw PosterCause.missing;
       }
-      if (response.status != 200) throw ImportFailure.unreachable;
+      if (response.status != 200) {
+        if (artwork != null) throw PosterCause.response;
+        throw ImportFailure.unreachable;
+      }
       final limit = artwork == null ? _metadataLimit : _posterLimit;
       final result = BytesBuilder(copy: false);
       await for (final chunk in response.bytes) {
         if (result.length + chunk.length > limit) {
-          if (artwork != null) throw _PosterFailure.oversized;
+          if (artwork != null) throw PosterCause.oversized;
           throw ImportFailure.malformed;
         }
         result.add(chunk);
@@ -248,8 +251,15 @@ final class XtreamTitles implements TitleRepository {
     }
   }
 
+  /// For byte-only consumers. Presentation keeps the full [loadPoster] result.
+  Future<Uint8List?> poster(Listing item, {Future<void>? released}) async =>
+      (await loadPoster(item, released: released))?.bytes;
+
   @override
-  Future<Uint8List?> poster(Listing item, {Future<void>? released}) async {
+  Future<PosterResult?> loadPoster(
+    Listing item, {
+    Future<void>? released,
+  }) async {
     final path = _references[item];
     if (path == null || !visible(item)) return null;
     final key = (item.id, item.title, path);
@@ -257,13 +267,13 @@ final class XtreamTitles implements TitleRepository {
     final cached = _art.remove(key);
     if (cached != null) _art[key] = cached;
     // Recheck access after the asynchronous handoff, including cache hits.
-    final bytes = await (cached == null
+    final result = await (cached == null
         ? _request(item, path, released)
         : Future.value(cached));
-    return generation == _generation && visible(item) ? bytes : null;
+    return generation == _generation && visible(item) ? result : null;
   }
 
-  Future<Uint8List?> _request(
+  Future<PosterResult?> _request(
     Listing item,
     String path,
     Future<void>? released,
@@ -332,34 +342,54 @@ final class XtreamTitles implements TitleRepository {
         ? _tmdbOriginal.firstMatch(uri.path)?.group(1)
         : null;
     if (key != null) {
+      load.stage = PosterStage.thumbnail;
       final small = checked(uri.replace(path: '/t/p/w500/$key').toString());
       try {
         return await _read(load.item, small, artwork: load);
-      } on _PosterFailure catch (failure) {
+      } on PosterCause catch (failure) {
         // Only a missing variant can fall back to the bounded original.
-        if (failure != _PosterFailure.missing || load.result.isCompleted)
-          rethrow;
+        if (failure != PosterCause.missing || load.result.isCompleted) rethrow;
+        load.stage = PosterStage.originalAfterMissing;
       }
     }
     return _read(load.item, original, artwork: load);
   }
 
   Future<void> _load(_PosterLoad load) async {
-    Uint8List? bytes;
+    PosterResult? result;
     try {
       final login = await _vault.read(VaultKey.login);
       if (load.result.isCompleted) return;
-      bytes = await _readPoster(load, login);
-    } catch (_) {
-      // A failed poster keeps the fallback. Do not requeue it.
+      final bytes = await _readPoster(load, login);
+      result = bytes.isEmpty
+          ? PosterResult.failed(load.stage, PosterCause.corrupt)
+          : PosterResult.loaded(load.stage, bytes);
+    } catch (error) {
+      // Do not expose references, responses or account errors to the view.
+      final cause = switch (error) {
+        ImportFailure.blocked ||
+        NetworkFailure.closed ||
+        NetworkFailure.cancelled ||
+        VaultFailure.closed => null,
+        PosterCause reason => reason,
+        NetworkFailure.refused || FormatException() => PosterCause.unsafe,
+        NetworkFailure.tls => PosterCause.tls,
+        NetworkFailure.offline => PosterCause.offline,
+        NetworkFailure.timeout => PosterCause.timeout,
+        NetworkFailure.interrupted => PosterCause.interrupted,
+        NetworkFailure.invalidResponse => PosterCause.invalidResponse,
+        VaultFailure() => PosterCause.vault,
+        _ => PosterCause.unknown,
+      };
+      if (cause != null) result = PosterResult.failed(load.stage, cause);
     } finally {
       if (!load.result.isCompleted) {
         _loads.remove(load.key);
-        if (bytes != null && bytes.isNotEmpty) {
-          _art[load.key] = bytes;
+        if (result != null && result.bytes != null) {
+          _art[load.key] = result;
           if (_art.length > 32) _art.remove(_art.keys.first);
         }
-        load.result.complete(bytes);
+        load.result.complete(result);
       }
       _loading--;
       _drain();

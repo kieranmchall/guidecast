@@ -172,22 +172,28 @@ class _CorrectionStateView extends State<_CorrectionEditor> {
             if (query != null) ...[
               if (rows.isEmpty)
                 const GcStatus(message: 'No matching stations.'),
-              for (final match in rows.take(MatchPage.resultsPerPage))
+              if (rows.isNotEmpty)
                 GcForm(
-                  key: ValueKey(match.station),
+                  menu: true,
                   children: [
-                    GcStatus(
-                      message: match.programme == null
-                          ? 'No listings in the next day'
-                          : '${match.programme!.datedTime} · ${match.programme!.title}',
-                    ),
-                    GcButton(
-                      label:
-                          'Use ${match.name == null ? "" : "${match.name} · "}${_label(match.station)}',
-                      kind: GcButtonKind.secondary,
-                      focusNode: match == rows.first ? _result : null,
-                      onPressed: () => _bloc.add(_Save(match.station)),
-                    ),
+                    for (final match in rows.take(MatchPage.resultsPerPage))
+                      GcForm(
+                        key: ValueKey(match.station),
+                        children: [
+                          GcStatus(
+                            message: match.programme == null
+                                ? 'No listings in the next day'
+                                : '${match.programme!.datedTime} · ${match.programme!.title}',
+                          ),
+                          GcButton(
+                            label:
+                                'Use ${match.name == null ? "" : "${match.name} · "}${_label(match.station)}',
+                            kind: GcButtonKind.secondary,
+                            focusNode: match == rows.first ? _result : null,
+                            onPressed: () => _bloc.add(_Save(match.station)),
+                          ),
+                        ],
+                      ),
                   ],
                 ),
               GcGuideActions(

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:bloc/bloc.dart';
 import 'package:catalogue_application/catalogue_application.dart';
@@ -16,6 +15,7 @@ import 'package:flutter/widgets.dart'
         Widget;
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder, BlocSelector;
 
+part 'poster.dart';
 part 'series.dart';
 
 sealed class CatalogueIntent {}
@@ -270,9 +270,9 @@ final class _Listings implements GcListingFeed {
 
 final class _Posters extends _Listings implements GcPosterFeed {
   _Posters(super.count, super.itemAt, this.load);
-  final Future<Uint8List?> Function(int, Future<void>) load;
+  final Future<GcPosterArtwork?> Function(int, Future<void>) load;
   @override
-  Future<Uint8List?> Function(int, Future<void>) get poster => load;
+  Future<GcPosterArtwork?> Function(int, Future<void>) get poster => load;
 }
 
 typedef _Info = ({TitleDetails? details, bool busy, bool failed});
@@ -477,7 +477,9 @@ class CatalogueList extends StatelessWidget {
               final item = itemAt(index);
               return item == null
                   ? null
-                  : titles.poster(item, released: released);
+                  : posterArtwork(
+                      await titles.poster(item, released: released),
+                    );
             },
           ),
         );

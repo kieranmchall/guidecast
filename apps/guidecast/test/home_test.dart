@@ -1,26 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
-import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/home.dart';
-import 'package:guidecast/library.dart';
 import 'package:library_domain/home.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
-import 'package:player_testing/player_testing.dart';
-import 'package:vault_core/vault_core.dart';
-import 'package:vault_testing/vault_testing.dart';
 
-final _now = DateTime.utc(2027, 2, 5, 18);
+import 'home_fixture.dart';
+
+final _now = homeDate;
 final _movie = ProgressKey.movie('1');
 final _pilot = ProgressKey.episode('1', '3');
 
@@ -75,57 +71,6 @@ void _publish(LocalDatabase db) {
       );
 }
 
-Future<ScriptedPlayer> _mount(
-  WidgetTester tester,
-  bool tv,
-  LocalDatabase db,
-  FakeNetworkTransport network,
-) async {
-  db.beginGuide(GuideSource.provider)
-    ..stage([
-      GuideStation('a'),
-      GuideInterval(
-        'a',
-        _now,
-        _now.add(const Duration(hours: 1)),
-        'Coastal news',
-      ),
-    ])
-    ..commit(_now);
-  final vault = FakeVaultStore(), account = VaultAccount.generate();
-  final handle = vault.open(account);
-  await handle.replace(
-    ProviderCredentials('https://fixture.invalid', 'test', 'synthetic'),
-  );
-  handle.close();
-  final player = ScriptedPlayer();
-  await tester.pumpWidget(
-    GcApp(
-      tv: tv,
-      home: SignedInLibrary(
-        now: () => _now,
-        video: (_) => const GcStatus(message: 'Synthetic picture'),
-        openSession: () => GuidecastSession(
-          OriginPolicy(),
-          account: account,
-          databasePath: 'unused',
-          openDatabase: (_) => db,
-          createPlayer: (_) => player,
-          openVault: vault.open,
-          connect: (policy) => ScopedNetworkClient(
-            network,
-            policy,
-            NetworkLimits(maxRetries: 0),
-          ),
-        ),
-      ),
-    ),
-  );
-  await tester.pumpAndSettle();
-
-  return player;
-}
-
 // Two controlled synthetic images, red for movies and blue for series.
 final _red = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAADAAAAAYCAYAAAC8/X7cAAAAQUlEQVR4nO3PIQEAIADAMGoQgv6hCAEhEBdM3H9jrzkeO2Wv8wAAAAAA7QBAPQBQDwDUAwD1AEA9AFAPANQD3wMuBvdZCHoAwlIAAAAASUVORK5CYII=',
@@ -136,18 +81,7 @@ final _blue = base64Decode(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUpAll(() async {
-    Future<ByteData> font(String name) => File(
-      '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/$name',
-    ).readAsBytes().then(ByteData.sublistView);
-    await (FontLoader('Roboto')
-          ..addFont(font('Roboto-Regular.ttf'))
-          ..addFont(font('Roboto-Medium.ttf')))
-        .load();
-    await (FontLoader(
-      'MaterialIcons',
-    )..addFont(font('MaterialIcons-Regular.otf'))).load();
-  });
+  setUpAll(loadHomeFonts);
 
   test(
     'offline Home reopens all families and rechecks current stream support',
@@ -278,7 +212,7 @@ void main() {
             _ => throw NetworkFailure.offline,
           };
         });
-        final player = await _mount(tester, tv, db, network);
+        final player = await mountHome(tester, tv, db, network);
         expect(requests.toSet(), {
           '/film.png',
           '/show.png',
@@ -426,7 +360,7 @@ void main() {
         final network = FakeNetworkTransport(
           (_, _) => throw NetworkFailure.offline,
         );
-        final player = await _mount(tester, tv, db, network);
+        final player = await mountHome(tester, tv, db, network);
 
         Future<void> capture(String stage) async {
           final folder = Platform.environment['GUIDECAST_EVIDENCE'];
@@ -461,6 +395,10 @@ void main() {
         Finder tile(HomeShelf value, String title) => find.descendant(
           of: shelf(value),
           matching: find.widgetWithText(GcTile, title),
+        );
+        Finder unfinished(String title) => find.descendant(
+          of: shelf(HomeShelf.unfinished),
+          matching: find.widgetWithText(GcPosterCard, title),
         );
         Future<void> returnTo(Finder opener) async {
           await back();
@@ -514,13 +452,16 @@ void main() {
         await tap(find.text('Add to favourites'));
         await returnTo(recent);
         expect(shelf(HomeShelf.movies), findsOneWidget);
-        final episode = tile(HomeShelf.unfinished, 'Lighthouse');
+        final episode = unfinished('Lighthouse');
         await tap(episode);
         expect(find.text('Episode 1 · The beacon'), findsOneWidget);
-        expect(find.text('Resume from 03:00'), findsOneWidget);
+        expect(
+          find.widgetWithText(GcButton, 'Resume from 03:00'),
+          findsOneWidget,
+        );
         await capture('episode');
         await returnTo(episode);
-        final movie = tile(HomeShelf.unfinished, 'The crossing');
+        final movie = unfinished('The crossing');
         await tap(movie);
         expect(find.text('Start over'), findsOneWidget);
         await returnTo(movie);
@@ -545,14 +486,20 @@ void main() {
         await back();
         if (player.commands.last != 'stop') await back();
         expect(player.commands, ['open', 'stop', 'open', 'stop']);
-        expect(tester.widget<GcTile>(movie).focusNode!.hasPrimaryFocus, isTrue);
-        expect(tester.widget<GcTile>(movie).detail, 'Resume from 01:08');
+        expect(
+          tester.widget<GcPosterCard>(movie).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
+        expect(tester.widget<GcPosterCard>(movie).resume, (
+          item: 'Movie',
+          progress: 'Resume from 01:08',
+        ));
         await tap(movie);
         await tap(find.text('Mark watched'));
         await back();
         expect(movie, findsNothing);
         expect(
-          tester.widget<GcTile>(episode).focusNode!.hasPrimaryFocus,
+          tester.widget<GcPosterCard>(episode).focusNode!.hasPrimaryFocus,
           isTrue,
         );
         // Re-enter with only keyboard or remote, start the exact cached
@@ -573,13 +520,13 @@ void main() {
         await back();
         if (player.commands.last != 'stop') await back();
         expect(
-          tester.widget<GcTile>(episode).focusNode!.hasPrimaryFocus,
+          tester.widget<GcPosterCard>(episode).focusNode!.hasPrimaryFocus,
           isTrue,
         );
-        expect(
-          tester.widget<GcTile>(episode).detail,
-          'The beacon · Resume from 04:00',
-        );
+        expect(tester.widget<GcPosterCard>(episode).resume, (
+          item: 'The beacon',
+          progress: 'Resume from 04:00',
+        ));
         expect(player.commands, [
           'open',
           'stop',
@@ -621,10 +568,10 @@ void main() {
           findsOneWidget,
         );
         await returnTo(episode);
-        expect(
-          tester.widget<GcTile>(episode).detail,
-          'Replacement · Resume from 04:00',
-        );
+        expect(tester.widget<GcPosterCard>(episode).resume, (
+          item: 'Replacement',
+          progress: 'Resume from 04:00',
+        ));
         final group = LibraryKey(LibraryKind.movies, 'g');
         db.setProtected(group, enabled: true);
         await tester.pumpAndSettle();

@@ -21,6 +21,14 @@ const _limit = 512 * 1024;
 NetworkResponse _reply(int status, [List<int> bytes = const []]) =>
     NetworkResponse(status, NetworkHeaders({}), Stream.value(bytes));
 
+final class _UnexpectedClient implements NetworkClient {
+  @override
+  NetworkCall send(NetworkRequest request) =>
+      throw StateError('private-marker');
+  @override
+  void close() {}
+}
+
 void main() {
   final login = ProviderCredentials(
     'https://provider.invalid',
@@ -28,6 +36,7 @@ void main() {
     'example-password',
   );
   late MemoryDatabase db;
+  late FakeVaultStore store;
   late CredentialVault vault;
   late XtreamCatalogue catalogue;
   late XtreamTitles titles;
@@ -38,7 +47,8 @@ void main() {
     requests.clear();
     db = MemoryDatabase();
     addTearDown(db.close);
-    vault = FakeVaultStore().open(VaultAccount.generate());
+    store = FakeVaultStore();
+    vault = store.open(VaultAccount.generate());
     addTearDown(vault.close);
     await vault.replace(login);
     final policy = OriginPolicy();
@@ -120,7 +130,12 @@ void main() {
         await vault.replace(
           ProviderCredentials(login.server, marker, login.password),
         );
-        expect(await titles.poster(item), isNull);
+        final result = await titles.loadPoster(item);
+        expect(result!.failure, PosterCause.unsafe);
+        expect(
+          result.failure!.code(result.stage),
+          marker == 'w500' ? 'AR204' : 'AR104',
+        );
       }
       expect(requests, isEmpty);
     },
@@ -134,7 +149,10 @@ void main() {
           request.uri.toString() == _small ? _reply(404) : _reply(200, [2]);
       expect(await titles.poster(item), [2]);
       final shortcut = catalogue.resolvePoster(item.id, item.title)!;
-      expect(await titles.poster(shortcut), [2]);
+      final hit = await titles.loadPoster(shortcut);
+      expect(hit!.stage, PosterStage.originalAfterMissing);
+      expect(hit.bytes, [2]);
+      expect(hit.failure, isNull);
       expectAnonymous([_small, _original]);
     },
   );
@@ -146,8 +164,14 @@ void main() {
       reply = (request) => request.uri.toString() == _small
           ? _reply(410)
           : _reply(200, Uint8List(_limit + 1));
-      expect(await titles.poster(item), isNull);
-      expectAnonymous([_small, _original]);
+      final large = await titles.loadPoster(item);
+      expect(large!.failure, PosterCause.oversized);
+      expect(large.failure!.code(large.stage), 'AR302');
+      reply = (_) => _reply(404);
+      final absent = await titles.loadPoster(item);
+      expect(absent!.failure, PosterCause.missing);
+      expect(absent.failure!.code(absent.stage), 'AR301');
+      expectAnonymous([_small, _original, _small, _original]);
     },
   );
 
@@ -155,12 +179,34 @@ void main() {
     'refusal, redirect, interruption and size do not fetch the original',
     () async {
       final item = await saved();
-      for (final status in [401, 403, 302, 503]) {
-        reply = (_) => _reply(status);
-        expect(await titles.poster(item), isNull);
+      Future<void> terminal(String code) async {
+        final result = await titles.loadPoster(item);
+        expect(result!.stage, PosterStage.thumbnail);
+        expect(result.failure!.code(result.stage), code);
+        expect(result.bytes, isNull);
       }
-      reply = (_) => throw NetworkFailure.interrupted;
-      expect(await titles.poster(item), isNull);
+
+      for (final (status, code) in [
+        (401, 'AR203'),
+        (403, 'AR203'),
+        (302, 'AR204'),
+        (503, 'AR210'),
+        (200, 'AR205'),
+      ]) {
+        reply = (_) =>
+            _reply(status, status == 200 ? [] : utf8.encode('private-marker'));
+        await terminal(code);
+      }
+      for (final (cause, code) in [
+        (NetworkFailure.offline, 'AR206'),
+        (NetworkFailure.timeout, 'AR207'),
+        (NetworkFailure.interrupted, 'AR208'),
+        (NetworkFailure.tls, 'AR209'),
+        (NetworkFailure.invalidResponse, 'AR211'),
+      ]) {
+        reply = (_) => throw cause;
+        await terminal(code);
+      }
       reply = (_) => NetworkResponse(
         200,
         NetworkHeaders({}),
@@ -169,8 +215,8 @@ void main() {
           [1],
         ]),
       );
-      expect(await titles.poster(item), isNull);
-      expectAnonymous(List.filled(6, _small));
+      await terminal('AR202');
+      expectAnonymous(List.filled(11, _small));
     },
   );
 
@@ -185,7 +231,7 @@ void main() {
         arrived.complete();
         return response.future;
       };
-      final bytes = titles.poster(item, released: release.future);
+      final bytes = titles.loadPoster(item, released: release.future);
       await arrived.future;
       release.complete();
       expect(await bytes, isNull);
@@ -194,6 +240,39 @@ void main() {
       expectAnonymous([_small]);
     },
   );
+
+  test('redacted unknown and vault failures keep the known stage', () async {
+    final item = await saved();
+    store.failure = VaultFailure.inaccessible;
+    final inaccessible = await titles.loadPoster(item);
+    expect(inaccessible!.failure!.code(inaccessible.stage), 'AR112');
+    store.failure = null;
+    final client = _UnexpectedClient();
+    final unexpected = XtreamTitles(db, client, vault, OriginPolicy());
+    addTearDown(unexpected.dispose);
+    final projection = XtreamCatalogue(
+      db,
+      client,
+      vault,
+      titles: unexpected,
+    ).read(Shelf.movies, 0, 1).items.single;
+    final failure = await unexpected.loadPoster(projection);
+    expect(failure!.failure!.code(failure.stage), 'AR299');
+    expect(failure.toString(), isNot(contains('private-marker')));
+    // A storage reset suppresses even diagnostic results from the old page.
+    db.reset();
+    expect(await titles.loadPoster(item), isNull);
+    expect(requests, isEmpty);
+    final codes = {
+      for (final stage in PosterStage.values)
+        for (final cause in PosterCause.values) cause.code(stage),
+    };
+    expect(
+      codes,
+      hasLength(PosterStage.values.length * PosterCause.values.length),
+    );
+    expect(codes, containsAll(['AR199', 'AR299', 'AR399']));
+  });
 
   test('valid title metadata still has its own response limit', () async {
     final item = await saved();

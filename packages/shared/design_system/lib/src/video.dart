@@ -116,7 +116,14 @@ class _SlotState extends State<GcVideoSlot> {
   @override
   Widget build(BuildContext context) {
     final fullScreen = widget.fullScreen;
-    MediaQuery.sizeOf(context);
+    final window = MediaQuery.sizeOf(context);
+    final inset = MediaQuery.paddingOf(context).bottom;
+    // The transport includes its own SafeArea. When it is dismissed, only
+    // system padding can obscure a full-screen picture. The page already
+    // places its preview inside the safe area.
+    final safeArea = fullScreen && inset > EdgeInsets.zero.bottom
+        ? (viewport: window, bottom: window.height - inset)
+        : null;
     _measure();
     final roles = Roles.of(context);
     // Keep focus and activation when moving in or out of the preview
@@ -148,7 +155,7 @@ class _SlotState extends State<GcVideoSlot> {
               child: IgnorePointer(
                 child: _Shape(
                   shape: widget.shape,
-                  area: widget.controls == null ? null : _area,
+                  area: widget.controls == null ? safeArea : _area ?? safeArea,
                   child: Builder(builder: widget.surface),
                 ),
               ),
@@ -350,7 +357,12 @@ final class _PictureState extends State<GcVideoPicture> {
       fitted,
       Offset.zero & area.viewport,
     );
-    feed.positionCaptions((area.bottom - bounds.top) / bounds.height);
+    // A bar or system inset wholly in the letterbox needs no lift.
+    feed.positionCaptions(
+      area.bottom >= bounds.bottom
+          ? null
+          : (area.bottom - bounds.top) / bounds.height,
+    );
   }
 
   @override
@@ -491,22 +503,24 @@ class GcTransportBar extends StatelessWidget {
           ),
           SingleChildScrollView(
             padding: EdgeInsets.all(roles.panelInset),
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: roles.controlGap,
-              runSpacing: roles.controlGap,
-              children: [
-                ?timeline,
-                if (message case final value?) GcStatus(message: value),
-                // Keep action state (including the painted focus ring) with
-                // its button when a late duration adds or removes seeking.
-                for (final action in actions)
-                  IntrinsicWidth(
-                    key: action.key == null ? null : ValueKey(action.key),
-                    child: action,
-                  ),
-              ],
+            child: ListFocus.row(
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: roles.controlGap,
+                runSpacing: roles.controlGap,
+                children: [
+                  ?timeline,
+                  if (message case final value?) GcStatus(message: value),
+                  // Keep action state (including the painted focus ring) with
+                  // its button when a late duration adds or removes seeking.
+                  for (final action in actions)
+                    IntrinsicWidth(
+                      key: action.key == null ? null : ValueKey(action.key),
+                      child: action,
+                    ),
+                ],
+              ),
             ),
           ),
         ],

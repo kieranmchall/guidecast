@@ -25,8 +25,16 @@ typedef _Entry = ({
   VoidCallback activate,
 });
 
+/// A null result means there is no poster to show. Explain a failed request
+/// or decode only on its own placeholder, without carrying raw exceptions.
+typedef GcPosterArtwork = ({
+  Uint8List? bytes,
+  String Function()? explainFailure,
+});
+
 abstract interface class GcPosterFeed implements GcListingFeed {
-  Future<Uint8List?> Function(int index, Future<void> released) get poster;
+  Future<GcPosterArtwork?> Function(int index, Future<void> released)
+  get poster;
 }
 
 abstract interface class GcListingFeed {
@@ -83,6 +91,38 @@ class GcBrowseShell extends StatelessWidget {
   final List<_Nav> items;
   final GcBrowseMemory memory;
   final Widget child;
+
+  // D-pad access to actions outside the vertical lists. The top and
+  // bottom rail entries line up with the header action and group footer.
+  // Right from a group still enters the content at every group index.
+  KeyEventResult _railExit(BuildContext context, _Nav item, KeyEvent event) {
+    if (event is KeyUpEvent ||
+        event.logicalKey != LogicalKeyboardKey.arrowRight) {
+      return KeyEventResult.ignored;
+    }
+    final header = section == GcSymbol.live && item == items.first;
+    final footer = item == items.last;
+    if (header || footer) {
+      for (final node in FocusScope.of(context).traversalDescendants) {
+        final target = node.context;
+        if (target == null ||
+            target.getInheritedWidgetOfExactType<_Scope>()?.memory != memory)
+          continue;
+        final pane = target.findAncestorWidgetOfExactType<GcGroupsPane>();
+        if (pane == null) continue;
+        if (footer && node == pane.manageFocus ||
+            header &&
+                target.findAncestorWidgetOfExactType<GcFavourite>()?.compact ==
+                    true) {
+          node.requestFocus();
+          target.findRenderObject()?.showOnScreen();
+          return KeyEventResult.handled;
+        }
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
   Widget build(BuildContext context) {
     final r = Roles.of(context);
@@ -99,32 +139,41 @@ class GcBrowseShell extends StatelessWidget {
                   child: ColoredBox(
                     color: cinema.nav,
                     child: Center(
-                      child: SingleChildScrollView(
-                        primary: false,
-                        child: Column(
-                          spacing: r.controlGap,
-                          children: [
-                            for (final item in items)
-                              FocusRing(
-                                child: IconButton(
-                                  tooltip: item.label,
-                                  focusNode: item.focus,
-                                  isSelected: item.icon == section,
-                                  icon: Icon(item.icon.glyph),
-                                  iconSize: r.symbolExtent,
-                                  color: item.icon == section
-                                      ? cinema.accent
-                                      : cinema.muted,
-                                  style: IconButton.styleFrom(
-                                    minimumSize: Size.square(r.target),
-                                    backgroundColor: item.icon == section
-                                        ? cinema.active
-                                        : null,
+                      child: ListFocus.column(
+                        child: ListViewport(
+                          child: SingleChildScrollView(
+                            primary: false,
+                            child: Column(
+                              spacing: r.controlGap,
+                              children: [
+                                for (final item in items)
+                                  Focus(
+                                    canRequestFocus: false,
+                                    onKeyEvent: (_, event) =>
+                                        _railExit(context, item, event),
+                                    child: FocusRing(
+                                      child: IconButton(
+                                        tooltip: item.label,
+                                        focusNode: item.focus,
+                                        isSelected: item.icon == section,
+                                        icon: Icon(item.icon.glyph),
+                                        iconSize: r.symbolExtent,
+                                        color: item.icon == section
+                                            ? cinema.accent
+                                            : cinema.muted,
+                                        style: IconButton.styleFrom(
+                                          minimumSize: Size.square(r.target),
+                                          backgroundColor: item.icon == section
+                                              ? cinema.active
+                                              : null,
+                                        ),
+                                        onPressed: item.open,
+                                      ),
+                                    ),
                                   ),
-                                  onPressed: item.open,
-                                ),
-                              ),
-                          ],
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -328,17 +377,17 @@ class GcGroupsPane extends StatelessWidget {
       });
     }
     final pages = <int, List<_Group>>{};
+    _Group? read(int pos) {
+      final offset = pos ~/ browse.groupRows * browse.groupRows;
+      final batch = pages[offset] ??= groups.rows(offset, browse.groupRows);
+      if (pages.length > browse.cache) pages.remove(pages.keys.first);
+      return batch.elementAtOrNull(pos - offset);
+    }
+
     Widget? group(BuildContext context, int index, {String? saved}) {
       final first = index == browse.first;
-      _Group? g;
-      if (!first) {
-        final pos = index - browse.step;
-        final offset = pos ~/ browse.groupRows * browse.groupRows;
-        final batch = pages[offset] ??= groups.rows(offset, browse.groupRows);
-        if (pages.length > browse.cache) pages.remove(pages.keys.first);
-        if (pos - offset >= batch.length) return null;
-        g = batch[pos - offset];
-      }
+      final g = first ? null : read(index - browse.step);
+      if (!first && g == null) return null;
       final label = saved != null ? 'Favourites' : g?.label ?? 'All visible';
       final id = saved ?? g?.id;
       final active = selected == id;
@@ -394,7 +443,26 @@ class GcGroupsPane extends StatelessWidget {
           ),
         ),
       );
-      return first ? choice : _GroupRow(active, choice);
+      // Favourites and All visible are pinned entries in the same group
+      // selector. The separate management action is not another group.
+      return Focus(
+        canRequestFocus: false,
+        onKeyEvent: (_, event) {
+          if (event is KeyUpEvent) return KeyEventResult.ignored;
+          if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+              first &&
+              (saved != null || favouritesGroup == null)) {
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+              saved == null &&
+              read(index) == null) {
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: first ? choice : _GroupRow(active, choice),
+      );
     }
 
     Widget? row(BuildContext context, int index) =>
@@ -442,7 +510,7 @@ class GcGroupsPane extends StatelessWidget {
                     padding: EdgeInsets.symmetric(horizontal: r.controlGap),
                     child: group(context, browse.first),
                   ),
-                  Expanded(child: list),
+                  Expanded(child: ListViewport(child: list)),
                 ],
                 TextButton.icon(
                   focusNode: manageFocus,
@@ -593,7 +661,7 @@ KeyEventResult _posterAction(FocusNode pair, KeyEvent event) {
 /// when its consumer is replaced without exposing a network address.
 abstract interface class GcPosterLoader {
   String? get detail;
-  Future<Uint8List?> Function(Future<void> released) get load;
+  Future<GcPosterArtwork?> Function(Future<void> released) get load;
 }
 
 int _posterColumns(double available, Roles roles) =>
@@ -619,11 +687,16 @@ class GcPosterCard extends StatelessWidget {
     required this.artworkKey,
     required this.poster,
     required this.onPressed,
+    this.resume,
     this.focusNode,
   });
   final String label;
   final Key artworkKey;
   final GcPosterLoader poster;
+
+  /// Resume information sits below the catalogue caption. Keep the time on
+  /// its own line. Long labels keep their distinguishing suffixes.
+  final ({String item, String progress})? resume;
   final VoidCallback onPressed;
   final FocusNode? focusNode;
 
@@ -636,7 +709,6 @@ class GcPosterCard extends StatelessWidget {
       final width = constraints.constrainWidth(browse.posterWidth);
       return SizedBox(
         width: width,
-        height: _posterHeight(context, width),
         child: _Choice(
           identity: null,
           focus: focusNode,
@@ -647,6 +719,8 @@ class GcPosterCard extends StatelessWidget {
             focused: focused,
             label: label,
             detail: poster.detail,
+            cardHeight: _posterHeight(context, width),
+            resume: resume,
             artworkKey: artworkKey,
             load: poster.load,
           ),
@@ -656,30 +730,74 @@ class GcPosterCard extends StatelessWidget {
   );
 }
 
+// Two episodes can differ only at the end. If the label would displace the
+// checkpoint, shorten the middle at grapheme boundaries. Accessibility and
+// the details view retain the complete title.
+Widget _resumeLabel(String label) => LayoutBuilder(
+  builder: (context, constraints) {
+    final style = Theme.of(context).textTheme.bodySmall;
+    final painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: browse.labelLines,
+    );
+    bool fits(String value) {
+      painter.text = TextSpan(text: value, style: style);
+      painter.layout(maxWidth: constraints.maxWidth);
+      return !painter.didExceedMaxLines;
+    }
+
+    var display = label;
+    try {
+      if (!fits(label)) {
+        final letters = label.characters;
+        var low = browse.first, high = letters.length;
+        display = '…';
+        while (low < high) {
+          final count = (low + high + browse.step) ~/ browse.labelParts;
+          final head = count ~/ browse.labelParts;
+          final candidate =
+              '${letters.take(head)}…${letters.takeLast(count - head)}';
+          if (fits(candidate)) {
+            display = candidate;
+            low = count;
+          } else {
+            high = count - browse.step;
+          }
+        }
+      }
+    } finally {
+      painter.dispose();
+    }
+    return Text(display, style: style, semanticsLabel: label);
+  },
+);
+
 Widget _posterPanel(
   BuildContext context, {
   required bool focused,
   required String label,
   required String? detail,
   required Key artworkKey,
-  required Future<Uint8List?> Function(Future<void>) load,
+  required Future<GcPosterArtwork?> Function(Future<void>) load,
+  double? cardHeight,
+  ({String item, String progress})? resume,
 }) {
   final roles = Roles.of(context);
-  return Container(
-    clipBehavior: Clip.antiAlias,
-    decoration: BoxDecoration(
-      color: focused ? cinema.active : cinema.groups,
-      border: Border.all(
-        color: focused ? cinema.highlight : cinema.groups,
-        width: roles.outline,
-      ),
-      borderRadius: BorderRadius.all(roles.corner),
-    ),
+  final text = Theme.of(context).textTheme;
+  final border = Border.all(
+    color: focused ? cinema.highlight : cinema.groups,
+    width: roles.outline,
+  );
+  // The grid supplies tight constraints. A shelf reserves the same height
+  // for art and title, letting any extra information grow below that face.
+  final face = SizedBox(
+    height: cardHeight == null ? null : cardHeight - border.dimensions.vertical,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: _Poster(key: artworkKey, load: load),
+          child: _Poster(key: artworkKey, load: load, focused: focused),
         ),
         Padding(
           padding: EdgeInsets.all(roles.controlGap),
@@ -688,14 +806,14 @@ Widget _posterPanel(
             children: [
               Text(
                 label,
-                style: Theme.of(context).textTheme.titleMedium,
+                style: text.titleMedium,
                 maxLines: browse.labelLines,
                 overflow: TextOverflow.ellipsis,
               ),
               if (detail case final subtitle?)
                 Text(
                   subtitle,
-                  style: Theme.of(context).textTheme.bodySmall,
+                  style: text.bodySmall,
                   maxLines: browse.step,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -704,6 +822,37 @@ Widget _posterPanel(
         ),
       ],
     ),
+  );
+  return Container(
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      color: focused ? cinema.active : cinema.groups,
+      border: border,
+      borderRadius: BorderRadius.all(roles.corner),
+    ),
+    child: resume == null
+        ? face
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              face,
+              Padding(
+                padding: EdgeInsets.only(
+                  left: roles.controlGap,
+                  right: roles.controlGap,
+                  bottom: roles.controlGap,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _resumeLabel(resume.item),
+                    Text(resume.progress, style: text.bodySmall),
+                  ],
+                ),
+              ),
+            ],
+          ),
   );
 }
 
@@ -726,7 +875,7 @@ class GcCollection extends StatelessWidget {
   Widget build(BuildContext context) {
     final roles = Roles.of(context);
     if (feed case final GcPosterFeed posters) {
-      return CustomScrollView(
+      final grid = CustomScrollView(
         primary: false,
         key: PageStorageKey((section, group)),
         // Avoid both platform bounce and the stretch painted over a clamped
@@ -765,23 +914,32 @@ class GcCollection extends StatelessWidget {
                       load: (released) => posters.poster(index, released),
                     ),
                   );
-                  // Use the full feed count, not the mounted window. Every
-                  // card on the last row is an edge, even in a partial row.
-                  final lastRow =
-                      index ~/ columns ==
-                      (posters.count - browse.step) ~/ columns;
+                  // Compare the exact cell against the full feed. A short
+                  // last row must not pull a higher column sideways.
                   // Adjacent posters stay the arrow targets. Only expose the
                   // active tile's secondary control to keyboard traversal.
                   return Focus(
                     canRequestFocus: false,
                     onKeyEvent: (pair, event) {
-                      if (lastRow &&
-                          event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                      if (event is KeyUpEvent) return KeyEventResult.ignored;
+                      if (favourite != null &&
+                          _posterAction(pair, event) ==
+                              KeyEventResult.handled) {
                         return KeyEventResult.handled;
                       }
-                      return favourite == null
-                          ? KeyEventResult.ignored
-                          : _posterAction(pair, event);
+                      final next = index + browse.step;
+                      final edge = switch (event.logicalKey) {
+                        LogicalKeyboardKey.arrowUp => index < columns,
+                        LogicalKeyboardKey.arrowDown =>
+                          index + columns >= posters.count,
+                        LogicalKeyboardKey.arrowRight =>
+                          next >= posters.count ||
+                              next % columns == browse.first,
+                        _ => false,
+                      };
+                      return edge
+                          ? KeyEventResult.handled
+                          : KeyEventResult.ignored;
                     },
                     child: Stack(
                       fit: StackFit.expand,
@@ -808,64 +966,83 @@ class GcCollection extends StatelessWidget {
           if (footer != null) SliverToBoxAdapter(child: footer),
         ],
       );
+      return ListViewport(child: grid);
     }
-    return ListView.builder(
-      primary: false,
-      key: PageStorageKey((section, group)),
-      itemCount: feed.count + browse.step + browse.step,
-      itemBuilder: (context, index) {
-        if (index == browse.first) return header ?? const SizedBox.shrink();
-        final offset = index - browse.step;
-        if (offset == feed.count) return footer ?? const SizedBox.shrink();
-        final entry = feed.itemAt(offset);
-        if (entry == null) return SizedBox(height: roles.target);
-        return _Choice(
-          identity: (group: false, id: entry.id),
-          selected: false,
-          press: entry.activate,
-          builder: (focus) => Container(
-            constraints: BoxConstraints(minHeight: roles.target),
-            padding: EdgeInsets.all(roles.controlGap),
-            decoration: BoxDecoration(
-              color: focus ? cinema.active : null,
-              borderRadius: BorderRadius.all(roles.corner),
-            ),
-            child: Row(
-              spacing: roles.iconGap,
-              children: [
-                Icon(section.glyph, color: cinema.accent),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        entry.label,
-                        maxLines: browse.labelLines,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      if (entry.detail case final text?)
-                        Text(
-                          text,
-                          maxLines: browse.labelLines,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                    ],
-                  ),
+    return ListViewport(
+      child: ListView.builder(
+        primary: false,
+        key: PageStorageKey((section, group)),
+        itemCount: feed.count + browse.step + browse.step,
+        itemBuilder: (context, index) {
+          if (index == browse.first) return header ?? const SizedBox.shrink();
+          final offset = index - browse.step;
+          if (offset == feed.count) return footer ?? const SizedBox.shrink();
+          final entry = feed.itemAt(offset);
+          if (entry == null) return SizedBox(height: roles.target);
+          return Focus(
+            canRequestFocus: false,
+            onKeyEvent: (_, event) {
+              if (event is KeyUpEvent) return KeyEventResult.ignored;
+              final handled = switch (event.logicalKey) {
+                LogicalKeyboardKey.arrowUp => offset == browse.first,
+                LogicalKeyboardKey.arrowDown => index == feed.count,
+                LogicalKeyboardKey.arrowLeft => GcGroupsPane.focusSelected(
+                  context,
                 ),
-              ],
+                _ => false,
+              };
+              return handled ? KeyEventResult.handled : KeyEventResult.ignored;
+            },
+            child: _Choice(
+              identity: (group: false, id: entry.id),
+              selected: false,
+              press: entry.activate,
+              builder: (focus) => Container(
+                constraints: BoxConstraints(minHeight: roles.target),
+                padding: EdgeInsets.all(roles.controlGap),
+                decoration: BoxDecoration(
+                  color: focus ? cinema.active : null,
+                  borderRadius: BorderRadius.all(roles.corner),
+                ),
+                child: Row(
+                  spacing: roles.iconGap,
+                  children: [
+                    Icon(section.glyph, color: cinema.accent),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            entry.label,
+                            maxLines: browse.labelLines,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          if (entry.detail case final text?)
+                            Text(
+                              text,
+                              maxLines: browse.labelLines,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }
 
 class _Poster extends StatefulWidget {
-  const _Poster({super.key, required this.load});
-  final Future<Uint8List?> Function(Future<void>) load;
+  const _Poster({super.key, required this.load, required this.focused});
+  final bool focused;
+  final Future<GcPosterArtwork?> Function(Future<void>) load;
   @override
   State<_Poster> createState() => _PosterState();
 }
@@ -883,27 +1060,59 @@ class _PosterState extends State<_Poster> {
   @override
   Widget build(BuildContext context) {
     final r = Roles.of(context);
-    Widget fallback() => DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [cinema.active, cinema.nav],
+    Widget fallback(GcPosterArtwork? artwork) {
+      final explanation = artwork?.explainFailure?.call();
+      final icon = Icon(
+        Icons.movie_outlined,
+        size: r.brandExtent,
+        color: cinema.muted,
+      );
+      final placeholder = DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [cinema.active, cinema.nav],
+          ),
         ),
-      ),
-      child: Center(
-        child: Icon(
-          Icons.movie_outlined,
-          size: r.brandExtent,
-          color: cinema.muted,
+        child: Center(
+          child: widget.focused && explanation != null
+              ? Padding(
+                  padding: EdgeInsets.all(r.controlGap),
+                  child: LayoutBuilder(
+                    builder: (context, box) => FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: SizedBox(
+                        width: box.maxWidth,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: r.iconGap,
+                          children: [
+                            icon,
+                            Text(
+                              explanation,
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : icon,
         ),
-      ),
-    );
-    return FutureBuilder<Uint8List?>(
+      );
+      if (explanation == null || widget.focused) return placeholder;
+      return Tooltip(message: explanation, child: placeholder);
+    }
+
+    return FutureBuilder<GcPosterArtwork?>(
       future: image,
       builder: (_, snapshot) {
-        final bytes = snapshot.data;
-        if (bytes == null || bytes.isEmpty) return fallback();
+        final artwork = snapshot.data;
+        final bytes = artwork?.bytes;
+        if (bytes == null || bytes.isEmpty) return fallback(artwork);
         return Image(
           image: ResizeImage(
             MemoryImage(bytes),
@@ -913,7 +1122,7 @@ class _PosterState extends State<_Poster> {
           ),
           fit: BoxFit.cover,
           excludeFromSemantics: true,
-          errorBuilder: (_, _, _) => fallback(),
+          errorBuilder: (_, _, _) => fallback(artwork),
         );
       },
     );
@@ -1044,82 +1253,88 @@ class _EditorState extends State<_GroupEditor> {
                       }
                       return KeyEventResult.handled;
                     },
-                    child: NotificationListener<ScrollMetricsNotification>(
-                      onNotification: (event) {
-                        if (_viewport != event.metrics.viewportDimension) {
-                          _viewport = event.metrics.viewportDimension;
-                          WidgetsBinding.instance.addPostFrameCallback(
-                            (_) => _reveal(),
-                          );
-                        }
-                        return false;
-                      },
-                      child: ListView.builder(
-                        key: const ValueKey('editable-groups'),
-                        controller: _scroll,
-                        itemExtent: _extent,
-                        itemBuilder: (context, index) {
-                          final row = _row(index);
-                          if (row == null) return null;
-                          final active = row.id == widget.selected;
-                          return Semantics(
-                            selected: active,
-                            button: true,
-                            child: InkWell(
-                              key: ValueKey(row.id),
-                              canRequestFocus: false,
-                              onTap: () {
-                                widget.select(row.id);
-                                _list.requestFocus();
-                              },
-                              child: Container(
-                                alignment: Alignment.centerLeft,
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: roles.panelInset,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: active ? cinema.active : cinema.groups,
-                                  border: active && _focused
-                                      ? Border.all(
-                                          color: cinema.highlight,
-                                          width: roles.outline,
-                                        )
-                                      : null,
-                                  borderRadius: BorderRadius.all(roles.corner),
-                                ),
-                                child: Row(
-                                  spacing: roles.iconGap,
-                                  children: [
-                                    if (active)
-                                      Icon(Icons.check, color: cinema.accent),
-                                    if (row.locked)
-                                      const Icon(
-                                        Icons.lock_outline,
-                                        semanticLabel: 'Locked',
-                                      ),
-                                    Expanded(
-                                      child: Text(
-                                        row.label,
-                                        maxLines: browse.step,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleMedium,
-                                      ),
+                    child: ListViewport(
+                      child: NotificationListener<ScrollMetricsNotification>(
+                        onNotification: (event) {
+                          if (_viewport != event.metrics.viewportDimension) {
+                            _viewport = event.metrics.viewportDimension;
+                            WidgetsBinding.instance.addPostFrameCallback(
+                              (_) => _reveal(),
+                            );
+                          }
+                          return false;
+                        },
+                        child: ListView.builder(
+                          key: const ValueKey('editable-groups'),
+                          controller: _scroll,
+                          itemExtent: _extent,
+                          itemBuilder: (context, index) {
+                            final row = _row(index);
+                            if (row == null) return null;
+                            final active = row.id == widget.selected;
+                            return Semantics(
+                              selected: active,
+                              button: true,
+                              child: InkWell(
+                                key: ValueKey(row.id),
+                                canRequestFocus: false,
+                                onTap: () {
+                                  widget.select(row.id);
+                                  _list.requestFocus();
+                                },
+                                child: Container(
+                                  alignment: Alignment.centerLeft,
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: roles.panelInset,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: active
+                                        ? cinema.active
+                                        : cinema.groups,
+                                    border: active && _focused
+                                        ? Border.all(
+                                            color: cinema.highlight,
+                                            width: roles.outline,
+                                          )
+                                        : null,
+                                    borderRadius: BorderRadius.all(
+                                      roles.corner,
                                     ),
-                                    if (row.hidden)
-                                      Text(
-                                        'Hidden',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelLarge,
+                                  ),
+                                  child: Row(
+                                    spacing: roles.iconGap,
+                                    children: [
+                                      if (active)
+                                        Icon(Icons.check, color: cinema.accent),
+                                      if (row.locked)
+                                        const Icon(
+                                          Icons.lock_outline,
+                                          semanticLabel: 'Locked',
+                                        ),
+                                      Expanded(
+                                        child: Text(
+                                          row.label,
+                                          maxLines: browse.step,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleMedium,
+                                        ),
                                       ),
-                                  ],
+                                      if (row.hidden)
+                                        Text(
+                                          'Hidden',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelLarge,
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                            ),
-                          );
-                        },
+                            );
+                          },
+                        ),
                       ),
                     ),
                   ),
@@ -1133,8 +1348,12 @@ class _EditorState extends State<_GroupEditor> {
                         _reveal();
                       },
                     },
-                    child: SingleChildScrollView(
-                      child: FocusRing.retainActionFocus(widget.menu),
+                    child: ListViewport(
+                      child: SingleChildScrollView(
+                        child: ListFocus.column(
+                          child: FocusRing.retainActionFocus(widget.menu),
+                        ),
+                      ),
                     ),
                   ),
                 ),

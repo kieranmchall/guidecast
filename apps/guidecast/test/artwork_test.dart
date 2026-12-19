@@ -329,7 +329,13 @@ void main() {
                     GcPosterCard(
                       label: entry.key,
                       artworkKey: ValueKey(entry.key),
-                      poster: LocalPoster(null, (_) async => entry.value),
+                      poster: LocalPoster(
+                        null,
+                        (_) async => PosterResult.loaded(
+                          PosterStage.original,
+                          entry.value,
+                        ),
+                      ),
                       onPressed: () {},
                     ),
                 ],

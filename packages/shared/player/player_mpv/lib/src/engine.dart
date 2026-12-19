@@ -131,14 +131,15 @@ void composeFor(PlayerEngine player, double? ratio) {
   engine._currentPlayback?._resized = true;
 }
 
-// Match the sub-pos option in gc_create. Keep the default TV clearance on
-// the first frame, then move higher if wrapping or insets require more room.
-const _captionBottom = 78;
+// mpv's default sub-pos is the bottom of its render target. Text already
+// includes a lower margin, so leave it in place until the surface reports
+// an obstruction within the fitted picture.
+const _captionBottom = 100;
 
 void positionCaptionsFor(PlayerEngine player, double? bottom) {
   (player as _Engine)._captionPosition = bottom == null
       ? _captionBottom
-      : (bottom * 100).floor().clamp(0, _captionBottom);
+      : (bottom * _captionBottom).floor().clamp(0, _captionBottom);
 }
 
 /// Private to this package. Only the Flutter bridge subscribes to frames.

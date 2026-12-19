@@ -323,7 +323,6 @@ class _BrowserState extends State<ScheduleBrowser> {
         final view = state.view;
         void move(GuideDirection direction) {
           bloc.add(_Move(direction));
-          if (!_grid.hasPrimaryFocus) GcFocus.afterLayout(_grid);
         }
 
         final current = view?.current;

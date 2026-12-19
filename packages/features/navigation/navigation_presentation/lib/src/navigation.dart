@@ -253,6 +253,7 @@ class _NavigationState extends State<GuidecastNavigation> {
   Widget _settings(NavigationState state) => GcPanel(
     title: 'Navigation for this session',
     child: GcForm(
+      menu: true,
       children: [
         GcButton(
           label: state.hints ? 'Control hints on' : 'Control hints off',
