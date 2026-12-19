@@ -15,7 +15,7 @@ export 'src/controls.dart'
         GcStatus,
         GcStatusKind,
         GcTextField;
-export 'src/focus.dart' show GcFocus;
+export 'src/focus.dart' show GcFocus, GcFrame;
 export 'src/layout.dart'
     show GcArtwork, GcApp, GcForm, GcPage, GcPanel, GcSections;
 export 'src/navigation.dart'

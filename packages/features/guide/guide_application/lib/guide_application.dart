@@ -150,6 +150,7 @@ final class WatchGuideWindow {
   static const _range = Duration(hours: 2);
   static const _epsilon = Duration(microseconds: 1);
   int _offset = 0;
+  int? _initialIndex;
   String? _group, _channel;
   DateTime? _anchor, _from;
   final _groups = StreamController<void>.broadcast();
@@ -157,6 +158,7 @@ final class WatchGuideWindow {
   void selectGroup(String? group) {
     if (group == _group) return;
     _group = group;
+    _initialIndex = null;
     _offset = 0;
     _channel = null;
     source.cancelLogos();
@@ -186,6 +188,13 @@ final class WatchGuideWindow {
   ScheduleView read() => _read(_clock().toUtc());
 
   ScheduleView _read(DateTime now) {
+    // The viewport may have resized since the shortcut was chosen.
+    // Include neighbours on both sides without reading the entire group.
+    if (_initialIndex case final index?) {
+      _initialIndex = null;
+      final before = (visibleRows - 1) ~/ 2;
+      _offset = index > before ? index - before : 0;
+    }
     final anchor = _anchor ??= now;
     if (_from == null ||
         anchor.isBefore(_from!) ||
@@ -221,7 +230,8 @@ final class WatchGuideWindow {
 
   /// Set an initial destination before the first protected read. Keep the
   /// actual read in the schedule reducer, including its normal failure path.
-  void startAt(String id, DateTime at) {
+  void startAt(String id, DateTime at, {int? index}) {
+    _initialIndex = index;
     _channel = id;
     _anchor = at.toUtc();
     _from = null;

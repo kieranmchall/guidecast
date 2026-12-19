@@ -127,8 +127,8 @@ Future<void> openLocalResult(
           memory: memory,
           items: [
             (
-              label: fromHome ? 'Back to Home' : 'Back to Search',
-              icon: fromHome ? GcSymbol.home : GcSymbol.search,
+              label: 'Back to Search',
+              icon: GcSymbol.search,
               open: close,
               focus: null,
             ),
@@ -143,7 +143,6 @@ Future<void> openLocalResult(
               child: ScheduleBrowser(
                 window: window,
                 exitToLibrary: close,
-                startInPreview: fromHome,
                 initialSlot: hit.start == null
                     ? null
                     : (id: hit.id, at: hit.start!),
