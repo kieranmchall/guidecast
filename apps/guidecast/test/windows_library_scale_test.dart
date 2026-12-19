@@ -5,6 +5,7 @@ import 'package:database_core/database_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:library_domain/search.dart';
 
+import 'library_scale_benchmark.dart' show runWindowsSeries;
 import 'library_scale_diagnostics.dart';
 import 'windows_library_scale.dart';
 
@@ -128,6 +129,57 @@ void main() {
         () => diagnostics.check(cached, 1, timedOut: false),
         failsWith('Scale cached phase=readerShutdown exit cause=unknown'),
       );
+    },
+  );
+
+  test(
+    'Windows cleanup preserves the failing phase unless release fails',
+    () async {
+      for (final seriesFails in [true, false]) {
+        for (final releaseFails in [false, true]) {
+          final markers = <String>[];
+          var retired = false;
+          void stage(ScalePhase phase) =>
+              markers.add('scale-phase ${phase.name}');
+          Object? failure;
+          try {
+            await runWindowsSeries(
+              () async {
+                stage(ScalePhase.refresh);
+                if (seriesFails) throw SearchFailure.finished;
+              },
+              () async {
+                await Future<void>.microtask(() => retired = true);
+                if (releaseFails) throw DatabaseFailure.storage;
+              },
+              stage,
+            );
+          } catch (error) {
+            failure = error;
+            markers.add('scale-cause ${scaleCause(error)}');
+          }
+          expect(retired, isTrue);
+          if (!seriesFails && !releaseFails) {
+            expect(failure, isNull);
+            expect(markers.last, 'scale-phase readerShutdown');
+            continue;
+          }
+          final diagnostics = ScaleDiagnostics();
+          await diagnostics.read(Stream.value(utf8.encode(markers.join('\n'))));
+          expect(
+            () => diagnostics.check(
+              const ['--windows-search-samples'],
+              1,
+              timedOut: false,
+            ),
+            failsWith(
+              releaseFails
+                  ? 'Scale windows phase=readerShutdown exit cause=database-storage'
+                  : 'Scale windows phase=refresh exit cause=search-S106',
+            ),
+          );
+        }
+      }
     },
   );
 

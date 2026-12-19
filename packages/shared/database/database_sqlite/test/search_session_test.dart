@@ -117,6 +117,46 @@ void main() {
   );
 
   test(
+    'retirement revokes programme lookup through every later session',
+    () async {
+      final start = DateTime.utc(2027);
+      final end = start.add(const Duration(hours: 1));
+      db.beginSection(LibraryKind.live)
+        ..stage([ListingRow('live', 'Channel', guideId: 'station')])
+        ..commit();
+      db.beginGuide(GuideSource.provider)
+        ..stage([
+          GuideStation('station'),
+          GuideInterval('station', start, end, 'News'),
+        ])
+        ..commit(start);
+      bool lookup(LibrarySearchIndex index) =>
+          index.contains('live', 'News', start, (
+            source: GuideSource.provider.name,
+            station: 'station',
+            from: start,
+            until: end,
+          ));
+      final session = openSearchSession(db);
+      addTearDown(session.close);
+      expect(lookup(session.index), isTrue);
+      void revoked() {
+        expect(() => lookup(session.index), throwsA(DatabaseFailure.closed));
+        expect(lookup(db.search), isTrue);
+      }
+
+      final closing = session.close();
+      revoked();
+      await closing;
+      revoked();
+      final replacement = openSearchSession(db);
+      addTearDown(replacement.close);
+      expect(lookup(replacement.index), isTrue);
+      revoked();
+    },
+  );
+
+  test(
     'worker exit during a query releases its handle and allows a clean retry',
     () async {
       final monitor = sqlite3.open(path);

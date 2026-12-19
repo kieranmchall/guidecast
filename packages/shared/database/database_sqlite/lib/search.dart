@@ -128,6 +128,7 @@ final class _SqlSearch implements LibrarySearchIndex {
 
   @override
   bool contains(String live, String title, DateTime start, LibrarySlot slot) {
+    _session?.check();
     if (!matchesSearchStation(store, live, start, slot)) return false;
     return _storage(
       () => store._db

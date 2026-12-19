@@ -146,14 +146,8 @@ Future<void> _benchmark({
           'startup_us=${reader.startupUs} shutdown_us=${reader.shutdownUs}',
         );
       } else if (session != null) {
-        try {
-          await series();
-        } finally {
-          stage(ScalePhase.readerShutdown);
-          final start = Timeline.now;
-          await session.retire();
-          stdout.writeln('Windows reader shutdown_us=${Timeline.now - start}');
-        }
+        final shutdown = await runWindowsSeries(series, session.retire, stage);
+        stdout.writeln('Windows reader shutdown_us=$shutdown');
       } else {
         await series();
       }
@@ -168,6 +162,30 @@ Future<void> _benchmark({
   } finally {
     root.deleteSync(recursive: true);
   }
+}
+
+/// Retiring after a failed series must not relabel the failing operation.
+/// A failure in retirement itself belongs to the shutdown phase.
+Future<int> runWindowsSeries(
+  Future<void> Function() series,
+  Future<void> Function() retire,
+  void Function(ScalePhase) stage,
+) async {
+  late int shutdown;
+  try {
+    await series();
+    stage(ScalePhase.readerShutdown);
+  } finally {
+    final start = Timeline.now;
+    try {
+      await retire();
+    } catch (_) {
+      stage(ScalePhase.readerShutdown);
+      rethrow;
+    }
+    shutdown = Timeline.now - start;
+  }
+  return shutdown;
 }
 
 void _verify(LocalDatabase db, {required bool refresh}) {
