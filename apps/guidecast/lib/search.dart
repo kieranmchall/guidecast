@@ -52,21 +52,26 @@ Future<void> openLocalResult(
   if (hit.kind == SearchKind.movie || hit.kind == SearchKind.series) {
     final movie = hit.kind == SearchKind.movie;
     final shelf = movie ? Shelf.movies : Shelf.series;
-    await catalogue(shelf).openSaved(
+    final browser = catalogue(shelf);
+    final item = Listing(
+      (shelf: shelf, providerId: row.id),
+      row.title,
+      groups: row.groups,
+      summary: row.summary,
+      format: row.format,
+      year: row.year,
+      rating: row.rating,
+    );
+    await browser.openSaved(
       context,
-      Listing(
-        (shelf: shelf, providerId: row.id),
-        row.title,
-        groups: row.groups,
-        summary: row.summary,
-        format: row.format,
-        year: row.year,
-        rating: row.rating,
-      ),
+      item,
       allowed,
-      // A selected Home series opens the normal season browser. Search and
-      // direct resume must keep using the exact local result.
-      loadMissing: fromHome && shelf == Shelf.series && resumeEpisode == null,
+      // Hidden, unsaved titles can still be found and favourited in Search.
+      // Fetch only for a library-visible series, never for a direct resume.
+      loadMissing:
+          shelf == Shelf.series &&
+          resumeEpisode == null &&
+          (fromHome || browser.bloc.titles?.visible(item) == true),
       resumeEpisode: resumeEpisode,
     );
     if (failure case final error?) throw error;
