@@ -81,7 +81,11 @@ void main() {
         final pending = Completer<Uint8List?>();
         var cancelled = false;
         var opened = false;
-        Future<void> render(Key key, GcPosterLoader poster) async {
+        Future<void> render(
+          Key key,
+          GcPosterLoader poster, {
+          ({String item, String progress})? resume,
+        }) async {
           await tester.pumpWidget(
             GcApp(
               tv: tv,
@@ -96,6 +100,7 @@ void main() {
                       focusNode: node,
                       artworkKey: key,
                       poster: poster,
+                      resume: resume,
                       onPressed: () => opened = true,
                     ),
                   ],
@@ -133,6 +138,39 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(opened, isTrue);
+
+        const time = 'Resume from 1:02:03';
+        const longTitle =
+            'A long episode title that wraps over several lines '
+            'and must never obscure the playback position';
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        for (final (item, scale) in [
+          ('Movie', 1.0),
+          (longTitle, 1.0),
+          (longTitle, 1.6),
+        ]) {
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          await render(
+            ValueKey((item, scale)),
+            _ShelfPoster((released) => feed.poster(0, released)),
+            resume: (item: item, progress: time),
+          );
+          if (scale == 1) expect(tester.getSize(find.byType(Image)), size);
+          expect(tester.widget<Text>(find.text('Item 0')).style, caption.style);
+          expect(tester.widget<Text>(find.text(time)).maxLines, isNull);
+          final progress = tester.getRect(find.text(time));
+          expect(
+            tester.getRect(find.text(item)).bottom,
+            lessThanOrEqualTo(progress.top),
+          );
+          expect(
+            tester
+                .getRect(find.byType(GcPosterCard))
+                .contains(progress.bottomRight),
+            isTrue,
+          );
+          expect(node.hasPrimaryFocus, isTrue);
+        }
       },
     );
   }

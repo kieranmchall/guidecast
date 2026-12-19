@@ -619,11 +619,16 @@ class GcPosterCard extends StatelessWidget {
     required this.artworkKey,
     required this.poster,
     required this.onPressed,
+    this.resume,
     this.focusNode,
   });
   final String label;
   final Key artworkKey;
   final GcPosterLoader poster;
+
+  /// Resume information sits below the catalogue caption. Keep the time on
+  /// its own line so even an ellipsized episode never hides the checkpoint.
+  final ({String item, String progress})? resume;
   final VoidCallback onPressed;
   final FocusNode? focusNode;
 
@@ -636,7 +641,6 @@ class GcPosterCard extends StatelessWidget {
       final width = constraints.constrainWidth(browse.posterWidth);
       return SizedBox(
         width: width,
-        height: _posterHeight(context, width),
         child: _Choice(
           identity: null,
           focus: focusNode,
@@ -647,6 +651,8 @@ class GcPosterCard extends StatelessWidget {
             focused: focused,
             label: label,
             detail: poster.detail,
+            cardHeight: _posterHeight(context, width),
+            resume: resume,
             artworkKey: artworkKey,
             load: poster.load,
           ),
@@ -663,18 +669,19 @@ Widget _posterPanel(
   required String? detail,
   required Key artworkKey,
   required Future<Uint8List?> Function(Future<void>) load,
+  double? cardHeight,
+  ({String item, String progress})? resume,
 }) {
   final roles = Roles.of(context);
-  return Container(
-    clipBehavior: Clip.antiAlias,
-    decoration: BoxDecoration(
-      color: focused ? cinema.active : cinema.groups,
-      border: Border.all(
-        color: focused ? cinema.highlight : cinema.groups,
-        width: roles.outline,
-      ),
-      borderRadius: BorderRadius.all(roles.corner),
-    ),
+  final text = Theme.of(context).textTheme;
+  final border = Border.all(
+    color: focused ? cinema.highlight : cinema.groups,
+    width: roles.outline,
+  );
+  // The grid supplies tight constraints. A shelf reserves the same height
+  // for art and title, letting any extra information grow below that face.
+  final face = SizedBox(
+    height: cardHeight == null ? null : cardHeight - border.dimensions.vertical,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -688,14 +695,14 @@ Widget _posterPanel(
             children: [
               Text(
                 label,
-                style: Theme.of(context).textTheme.titleMedium,
+                style: text.titleMedium,
                 maxLines: browse.labelLines,
                 overflow: TextOverflow.ellipsis,
               ),
               if (detail case final subtitle?)
                 Text(
                   subtitle,
-                  style: Theme.of(context).textTheme.bodySmall,
+                  style: text.bodySmall,
                   maxLines: browse.step,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -704,6 +711,42 @@ Widget _posterPanel(
         ),
       ],
     ),
+  );
+  return Container(
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      color: focused ? cinema.active : cinema.groups,
+      border: border,
+      borderRadius: BorderRadius.all(roles.corner),
+    ),
+    child: resume == null
+        ? face
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              face,
+              Padding(
+                padding: EdgeInsets.only(
+                  left: roles.controlGap,
+                  right: roles.controlGap,
+                  bottom: roles.controlGap,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      resume.item,
+                      style: text.bodySmall,
+                      maxLines: browse.labelLines,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(resume.progress, style: text.bodySmall),
+                  ],
+                ),
+              ),
+            ],
+          ),
   );
 }
 

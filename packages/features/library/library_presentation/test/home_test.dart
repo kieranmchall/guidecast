@@ -12,6 +12,14 @@ import 'package:library_domain/library_domain.dart';
 import 'package:library_domain/search.dart';
 import 'package:library_presentation/home.dart';
 
+final class _MissingPoster implements GcPosterLoader {
+  @override
+  String? get detail => null;
+  @override
+  get load =>
+      (Future<void> released) async => null;
+}
+
 final class _Library implements HomeRepository {
   final updates = StreamController<void>.broadcast();
   @override
@@ -94,8 +102,10 @@ void main() {
                   ),
                   HomeShelves(
                     feed: feed,
-                    poster: (_) =>
-                        fail('Only recently added titles load artwork'),
+                    poster: (card) {
+                      expect(card.position, isNotNull);
+                      return _MissingPoster();
+                    },
                     fallback: fallback,
                     open: (_, card) async {
                       if (routeError case final error?) throw error;
@@ -147,13 +157,15 @@ void main() {
         }
 
         await changed();
-        expect(find.text('Harbour lights · Resume from 12:00'), findsOneWidget);
+        expect(find.text('Harbour lights'), findsOneWidget);
+        expect(find.text('Resume from 12:00'), findsOneWidget);
         expect(launches, isEmpty);
         await press(LogicalKeyboardKey.arrowDown);
         await press(LogicalKeyboardKey.arrowRight);
-        GcTile tile(String title) =>
-            tester.widget<GcTile>(find.widgetWithText(GcTile, title));
-        expect(tile('The estuary').focusNode!.hasFocus, isTrue);
+        GcPosterCard poster(String title) => tester.widget<GcPosterCard>(
+          find.widgetWithText(GcPosterCard, title),
+        );
+        expect(poster('The estuary').focusNode!.hasFocus, isTrue);
         await capture('shelves');
         await press(tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter);
         expect(launches, [episode]);
@@ -161,16 +173,16 @@ void main() {
         await changed();
         done.complete();
         await tester.pumpAndSettle();
-        expect(tile('The estuary').focusNode!.hasFocus, isTrue);
+        expect(poster('The estuary').focusNode!.hasFocus, isTrue);
         expect(launches, [episode]);
 
-        final stale = tile('The estuary').onPressed;
+        final stale = poster('The estuary').onPressed;
         data.rows[HomeShelf.unfinished] = [movie];
         stale();
         await tester.pumpAndSettle();
         expect(launches, [episode]);
         expect(find.text('The estuary'), findsNothing);
-        expect(tile('Journey').focusNode!.hasFocus, isTrue);
+        expect(poster('Journey').focusNode!.hasFocus, isTrue);
         data.broken = true;
         await changed();
         expect(
@@ -191,7 +203,7 @@ void main() {
           (StateError('private payload'), 'HM-S100'),
         ]) {
           routeError = error;
-          tile('Journey').onPressed();
+          poster('Journey').onPressed();
           await tester.pumpAndSettle();
           expect(
             find.textContaining('Check local storage and try again. ($code)'),
@@ -203,12 +215,13 @@ void main() {
           expect(find.textContaining(code), findsNothing);
         }
         routeError = null;
-        final relocked = tile('Journey').onPressed;
+        final relocked = poster('Journey').onPressed;
         allowed = false;
         relocked();
         await tester.pumpAndSettle();
         expect(launches, [episode, movie]);
         expect(find.byType(GcTile), findsNothing);
+        expect(find.byType(GcPosterCard), findsNothing);
         expect(fallback.hasFocus, isTrue);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
         await tester.pumpAndSettle();
