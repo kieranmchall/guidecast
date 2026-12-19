@@ -90,6 +90,7 @@ class Roles extends ThemeExtension<Roles> {
 
   double get brandExtent => _section;
   double get symbolExtent => _large;
+  double get timelineBadge => _regular;
   double get artOpacity => _artOpacity;
   double shelfWidth(BuildContext context, double available) {
     final minimum =

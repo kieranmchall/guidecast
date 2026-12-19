@@ -72,12 +72,14 @@ final class GcTimeRow {
     required this.cells,
     this.logo,
     this.quality,
+    this.playing = false,
   });
 
   /// Channel identity within one publication and access generation.
   final Key? key;
   final String label;
   final String? quality;
+  final bool playing;
   final Uint8List? logo;
   final List<GcTimeCell> cells;
 }
@@ -333,14 +335,22 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     }
 
     Widget logo(GcTimeRow row) {
+      // Keep the logo lane fixed, including at enlarged text sizes.
+      Widget marker(double extent) => Icon(
+        Icons.play_circle,
+        semanticLabel: 'Now playing',
+        size: extent,
+        color: scheme.tertiary,
+      );
+      final bytes = row.logo;
+      if (bytes == null && row.playing) return marker(roles.symbolExtent);
       final fallback = Icon(
         Icons.live_tv,
         size: roles.symbolExtent,
         color: roles.muted,
       );
-      final bytes = row.logo;
       if (bytes == null) return fallback;
-      return Image(
+      final image = Image(
         image: ResizeImage(
           MemoryImage(bytes),
           width: roles.logoPixels,
@@ -350,6 +360,25 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
         fit: BoxFit.contain,
         excludeFromSemantics: true,
         errorBuilder: (_, _, _) => fallback,
+      );
+      if (!row.playing) return image;
+      return Stack(
+        fit: StackFit.expand,
+        clipBehavior: Clip.none,
+        children: [
+          image,
+          PositionedDirectional(
+            end: -roles.metadataGap,
+            top: -roles.metadataGap,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: scheme.onTertiary,
+              ),
+              child: marker(roles.timelineBadge),
+            ),
+          ),
+        ],
       );
     }
 

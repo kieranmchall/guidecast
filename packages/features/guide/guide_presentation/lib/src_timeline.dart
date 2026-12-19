@@ -214,7 +214,8 @@ class ScheduleBrowser extends StatefulWidget {
   final bool startInPreview;
   final ({String id, DateTime at})? initialSlot;
   final GcVideoSurface? preview;
-  final ({Object generation, void Function() open})? openPreview;
+  final ({String channelId, Object generation, void Function() open})?
+  openPreview;
   final CorrectSchedule? corrections;
   final bool Function(String id) allowed;
   final Widget Function(String id, String title, {required bool compact})?
@@ -489,6 +490,7 @@ class _BrowserState extends State<ScheduleBrowser> {
               GcTimeRow(
                 key: ValueKey((epoch, row.id)),
                 label: row.label,
+                playing: row.id == previewAction?.channelId,
                 quality: row.quality,
                 logo: state.logos[row.id],
                 cells: [
