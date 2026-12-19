@@ -97,6 +97,25 @@ It checks both sample sizes and SHA-256 digests against the original
 keyframes before sending either to MediaCodec. The synthetic pictures
 alternate every five frames at ten frames per second.
 
+A second MediaCodec receives one generated G.711 mu-law packet per
+picture. Each 100 ms packet contains 800 mono samples at 8 kHz. The
+400 Hz square wave changes polarity on each packet boundary. A silent
+sink checks the output format, timestamp and each signed PCM16 sample
+while Android owns the buffer. It never opens a speaker or sends audio
+data to Flutter. A busy video input retains its paired audio packet
+without submitting it again. The decoder can have at most 16 packets
+of unconsumed audio. Both tracks drain independently and close on the
+same worker before a replacement can start.
+
+Natural completion also requires audio end-of-stream and exactly 96,000
+validated samples for the current binding. The debug channel reports
+only that count and the lease ID. A missing, duplicate, stale or partial
+count fails the integration check. Audio decode, timestamps, format,
+sample content, completion and release have distinct failure stages.
+The JVM suite simulates both codecs with a reference mu-law expansion.
+The Android integration target still needs native execution. This
+does not establish audible output, device sync or production playback.
+
 Unbinding closes the reader immediately. Native reads can copy at most
 the clip size and hold no lock during extraction. The worker releases the
 extractor on every path before any decoding. JVM tests simulate the

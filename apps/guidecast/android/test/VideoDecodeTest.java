@@ -227,7 +227,7 @@ public final class VideoDecodeTest {
     }
 
     private static void checkClose() {
-        for (String outcome : List.of("RELEASED", "CODEC_RELEASE", "EXTRACT_RELEASE",
+        for (String outcome : List.of("RELEASED", "CODEC_RELEASE", "AUDIO_RELEASE", "EXTRACT_RELEASE",
                 "CODEC_RELEASE_TIMEOUT",
                 "CODEC_DETACHED")) {
             ProbeClose session = new ProbeClose(9, (owner, reason) -> check(reason.equals(outcome)));
@@ -239,6 +239,7 @@ public final class VideoDecodeTest {
             check(replies.isEmpty() && barrier.size() == 1 && deadline.size() == 1);
             if (outcome.equals("EXTRACT_RELEASE")) session.extractReleaseFailed();
             if (outcome.equals("CODEC_RELEASE")) session.releaseFailed();
+            if (outcome.equals("AUDIO_RELEASE")) session.audioReleaseFailed();
             if (outcome.equals("CODEC_RELEASE_TIMEOUT")) deadline.get(0).run();
             if (outcome.equals("CODEC_DETACHED")) session.detach();
             barrier.get(0).run();

@@ -44,6 +44,10 @@ final class ProbeClose {
         fail("CODEC_RELEASE");
     }
 
+    void audioReleaseFailed() {
+        fail("AUDIO_RELEASE");
+    }
+
     void extractReleaseFailed() {
         fail("EXTRACT_RELEASE");
     }

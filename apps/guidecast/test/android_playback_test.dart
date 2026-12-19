@@ -85,6 +85,7 @@ void main() {
           frames = Timer.periodic(const Duration(milliseconds: 20), (timer) {
             if (timer.tick == 25) {
               timer.cancel();
+              unawaited(videoEvent('AUDIO_DECODED', [call.arguments, 96000]));
               unawaited(videoEvent('ENDED', call.arguments as int));
               return;
             }
@@ -133,6 +134,7 @@ void main() {
       for (final error in {
         'EXTRACT_OPEN': PlayerFailure.source,
         'EXTRACT_TRACK': PlayerFailure.unsupported,
+        'AUDIO_UNAVAILABLE': PlayerFailure.unsupported,
         'EXTRACT_SAMPLE': PlayerFailure.decode,
         'EXTRACT_RELEASE': PlayerFailure.videoOutput,
       }.entries) {
@@ -165,6 +167,49 @@ void main() {
             expect(releases, requests);
           },
         );
+      }
+
+      for (final fault in [
+        'missing',
+        'short',
+        'stale',
+        'duplicate',
+        'cleared',
+        'rebound',
+      ]) {
+        testWidgets('natural end rejects $fault audio evidence', (
+          tester,
+        ) async {
+          final opening = player.open(MediaKind.onDemand, _movie);
+          await tester.pump();
+          await render(100000);
+          await render(600000);
+          await opening;
+          if (fault != 'missing') {
+            await videoEvent('AUDIO_DECODED', [
+              fault == 'stale' ? id - 1 : id,
+              fault == 'short' ? 95999 : 96000,
+            ]);
+          }
+          if (fault == 'duplicate')
+            await videoEvent('AUDIO_DECODED', [id, 96000]);
+          if (fault == 'cleared' || fault == 'rebound') {
+            await videoEvent('CLEARED', id);
+            if (fault == 'rebound') await submit();
+          }
+          await videoEvent('ENDED', id);
+          await tester.pump();
+          expect(fixture.failure, _Failure.audioEvidence);
+          expect(
+            events.whereType<PlaybackFailed>().single.failure,
+            PlayerFailure.decode,
+          );
+          expect(
+            events.whereType<PhaseChanged>().map((e) => e.phase),
+            isNot(contains(PlaybackPhase.ended)),
+          );
+          expect(releases, requests);
+        });
       }
 
       testWidgets('submission, one picture and stale renders cannot open', (
@@ -204,6 +249,7 @@ void main() {
           PlaybackPhase.buffering,
         );
         await render(600000);
+        await videoEvent('AUDIO_DECODED', [id, 96000]);
         await videoEvent('ENDED', id);
         await tester.pump();
         expect(events.map((event) => event.generation).toSet(), {generation});
@@ -269,6 +315,16 @@ void main() {
       );
 
       for (final error in {
+        'AUDIO_OPEN': _Failure.audioOpen,
+        'AUDIO_INPUT': _Failure.audioInput,
+        'AUDIO_INPUT_TIMEOUT': _Failure.audioInputTimeout,
+        'AUDIO_OUTPUT': _Failure.audioOutput,
+        'AUDIO_TIME': _Failure.audioTime,
+        'AUDIO_FORMAT': _Failure.audioFormat,
+        'AUDIO_PCM': _Failure.audioPcm,
+        'AUDIO_END_INPUT': _Failure.audioEndInput,
+        'AUDIO_END_OUTPUT': _Failure.audioEndOutput,
+        'AUDIO_DRAIN_TIMEOUT': _Failure.audioDrainTimeout,
         'CODEC_OUTPUT': _Failure.output,
         'CODEC_INPUT_TIMEOUT': _Failure.inputTimeout,
         'CODEC_END_INPUT': _Failure.endInput,
@@ -301,6 +357,7 @@ void main() {
         );
       }
       for (final error in {
+        'AUDIO_RELEASE': _Failure.audioRelease,
         'CODEC_RELEASE': _Failure.release,
         'EXTRACT_RELEASE': _Failure.extractRelease,
       }.entries) {
@@ -413,6 +470,18 @@ void main() {
       'EXTRACT_TRACK': _Failure.extractTrack,
       'EXTRACT_SAMPLE': _Failure.extractSample,
       'EXTRACT_RELEASE': _Failure.extractRelease,
+      'AUDIO_UNAVAILABLE': _Failure.audioUnavailable,
+      'AUDIO_OPEN': _Failure.audioOpen,
+      'AUDIO_INPUT': _Failure.audioInput,
+      'AUDIO_INPUT_TIMEOUT': _Failure.audioInputTimeout,
+      'AUDIO_OUTPUT': _Failure.audioOutput,
+      'AUDIO_TIME': _Failure.audioTime,
+      'AUDIO_FORMAT': _Failure.audioFormat,
+      'AUDIO_PCM': _Failure.audioPcm,
+      'AUDIO_END_INPUT': _Failure.audioEndInput,
+      'AUDIO_END_OUTPUT': _Failure.audioEndOutput,
+      'AUDIO_DRAIN_TIMEOUT': _Failure.audioDrainTimeout,
+      'AUDIO_RELEASE': _Failure.audioRelease,
       'CODEC_UNAVAILABLE': _Failure.noCodec,
       'CODEC_OPEN': _Failure.configure,
       'CODEC_INPUT': _Failure.input,
@@ -459,6 +528,7 @@ void main() {
 
     for (final error in {
       'CODEC_RELEASE': _Failure.release,
+      'AUDIO_RELEASE': _Failure.audioRelease,
       'EXTRACT_RELEASE': _Failure.extractRelease,
       'CODEC_RELEASE_TIMEOUT': _Failure.releaseTimeout,
       'CODEC_DETACHED': _Failure.detached,
@@ -788,6 +858,19 @@ enum _Failure {
   extractTrack,
   extractSample,
   extractRelease,
+  audioUnavailable,
+  audioOpen,
+  audioInput,
+  audioInputTimeout,
+  audioOutput,
+  audioTime,
+  audioFormat,
+  audioPcm,
+  audioEvidence,
+  audioEndInput,
+  audioEndOutput,
+  audioDrainTimeout,
+  audioRelease,
   noCodec,
   configure,
   input,
@@ -830,6 +913,7 @@ final class _Probe {
   final _ready = Completer<_Failure?>();
   bool _closed = false;
   bool _submitted = false;
+  int? _decodedSamples;
 
   Future<void> start() async {
     channel.setMethodCallHandler((call) async {
@@ -841,6 +925,7 @@ final class _Probe {
       )) {
         if (owner != id) return;
         _submitted = true;
+        _decodedSamples = null;
         feed.submitted(textureId: texture, columns: width, rows: height);
         if (!_ready.isCompleted) _ready.complete(null);
       } else if ((call.method, data) case (
@@ -848,12 +933,24 @@ final class _Probe {
         [int owner, int stamp],
       )) {
         if (owner == id && _submitted) onRendered?.call(stamp);
+      } else if ((call.method, data) case (
+        'AUDIO_DECODED',
+        [int owner, int samples],
+      )) {
+        if (_submitted && owner == id) {
+          _decodedSamples = _decodedSamples == null ? samples : -1;
+        }
       } else if (data == id) {
+        final complete = _submitted && _decodedSamples == 96000;
+        _decodedSamples = null;
         _submitted = false;
         feed.clear();
         if (call.method == 'CLEARED') return onCleared?.call();
-        if (call.method == 'ENDED') return onEnd?.call();
+        if (call.method == 'ENDED' && complete) {
+          return onEnd?.call();
+        }
         final failure = switch (call.method) {
+          'ENDED' => _Failure.audioEvidence,
           'ALLOCATION_FAILED' => _Failure.allocation,
           'SURFACE_INVALID' => _Failure.invalid,
           'BIND_FAILED' => _Failure.bind,
@@ -862,6 +959,18 @@ final class _Probe {
           'EXTRACT_TRACK' => _Failure.extractTrack,
           'EXTRACT_SAMPLE' => _Failure.extractSample,
           'EXTRACT_RELEASE' => _Failure.extractRelease,
+          'AUDIO_UNAVAILABLE' => _Failure.audioUnavailable,
+          'AUDIO_OPEN' => _Failure.audioOpen,
+          'AUDIO_INPUT' => _Failure.audioInput,
+          'AUDIO_INPUT_TIMEOUT' => _Failure.audioInputTimeout,
+          'AUDIO_OUTPUT' => _Failure.audioOutput,
+          'AUDIO_TIME' => _Failure.audioTime,
+          'AUDIO_FORMAT' => _Failure.audioFormat,
+          'AUDIO_PCM' => _Failure.audioPcm,
+          'AUDIO_END_INPUT' => _Failure.audioEndInput,
+          'AUDIO_END_OUTPUT' => _Failure.audioEndOutput,
+          'AUDIO_DRAIN_TIMEOUT' => _Failure.audioDrainTimeout,
+          'AUDIO_RELEASE' => _Failure.audioRelease,
           'CODEC_UNAVAILABLE' => _Failure.noCodec,
           'CODEC_OPEN' => _Failure.configure,
           'CODEC_INPUT' => _Failure.input,
@@ -911,6 +1020,7 @@ final class _Probe {
       if (reply != 'RELEASED') {
         throw switch (reply) {
           'CODEC_RELEASE' => _Failure.release,
+          'AUDIO_RELEASE' => _Failure.audioRelease,
           'EXTRACT_RELEASE' => _Failure.extractRelease,
           'CODEC_RELEASE_TIMEOUT' => _Failure.releaseTimeout,
           'CODEC_DETACHED' => _Failure.detached,

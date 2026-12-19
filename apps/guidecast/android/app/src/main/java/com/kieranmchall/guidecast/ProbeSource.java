@@ -60,16 +60,34 @@ final class ProbeSource {
     // The fixture repeats each keyframe for half a second. A busy codec
     // cannot advance either the selected picture or the presentation clock.
     static final class Sequence {
-        static final int PERIOD_MS = 100;
+        static final int PERIOD_MS = 100, FRAMES = 120;
         private final byte[][] pictures;
         private int frame;
+        private boolean videoDone;
 
         Sequence(byte[][] pictures) {
             this.pictures = pictures;
         }
 
+        // The audio decoder can hold at most one extra input while the
+        // corresponding video packet is busy. Drain both tracks independently.
+        boolean pump(VideoDecode decoder, ProbeAudio audio) {
+            if (!running(decoder, audio)) return false;
+            if (frame < FRAMES) {
+                if (audio.pump(frame)) pump(decoder);
+                return false;
+            }
+            if (!videoDone) videoDone = decoder.finish();
+            if (!audio.complete() && (videoDone || !decoder.closed())) audio.pump(frame);
+            return videoDone && audio.complete();
+        }
+
+        boolean running(VideoDecode decoder, ProbeAudio audio) {
+            return !audio.failed() && (videoDone ? !audio.complete() : !decoder.closed());
+        }
+
         boolean pump(VideoDecode decoder) {
-            if (frame == 120) return decoder.finish();
+            if (frame == FRAMES) return decoder.finish();
             long timeUs = (frame + 1L) * PERIOD_MS * 1000;
             if (decoder.step(pictures[(frame / 5) % 2], timeUs)) frame++;
             return false;

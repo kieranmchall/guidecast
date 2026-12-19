@@ -29,7 +29,20 @@ final class _FixturePlayer extends SessionPlayer {
       failure = reason;
       fail(tune, switch (reason) {
         _Failure.extractOpen => PlayerFailure.source,
-        _Failure.extractTrack || _Failure.noCodec => PlayerFailure.unsupported,
+        _Failure.extractTrack ||
+        _Failure.audioUnavailable ||
+        _Failure.noCodec => PlayerFailure.unsupported,
+        _Failure.audioOpen ||
+        _Failure.audioInput ||
+        _Failure.audioInputTimeout ||
+        _Failure.audioOutput ||
+        _Failure.audioTime ||
+        _Failure.audioFormat ||
+        _Failure.audioEvidence ||
+        _Failure.audioPcm ||
+        _Failure.audioEndInput ||
+        _Failure.audioEndOutput ||
+        _Failure.audioDrainTimeout ||
         _Failure.extractSample ||
         _Failure.configure ||
         _Failure.input ||

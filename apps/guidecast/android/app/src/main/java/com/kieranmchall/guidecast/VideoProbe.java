@@ -68,12 +68,17 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
 
     private final class Binding implements Runnable {
         final VideoDecode decoder;
+        final ProbeAudio audio;
         final ProbeSource source = new ProbeSource();
         final ProbeClose session;
         ProbeSource.Sequence sequence;
 
         Binding(Surface surface, Runnable submitted) {
             session = release;
+            audio = new ProbeAudio(new PcmCodec(), error -> {
+                if (error == ProbeAudio.Failure.AUDIO_RELEASE) session.audioReleaseFailed();
+                else reportFailure(error.name());
+            }, System::nanoTime);
             MediaFormat format = MediaFormat.createVideoFormat(
                     MediaFormat.MIMETYPE_VIDEO_VP8, WIDTH, HEIGHT);
             decoder = new VideoDecode(new SurfaceCodec(surface, worker, format),
@@ -89,6 +94,11 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
                         if (error == VideoDecode.Failure.CODEC_RELEASE) session.releaseFailed();
                         else reportFailure(error.name());
                     });
+        }
+
+        private void closeDecoders() {
+            decoder.close();
+            audio.close();
         }
 
         private void reportFailure(String reason) {
@@ -119,16 +129,17 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
                 if (current != this) return;
                 sequence = new ProbeSource.Sequence(pictures);
             }
-            if (sequence.pump(decoder)) {
+            if (sequence.pump(decoder, audio)) {
                 platform.post(() -> {
                     if (current == this && session.healthy()) {
+                        channel.invokeMethod("AUDIO_DECODED", Arrays.asList(session.id, audio.samples()));
                         channel.invokeMethod("ENDED", active);
                         close();
                     }
                 });
                 return;
             }
-            if (current == this && !decoder.closed()) {
+            if (current == this && sequence.running(decoder, audio)) {
                 worker.postDelayed(this, ProbeSource.Sequence.PERIOD_MS);
             }
         }
@@ -154,7 +165,7 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
         if (previous != null) {
             previous.source.close();
             worker.removeCallbacks(previous);
-            if (!worker.post(previous.decoder::close)) previous.session.releaseFailed();
+            if (!worker.post(previous::closeDecoders)) previous.session.releaseFailed();
         }
     }
 
