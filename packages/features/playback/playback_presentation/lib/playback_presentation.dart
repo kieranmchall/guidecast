@@ -343,11 +343,19 @@ Future<void> showOnDemand(
               issue?.stage == StreamStage.response &&
               (issue?.cause == StreamCause.missingRedirect ||
                   issue?.cause == StreamCause.emptyRedirect);
+          // A rejected byte range cannot be replayed. Keep the checkpoint
+          // until the viewer explicitly chooses a fresh start after _validate.
+          final startOnly =
+              phase == OnDemandPhase.refused &&
+              issue?.operation == StreamOperation.resume &&
+              issue?.stage == StreamStage.response &&
+              issue?.cause == StreamCause.unsatisfiedRange;
           final resumeInterrupted =
               issue?.operation == StreamOperation.resume &&
               (incomplete ||
                   phase == OnDemandPhase.failed &&
-                      (issue?.cause == StreamCause.interrupted ||
+                      (issue?.cause == StreamCause.missingValidator ||
+                          issue?.cause == StreamCause.interrupted ||
                           issue?.cause == StreamCause.range ||
                           issue?.cause == StreamCause.representation));
           final message = issue != null
@@ -405,10 +413,12 @@ Future<void> showOnDemand(
                   focusNode: primary,
                   onPressed: () => player.add(_Control.play),
                 ),
-              if (resumeInterrupted ||
+              if (startOnly ||
+                  resumeInterrupted ||
                   problem != null && problem.step != ResumeStep.restart)
                 GcButton(
                   label: 'Start over',
+                  focusNode: startOnly ? primary : null,
                   onPressed: () => player.add(_Control.startOver),
                 ),
               if (message == null) ...[

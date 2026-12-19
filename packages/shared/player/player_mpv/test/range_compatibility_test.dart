@@ -40,42 +40,86 @@ void main() {
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('guidecast_range_');
     addTearDown(() => directory.delete(recursive: true));
-    final key = '${directory.path}/fixture.key';
-    final cert = '${directory.path}/fixture.pem';
+    final root = '${directory.path}/root.pem';
+    final rootKey = '${directory.path}/root.key';
+    final key = '${directory.path}/server.key';
+    final cert = '${directory.path}/server.pem';
+    final request = '${directory.path}/server.csr';
     final config = File('${directory.path}/fixture.cnf');
     await config.writeAsString('''
 [req]
 distinguished_name=dn
-x509_extensions=ext
 prompt=no
 [dn]
 CN=fixture.invalid
-[ext]
+[root]
+basicConstraints=critical,CA:TRUE,pathlen:0
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+[server]
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
 subjectAltName=IP:$_public
-basicConstraints=critical,CA:TRUE
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid
 ''');
-    final generated = await Process.run('openssl', [
+    Future<void> generate(List<String> args) async {
+      final result = await Process.run('openssl', args);
+      expect(result.exitCode, 0);
+    }
+
+    // macOS validates the leaf's purpose separately from trust in the issuer.
+    // Trust only the test root in this isolate, with no verifier override.
+    final req = [
       'req',
-      '-x509',
       '-newkey',
       'rsa:2048',
+      '-sha256',
       '-nodes',
-      '-days',
-      '1',
       '-config',
       config.path,
+    ];
+    await generate([
+      ...req,
+      '-x509',
+      '-days',
+      '2',
+      '-extensions',
+      'root',
+      '-subj',
+      '/CN=Guidecast test issuer',
       '-keyout',
-      key,
+      rootKey,
+      '-out',
+      root,
+    ]);
+    await generate([...req, '-new', '-keyout', key, '-out', request]);
+    await generate([
+      'x509',
+      '-req',
+      '-sha256',
+      '-days',
+      '1',
+      '-in',
+      request,
+      '-CA',
+      root,
+      '-CAkey',
+      rootKey,
+      '-set_serial',
+      '2',
+      '-extfile',
+      config.path,
+      '-extensions',
+      'server',
       '-out',
       cert,
     ]);
-    expect(generated.exitCode, 0);
     context = SecurityContext()
       ..useCertificateChain(cert)
       ..usePrivateKey(key);
-    // Only this synthetic test isolate trusts the one-day fixture certificate.
-    // The production TLS verifier still checks the address in its SAN.
-    SecurityContext.defaultContext.setTrustedCertificates(cert);
+    SecurityContext.defaultContext.setTrustedCertificates(root);
     for (final ext in ['mp4', 'mkv']) {
       final video = await Process.run('ffmpeg', [
         '-loglevel',
@@ -99,6 +143,9 @@ basicConstraints=critical,CA:TRUE
     'mkv',
     'weak',
     'wrong',
+    'missing',
+    'unsatisfied',
+    'backoff',
     'private',
     'privileged',
     'denied',
@@ -159,6 +206,10 @@ basicConstraints=critical,CA:TRUE
         try {
           if (changed && mode == 'denied') {
             response.statusCode = 403;
+          } else if (changed && (mode == 'unsatisfied' || mode == 'backoff')) {
+            response.statusCode = 416;
+            response.headers.set('content-range', 'bytes */$length');
+            if (mode == 'backoff') response.headers.set('retry-after', '60');
           } else {
             response
               ..statusCode = 206
@@ -175,6 +226,8 @@ basicConstraints=critical,CA:TRUE
                 'bytes $offset-${length - 1}/$length',
               )
               ..contentLength = length - offset;
+            if (changed && mode == 'missing')
+              response.headers.removeAll('etag');
             await response.addStream(
               file.openRead(offset).asyncMap((bytes) async {
                 await Future<void>.delayed(const Duration(milliseconds: 28));
@@ -217,10 +270,17 @@ basicConstraints=critical,CA:TRUE
           expect(failure.inputProblem?.cause, switch (mode) {
             'wrong' => InputCause.representation,
             'denied' => InputCause.denied,
-            'private' => InputCause.hostChange,
+            'private' => InputCause.address,
+            'missing' => InputCause.missingValidator,
+            'unsatisfied' => InputCause.unsatisfiedRange,
+            'backoff' => InputCause.backoff,
             _ => InputCause.portChange,
           });
-          final refused = mode != 'wrong' && mode != 'denied';
+          if (mode == 'unsatisfied')
+            expect(failure.failure, PlayerFailure.serverRejected);
+          if (mode == 'backoff')
+            expect(failure.failure, PlayerFailure.providerLimit);
+          final refused = ['weak', 'private', 'privileged'].contains(mode);
           expect(replacements, refused ? 0 : 1);
           if (refused) expect(local.pins, everyElement(8443));
         }

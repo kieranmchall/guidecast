@@ -47,6 +47,12 @@ String _streamMessage(StreamProblem problem) {
       'The server returned an invalid part of the video. Try again later.',
     StreamCause.representation =>
       'The server returned a different video file. Try again later.',
+    StreamCause.missingValidator =>
+      'The server left out the file identifier. Try again later.',
+    StreamCause.unsatisfiedRange =>
+      problem.operation == StreamOperation.resume
+          ? 'The server can’t resume at the saved position. Start over or exit to keep your place.'
+          : 'The server can’t play from this position. Try again later.',
     StreamCause.interrupted =>
       'The media connection was interrupted. Try again later.',
     StreamCause.unknown => 'The stream request failed. Try again later.',

@@ -200,6 +200,9 @@ void main() {
         (PlayerFailure.transport, InputCause.representation, 'N6323'),
         (PlayerFailure.providerLimit, InputCause.rateLimit, 'N6310'),
         (PlayerFailure.serverRejected, InputCause.denied, 'N6311'),
+        (PlayerFailure.serverRejected, InputCause.unsatisfiedRange, 'N6326'),
+        (PlayerFailure.transport, InputCause.missingValidator, 'N6325'),
+        (PlayerFailure.providerLimit, InputCause.backoff, 'N6309'),
       ]) {
         final result = session
             .play(const OnDemandTarget('1', 'Film', format: 'mp4'), () => true)
@@ -223,8 +226,8 @@ void main() {
         expect(session.streamProblem?.code, code);
         expect(driver.tune.active, isFalse);
       }
-      expect(driver.seeks, List.filled(4, saved));
-      expect(finished, List.filled(4, false));
+      expect(driver.seeks, List.filled(7, saved));
+      expect(finished, List.filled(7, false));
     },
   );
 

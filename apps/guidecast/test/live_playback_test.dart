@@ -238,6 +238,7 @@ void main() {
         for (final privateHost in ['127.0.0.1', '192.168.1.1']) {
           redirect = target.replace(host: privateHost).toString();
           expect(await start(session, '1'), LiveStatus.redirectBlocked);
+          expect(session.streamProblem?.code, 'N1320');
         }
         expect(only.pinned, 0);
         redirect = target.toString();
@@ -488,6 +489,26 @@ void main() {
       expect(requests.skip(2), ['/live/test/synthetic/2.m3u8', '/stream.ts']);
     });
   }
+  for (final (status, result, code) in [
+    (401, LiveStatus.rejected, 'N1314'),
+    (403, LiveStatus.blocked, 'N1311'),
+    (500, LiveStatus.failed, 'N1313'),
+    (503, LiveStatus.failed, 'N1313'),
+  ]) {
+    test('interactive live response $status retains its cause', () async {
+      rejection = status;
+      final player = createMpvPlayer(policy, silent: true);
+      addTearDown(player.dispose);
+      final session = PlaybackSession(
+        XtreamLive(player, vault, policy, db, interactive: true),
+      );
+      addTearDown(session.dispose);
+      expect(await start(session, '1'), result);
+      expect(session.streamProblem?.code, code);
+      expect(requests, hasLength(status >= 500 ? 3 : 1));
+      expect(requests.every((path) => path.endsWith('.m3u8')), isTrue);
+    });
+  }
   for (final code in [403, 429]) {
     test('TS refusal $code after unknown feature is terminal', () async {
       playlistOverride = unknownFeature;
@@ -500,8 +521,9 @@ void main() {
       addTearDown(session.dispose);
       expect(
         await start(session, '7'),
-        code == 403 ? LiveStatus.rejected : LiveStatus.providerLimit,
+        code == 403 ? LiveStatus.blocked : LiveStatus.providerLimit,
       );
+      expect(session.streamProblem?.code, code == 403 ? 'N1311' : 'N1310');
       expect(session.incompatibilities, isEmpty);
       expect(requests, [
         '/live/test/synthetic/7.m3u8',

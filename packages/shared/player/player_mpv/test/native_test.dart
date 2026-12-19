@@ -538,6 +538,8 @@ void main() {
       'wrongTotal',
       'wrongTag',
       'wrongTag200',
+      'opaque',
+      'opaqueMismatch',
       'ignored',
     ]) {
       test(mode, () async {
@@ -621,6 +623,34 @@ void main() {
               if (mode == 'onward' && changed) {
                 redirect(initial);
               } else {
+                final bytes = file.openRead(offset).asyncMap((part) async {
+                  await Future<void>.delayed(const Duration(milliseconds: 28));
+                  return part;
+                });
+                if (mode.startsWith('opaque')) {
+                  // HttpServer only writes ASCII field values. Emit an RFC
+                  // 9110 opaque validator as octets on this loopback socket.
+                  final socket = await response.detachSocket(
+                    writeHeaders: false,
+                  );
+                  try {
+                    final tag = changed && mode == 'opaqueMismatch'
+                        ? '"tag\x80\xfe"'
+                        : '"tag\x80\xff"';
+                    socket.add(
+                      ('HTTP/1.1 206 Partial Content\r\n'
+                              'Connection: close\r\nETag: $tag\r\n'
+                              'Content-Range: bytes $offset-${size - 1}/$size\r\n'
+                              'Content-Length: ${size - offset}\r\n\r\n')
+                          .codeUnits,
+                    );
+                    await socket.addStream(bytes);
+                    await socket.flush();
+                  } finally {
+                    socket.destroy();
+                  }
+                  return;
+                }
                 final total = changed && mode == 'wrongTotal' ? size + 1 : size;
                 response.statusCode = changed && mode == 'ignored' ? 200 : 206;
                 response.headers.set(
@@ -642,14 +672,7 @@ void main() {
                   response.headers.set('accept-ranges', 'bytes');
                 }
                 response.contentLength = size - offset;
-                await response.addStream(
-                  file.openRead(offset).asyncMap((part) async {
-                    await Future<void>.delayed(
-                      const Duration(milliseconds: 28),
-                    );
-                    return part;
-                  }),
-                );
+                await response.addStream(bytes);
               }
             }
             await response.close();
@@ -676,7 +699,13 @@ void main() {
           player.seek(const Duration(seconds: 17));
           final result = await outcome.timeout(const Duration(seconds: 8));
           expect(result.generation, generation);
-          if (['mp4', 'mkv', 'direct', 'directLaterWrongTag'].contains(mode)) {
+          if ([
+            'mp4',
+            'mkv',
+            'direct',
+            'directLaterWrongTag',
+            'opaque',
+          ].contains(mode)) {
             expect(result, isA<PositionChanged>());
             expect(alternateReads, greaterThan(0));
             if (mode == 'mp4' || mode == 'directLaterWrongTag') {
@@ -707,6 +736,7 @@ void main() {
               'directWrongTag',
               'wrongTag',
               'wrongTag200',
+              'opaqueMismatch',
               'ignored',
             ].contains(mode);
             expect(
@@ -715,6 +745,9 @@ void main() {
                   ? PlayerFailure.transport
                   : PlayerFailure.redirectBlocked,
             );
+            if (mode == 'opaqueMismatch') {
+              expect(result.inputProblem?.cause, InputCause.representation);
+            }
             expect(rangeRequests, 1);
             expect(alternateReads, dataError || mode == 'onward' ? 1 : 0);
           }

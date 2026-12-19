@@ -133,11 +133,20 @@ handoff to a checked public media origin. An HTTP provider must have
 explicit sign-in consent. An anonymous HTTP destination can be delegated
 for the active playback only. This does not grant general HTTP access to it.
 On-demand byte ranges start at the provider and use the same checks on
-each seek. For a positive byte offset, only a direct response from the
-original provider address may select a different public media host. The
-scheme and port must match the opening media origin. The player validates
-and pins the replacement afresh for that single request. It cannot redirect
-again. The unattended command cannot delegate media.
+each seek. Only a direct response from the original provider can select a
+replacement for a single range. A positive offset can move to a different
+public host on the opening media scheme and port. An HTTPS opening with a
+strong ETag also permits a provider-selected unprivileged HTTPS port or a
+replacement at byte zero. The player validates and pins the destination
+afresh, then checks the partial response, original size and strong ETag
+before using any bytes. It never sends the validator to the replacement.
+The replacement cannot redirect again. The unattended command cannot
+delegate media.
+
+When the server cannot satisfy the saved range (N6326), keep the checkpoint
+and offer Start over. Recheck access before clearing progress. Explicit
+backoff (N6309) suppresses this action. A missing file validator (N6325)
+is distinct from a changed one (N6323).
 
 The player pins a validated address and sends no login, cookies or provider
 headers. Reject a downgrade, user information, a copied login, a query, an

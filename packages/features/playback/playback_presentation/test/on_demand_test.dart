@@ -987,6 +987,63 @@ void main() {
       },
     );
     testWidgets(
+      '$platform a rejected resume offers only a fresh start with current access',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: const GcStatus(message: 'Ready'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        for (final relock in [false, true]) {
+          final session = _Refusal(OnDemandPhase.refused)
+            ..streamProblem = const StreamProblem(
+              StreamOperation.resume,
+              StreamStage.response,
+              StreamCause.unsatisfiedRange,
+            );
+          var allowed = true;
+          final closed = showOnDemand(
+            tester.element(find.text('Ready')),
+            WatchOnDemand(session),
+            OnDemandTarget(
+              '42',
+              'Fixture',
+              format: 'mp4',
+              episode: tv
+                  ? (id: '2', title: 'Part', number: 1, season: 1)
+                  : null,
+            ),
+            (_) => const GcStatus(message: 'No picture'),
+            () => allowed,
+          );
+          await tester.pumpAndSettle();
+          expect(find.textContaining('(N6326)'), findsOneWidget);
+          expect(find.text('Retry'), findsNothing);
+          expect(find.text('Start over').hitTestable(), findsOneWidget);
+          expect(session.starts, [false]);
+          if (!relock) await _capture(tester, '$platform-unsatisfied');
+          allowed = !relock;
+          await tester.sendKeyEvent(
+            tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+          );
+          await tester.pumpAndSettle();
+          expect(session.starts, [false, if (!relock) true]);
+          if (!relock) {
+            await tester.tap(find.text('Exit playback'));
+            await tester.pumpAndSettle();
+          }
+          await closed;
+        }
+      },
+    );
+    testWidgets(
       '$platform resume opens the original selection again only on request',
       (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -1004,6 +1061,8 @@ void main() {
         for (final (phase, cause, canRecover) in [
           (OnDemandPhase.redirectBlocked, StreamCause.missingRedirect, true),
           (OnDemandPhase.failed, StreamCause.representation, true),
+          (OnDemandPhase.failed, StreamCause.missingValidator, true),
+          (OnDemandPhase.refused, StreamCause.backoff, false),
           (OnDemandPhase.redirectBlocked, StreamCause.unsafe, false),
           (OnDemandPhase.redirectBlocked, StreamCause.address, false),
           (OnDemandPhase.redirectBlocked, StreamCause.tls, false),

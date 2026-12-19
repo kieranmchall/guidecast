@@ -47,7 +47,8 @@ final class _MediaInput {
   // A replacement is usable for one range only, never as a new trust root.
   String? _rangeOrigin;
   String? _strongTag;
-  static final _strongValidator = RegExp(r'^"[\x21\x23-\x7e]*"$');
+  // RFC 9110 section 8.8.3 permits obs-text octets in opaque tags.
+  static final _strongValidator = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
   bool _openedDirect = false;
   InputOperation _request = InputOperation.open;
   InputCause? _cause;
@@ -170,6 +171,10 @@ final class _MediaInput {
     if (_delegated(next)) return next;
     // Diagnose only after rejection. The session stays bound to the original
     // origin and no lookup or connection is attempted for the refused target.
+    final literal = InternetAddress.tryParse(next.host);
+    if (literal != null && !publicMediaAddress(literal)) {
+      _cause = InputCause.address;
+    }
     final origin = _mediaOrigin;
     if (delegatedResponse && next.origin != from.origin) {
       // A temporary range host cannot redirect back to the opening host.
@@ -292,7 +297,9 @@ final class _MediaInput {
           throw PlayerFailure.authentication;
         }
       } else if (status == 401 || status == 403) {
-        if (delegatedResponse) _refuse(MediaRefusal.restricted);
+        if (delegatedResponse || (_interactive && status == 403)) {
+          _refuse(MediaRefusal.restricted);
+        }
         throw PlayerFailure.authentication;
       }
       // Explicit backoff takes precedence over a redirect or format fallback.
@@ -329,7 +336,9 @@ final class _MediaInput {
         continue;
       }
       if (status == 404 || status == 410) _cause = InputCause.unavailable;
+      if (status >= 500) _cause = InputCause.server;
       if (_interactiveFile && status >= 400) {
+        if (status == 416 && fileRange) _cause = InputCause.unsatisfiedRange;
         if (status == 401 || status == 403) _cause = InputCause.denied;
         if (status == 415) throw PlayerFailure.unsupported;
         throw PlayerFailure.serverRejected;
@@ -374,11 +383,14 @@ final class _MediaInput {
       if (_interactiveFile && uri.origin != source.uri.origin) {
         if (!_delegated(uri)) throw PlayerFailure.refused;
         // Never forward a representation validator to another host.
-        _cause = InputCause.representation;
-        if ((_rangeOrigin != null || _openedDirect) &&
-            _strongTag != null &&
-            response.headers.value(HttpHeaders.etagHeader) != _strongTag) {
-          throw PlayerFailure.transport;
+        if ((_rangeOrigin != null || _openedDirect) && _strongTag != null) {
+          final tags = response.headers[HttpHeaders.etagHeader];
+          if (tags == null || tags.length != 1 || tags.single != _strongTag) {
+            _cause = tags == null
+                ? InputCause.missingValidator
+                : InputCause.representation;
+            throw PlayerFailure.transport;
+          }
         }
       }
       _cause = null;

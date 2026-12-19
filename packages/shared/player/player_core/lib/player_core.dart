@@ -61,6 +61,8 @@ enum InputCause {
   range,
   representation,
   interrupted,
+  missingValidator,
+  unsatisfiedRange,
   unknown,
 }
 
