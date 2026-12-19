@@ -16,6 +16,14 @@ if ($env:GITHUB_ACTIONS -eq 'true') {
     if ($LASTEXITCODE -ne 0) { throw 'Windows power lifecycle contract failed.' }
     & "$testBuild/Release/windows_envelope.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Synthetic DPAPI isolation or cleanup failed.' }
+
+    Push-Location -LiteralPath $RepoRoot
+    try {
+        dart apps/guidecast/test/windows_library_scale.dart
+        if ($LASTEXITCODE -ne 0) { throw 'Windows library scale check failed.' }
+    } finally {
+        Pop-Location
+    }
 }
 
 foreach ($suite in @(
