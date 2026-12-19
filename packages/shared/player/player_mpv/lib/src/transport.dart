@@ -48,6 +48,8 @@ final class _MediaInput {
   String? _rangeOrigin;
   String? _strongTag;
   bool _openedDirect = false;
+  InputOperation _request = InputOperation.open;
+  InputCause? _cause;
   HttpClient? _mediaClient;
 
   bool _candidate(Uri uri) =>
@@ -103,6 +105,7 @@ final class _MediaInput {
     String location,
     bool root, {
     required bool directRange,
+    required bool directRefresh,
   }) {
     if (location.trim().isEmpty) _refuse(MediaRefusal.emptyRedirect);
     refusal = MediaRefusal.invalidRedirect;
@@ -173,6 +176,19 @@ final class _MediaInput {
           : next.scheme != bound.scheme
           ? RedirectDetail.providerSchemeChange
           : RedirectDetail.providerPortChange;
+      // Never follow or look up the refused destination. A fresh tune may
+      // ask the original provider again, with its own validation and pin.
+      if (directRefresh &&
+          _interactive &&
+          next.host != bound.host &&
+          next.scheme == bound.scheme &&
+          next.port == bound.port &&
+          _candidate(next)) {
+        final literal = InternetAddress.tryParse(next.host);
+        if (literal == null || publicMediaAddress(literal)) {
+          liveRefresh = LiveRefreshFailure.providerHostChanged;
+        }
+      }
     }
     throw PlayerFailure.refused;
   }
@@ -183,6 +199,7 @@ final class _MediaInput {
   late final HttpClient _client;
   bool _closed = false;
   RedirectDetail? redirectDetail;
+  LiveRefreshFailure? liveRefresh;
   bool delegatedResponse = false;
   MediaStage stage = MediaStage.connection;
   int length = -1;
@@ -220,9 +237,17 @@ final class _MediaInput {
   }
 
   Future<({Uri uri, HttpClientResponse response})> _get(
-    Uri start, [
+    Uri start, {
     int offset = 0,
-  ]) async {
+    bool playlistRefresh = false,
+  }) async {
+    _request = _interactiveFile && length > 0
+        ? InputOperation.range
+        : start != source.uri
+        ? InputOperation.segment
+        : playlistRefresh
+        ? InputOperation.refresh
+        : InputOperation.open;
     if (_interactiveFile && _mediaOrigin != null) {
       // The previous response has been cancelled. Discard the pin and any
       // pooled connection before asking the provider for the next range.
@@ -234,6 +259,7 @@ final class _MediaInput {
     for (var hop = 0; hop <= 5; hop++) {
       if (_closed) throw PlayerFailure.cancelled;
       redirectDetail = null;
+      _cause = null;
       stage = MediaStage.connection;
       refusal = MediaRefusal.localPolicy;
       final client = policy.allowsForwarding(source.uri, uri)
@@ -273,6 +299,7 @@ final class _MediaInput {
           throw PlayerFailure.authentication;
         }
       } else if (status == 401 || status == 403) {
+        if (delegatedResponse) _refuse(MediaRefusal.restricted);
         throw PlayerFailure.authentication;
       }
       // Explicit backoff takes precedence over a redirect or format fallback.
@@ -297,12 +324,15 @@ final class _MediaInput {
             start == source.uri &&
                 (!fileRange || hop == 0 || _mediaOrigin != null),
             directRange: fileRange && hop == 0 && uri == source.uri,
+            directRefresh: playlistRefresh && hop == 0 && uri == source.uri,
           );
         } catch (_) {
           throw PlayerFailure.refused;
         }
         continue;
       }
+      if (status == 404 || status == 410) _cause = InputCause.unavailable;
+      if (status >= 500) _cause = InputCause.server;
       if (_interactiveFile && status >= 400) {
         if (status == 415) throw PlayerFailure.unsupported;
         throw PlayerFailure.serverRejected;
@@ -392,7 +422,7 @@ final class _MediaInput {
   Future<bool> reposition(int offset) async {
     if (length <= 0) throw PlayerFailure.unsupported;
     await _iterator?.cancel();
-    final reply = await _get(source.uri, offset);
+    final reply = await _get(source.uri, offset: offset);
     _iterator = StreamIterator(reply.response.timeout(_timeout));
     return reply.uri.origin != source.uri.origin;
   }
@@ -413,7 +443,10 @@ final class _MediaInput {
   // Fail closed on master playlists, keys, alternate renditions, byte ranges
   // and every unknown tag. No playlist syntax reaches the native demuxer.
   Future<_Page> _page() async {
-    final reply = await _get(source.uri);
+    final reply = await _get(
+      source.uri,
+      playlistRefresh: _operation == UnsupportedOperation.refresh,
+    );
     final bytes = BytesBuilder(copy: false);
     await for (final chunk in reply.response.timeout(_timeout)) {
       if (bytes.length + chunk.length > _manifestLimit)
@@ -474,6 +507,7 @@ final class _MediaInput {
         // A rejected target is terminal, including URI and handoff validation
         // failures. Never let those become a format fallback or reconnect.
         try {
+          _cause = InputCause.segment;
           if (_interactive && _mediaOrigin != null && _unsafeReference(line)) {
             throw PlayerFailure.refused;
           }
@@ -487,6 +521,7 @@ final class _MediaInput {
             throw PlayerFailure.refused;
           }
           segments.add(segment);
+          _cause = null;
         } on PlayerFailure {
           rethrow;
         } catch (_) {
@@ -509,7 +544,13 @@ final class _MediaInput {
   }
 
   Stream<List<int>> _hls(_Page page) async* {
+    // The entire new page was validated first. It may include the previous
+    // server's history. Join the last complete segment once, then consume
+    // every subsequent segment normally. A finite stream starts at the top.
     var next = page.sequence;
+    if (_interactive && source.liveEdge && !page.end) {
+      next += page.segments.length - 1;
+    }
     while (!_closed) {
       if (next < page.sequence) throw PlayerFailure.transport;
       while (next - page.sequence < page.segments.length) {

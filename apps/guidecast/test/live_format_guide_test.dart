@@ -21,12 +21,14 @@ import 'package:vault_testing/vault_testing.dart';
 final class _Player extends SessionPlayer {
   final calls = <String>[];
   Tune? active;
+  bool edge = false;
 
   @override
   void load(Tune tune, MediaSource source) {
     expect(active, isNull, reason: 'Release the previous tune before opening');
     expect(tune.kind, MediaKind.live);
     active = tune;
+    edge = source.liveEdge;
     calls.add(source.format.name);
   }
 
@@ -73,6 +75,7 @@ void main() {
 
     for (final scenario in [
       'hls',
+      'rotation',
       'fallback',
       'bothIncompatible',
       'unknownFormats',
@@ -216,7 +219,8 @@ void main() {
         };
 
         Future<Uint8List?> capture(String stage) async {
-          if (!scenario.startsWith('directClick') &&
+          if (scenario != 'rotation' &&
+              !scenario.startsWith('directClick') &&
               scenario != 'bothIncompatible' &&
               startup == null) {
             return null;
@@ -237,7 +241,8 @@ void main() {
         }
 
         final overlay = find.byType(PlaybackOverlay);
-        final switched = scenario.startsWith('directClick');
+        final switched =
+            scenario.startsWith('directClick') || scenario == 'rotation';
         final fallback =
             startup != null ||
             scenario == 'fallback' ||
@@ -373,6 +378,103 @@ void main() {
         expect(overlay, findsNothing);
         expect(find.textContaining('H103'), findsNothing);
         final label = switched ? 'Coast news' : 'Harbour news';
+        if (scenario == 'rotation') {
+          final selection = session.playback.selection;
+          void rotate() => player.fail(
+            player.active!,
+            PlayerFailure.redirectBlocked,
+            liveRefresh: LiveRefreshFailure.providerHostChanged,
+          );
+          for (final delay in [1, 2]) {
+            final view = delay == 1 ? findsNothing : findsOneWidget;
+            final before = [...player.calls];
+            rotate();
+            await tester.pumpAndSettle();
+            expect(overlay, view);
+            expect(find.text('Reconnecting…'), findsOneWidget);
+            expect(player.calls, [...before, 'release']);
+            await tester.pump(Duration(seconds: delay));
+            await tester.pumpAndSettle();
+            expect(player.calls, [...before, 'release', 'hls']);
+            expect(player.edge, isTrue);
+            player.play();
+            await tester.pumpAndSettle();
+            expect(overlay, view);
+            expect(session.playback.selection, same(selection));
+            expect(session.playback.channelId, '2');
+            expect(find.text('Synthetic picture'), findsOneWidget);
+            expect(find.textContaining('H226'), findsNothing);
+            await capture(delay == 1 ? 'preview' : 'playing');
+            if (delay == 1) {
+              expect(
+                tester
+                    .widget<GcTimeline>(find.byType(GcTimeline))
+                    .focusNode
+                    .hasPrimaryFocus,
+                isTrue,
+              );
+              await tap(label);
+            }
+          }
+          rotate();
+          await tester.pumpAndSettle();
+          expect(find.textContaining('changed media servers'), findsOneWidget);
+          expect(find.textContaining('H226'), findsOneWidget);
+          expect(find.textContaining('synthetic'), findsNothing);
+          expect(find.textContaining('fixture'), findsNothing);
+          expect(find.textContaining('provider.invalid'), findsNothing);
+          expect(find.text('Retry'), findsOneWidget);
+          expect(find.text('Channel up'), findsOneWidget);
+          expect(find.text('Previous channel'), findsOneWidget);
+          await capture('failure');
+          await key(choose);
+          expect(player.active, isNotNull);
+          expect(session.playback.channelId, '2');
+          player.play();
+          await tester.pumpAndSettle();
+          expect(find.textContaining('H226'), findsNothing);
+          for (final (cause, code, reason) in [
+            (InputCause.invalidRedirect, 'N1305', 'invalid stream address'),
+            (InputCause.onward, 'N1318', 'redirected to another server'),
+            (null, 'H127', 'blocked a new stream redirect'),
+          ]) {
+            rotate();
+            await tester.pump();
+            await tester.pump(const Duration(seconds: 1));
+            await tester.pumpAndSettle();
+            expect(player.edge, isTrue);
+            player.fail(
+              player.active!,
+              PlayerFailure.redirectBlocked,
+              inputProblem: cause == null
+                  ? null
+                  : (
+                      operation: InputOperation.open,
+                      stage: InputStage.response,
+                      cause: cause,
+                    ),
+            );
+            await tester.pumpAndSettle();
+            expect(find.textContaining(reason), findsOneWidget);
+            expect(find.textContaining(code), findsOneWidget);
+            expect(find.textContaining('H226'), findsNothing);
+            expect(find.textContaining('provider.invalid'), findsNothing);
+            expect(find.text('Retry'), findsOneWidget);
+            expect(find.text('Channel up'), findsOneWidget);
+            expect(find.text('Previous channel'), findsOneWidget);
+            await capture(code);
+            await key(choose);
+            expect(player.edge, isTrue);
+            expect(session.playback.channelId, '2');
+            player.play();
+            await tester.pumpAndSettle();
+            expect(find.textContaining(code), findsNothing);
+          }
+          await key(choose);
+          await tap('Previous channel');
+          expect(session.playback.channelId, '1');
+          return;
+        }
         final preview = await capture('preview');
         await tap(label);
         expect(overlay, findsOneWidget);
