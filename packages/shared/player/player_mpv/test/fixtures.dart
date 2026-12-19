@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:network_core/network_core.dart';
@@ -98,10 +99,14 @@ final class Fixtures {
 
   // Scale one moving pattern before encoding so both files exercise real
   // source dimensions while keeping the synthetic CI workload bounded.
-  Future<void> startMotion() async {
+  Future<void> startMotion({bool stress = false}) async {
     directory = await Directory.systemTemp.createTemp('guidecast_motion_');
     try {
       for (final height in [1080, 2160]) {
+        if (stress) {
+          await _stressMotion(height);
+          continue;
+        }
         await _generate(
           [
             '-vf',
@@ -129,6 +134,85 @@ final class Fixtures {
       await directory.delete(recursive: true);
       rethrow;
     }
+  }
+
+  // Encode just two seconds per resolution, then loop compressed video
+  // with continuous timestamps and a single audio track for the whole tune.
+  Future<void> _stressMotion(int height) async {
+    Future<String> run(String executable, List<String> arguments) async {
+      final result = await Process.run(executable, [
+        '-loglevel',
+        'error',
+        ...arguments,
+      ], workingDirectory: directory.path);
+      if (result.exitCode != 0) {
+        throw StateError('HEVC fixture failed in $executable at ${height}p');
+      }
+      return result.stdout as String;
+    }
+
+    final clip = 'pattern-$height.mp4';
+    final stream = 'motion-$height.ts';
+    await run('ffmpeg', [
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=qhd:rate=50:duration=2',
+      '-filter_threads',
+      '1',
+      '-vf',
+      'scale=-2:$height:flags=fast_bilinear,format=yuv420p10le',
+      '-c:v',
+      'libx265',
+      '-profile:v',
+      'main10',
+      '-preset',
+      'ultrafast',
+      '-x265-params',
+      'pools=none:frame-threads=2:log-level=error:colorprim=9:transfer=18:colormatrix=9',
+      clip,
+    ]);
+    await run('ffmpeg', [
+      '-stream_loop',
+      '8',
+      '-i',
+      clip,
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=330:duration=18',
+      '-c:v',
+      'copy',
+      '-c:a',
+      'aac',
+      stream,
+    ]);
+    final metadata = await run('ffprobe', [
+      '-select_streams',
+      'v:0',
+      '-count_packets',
+      '-show_entries',
+      'stream=profile,pix_fmt,r_frame_rate,color_primaries,color_transfer,color_space,nb_read_packets',
+      '-of',
+      'json',
+      stream,
+    ]);
+    if (jsonDecode(metadata) case {
+      'streams': [
+        {
+          'profile': 'Main 10',
+          'nb_read_packets': '900',
+          'pix_fmt': 'yuv420p10le',
+          'r_frame_rate': '50/1',
+          'color_primaries': 'bt2020',
+          'color_transfer': 'arib-std-b67',
+          'color_space': 'bt2020nc',
+        },
+      ],
+    }) {
+      return;
+    }
+    throw StateError('Unexpected HEVC Main 10 HLG fixture at ${height}p');
   }
 
   Future<void> _listen() async {
