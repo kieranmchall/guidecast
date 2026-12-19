@@ -251,8 +251,6 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
     if (!_inactive && target != null) {
       // Let Flutter restore any surviving control before the fallback.
       _focusAfterLayout(target, restoring: true);
-      // A paused picture need not schedule another frame by itself.
-      WidgetsBinding.instance.ensureVisualUpdate();
     }
   }
 

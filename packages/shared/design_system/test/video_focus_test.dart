@@ -56,7 +56,8 @@ void main() {
     expect(opener.hasPrimaryFocus, isTrue);
     GcFocus.afterLayout(target, when: () => active);
     active = true;
-    await tester.pumpWidget(app);
+    // No widget rebuild or animation is pending to schedule the callback.
+    expect(tester.binding.hasScheduledFrame, isTrue);
     await tester.pumpAndSettle();
     expect(target.hasPrimaryFocus, isTrue);
   });
