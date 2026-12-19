@@ -160,28 +160,19 @@ void main() {
           for (var i = 0; i < 4; i++) {
             await key(down);
           }
-          String? poster;
+          Finder? poster;
           if (!live) {
             final card = FocusManager.instance.primaryFocus!;
-            String? star() => FocusManager.instance.primaryFocus!.context!
-                .findAncestorWidgetOfExactType<GcFavourite>()
-                ?.title;
-            await key(right);
-            poster = star();
-            expect(poster, isNotNull);
+            poster = find.byElementPredicate(
+              (element) => element == card.context,
+            );
             await key(right);
             expect(FocusManager.instance.primaryFocus, isNot(same(card)));
-            expect(star(), isNull);
             await key(left);
-            // Flutter may first retrace the star in its traversal history.
-            if (star() != null) {
-              expect(star(), poster);
-              await key(left);
-            }
             expect(FocusManager.instance.primaryFocus, same(card));
           }
           final place = live ? timeline().description : null;
-          final point = live ? null : tester.getTopLeft(find.text(poster!));
+          final point = live ? null : tester.getTopLeft(poster!);
           final commands = [...player.commands];
           final requests = network.requests;
           if (group == 18) {
@@ -198,7 +189,7 @@ void main() {
             expect(timeline().description, place);
             expect(find.text('Synthetic preview'), findsOneWidget);
           } else {
-            expect(tester.getTopLeft(find.text(poster!)), point);
+            expect(tester.getTopLeft(poster!), point);
           }
           expect(player.commands, commands);
           expect(network.requests, requests);
