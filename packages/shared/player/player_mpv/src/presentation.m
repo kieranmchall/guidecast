@@ -8,6 +8,7 @@
 #import <OpenGL/gl3.h>
 #include <dlfcn.h>
 #include <stdatomic.h>
+#include <time.h>
 #include <mpv/render_gl.h>
 #include "presentation.h"
 
@@ -56,7 +57,9 @@
     int setup;
     atomic_uint_fast64_t size;
     atomic_bool resizeRequested;
-    BOOL hasPicture; // Render thread only.
+    // Only the render thread reads or writes these.
+    BOOL hasPicture, retry;
+    uint64_t pressureStart;
     atomic_int completion;
     atomic_bool stopped;
     atomic_bool notification;
@@ -143,11 +146,13 @@ static void publish_frame(GCPresenter *p, CVPixelBufferRef pixel) {
     }
 }
 
-static int target(GCPresenter *p, int w, int h, BOOL probe) {
+static int target(GCPresenter *p, int w, int h, BOOL probe, BOOL updated) {
     CVPixelBufferRef pixel = NULL;
     CVReturn status = acquire(p, w, h, &pixel);
     int block = 0;
     if (status == kCVReturnWouldExceedAllocationThreshold && !probe) {
+        // A retry without an mpv update owes no frame to the decoder.
+        if (!updated) return 0;
         int skip = 1;
         mpv_render_param drop[] = {
             {MPV_RENDER_PARAM_SKIP_RENDERING, &skip},
@@ -210,22 +215,49 @@ static void request_frame(void *cookie) {
 
 enum { DRAWN = 1, FRESH = 2 };
 
+// A dropped draw may be the last one before pause. Keep one outstanding
+// redraw, never an extra surface. A new frame, a resize or Stop can wake
+// the thread earlier. No timer runs while the pool is healthy.
+static BOOL needs_draw(GCPresenter *p, BOOL updated, BOOL resize) {
+    return updated || p->retry || (resize && p->hasPicture);
+}
+
+static dispatch_time_t next_wake(GCPresenter *p) {
+    return p->retry ? dispatch_time(DISPATCH_TIME_NOW, 33 * NSEC_PER_MSEC)
+                    : DISPATCH_TIME_FOREVER;
+}
+
+static void finish_draw(GCPresenter *p, int result, BOOL fresh, uint64_t now) {
+    if (!result) {
+        if (!p->retry) p->pressureStart = now;
+        p->retry = YES;
+        if (now - p->pressureStart < 3 * NSEC_PER_SEC) return;
+        // Every acquisition failed. Use the existing same-input handoff.
+        result = GC_NO_TARGET;
+    }
+    p->retry = NO;
+    if (result < 0) {
+        atomic_store(&p->completion, result);
+        return;
+    }
+    if (fresh) p->hasPicture = YES;
+    atomic_fetch_or(&p->completion, fresh ? (DRAWN | FRESH) : DRAWN);
+}
+
 static void render_next(GCPresenter *p) {
     @autoreleasepool {
         BOOL resize = atomic_exchange(&p->resizeRequested, false);
         uint64_t size = atomic_load(&p->size);
         if (!size || atomic_load(&p->stopped) || atomic_load(&p->completion) < 0) return;
         BOOL updated = (mpv_render_context_update(p->render) & MPV_RENDER_UPDATE_FRAME) != 0;
-        if (updated || (resize && p->hasPicture)) {
+        if (needs_draw(p, updated, resize)) {
             mpv_render_frame_info frame = {0};
             mpv_render_param info = {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &frame};
             BOOL fresh = updated && mpv_render_context_get_info(p->render, info) >= 0 &&
                 (frame.flags & MPV_RENDER_FRAME_INFO_PRESENT) &&
                 !(frame.flags & (MPV_RENDER_FRAME_INFO_REDRAW | MPV_RENDER_FRAME_INFO_REPEAT));
-            int result = target(p, (int)(size >> 32), (int)(uint32_t)size, NO);
-            if (result == GC_GPU && fresh) p->hasPicture = YES;
-            if (result < 0) atomic_store(&p->completion, result);
-            else if (result) atomic_fetch_or(&p->completion, fresh ? (DRAWN | FRESH) : DRAWN);
+            int result = target(p, (int)(size >> 32), (int)(uint32_t)size, NO, updated);
+            finish_draw(p, result, fresh, result ? 0 : clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
         }
     }
 }
@@ -234,7 +266,7 @@ static void run_renderer(GCPresenter *p, mpv_handle *mpv) {
     @autoreleasepool {
         int status = GC_NO_GL;
         if (CGLSetCurrentContext(p->gl) == kCGLNoError) {
-            status = target(p, 16, 16, YES);
+            status = target(p, 16, 16, YES, NO);
             if (status == GC_GPU) {
                 mpv_opengl_init_params init = {.get_proc_address = resolve};
                 mpv_render_param params[] = {
@@ -253,8 +285,8 @@ static void run_renderer(GCPresenter *p, mpv_handle *mpv) {
         dispatch_semaphore_signal(p->ready);
         if (status == GC_GPU) {
             while (!atomic_load(&p->stopped)) {
-                dispatch_semaphore_wait(p->wake, DISPATCH_TIME_FOREVER);
-                atomic_store(&p->requested, false);
+                if (dispatch_semaphore_wait(p->wake, next_wake(p)) == 0)
+                    atomic_store(&p->requested, false);
                 render_next(p);
             }
             mpv_render_context_set_update_callback(p->render, NULL, NULL);
