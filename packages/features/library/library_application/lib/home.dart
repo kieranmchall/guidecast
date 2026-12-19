@@ -83,8 +83,10 @@ final class ObserveHome {
         final length = only == null && old != null && old.count > limit
             ? _window
             : size;
-        // The database applies visibility, locks and format support before
-        // the offset. Recheck the current session before publishing a card.
+        // The repository applies visibility, locks and format support before
+        // the offset. The host rechecks the same canAccessListing rule and
+        // can also deny the whole session during pause, reset or relock.
+        // Never use this last safety check as a separate paging filter.
         List<HomeCard> fetch() =>
             _repository.read(shelf, length + 1, offset: start);
         var batch = fetch();

@@ -155,7 +155,7 @@ class _HomeState extends State<HomeShelves> {
   final _focus = <_Anchor, FocusNode>{};
   late final StreamSubscription<_Open> _requests;
   bool _opening = false;
-  _Anchor? _restore;
+  _Open? _restore;
 
   @override
   void initState() {
@@ -187,7 +187,7 @@ class _HomeState extends State<HomeShelves> {
       if (mounted) {
         // Route cleanup can finish after the last pop frame. Restore
         // focus in a new layout using the current card identities.
-        setState(() => _restore = request.anchor);
+        setState(() => _restore = request);
       }
     }
   }
@@ -284,15 +284,30 @@ class _HomeState extends State<HomeShelves> {
     bloc: _bloc,
     builder: (_, view) {
       final page = view.page;
-      if (!identical(_generation, view.generation)) {
-        _generation = view.generation;
-        _cards.clear();
+      FocusNode replacement(HomeShelf shelf, int index) {
+        final row = page.rows[shelf];
+        if (row == null) return widget.fallback;
+        final card = row.at(index) ?? row.cards.last;
+        final key = (shelf, card.item, card.episode);
+        return _focus.putIfAbsent(key, FocusNode.new);
       }
+
       final prior = _retained;
       if (prior != null &&
           (!identical(view.generation, prior.generation) ||
-              !page.rows.containsKey(prior.shelf)))
-        _retained = null;
+              !page.rows.containsKey(prior.shelf))) {
+        // A refresh can leave focus unchanged, so there may be no fresh
+        // focus callback. Only retain a card revalidated in this generation.
+        final fresh = page.rows[prior.shelf]?.at(prior.index);
+        _retained = fresh == null || fresh != prior.card
+            ? null
+            : (
+                shelf: prior.shelf,
+                index: prior.index,
+                card: fresh,
+                generation: view.generation,
+              );
+      }
       final visible = {
         if (_retained case final held?)
           (held.shelf, held.card.item, held.card.episode),
@@ -301,21 +316,25 @@ class _HomeState extends State<HomeShelves> {
       };
       for (final key
           in _focus.keys.where((key) => !visible.contains(key)).toList()) {
-        _cards.remove(key);
+        final old = _cards.remove(key);
         final node = _focus.remove(key)!;
-        if (node.hasFocus && !_opening && !page.shelves.containsKey(key.$1)) {
-          GcFocus.afterLayout(widget.fallback);
+        if (node.hasFocus && !_opening) {
+          GcFocus.afterLayout(
+            old == null ? widget.fallback : replacement(key.$1, old.index),
+          );
         }
         // Let GcShelf see the old primary focus while choosing a successor.
         scheduleMicrotask(node.dispose);
       }
-      if (_restore case final anchor?) {
+      if (!identical(_generation, view.generation)) {
+        _generation = view.generation;
+        _cards.clear();
+      }
+      if (_restore case final request?) {
         _restore = null;
-        final first = page.shelves[anchor.$1]?.firstOrNull;
-        final fallback = first == null
-            ? null
-            : _focus[(anchor.$1, first.item, first.episode)];
-        GcFocus.afterLayout(_focus[anchor] ?? fallback ?? widget.fallback);
+        GcFocus.afterLayout(
+          _focus[request.anchor] ?? replacement(request.shelf, request.index),
+        );
       }
       const recent = {HomeShelf.newMovies, HomeShelf.newSeries};
       return GcSectionsList(

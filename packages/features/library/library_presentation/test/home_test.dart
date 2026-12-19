@@ -228,13 +228,29 @@ void main() {
         if (shelf == HomeShelf.channels || shelf == HomeShelf.movies) {
           await _capture(tester, platform, 'paged-${shelf.name}');
         }
-        await key(left);
+        if (shelf == HomeShelf.movies) {
+          // Removing a favourite from details should restore its nearest
+          // surviving neighbour, even on a partially filled final page.
+          await key(select);
+          data.rows[shelf]!.removeLast();
+          data.updates.add(null);
+          await tester.pumpAndSettle();
+          back.complete();
+          await tester.pumpAndSettle();
+          back = Completer<void>();
+          expect(find.text(title(shelf, last)), findsNothing);
+        } else {
+          await key(left);
+        }
         expect(node(shelf, last - 1).hasFocus, isTrue);
       }
       const series = HomeShelf.newSeries;
       await key(LogicalKeyboardKey.arrowUp);
       expect(node(HomeShelf.newMovies, last - 1).hasFocus, isTrue);
       await key(LogicalKeyboardKey.arrowDown);
+      expect(node(series, last - 1).hasFocus, isTrue);
+      data.updates.add(null);
+      await tester.pumpAndSettle();
       expect(node(series, last - 1).hasFocus, isTrue);
       final point = tester.getCenter(find.byType(GcResultRow).last);
       await _capture(tester, platform, 'before-wheel');
