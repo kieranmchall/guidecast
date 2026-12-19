@@ -82,6 +82,21 @@ cover ownership and stale callbacks. The setup build refuses playback before
 resolving a source, so it never requests audio focus. Actual Android focus
 delivery and audible output remain unverified until engine integration.
 
+The video output owns one Flutter texture across preview and full screen.
+It binds the renderer to a fresh surface after Android reclaims the previous
+one. Cleanup invalidates outstanding frame callbacks before unbinding. Late
+subscribers receive only the current texture. JVM tests use disposable
+targets and delays, including loss before submission, replacement and
+exceptional cleanup. The Flutter tests simulate the platform messages.
+
+Only a debuggable host registers the video probe. The Android integration
+target asks it to post a fixed black and blue 640 × 360 frame through a
+hardware canvas. It accepts only a numeric request ID and never opens media
+or takes audio focus. The test waits for submission, attaches the shared TV
+video slot three times and closes the probe. A successful submission does
+not establish visible frame consumption, sustained updates, decoder support,
+audio sync or fallback. The normal setup player still refuses all playback.
+
 The reset test reopens a library with a pending reset, interrupts the first
 vault clear and uses Select to retry. It checks for a clean setup on relaunch
 and republishes the same IDs to detect stale preferences or history.

@@ -151,7 +151,10 @@ def sources():
                         "-source", "17", "-target", "17", "-Xlint:-options",
                         "-d", work, native / "VaultStore.java",
                         ANDROID / "test/VaultStoreTest.java", native / "MediaFocus.java",
-                        ANDROID / "test/MediaFocusTest.java"], check=True)
+                        ANDROID / "test/MediaFocusTest.java", native / "VideoOutput.java",
+                        ANDROID / "test/VideoOutputTest.java"], check=True)
+        subprocess.run(["java", "-cp", work, APP + ".VideoOutputTest"], check=True,
+                       timeout=10)
         subprocess.run(["java", "-cp", work, APP + ".MediaFocusTest"], check=True)
         subprocess.run(["java", "-cp", work, APP + ".VaultStoreTest", work], check=True)
     print("TV launcher, SDK, backup and storage checks passed.")

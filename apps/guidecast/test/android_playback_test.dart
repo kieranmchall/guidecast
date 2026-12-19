@@ -2,8 +2,9 @@ import 'dart:async';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
+import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show MethodCall, MethodChannel;
-import 'package:flutter/widgets.dart' show AppLifecycleState;
+import 'package:flutter/widgets.dart' show AppLifecycleState, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/android_playback.dart';
 import 'package:network_core/network_core.dart';
@@ -60,6 +61,95 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
   });
   tearDown(() => transition(AppLifecycleState.resumed));
+  group('Synthetic Android video output', () {
+    final commands = <String>[];
+    Future<void> videoEvent(String method, Object value) =>
+        messenger.handlePlatformMessage(
+          _Probe.channel.name,
+          _Probe.channel.codec.encodeMethodCall(MethodCall(method, value)),
+          null,
+        );
+    setUp(() {
+      commands.clear();
+      messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
+        commands.add(call.method);
+        if (call.method == 'start') {
+          await videoEvent('SUBMITTED', [call.arguments, 0, 640, 360]);
+        }
+        return true;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(_Probe.channel, null),
+      );
+    });
+
+    androidTextureContract();
+
+    test('surface loss clears late subscribers until a fresh frame', () async {
+      final probe = _Probe();
+      addTearDown(probe.close);
+      await probe.start();
+      final frames = <int?>[];
+      final sub = probe.feed.frames.listen(
+        (frame) => frames.add(frame?.textureId),
+      );
+      addTearDown(sub.cancel);
+      await Future<void>.delayed(Duration.zero);
+      await videoEvent('SUBMITTED', [probe.id, 0, 640, 360]);
+      await videoEvent('CLEARED', probe.id);
+      await videoEvent('SUBMITTED', [probe.id - 1, 9, 640, 360]);
+      await Future<void>.delayed(Duration.zero);
+      expect(frames, [0, null]);
+      final replay = <int?>[];
+      final next = probe.feed.frames.listen(
+        (frame) => replay.add(frame?.textureId),
+      );
+      addTearDown(next.cancel);
+      await Future<void>.delayed(Duration.zero);
+      expect(replay, isEmpty);
+      await videoEvent('SUBMITTED', [probe.id, 0, 640, 360]);
+      await Future<void>.delayed(Duration.zero);
+      expect(frames, [0, null, 0]);
+      expect(replay, [0]);
+      await probe.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(replay, [0, null]);
+      expect(commands, ['start', 'close']);
+    });
+
+    for (final error in {
+      'ALLOCATION_FAILED': _Failure.allocation,
+      'SURFACE_INVALID': _Failure.invalid,
+      'BIND_FAILED': _Failure.bind,
+      'UNBIND_FAILED': _Failure.unbind,
+      'private marker': _Failure.unknown,
+    }.entries) {
+      test('native probe error retains only ${error.value.name}', () async {
+        final probe = _Probe();
+        addTearDown(probe.close);
+        messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
+          if (call.method == 'start') await videoEvent(error.key, probe.id);
+          return true;
+        });
+        await expectLater(probe.start(), throwsA(error.value));
+      });
+    }
+
+    test('missing frame and missing close reply have bounded waits', () async {
+      final probe = _Probe(budget: Duration.zero);
+      final delayed = Completer<bool>();
+      messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
+        commands.add(call.method);
+        if (call.method == 'close') return delayed.future;
+        return true;
+      });
+      await expectLater(probe.start(), throwsA(_Failure.timeout));
+      await expectLater(probe.close(), throwsA(_Failure.timeout));
+      delayed.complete(true);
+      expect(commands, ['start', 'close']);
+    });
+  });
+
   group('Android foreground player contract', () {
     playerContract(() => guard(ScriptedPlayer()), _movie, _live);
   });
@@ -346,5 +436,114 @@ void main() {
       player.open(MediaKind.live, _live),
       throwsA(PlayerFailure.closed),
     );
+  });
+}
+
+enum _Failure { allocation, invalid, bind, unbind, timeout, channel, unknown }
+
+/// The debug target has no media input. The native probe posts one local
+/// frame. A successful submission does not establish GPU consumption.
+final class _Probe {
+  static const channel = MethodChannel('guidecast.android/video-probe');
+  static const deadline = Duration(seconds: 3);
+  _Probe({this.budget = deadline});
+  final Duration budget;
+  static int _sequence = 0;
+  final id = ++_sequence;
+  final feed = AndroidVideoFeed();
+  final _ready = Completer<_Failure?>();
+  bool _closed = false;
+
+  Future<void> start() async {
+    channel.setMethodCallHandler((call) async {
+      if (_closed) return;
+      final data = call.arguments;
+      if ((call.method, data) case (
+        'SUBMITTED',
+        [int owner, int texture, int width, int height],
+      )) {
+        if (owner != id) return;
+        feed.submitted(textureId: texture, columns: width, rows: height);
+        if (!_ready.isCompleted) _ready.complete(null);
+      } else if (data == id) {
+        feed.clear();
+        if (call.method == 'CLEARED') return;
+        final failure = switch (call.method) {
+          'ALLOCATION_FAILED' => _Failure.allocation,
+          'SURFACE_INVALID' => _Failure.invalid,
+          'BIND_FAILED' => _Failure.bind,
+          'UNBIND_FAILED' => _Failure.unbind,
+          _ => _Failure.unknown,
+        };
+        if (!_ready.isCompleted) _ready.complete(failure);
+      }
+    });
+    await _command('start');
+    final failure = await _ready.future.timeout(
+      budget,
+      onTimeout: () => _Failure.timeout,
+    );
+    if (failure != null) throw failure;
+  }
+
+  Future<void> _command(String command) async {
+    try {
+      if (await channel.invokeMethod<bool>(command, id).timeout(budget) !=
+          true) {
+        throw _Failure.channel;
+      }
+    } on TimeoutException {
+      throw _Failure.timeout;
+    } catch (_) {
+      throw _Failure.channel;
+    }
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    channel.setMethodCallHandler(null);
+    feed.close();
+    await _command('close');
+  }
+}
+
+/// Shared by the CI widget test with a simulated channel and the native
+/// Android integration target with the host's actual SurfaceProducer.
+void androidTextureContract() {
+  testWidgets('TV preview and full screen reuse a single submitted frame', (
+    tester,
+  ) async {
+    final probe = _Probe();
+    addTearDown(probe.close);
+    final original = await tester.runAsync(() async {
+      await probe.start();
+      return probe.feed.frames.first.timeout(_Probe.deadline);
+    });
+    expect(original?.columns, 640);
+    expect(original?.rows, 360);
+    expect(original?.textureId, isNonNegative);
+    var images = 0;
+    for (final full in [false, true, false]) {
+      await tester.pumpWidget(
+        GcApp(
+          tv: true,
+          home: GcVideoSlot(
+            key: ValueKey(full),
+            surface: (_) =>
+                GcVideoPicture(feed: probe.feed, onFirstImage: () => images++),
+            label: 'Preview',
+            onPressed: () {},
+            fullScreen: full,
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+    expect(images, 3);
+    await tester.pumpWidget(
+      GcApp(tv: true, home: GcVideoPicture.placeholder('Done')),
+    );
+    await probe.close();
   });
 }

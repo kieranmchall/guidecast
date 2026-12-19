@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:design_system/design_system.dart' show GcVideoFeed;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter/widgets.dart'
     show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
@@ -127,5 +128,48 @@ final class AndroidPlayback
     WidgetsBinding.instance.removeObserver(this);
     _engine.dispose();
     if (_focus case final lease?) _release(lease);
+  }
+}
+
+typedef _Texture = ({int textureId, int columns, int rows, Null rgba});
+
+/// A session owns the texture. Rebuilding the preview or entering full screen
+/// attaches a listener, even when playback is paused and no new frame is due.
+final class AndroidVideoFeed implements GcVideoFeed {
+  final _changes = StreamController<_Texture?>.broadcast();
+  _Texture? _current;
+
+  @override
+  Stream<_Texture?> get frames => Stream.multi((listener) {
+    if (_current case final frame?) listener.add(frame);
+    final sub = _changes.stream.listen(listener.add, onDone: listener.close);
+    listener.onCancel = sub.cancel;
+  });
+
+  void submitted({
+    required int textureId,
+    required int columns,
+    required int rows,
+  }) {
+    if (_changes.isClosed) return;
+    final frame = (
+      textureId: textureId,
+      columns: columns,
+      rows: rows,
+      rgba: null,
+    );
+    if (_current == frame) return;
+    _current = frame;
+    _changes.add(frame);
+  }
+
+  void clear() {
+    _current = null;
+    if (!_changes.isClosed) _changes.add(null);
+  }
+
+  void close() {
+    clear();
+    unawaited(_changes.close());
   }
 }

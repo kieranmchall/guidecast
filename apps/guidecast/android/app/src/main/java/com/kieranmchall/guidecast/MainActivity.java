@@ -1,6 +1,7 @@
 package com.kieranmchall.guidecast;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -22,6 +23,7 @@ public final class MainActivity extends FlutterActivity {
     private MethodChannel storage;
     private MethodChannel audio;
     private MediaFocus focus;
+    private VideoProbe probe;
 
     private static final class AudioService implements MediaFocus.Platform {
         private final Context app;
@@ -77,6 +79,9 @@ public final class MainActivity extends FlutterActivity {
         super.configureFlutterEngine(engine);
         Context app = getApplicationContext();
         BinaryMessenger messenger = engine.getDartExecutor().getBinaryMessenger();
+        if ((app.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            probe = new VideoProbe(engine.getRenderer(), messenger);
+        }
         audio = new MethodChannel(messenger, "guidecast.android/focus");
         focus = new MediaFocus(new AudioService(app), id -> audio.invokeMethod("lost", id));
         audio.setMethodCallHandler((call, result) -> {
@@ -124,6 +129,7 @@ public final class MainActivity extends FlutterActivity {
 
     @Override
     public void cleanUpFlutterEngine(FlutterEngine engine) {
+        if (probe != null) probe.detach();
         if (focus != null) focus.detach();
         if (audio != null) audio.setMethodCallHandler(null);
         if (storage != null) storage.setMethodCallHandler(null);
