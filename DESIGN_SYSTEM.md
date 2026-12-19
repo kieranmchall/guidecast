@@ -25,7 +25,7 @@ Use logical pixels. Start with a four-unit grid and an eight-unit default gap. T
 | Gap between an icon and label | 8 | 8 |
 | Tight gap within metadata | 4 | 4 |
 
-Apply page margins once in the page shell. Honour the greater of the safe area and the page margin on each edge. Nested sections never add the page margin again. Video can fill the viewport. Player controls stay within safe insets. Resolve platform, window width, text scale, reduced motion and focus state centrally. A narrow window uses a library layout variant. Features cannot choose their own breakpoints.
+Apply page margins once in the page shell. Honour the greater of the safe area and the page margin on each edge. Nested sections never add the page margin again. The Live TV, Movies and Series browse shell fills the system safe area. Keep spacing inside the rail and group list and between the panes, with no outer page margin. Video can fill the viewport. Player controls stay within safe insets. Resolve platform, window width, text scale, reduced motion and focus state centrally. A narrow window uses a library layout variant. Features cannot choose their own breakpoints.
 
 Centralise all other visual values too. This includes typography and line heights, icons, image fit and aspect ratios, radii, borders, elevation, shadows, opacity, gradients, animation curves and durations, target sizes, focus rings, scroll behaviour and responsive constraints. Keep normal, focused, hovered, pressed, selected, playing, locked, disabled, loading, empty and error states visually consistent. Focus must remain distinct from selection, visible over video and legible with large text.
 

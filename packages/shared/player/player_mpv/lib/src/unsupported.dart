@@ -27,6 +27,34 @@ abstract final class UnsupportedChecks {
       : null;
 }
 
+/// Only classify signals before first playback. Neither an unsuccessful
+/// open nor a native error identifies a codec or authentication problem.
+final class LiveStartup {
+  LiveStartup(this._format);
+  final StreamFormat _format;
+  bool _played = false, _emptyInput = false;
+
+  void started() => _played = true;
+  void endOfInput(int offset) => _emptyInput = offset == 0;
+
+  // gc_event reports a generic native failure (-1) or clean EOF (3).
+  UnsupportedMedia? event(int value) => switch (value) {
+    -1 => _failure(UnsupportedCause.playerError),
+    3 => _failure(UnsupportedCause.earlyEnd),
+    _ => null,
+  };
+
+  UnsupportedMedia? deadline() => _failure(UnsupportedCause.startupTimeout);
+
+  UnsupportedMedia? _failure(UnsupportedCause cause) => _played
+      ? null
+      : UnsupportedMedia(
+          _format,
+          UnsupportedOperation.open,
+          _emptyInput ? UnsupportedCause.emptyInput : cause,
+        );
+}
+
 extension UnsupportedResult on UnsupportedMedia {
   String? get result {
     final kind = switch (format) {

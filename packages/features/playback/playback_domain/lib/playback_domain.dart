@@ -342,7 +342,7 @@ enum LiveOperation {
   final String code;
 }
 
-enum LiveFailureStage { unknown, response, manifest, tracks, render }
+enum LiveFailureStage { unknown, response, manifest, tracks, render, startup }
 
 /// Explicit values are permanent. Never derive a support code from enum order.
 enum LiveCause {
@@ -367,7 +367,11 @@ enum LiveCause {
   initMap(LiveFailureStage.manifest, '18'),
   unknownFeature(LiveFailureStage.manifest, '19'),
   trackLimit(LiveFailureStage.tracks, '20'),
-  frameLimit(LiveFailureStage.render, '21');
+  frameLimit(LiveFailureStage.render, '21'),
+  emptyInput(LiveFailureStage.startup, '22'),
+  playerError(LiveFailureStage.startup, '23'),
+  startupTimeout(LiveFailureStage.startup, '24'),
+  earlyEnd(LiveFailureStage.startup, '25');
 
   const LiveCause(this.stage, this.code);
   final LiveFailureStage stage;
