@@ -405,8 +405,7 @@ class DesignRules extends GeneralizingAstVisitor<void> {
   bool _seekTime(FormalParameterElement? parameter) {
     final owner = parameter?.enclosingElement;
     if (path != '$design/lib/src/seek_bar.dart' ||
-        owner is! ConstructorElement ||
-        owner.enclosingElement.name != 'GcSeekBar') {
+        owner?.enclosingElement?.name != 'GcSeekController') {
       return false;
     }
     bool mediaTime(DartType type) =>
@@ -416,9 +415,12 @@ class DesignRules extends GeneralizingAstVisitor<void> {
 
     final type = parameter!.type;
     return switch (parameter.name) {
-      'position' || 'total' || 'step' => mediaTime(type),
+      'position' || 'total' =>
+        owner is MethodElement && owner.name == 'report' && mediaTime(type),
+      'step' => owner is ConstructorElement && mediaTime(type),
       'onSeek' =>
-        type is FunctionType &&
+        owner is ConstructorElement &&
+            type is FunctionType &&
             type.returnType is VoidType &&
             type.formalParameters.length == 1 &&
             type.formalParameters.single.isRequiredPositional &&
@@ -442,6 +444,9 @@ class DesignRules extends GeneralizingAstVisitor<void> {
     if (type is! InterfaceType) return false;
     final element = type.element;
     final uri = element.library.uri;
+    if (uri.toString() == 'package:design_system/src/seek_bar.dart' &&
+        element.name == 'GcSeekController')
+      return true;
     if (path == '$design/lib/src/timeline.dart') {
       if (uri.toString() == 'dart:core' && element.name == 'DateTime')
         return true;

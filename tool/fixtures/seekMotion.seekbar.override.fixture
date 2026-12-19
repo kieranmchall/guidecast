@@ -1,1 +1,1 @@
-class GcSeekBar { GcSeekBar(Duration animation); }
+class GcSeekController { GcSeekController(Duration animation); }

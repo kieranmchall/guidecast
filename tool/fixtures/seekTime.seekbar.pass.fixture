@@ -1,3 +1,4 @@
-class GcSeekBar {
-  GcSeekBar(Duration position, Duration total, Duration step, void Function(Duration) onSeek);
+class GcSeekController {
+  GcSeekController(Duration step, void Function(Duration) onSeek);
+  void report(Duration position, Duration total) {}
 }

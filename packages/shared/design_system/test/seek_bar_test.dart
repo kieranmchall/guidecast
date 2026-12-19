@@ -9,7 +9,15 @@ void main() {
   const target = Duration(hours: 1, minutes: 30);
   final track = find.byKey(const ValueKey('seek-track'));
   final requests = <Duration>[];
-  setUp(requests.clear);
+  late GcSeekController timeline;
+  setUp(() {
+    requests.clear();
+    timeline = GcSeekController(
+      step: const Duration(seconds: 10),
+      onSeek: requests.add,
+    );
+  });
+  tearDown(() => timeline.dispose());
 
   Future<void> show(
     WidgetTester tester, {
@@ -17,6 +25,7 @@ void main() {
     Duration position = Duration.zero,
     Duration length = total,
   }) async {
+    timeline.report(position: position, total: length);
     await tester.pumpWidget(
       GcApp(
         tv: tv,
@@ -27,12 +36,7 @@ void main() {
           onPressed: () => fail('The picture must not receive control taps'),
           surface: (_) => const GcStatus(message: 'Film'),
           controls: GcTransportBar(
-            timeline: GcSeekBar(
-              position: position,
-              total: length,
-              step: const Duration(seconds: 10),
-              onSeek: requests.add,
-            ),
+            timeline: GcSeekBar(controller: timeline),
             actions: [
               GcButton(label: 'Pause', autofocus: true, onPressed: () {}),
             ],
@@ -152,6 +156,64 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     expect(requests, [total]);
   });
+
+  testWidgets('a cancelled pointer stays cancelled through release', (
+    tester,
+  ) async {
+    await show(tester);
+    final bar = tester.getRect(track);
+    for (final drag in [true, false]) {
+      final gesture = await tester.startGesture(bar.center);
+      if (drag) await gesture.moveBy(const Offset(30, 0));
+      await tester.pump(const Duration(milliseconds: 180));
+      timeline.cancel();
+      if (drag) await gesture.moveTo(bar.centerRight);
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(requests, isEmpty);
+      expect(find.textContaining('Seek to'), findsNothing);
+    }
+  });
+
+  for (final source in [GcSeekSource.system, GcSeekSource.keyboard]) {
+    testWidgets(
+      'late pointer cancellation preserves a newer ${source.name} hold',
+      (tester) async {
+        timeline.report(position: const Duration(seconds: 60), total: total);
+        await tester.pumpWidget(
+          GcApp(
+            home: GcTransportBar(
+              actions: [
+                GcSeekButton(
+                  label: 'Skip',
+                  controller: timeline,
+                  forward: false,
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        for (final cancel in [false, true]) {
+          final gesture = await tester.startGesture(
+            tester.getCenter(find.text('Skip')),
+          );
+          timeline.begin(source, true);
+          if (cancel) {
+            await gesture.cancel();
+          } else {
+            await gesture.moveBy(const Offset(0, 80));
+            await gesture.up();
+          }
+          await tester.pump();
+          expect(timeline.holding, isTrue);
+          timeline.end(source, true);
+        }
+        expect(requests.map((t) => t.inSeconds), [70, 80]);
+        await tester.pump(const Duration(seconds: 3));
+      },
+    );
+  }
 
   testWidgets('ignore invalid media lengths', (tester) async {
     for (final length in [Duration.zero, const Duration(seconds: -1)]) {
