@@ -1,26 +1,36 @@
 # Playback during macOS window changes
 
-The [#132 investigation](https://github.com/kieranmchall/guidecast/issues/132) needs two independent captures from a real macOS host. Native full screen and switching Spaces may emit different lifecycle events. Keep the [library policy](../lib/library.dart) unchanged until those events have been correlated with playback.
+[Issue #132](https://github.com/kieranmchall/guidecast/issues/132) affects ordinary app switching as well as native full screen and Spaces. Use only the generated media below. No personal account, passwords, network service or installed profile is needed.
 
-## Controlled baseline
+## Automated checks
 
-From `apps/guidecast`, run `flutter test --no-pub test/visibility_test.dart`. The [fixture](visibility_test.dart) uses the signed-in library, a memory catalogue, an offline transport and a scripted player. It injects individual lifecycle callbacks to isolate their effects. It makes no claim about the callback sequence sent by macOS.
+From `apps/guidecast` with the pinned SDK, workspace dependencies, ffmpeg and libmpv installed, run
 
-| Input | Expected observation on the current base |
+```sh
+flutter test --no-pub test/visibility_test.dart test/visibility_media_test.dart
+```
+
+The [signed-in tests](visibility_test.dart) exercise the real library policy and playback controls with a scripted player. They send lifecycle messages through Flutter's channel, including changes faster than a frame. The [motion test](visibility_media_test.dart) separately checks a loopback live feed, film and episode through the production player. It checks start counts, generation, audio selection, decoded frames and advancing time.
+
+The pinned engine at `493b58a7f9` handles activation and application occlusion in `FlutterEngine.mm`. A key-window change alone does not establish that a window was hidden. Resigning active sends inactive when visible and hidden otherwise. Losing the visible occlusion flag also sends hidden. Becoming active can recover visibility from the window. Flutter can add intermediate inactive events. Before the fix, hidden alone stopped both players. A delayed return of focus to the picture could also disturb Flutter's parked focus while the controls timed out.
+
+On a hosted Mac runner, the [AppKit probe](visibility_macos.m) opens two temporary windows in separate processes. It transfers activation with a partial cover, fully covers the first window, uncovers it before returning focus, then requests native full screen and exit. It never sends global keystrokes, enumerates other apps or captures the desktop. Each line contains elapsed milliseconds, a fixed event, and four bits for app active, window key, app visible and window visible. Compare the key and app events. Confirm loss of activation while visible, invisibility while covered, a return to visible before activation, and both full-screen notifications separately. Record transitions without those observations as unverified.
+
+[Replay](visibility_macos.dart) maps the observed notifications using the pinned engine rules. This exercises the signed-in Flutter tests, separate from the probe windows. Neither event replay nor a player clock establishes continuity of a displayed picture or audible sound. A runner without a usable window session cannot establish native behaviour. On an isolated Mac desktop the probe can also be selected explicitly with `flutter test --no-pub --dart-define=GUIDECAST_TEST_WINDOWS=true test/visibility_test.dart`.
+
+## One-window playback check
+
+Use a disposable Flutter macOS debug runner with a window session, loopback access, libmpv and ffmpeg. Use [test/visibility_host.dart](visibility_host.dart) as the debug target instead of the installed app entry point. In an already configured runner the target argument is `--target=test/visibility_host.dart`. The repository's headless test shell alone cannot run this check. Do not modify signing, entitlements or network policy to run it.
+
+The target creates an in-memory library, a moving clock and a quiet generated tone. Each feed lasts two minutes. Use a fresh launch per transition and media type. Select **Live TV → Motion**, **Movies → Motion → Play** or **Series → Motion → Season 1 → Episode 1 → Play episode**. Wait until a moving picture and one opening are visible. Capture a baseline for five seconds. Do each action twice, then repeat rapidly with controls showing and hidden.
+
+| Action | Observe independently |
 | --- | --- |
-| Two inactive → resumed cycles with window resizing | One open and no stop. Paused movies and episodes stay paused. |
-| Hidden, paused or detached in isolation | Live preview, movie and episode each stop. Resume does not reopen them. |
-| Group relocked while inactive | Playback stops before resume. The group stays locked. |
-| Hidden followed by five minutes of elapsed time | The grant has expired on resume, even without timer delivery. |
-| Explicit stop or library teardown | Exactly one release. Library teardown closes the player event stream. |
+| Switch to another app on the same desktop with part of Guidecast visible | Picture and tone continue. Typing stays in the other app. Return without any playback action. |
+| Cover the entire window, wait five seconds and uncover before switching back | The tone and playback time continue. The newly visible frame shows the current time before focus returns. |
+| Use the green window control or Control–Command–F to enter and leave native full screen | The picture fits both sizes, with one tone. Expanding an in-app preview is a separate control. |
+| Switch to another Space for five seconds and return | Audio and time advance. The picture immediately shows the current frame without another open. |
 
-The hidden case documents a possible cause of the report. If the visibility policy changes, retain the negative controls and split genuine backgrounding from the confirmed transient sequence.
+Repeat with a paused film and episode. Neither should start playing. Check explicit Stop, quit, account reset and protected-group expiry separately with the automated negative controls. Hidden macOS playback retains only authorised content. Paused or detached lifecycle events and hidden events on other platforms still stop playback. System sleep is a separate observation from a Space change.
 
-## Native capture
-
-1. In a local test build of the Mac host, attach the [observer](visibility_trace.dart) to the session's player before starting a synthetic fixture. For example, create `final trace = VisibilityTrace(session.player);` in the test host after Flutter binding initialisation. Keep the probe out of release code. Do not use a provider account.
-2. Play a continuously moving synthetic live channel with a visible clock and audio. Start a fresh trace for each case. Use the green window control or Control–Command–F to enter and exit native full screen. In a separate run, swipe away to another Space, wait briefly and return. Repeat each transition twice with a movie and an episode, both playing and paused. Include explicit stop, quit, account reset and protected playback expiry controls.
-3. Inspect `trace.records` locally after callbacks settle. Before ending the run, check `trace.truncated` and discard incomplete samples. Call `await trace.close();` at the end. The trace keeps at most 64 lifecycle and player state callbacks with elapsed milliseconds. `player.closed` records stream closure. A second `player.opening` signals a new open. Compare ordering with the first observed stop and verify that synthetic server request counts stay consistent with one tune.
-4. Record only fixed event labels, elapsed times and pass/fail observations per case. Check audible continuity, advancing position, picture placement on resize, return to a current frame, persistent pause and Back independently. Callback receipt time alone cannot establish any of these outcomes. Keep addresses, identifiers, account data and media out of results.
-
-Native full screen, Spaces, display, audio and network continuity remain unverified until those Mac checks are performed.
+For each case report the revision, macOS and SDK versions, media type, controls and pause state, timed app/player event order, start and range count deltas, generation stability, time before and after, and whether sound and the visible clock continued. There must be no stop, close, second opening, extra start or generation change during the transition. Record texture and decoded counts separately. Audio selection does not prove speaker output. Discard a truncated trace or one exceeding the three-minute observation window. Use only the fixed [trace](visibility_trace.dart) fields and pass, fail or unverified observations. Omit paths, hostnames, video, screenshots and raw logs.

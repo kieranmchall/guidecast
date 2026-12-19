@@ -15,6 +15,7 @@ enum HomeShelf {
 typedef HomeCard = ({
   FavouriteId item,
   String title,
+  String? rating,
   String? format,
   String? episode,
   String? episodeTitle,

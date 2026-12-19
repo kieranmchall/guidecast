@@ -394,7 +394,10 @@ void main() {
         Finder shelf(HomeShelf value) => find.byKey(ValueKey(value));
         Finder tile(HomeShelf value, String title) => find.descendant(
           of: shelf(value),
-          matching: find.widgetWithText(GcTile, title),
+          matching: find.widgetWithText(
+            value == HomeShelf.channels ? GcTile : GcPosterCard,
+            title,
+          ),
         );
         Finder unfinished(String title) => find.descendant(
           of: shelf(HomeShelf.unfinished),
@@ -434,6 +437,10 @@ void main() {
         await capture('populated');
         expect(player.commands, isEmpty);
         expect(network.requests, 0);
+        final favourite = tile(HomeShelf.movies, 'The crossing');
+        await tap(favourite);
+        expect(find.text('A long voyage.'), findsOneWidget);
+        await returnTo(favourite);
         final show = tile(HomeShelf.series, 'Lighthouse');
         await tap(show);
         expect(find.text('Life on the coast.'), findsOneWidget);
@@ -490,11 +497,13 @@ void main() {
           tester.widget<GcPosterCard>(movie).focusNode!.hasPrimaryFocus,
           isTrue,
         );
-        expect(tester.widget<GcPosterCard>(movie).resume, (
-          item: 'Movie',
-          progress: 'Resume from 01:08',
-        ));
+        expect(db.progress.read(_movie)!.position, const Duration(seconds: 68));
+        expect(find.textContaining('Resume from'), findsNothing);
         await tap(movie);
+        expect(
+          find.widgetWithText(GcButton, 'Resume from 01:08'),
+          findsOneWidget,
+        );
         await tap(find.text('Mark watched'));
         await back();
         expect(movie, findsNothing);
@@ -523,10 +532,9 @@ void main() {
           tester.widget<GcPosterCard>(episode).focusNode!.hasPrimaryFocus,
           isTrue,
         );
-        expect(tester.widget<GcPosterCard>(episode).resume, (
-          item: 'The beacon',
-          progress: 'Resume from 04:00',
-        ));
+        expect(db.progress.read(_pilot)!.position, const Duration(minutes: 4));
+        expect(find.textContaining('The beacon'), findsNothing);
+        expect(find.textContaining('Resume from'), findsNothing);
         expect(player.commands, [
           'open',
           'stop',
@@ -568,10 +576,14 @@ void main() {
           findsOneWidget,
         );
         await returnTo(episode);
-        expect(tester.widget<GcPosterCard>(episode).resume, (
-          item: 'Replacement',
-          progress: 'Resume from 04:00',
-        ));
+        expect(find.textContaining('Replacement'), findsNothing);
+        await tap(episode);
+        expect(find.text('Episode 1 · Replacement'), findsOneWidget);
+        expect(
+          find.widgetWithText(GcButton, 'Resume from 04:00'),
+          findsOneWidget,
+        );
+        await returnTo(episode);
         final group = LibraryKey(LibraryKind.movies, 'g');
         db.setProtected(group, enabled: true);
         await tester.pumpAndSettle();

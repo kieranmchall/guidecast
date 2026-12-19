@@ -523,8 +523,20 @@ void main() {
       expect(session.pauses, [true, false]);
       expect(remote.states.last, (false, true));
       expect(remote.bindings, hasLength(1));
+
+      // A cancelled seek can leave its timeline visible until the idle
+      // deadline. Restore the picture if that timeline vanished while away.
+      expect(find.byType(GcSeekBar), findsOneWidget);
+      await tester.pump(GcVideoSlot.inactivity);
+      await tester.pumpAndSettle();
+      expect(find.byType(GcSeekBar), findsNothing);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
+      await tester.pump();
+      final picture = tester.widget<GcVideoSlot>(find.byType(GcVideoSlot));
+      expect(picture.focusNode?.hasPrimaryFocus, isTrue);
+      expect(session.seeks, hasLength(4));
+      expect(session.opens, 1);
 
       // An old key-up or queued remote command cannot move another title.
       commands.seek(false, true);

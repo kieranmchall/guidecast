@@ -226,7 +226,6 @@ const browse = (
   first: 0,
   step: 1,
   labelLines: 2,
-  labelParts: 2,
 );
 final cinema = (
   background: scheme.surface,
