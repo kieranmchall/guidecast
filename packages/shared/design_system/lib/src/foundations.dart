@@ -58,7 +58,11 @@ class Roles extends ThemeExtension<Roles> {
   double get artExtent => _artExtent;
   int get channelDetailLines => _minimumColumns;
 
-  double resultHeight(BuildContext context, {required bool programmes}) {
+  double resultHeight(
+    BuildContext context, {
+    required bool programmes,
+    bool channelPreview = false,
+  }) {
     final text = Theme.of(context).textTheme;
     double line(TextStyle? style) {
       final painter = TextPainter(
@@ -83,18 +87,28 @@ class Roles extends ThemeExtension<Roles> {
     // Allow a wrapped channel name or one line each of name and metadata.
     // Measure both styles independently for non-linear accessibility scales.
     final name = line(text.titleMedium);
-    final summary = name + metadataGap + line(text.bodyMedium);
+    // Preview keeps its action below up to two lines of channel name.
+    final summary =
+        (channelPreview ? name * informationLines : name) +
+        metadataGap +
+        line(text.bodyMedium);
     return padding + max(symbolExtent, max(name * informationLines, summary));
   }
 
   double get brandExtent => _section;
   double get symbolExtent => _large;
   double get artOpacity => _artOpacity;
-  double shelfWidth(BuildContext context, double available) {
+  double shelfWidth(
+    BuildContext context,
+    double available, {
+    bool channelPreview = false,
+  }) {
     final minimum =
         _tileWidth *
         MediaQuery.textScalerOf(context).scale(_baseFont) /
         _baseFont;
+    // Keep favourites the same width in a short wrap and a scrolling row.
+    if (channelPreview) return minimum.clamp(_none, available);
     final columns = ((available + cardGap) / (minimum + cardGap)).floor().clamp(
       _minimumColumns,
       _maximumColumns,

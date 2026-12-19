@@ -209,6 +209,7 @@ class _HomeState extends State<HomeShelves> {
         fallback: widget.fallback,
         memory: _positions.putIfAbsent(shelf, GcResultMemory.new),
         posters: shelf != HomeShelf.channels,
+        channelPreview: shelf == HomeShelf.channels,
         complete: row.complete,
         feed: _ShelfResults(
           row.count,
@@ -256,13 +257,12 @@ class _HomeState extends State<HomeShelves> {
     final anchor = (shelf, card.item, card.episode);
     final node = _focus.putIfAbsent(anchor, FocusNode.new);
     if (card.item.family == GroupFamily.live) {
-      return GcTile(
-        inRow: true,
+      return GcChannelCard(
+        preview: true,
         key: ValueKey(node),
         focusNode: node,
         label: card.title,
-        detail: 'Live TV · Preview',
-        symbol: GcSymbol.live,
+        detail: 'Preview',
         onPressed: () => _bloc.add(_Open(shelf, card, index)),
       );
     }

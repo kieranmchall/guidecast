@@ -142,6 +142,91 @@ void main() {
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    for (final (width, scale) in [(1280, 1.0), (1280, 1.5), (480, 1.5)]) {
+      testWidgets('$platform favourite channels at $width and $scale', (
+        tester,
+      ) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width.toDouble(), 900);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final data = _Library();
+        addTearDown(data.updates.close);
+        final fallback = FocusNode();
+        addTearDown(fallback.dispose);
+        const name = 'Harbour regional news and weather';
+        final channels = List.generate(
+          33,
+          (i) => _card(i == 0 ? name : 'Station $i', family: GroupFamily.live),
+        );
+        final opened = <HomeCard>[];
+        data.rows[HomeShelf.unfinished] = [
+          _card('Morning light', progress: const Duration(minutes: 2)),
+        ];
+        data.rows[HomeShelf.movies] = [_card('Across the water')];
+        data.rows[HomeShelf.channels] = channels.take(1).toList();
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Home',
+              body: HomeShelves(
+                feed: ObserveHome(data, (_) => true),
+                poster: (_) => _MissingPoster(),
+                fallback: fallback,
+                open: (_, card) async {
+                  opened.add(card);
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final cards = find.byType(GcChannelCard);
+        final first = find.widgetWithText(GcChannelCard, name);
+        final poster = find.widgetWithText(GcPosterCard, 'Across the water');
+        final posterSize = tester.getSize(poster);
+        final size = tester.getSize(first);
+        for (final count in [1, 3, channels.length]) {
+          data.rows[HomeShelf.channels] = channels.take(count).toList();
+          data.updates.add(null);
+          await tester.pumpAndSettle();
+          final node = tester.widget<GcChannelCard>(first).focusNode!;
+          node.requestFocus();
+          await tester.pumpAndSettle();
+          expect(node.hasPrimaryFocus, isTrue);
+          expect(opened, isEmpty);
+          await _capture(tester, platform, 'channels-$width-$scale-$count');
+          expect(tester.getSize(first), size);
+          expect(tester.getSize(poster), posterSize);
+          expect(tester.getTopLeft(first).dx, tester.getTopLeft(poster).dx);
+          expect(find.bySemanticsLabel(RegExp(name)), findsOneWidget);
+          expect(
+            find.descendant(of: first, matching: find.text('Preview')),
+            findsOneWidget,
+          );
+          final left = tester.getTopLeft(first).dx;
+          final right = width - left;
+          expect(tester.getRect(first).right, lessThanOrEqualTo(right));
+          if (width == 1280 && scale == 1.0) {
+            expect(size.height, lessThan(posterSize.height / 2));
+            if (count == 3) {
+              expect(
+                tester.getRect(cards.last).right,
+                lessThan(right - size.width),
+              );
+            } else if (count > 3) {
+              expect(
+                tester.getRect(cards.at(3)).right,
+                lessThanOrEqualTo(right),
+              );
+            }
+          }
+        }
+      });
+    }
+
     testWidgets('$platform Home shelves page independently and keep focus', (
       tester,
     ) async {
@@ -212,7 +297,9 @@ void main() {
         final label = title(shelf, index);
         return shelf == HomeShelf.channels
             ? tester
-                  .widget<GcTile>(find.widgetWithText(GcTile, label))
+                  .widget<GcChannelCard>(
+                    find.widgetWithText(GcChannelCard, label),
+                  )
                   .focusNode!
             : tester
                   .widget<GcPosterCard>(
@@ -273,7 +360,12 @@ void main() {
         await key(right);
         expect(node(shelf, last).hasFocus, isTrue);
         if (!art.isCompleted) art.complete();
+        final selected = find.text(title(shelf, last));
+        final beforeOpen = tester.getTopLeft(selected).dx;
         await open(shelf, last);
+        if (shelf == HomeShelf.channels) {
+          expect(tester.getTopLeft(selected).dx, beforeOpen);
+        }
         if (shelf == HomeShelf.channels || shelf == HomeShelf.movies) {
           await _capture(tester, platform, 'paged-${shelf.name}');
         }
@@ -399,7 +491,7 @@ void main() {
         expect(find.text('Harbour lights'), findsNothing);
         expect(find.textContaining('Resume from'), findsNothing);
         expect(find.widgetWithText(GcPosterCard, 'Voyage'), findsOneWidget);
-        expect(find.widgetWithText(GcTile, 'Coast'), findsOneWidget);
+        expect(find.widgetWithText(GcChannelCard, 'Coast'), findsOneWidget);
         expect(launches, isEmpty);
         GcPosterCard poster(String title) => tester.widget<GcPosterCard>(
           find.widgetWithText(GcPosterCard, title),
@@ -466,7 +558,7 @@ void main() {
         relocked();
         await tester.pumpAndSettle();
         expect(launches, [episode, movie]);
-        expect(find.byType(GcTile), findsNothing);
+        expect(find.byType(GcChannelCard), findsNothing);
         expect(find.byType(GcPosterCard), findsNothing);
         expect(fallback.hasFocus, isTrue);
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
