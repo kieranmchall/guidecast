@@ -34,9 +34,13 @@ login, guide and PIN are absent. It preserves the installation handle.
 It rejects a linked installation folder and checks the handle again after
 secure storage calls. The pending file becomes an opaque completion token
 in one rename. A confirmation from a previous recovery screen cannot erase
-the new account. A per-installation lock prevents overlapping vault clears.
-It never recurses into other folders. A failed check
-leaves setup locked.
+the new account. A per-installation lock also covers ordinary sign-in,
+Settings replacement and sign-out. Each commit advances the token before
+touching the vault, so an interrupted write cannot revive a stale prompt.
+Validation and confirmation stay outside the lock. Initial setup and
+cancellation create no recovery files. A failed check leaves setup locked.
+The only additional persistent metadata is an empty lock file and a random
+generation ID. Neither contains a login or a provider address.
 
 After interruption, **Resume sign-out** asks for confirmation again.
 Codes beginning with `SR` identify the stage and cause. The first digit

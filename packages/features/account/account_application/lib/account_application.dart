@@ -114,9 +114,9 @@ final class SignIn {
   Future<SignInResult> restore() async {
     try {
       if (_blocked() case final blocked?) return blocked;
-      return await _repository.restore()
-          ? const SignedIn()
-          : const NeedsSetup();
+      final restored = await _repository.restore();
+      if (_blocked() case final blocked?) return blocked;
+      return restored ? const SignedIn() : const NeedsSetup();
     } on LoginStorageError catch (error) {
       return SignInFailed(error.reason, storage: error);
     } on SignInFailure catch (failure) {

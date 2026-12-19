@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:account_application/account_application.dart';
 import 'package:account_data/account_data.dart';
+import 'package:account_domain/account_domain.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_dio/network_dio.dart';
 import 'package:vault_core/vault_core.dart';
@@ -49,19 +50,29 @@ final class AccountHost {
   }) {
     final account = _openHandle(home);
     final vault = openVault(account);
-    return AccountHost._(
-      home,
-      account,
-      vault,
-      XtreamAccounts(vault, connect, now: now, detailedStorageErrors: true),
+    return AccountHost._(home, account, vault, connect, now);
+  }
+  AccountHost._(
+    this._home,
+    this.account,
+    this._vault,
+    NetworkClient Function(OriginPolicy) connect,
+    DateTime Function() now,
+  ) {
+    _accounts = XtreamAccounts(
+      _vault,
+      connect,
+      now: now,
+      detailedStorageErrors: true,
+      commitAccount: _reset.commit,
     );
   }
-  AccountHost._(this._home, this.account, this._vault, this._accounts);
   final Directory _home;
   final VaultAccount account;
   final CredentialVault _vault;
-  final XtreamAccounts _accounts;
-  late final signIn = SignIn(_accounts, reset: _StartupReset(this));
+  late final XtreamAccounts _accounts;
+  late final _reset = _StartupReset(this);
+  late final signIn = SignIn(_accounts, reset: _reset);
   late final editor = EditAccount(_accounts);
 
   /// Available only after authentication or offline restoration.
@@ -147,8 +158,40 @@ final class _StartupReset implements StartupReset {
         _ => ResetCause.unknown,
       });
 
+  File get _lock => File('${host._home.path}/${host.account.id}.signout.lock');
+
   @override
   bool get pending {
+    if (_mutating.contains(host.account.id)) throw _busy;
+    final found = _pending();
+    // A different process may have published the next generation while
+    // its vault write is still pending. Do not start a session in between.
+    try {
+      final lock = _lock;
+      _requireHome(host._home);
+      final type = FileSystemEntity.typeSync(lock.path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) return found;
+      if (type != FileSystemEntityType.file) throw VaultFailure.invalid;
+      final stream = lock.openSync();
+      try {
+        try {
+          stream.lockSync(FileLock.shared);
+        } on FileSystemException {
+          throw _busy;
+        }
+        _checkGeneration();
+        return found;
+      } finally {
+        stream.closeSync();
+      }
+    } on ResetBlocked {
+      rethrow;
+    } catch (error) {
+      throw _failure(ResetStage.inspect, error);
+    }
+  }
+
+  bool _pending() {
     try {
       var found = false;
       for (final entry in _entries()) {
@@ -170,24 +213,55 @@ final class _StartupReset implements StartupReset {
 
   // POSIX file locks are process-scoped. Also exclude a second host in
   // the running app until the first vault operation has actually finished.
-  static final _clearing = <String>{};
+  static final _mutating = <String>{};
   static const _busy = ResetBlocked(ResetStage.inspect, ResetCause.busy);
 
   @override
   Future<void> erase() async {
-    final id = host.account.id;
-    if (!_clearing.add(id)) throw _busy;
+    if (_mutating.contains(host.account.id)) throw _busy;
+    await host._accounts.resetRecovery(
+      () => _exclusive(_clear),
+      resuming: pending,
+    );
+  }
+
+  // Advance the generation before touching the vault. A failed write may
+  // require another attempt but must never revive an earlier confirmation.
+  Future<void> commit(Future<void> Function() write) async {
     try {
-      await host._accounts.resetRecovery(_exclusive, resuming: pending);
-    } finally {
-      _clearing.remove(id);
+      await _exclusive(() async {
+        _requireOwner();
+        if (_pending()) throw _busy;
+        final next = VaultAccount.generate().id;
+        final staging = File('${host._home.path}/$next.generation');
+        staging.createSync(exclusive: true);
+        staging.writeAsStringSync(next, flush: true);
+        _requireOwner();
+        staging.renameSync(_completed.path);
+        _observed = next;
+        await write();
+      });
+    } on ResetBlocked catch (failure) {
+      throw switch (failure.cause) {
+        ResetCause.changed || ResetCause.busy => EditIssue.changed,
+        ResetCause.invalid => EditIssue.writeInvalid,
+        ResetCause.denied => EditIssue.writeDenied,
+        _ => EditIssue.writeFailed,
+      };
+    } on PathAccessException {
+      throw EditIssue.writeDenied;
+    } on FileSystemException {
+      throw EditIssue.writeFailed;
     }
   }
 
-  Future<void> _exclusive() async {
+  Future<void> _exclusive(Future<void> Function() operation) async {
+    final id = host.account.id;
+    if (!_mutating.add(id)) throw _busy;
+    var entered = false;
     try {
       _requireOwner();
-      final lock = File('${host._home.path}/${host.account.id}.signout.lock');
+      final lock = _lock;
       if (!lock.existsSync()) lock.createSync(exclusive: true);
       if (FileSystemEntity.typeSync(lock.path, followLinks: false) !=
           FileSystemEntityType.file) {
@@ -201,14 +275,18 @@ final class _StartupReset implements StartupReset {
         } on FileSystemException {
           throw _busy;
         }
-        await _clear();
+        entered = true;
+        await operation();
       } finally {
         stream.closeSync();
       }
     } on ResetBlocked {
       rethrow;
     } catch (error) {
+      if (entered) rethrow;
       throw _failure(ResetStage.mark, error);
+    } finally {
+      _mutating.remove(id);
     }
   }
 
@@ -217,7 +295,7 @@ final class _StartupReset implements StartupReset {
     try {
       _requireOwner();
       final marker = File('${host._home.path}/$_marker');
-      if (!pending) marker.createSync(exclusive: true);
+      if (!_pending()) marker.createSync(exclusive: true);
       _requireOwner(marker: marker);
       final next = VaultAccount.generate().id;
       marker.writeAsStringSync(next, flush: true);

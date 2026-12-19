@@ -43,15 +43,19 @@ void main() {
   late Directory home;
   late FakeVaultStore store;
   late int requests;
-  AccountHost open({Future<void> Function(CredentialVault)? onClear}) {
+  AccountHost open({
+    Future<void> Function(CredentialVault)? onClear,
+    Future<void> Function()? onValidate,
+  }) {
     final host = AccountHost(
       home,
       openVault: (id) => onClear == null
           ? store.open(id)
           : _InterceptClear(store.open(id), onClear),
       connect: (policy) => ScopedNetworkClient(
-        FakeNetworkTransport((_, _) {
+        FakeNetworkTransport((_, _) async {
           requests++;
+          await onValidate?.call();
           return NetworkResponse(
             200,
             NetworkHeaders({}),
@@ -191,6 +195,125 @@ void main() {
       expect(requests, 0);
     },
   );
+
+  const candidate = Login('https://example.invalid', 'new-viewer', 'test-only');
+
+  for (final settings in [false, true]) {
+    test(
+      'a stale prompt cannot clear a ${settings ? "Settings replacement" : "fresh sign-in"} during or after commit',
+      () async {
+        final stale = open(), owner = open();
+        final vault = store.open(owner.account);
+        addTearDown(vault.close);
+        if (settings) {
+          await vault.replace(
+            ProviderCredentials(
+              'https://example.invalid',
+              'previous',
+              'test-only',
+              library: VaultAccount.generate(),
+            ),
+          );
+        }
+        store.failure = VaultFailure.failed;
+        expect(await stale.signIn.restore(), isA<SignInFailed>());
+        store.failure = null;
+        expect(
+          await owner.signIn.restore(),
+          settings ? isA<SignedIn>() : isA<NeedsSetup>(),
+        );
+        expect(home.listSync().single.uri.pathSegments.last, 'account.id');
+        final started = Completer<void>(), finish = Completer<void>();
+        store.afterMutation = () async {
+          started.complete();
+          await finish.future;
+        };
+        final result = settings
+            ? owner.editor.run(
+                input: candidate,
+                authorize: () async => null,
+                current: () => true,
+                consent: (_) async => false,
+                confirm: (signingOut) async => !signingOut,
+                committing: () {},
+                clear: vault.clear,
+              )
+            : owner.signIn(candidate);
+        await started.future;
+        try {
+          expect(
+            (await stale.signIn.eraseAfterConfirmation() as ResetBlocked).code,
+            'SR111',
+          );
+          expect((await open().signIn.restore() as ResetBlocked).code, 'SR111');
+        } finally {
+          finish.complete();
+        }
+        expect(
+          await result,
+          settings ? AccountChange.replaced : isA<SignedIn>(),
+        );
+        final keep = File('${home.path}/${owner.libraryId}.sqlite')
+          ..writeAsStringSync('replacement');
+        expect(
+          (await stale.signIn.eraseAfterConfirmation() as ResetBlocked).code,
+          'SR110',
+        );
+        expect(keep.readAsStringSync(), 'replacement');
+        expect(
+          (await vault.read(VaultKey.login)).library?.id == owner.libraryId,
+          isTrue,
+        );
+        expect(await open().signIn.restore(), isA<SignedIn>());
+        expect(requests, 1);
+      },
+    );
+  }
+
+  for (final during in [true, false]) {
+    test(
+      'validation cannot commit ${during ? "during" : "after"} another host reset',
+      () async {
+        final validating = Completer<void>(), validated = Completer<void>();
+        final clearing = Completer<void>(), cleared = Completer<void>();
+        final owner = open(
+          onValidate: () async {
+            validating.complete();
+            await validated.future;
+          },
+        );
+        final stale = open(
+          onClear: (vault) async {
+            clearing.complete();
+            await cleared.future;
+            await vault.clear();
+          },
+        );
+        store.failure = VaultFailure.failed;
+        expect(await stale.signIn.restore(), isA<SignInFailed>());
+        store.failure = null;
+        expect(await owner.signIn.restore(), isA<NeedsSetup>());
+        final signIn = owner.signIn(candidate);
+        await validating.future;
+        final reset = stale.signIn.eraseAfterConfirmation();
+        await clearing.future;
+        if (!during) {
+          cleared.complete();
+          expect(await reset, isA<NeedsSetup>());
+        }
+        validated.complete();
+        final result = await signIn as SignInFailed;
+        expect(result.storage?.code, 'SI308');
+        expect(() => owner.activePolicy, throwsA(SignInFailure.storage));
+        if (during) {
+          cleared.complete();
+          expect(await reset, isA<NeedsSetup>());
+        }
+        expect(await open().signIn.restore(), isA<NeedsSetup>());
+        expect(requests, 1);
+      },
+    );
+  }
 
   test('a second host cannot erase a fresh account after another host completes reset', () async {
     final stale = open(), owner = open();

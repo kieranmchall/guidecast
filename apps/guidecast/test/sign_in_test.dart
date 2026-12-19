@@ -138,7 +138,23 @@ void main() {
             .listSync(recursive: true)
             .whereType<File>()
             .toList();
-        expect(metadata.single.readAsStringSync(), account.id);
+        final files = {
+          for (final file in metadata) file.uri.pathSegments.last: file,
+        };
+        expect(
+          files.keys,
+          unorderedEquals([
+            'account.id',
+            '${account.id}.signout.lock',
+            '${account.id}.signout.completed',
+          ]),
+        );
+        expect(files['account.id']!.readAsStringSync(), account.id);
+        expect(files['${account.id}.signout.lock']!.lengthSync(), 0);
+        expect(
+          files['${account.id}.signout.completed']!.readAsStringSync(),
+          matches(RegExp(r'^[a-f0-9]{32}$')),
+        );
       },
     );
   }
