@@ -19,14 +19,12 @@ Future<void> main() async {
     final binary =
         '${build.absolute.path}/bundle/bin/library_scale_benchmark$suffix';
     stdout.writeln('Running the synthetic AOT library benchmark');
-    final report = await runChecked(
-      binary,
-      const [],
-      const Duration(minutes: 5),
-    );
-    verifyReport(report);
+    final report = await runChecked(binary, const [
+      '--search-samples',
+    ], const Duration(minutes: 5));
+    final evidence = verifyReport(report);
     stdout.writeln('Synthetic AOT SQLite storage and use cases only');
-    stdout.write(report);
+    stdout.write(evidence);
   } finally {
     await build.delete(recursive: true);
   }
@@ -72,35 +70,108 @@ Future<String> runChecked(
 // The shared benchmark checks content, ordering, access and refresh. Also
 // require the full fixture, both read series and actual refresh overlap here.
 // Release only the expected numeric measurements into the CI log.
-void verifyReport(String report) {
-  const counts = [
-    'live 20000',
-    'movies 100000',
-    'series 20000',
-    'programmes 1000000',
-  ];
-  const timing = r'median=\d+\.\d+ p95=\d+\.\d+ max=\d+\.\d+ ms';
-  const reads = [
-    'Visible two-hour station window n=100 $timing',
-    'First search page including access checks n=100 $timing',
-  ];
-  const expected = [
-    r'Import [1-9]\d* ms',
-    ...counts,
-    r'SQLite bytes [1-9]\d*',
-    'Reopen and read Home n=5 $timing',
-    ...reads,
-    r'Refresh [1-9]\d* ms',
-    ...reads,
-    'Search started during refresh n=([1-9][0-9]?|100) $timing',
-    r'Snapshot invalidations [0-4]',
-    ...counts,
-    r'Process peak RSS bytes [1-9]\d*',
-  ];
-  final lines = const LineSplitter().convert(report);
-  if (lines.length != expected.length ||
-      !Iterable<int>.generate(expected.length)
-          .every((i) => RegExp('^${expected[i]}\$').hasMatch(lines[i]))) {
-    throw StateError('Missing or unexpected library scale evidence');
+String verifyReport(String report) {
+  final output = StringBuffer();
+  final lines = const LineSplitter().convert(report).iterator;
+  Never reject() =>
+      throw StateError('Missing or unexpected library scale evidence');
+  RegExpMatch take(String pattern, {bool show = true}) {
+    if (!lines.moveNext() || lines.current.length > 180) reject();
+    final match = RegExp('^$pattern\$').firstMatch(lines.current);
+    if (match == null) reject();
+    if (show) output.writeln(lines.current);
+    return match;
   }
+
+  void counts() {
+    take('live 20000');
+    take('movies 100000');
+    take('series 20000');
+    take('programmes 1000000');
+  }
+
+  const timing = r'median=\d+\.\d+ p95=\d+\.\d+ max=\d+\.\d+ ms';
+  void series(bool refresh) {
+    final refreshMs = refresh
+        ? int.parse(take(r'Refresh ([1-9]\d{0,8}) ms')[1]!)
+        : 0;
+    take('Visible two-hour station window n=100 $timing');
+    final summary = take(
+      'First search page including access checks n=100 ($timing)',
+    );
+    final overlap = refresh
+        ? take('Search started during refresh n=([1-9][0-9]?|100) ($timing)')
+        : null;
+    final concurrent = overlap == null ? 0 : int.parse(overlap[1]!);
+    final invalidations = refresh
+        ? int.parse(take(r'Snapshot invalidations ([0-4])')[1]!)
+        : 0;
+    var published = 0;
+    if (refresh) {
+      final marks = take(
+        r'Publications us (\d{1,9}(?: \d{1,9}){7})',
+      )[1]!.split(' ').map(int.parse);
+      for (final mark in marks) {
+        if (mark == 0 || mark < published || mark ~/ 1000 > refreshMs) reject();
+        published = mark;
+      }
+    }
+
+    // The summary rounds to hundredths of a millisecond. Test the threshold
+    // against each complete, unrounded input, including every discarded read.
+    final phase = refresh ? 'refresh' : 'baseline';
+    final samples = <int>[];
+    var misses = 0, retries = 0, end = 0;
+    for (var i = 0; i < 100; i++) {
+      final sample = take(r'Search us (\d{1,9}(?: \d{1,9}){3,7})', show: false);
+      final values = sample[1]!.split(' ').map(int.parse).toList();
+      final start = values[1];
+      if (values.first != i + 1 ||
+          start < end ||
+          (i < concurrent ? start > published : start < published))
+        reject();
+      final reads = values.sublist(2, values.length - 1);
+      retries += reads.length - 1;
+      final checks = values.last;
+      final total = reads.reduce((a, b) => a + b) + checks;
+      end = start + total;
+      samples.add(total);
+      if (total > 500000) {
+        misses++;
+        output.writeln(
+          'Slow search $phase ordinal=${i + 1} class=${i % 5} '
+          'concurrent=${i < concurrent ? 1 : 0} start_us=$start '
+          'reads_us=${reads.join(",")} checks_us=$checks total_us=$total',
+        );
+      }
+    }
+    if (retries != invalidations ||
+        _summary(samples) != summary[1] ||
+        (overlap != null && _summary(samples.take(concurrent)) != overlap[2])) {
+      reject();
+    }
+    output.writeln('Searches over 500 ms $phase $misses/100');
+    if (misses > 0) {
+      output.writeln('::warning::Storage search exceeded 500 ms during $phase');
+    }
+  }
+
+  take(r'Import [1-9]\d* ms');
+  counts();
+  take(r'SQLite bytes [1-9]\d*');
+  take('Reopen and read Home n=5 $timing');
+  series(false);
+  series(true);
+  counts();
+  take(r'Process peak RSS bytes [1-9]\d*');
+  if (lines.moveNext()) reject();
+  return output.toString();
+}
+
+// Reconcile all inputs against each nearest-rank aggregate before publishing.
+String _summary(Iterable<int> values) {
+  final sorted = values.toList()..sort();
+  String ms(double p) =>
+      (sorted[(sorted.length * p).ceil() - 1] / 1000).toStringAsFixed(2);
+  return 'median=${ms(0.5)} p95=${ms(0.95)} max=${ms(1)} ms';
 }

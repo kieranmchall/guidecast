@@ -11,8 +11,11 @@ import 'library_scale_fixture.dart';
 /// Explicit opt-in, never run on an existing library. Measure storage and
 /// use cases here. The release app supplies separate frame and input timings.
 Future<void> main(List<String> args) async {
-  if (args.isNotEmpty) {
-    if (args.single != '--seed') throw ArgumentError('Expected --seed');
+  final trace = args.length == 1 && args.single == '--search-samples';
+  if (args.isNotEmpty && !trace) {
+    if (args.length != 1 || args.single != '--seed') {
+      throw ArgumentError('Expected --seed or --search-samples');
+    }
     // The release process reopens this disposable database across launches.
     for (final suffix in ['', '-wal', '-shm', '-journal', '.ready']) {
       if (FileSystemEntity.typeSync(
@@ -64,8 +67,8 @@ Future<void> main(List<String> args) async {
     warm.report();
     final db = openLocalDatabase(path);
     try {
-      await _measure(db, refresh: false);
-      await _measure(db, refresh: true);
+      await _measure(db, refresh: false, trace: trace);
+      await _measure(db, refresh: true, trace: trace);
       _verify(db, refresh: true);
     } finally {
       db.close();
@@ -110,16 +113,27 @@ void _verify(LocalDatabase db, {required bool refresh}) {
   stdout.writeln('programmes $total');
 }
 
-Future<void> _measure(LocalDatabase db, {required bool refresh}) async {
+Future<void> _measure(
+  LocalDatabase db, {
+  required bool refresh,
+  required bool trace,
+}) async {
   final search = StoredSearch(db);
   final guideTimes = _Timings('Visible two-hour station window');
   final queryTimes = _Timings('First search page including access checks');
   final overlap = _Timings('Search started during refresh');
   final clock = Stopwatch()..start();
+  final publications = <int>[];
+  final samples = <List<int>>[];
   var running = refresh;
   var invalidations = 0;
   final update = refresh
-      ? populateScale(db, refresh: true).whenComplete(() {
+      ? populateScale(
+          db,
+          refresh: true,
+          publicationBoundary: () =>
+              publications.add(clock.elapsedMicroseconds),
+        ).whenComplete(() {
           running = false;
           stdout.writeln('Refresh ${clock.elapsedMilliseconds} ms');
         })
@@ -150,10 +164,16 @@ Future<void> _measure(LocalDatabase db, {required bool refresh}) async {
           _ => SearchQuery('channel 020000'),
         };
         final during = running;
-        sample.reset();
+        // One monotonic clock includes retries and locates publication
+        // boundaries without touching provider data or logging during a read.
+        final start = clock.elapsedMicroseconds;
+        final times = [i + 1, start];
+        var attempt = start;
+        late int received;
         while (true) {
           try {
             final page = await search.read(query).first;
+            received = clock.elapsedMicroseconds;
             if (!page.visible ||
                 page.hits.length != [1, 1, SearchQuery.limit, 0, 1][i % 5] ||
                 !page.hits.every(search.allows) ||
@@ -172,10 +192,19 @@ Future<void> _measure(LocalDatabase db, {required bool refresh}) async {
                 !refresh ||
                 ++invalidations > 4)
               rethrow;
+            final retry = clock.elapsedMicroseconds;
+            times.add(retry - attempt);
+            attempt = retry;
           }
         }
-        queryTimes.record(sample);
-        if (during) overlap.record(sample);
+        final end = clock.elapsedMicroseconds;
+        samples.add(
+          times
+            ..add(received - attempt)
+            ..add(end - received),
+        );
+        queryTimes.recordUs(end - start);
+        if (during) overlap.recordUs(end - start);
       }
     }(),
   ]);
@@ -185,6 +214,12 @@ Future<void> _measure(LocalDatabase db, {required bool refresh}) async {
     overlap.report();
     stdout.writeln('Snapshot invalidations $invalidations');
   }
+  if (!trace) return;
+  if (refresh) stdout.writeln('Publications us ${publications.join(' ')}');
+  // Ordinal, start, all read attempts, then page validation and access checks.
+  for (final times in samples) {
+    stdout.writeln('Search us ${times.join(' ')}');
+  }
 }
 
 class _Timings {
@@ -192,7 +227,8 @@ class _Timings {
   final String label;
   final _samples = <int>[];
 
-  void record(Stopwatch clock) => _samples.add(clock.elapsedMicroseconds);
+  void record(Stopwatch clock) => recordUs(clock.elapsedMicroseconds);
+  void recordUs(int value) => _samples.add(value);
 
   void report() {
     _samples.sort();

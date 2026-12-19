@@ -36,7 +36,11 @@ String _number(int id) => id.toString().padLeft(6, '0');
 
 /// Use the production staging API and bounded batches on a disposable file.
 /// IDs stay stable on refresh. The changed suffix distinguishes publications.
-Future<void> populateScale(LocalDatabase db, {bool refresh = false}) async {
+Future<void> populateScale(
+  LocalDatabase db, {
+  bool refresh = false,
+  void Function()? publicationBoundary,
+}) async {
   final suffix = refresh ? ' new' : '';
   final time = refresh
       ? scaleNow
@@ -70,7 +74,9 @@ Future<void> populateScale(LocalDatabase db, {bool refresh = false}) async {
             ),
         ]);
       }
+      publicationBoundary?.call();
       await load.finish(success: time);
+      publicationBoundary?.call();
     } catch (_) {
       load.rollback();
       rethrow;
@@ -100,7 +106,9 @@ Future<void> populateScale(LocalDatabase db, {bool refresh = false}) async {
       }
     }
     if (batch.isNotEmpty) await load.add(batch);
+    publicationBoundary?.call();
     await load.finish(success: time);
+    publicationBoundary?.call();
   } catch (_) {
     load.rollback();
     rethrow;

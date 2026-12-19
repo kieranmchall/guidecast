@@ -28,6 +28,16 @@ snapshot costs time even if the result has to be discarded and read again.
 Only inputs dispatched before publication completes count toward the
 concurrent subset. Percentiles use nearest rank.
 
+For individual storage samples, run `"$bench" --search-samples`. This adds
+one numeric row per search after each series. The values are the one-based
+ordinal, start time relative to the series, one duration per read attempt
+(including any stale reads), and time to validate the page and recheck access.
+All times are in microseconds. The refresh series also records start and
+finish times around each publication in fixture order. The Windows check
+validates both series against the aggregates and reports each input over
+500,000 microseconds before rounding. The default and seed commands keep
+their original output.
+
 ### Cloud storage sample
 
 Guidecast `e1518963548043b075ffcb8f94cbb496662400fd` has no declared
