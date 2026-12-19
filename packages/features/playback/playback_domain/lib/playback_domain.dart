@@ -151,6 +151,9 @@ abstract interface class TrackSelection {
   TrackResult selectTrack(PlaybackTrack choice);
 }
 
+/// Only failed automatic commands appear here. A missing match is normal.
+typedef TrackRestoreFailures = ({TrackResult? audio, TrackResult? subtitle});
+
 /// Public playback state. Identity comes from the authorised catalogue row,
 /// never from the player or its media tags. An update replaces all fields,
 /// including values which became unavailable during a quality change.
@@ -159,6 +162,7 @@ final class PlaybackInformation {
     this.generation,
     this.identity, {
     this.tracks,
+    this.restoreFailures,
     this.codec,
     this.width,
     this.height,
@@ -167,16 +171,20 @@ final class PlaybackInformation {
   final int generation;
   final String identity;
   final List<PlaybackTrack>? tracks;
-  PlaybackInformation withTracks(List<PlaybackTrack> choices) =>
-      PlaybackInformation(
-        generation,
-        identity,
-        tracks: choices,
-        codec: codec,
-        width: width,
-        height: height,
-        fps: fps,
-      );
+  final TrackRestoreFailures? restoreFailures;
+  PlaybackInformation withTracks(
+    List<PlaybackTrack> choices, {
+    TrackRestoreFailures? restoreFailures,
+  }) => PlaybackInformation(
+    generation,
+    identity,
+    tracks: choices,
+    restoreFailures: restoreFailures,
+    codec: codec,
+    width: width,
+    height: height,
+    fps: fps,
+  );
   final String? codec;
   final int? width, height;
   final double? fps;

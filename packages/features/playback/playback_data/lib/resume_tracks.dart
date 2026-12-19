@@ -51,7 +51,7 @@ int _languageKey(TrackLanguage? language) {
 /// One tune only. Defaults, unavailable tracks and automatic fallback never
 /// overwrite a viewer's explicit choice. The picker always uses engine events.
 final class _ResumeSelections {
-  _ResumeSelections(this.history) : _saved = history.tracks {
+  _ResumeSelections(this.history, this._report) : _saved = history.tracks {
     if (history.resume != null) {
       if (_saved.audio case final key?) _restore[false] = key;
       if (_saved.subtitle case final key?) _restore[true] = key;
@@ -59,6 +59,11 @@ final class _ResumeSelections {
   }
 
   final PlaybackHistory history;
+  final void Function() _report;
+  final _failures = <bool, TrackResult>{};
+  TrackRestoreFailures? get failures => _failures.isEmpty
+      ? null
+      : (audio: _failures[false], subtitle: _failures[true]);
   ResumeTracks _saved;
   final _restore = <bool, String>{};
   final _pending = <bool, String>{};
@@ -68,7 +73,11 @@ final class _ResumeSelections {
     _pending[choice.subtitle] = tracks._resumeKeysByChoice[choice]!;
     // An explicit selection of the current track (including Off) may
     // produce no new event. Its actual state is already confirmed.
-    if (choice.selected) _confirm(tracks);
+    if (choice.selected) {
+      final previous = failures;
+      _confirm(tracks);
+      if (failures != previous) _report();
+    }
   }
 
   void _confirm(_TrackBinding tracks) {
@@ -77,6 +86,7 @@ final class _ResumeSelections {
       final key = _pending[choice.subtitle];
       if (key == null || tracks._resumeKeysByChoice[choice]! != key) continue;
       _pending.remove(choice.subtitle);
+      _failures.remove(choice.subtitle);
       _saved = choice.subtitle
           ? (audio: _saved.audio, subtitle: key)
           : (audio: key, subtitle: _saved.subtitle);
@@ -93,9 +103,11 @@ final class _ResumeSelections {
       if (key == null || key != tracks._resumeKeysByChoice[choice]!) continue;
       // The first command may synchronously replace the snapshot. In
       // that case let its fresh event resolve the second choice.
-      if (!choice.selected &&
-          tracks.send(engine, choice) == TrackResult.cancelled)
-        continue;
+      if (!choice.selected) {
+        final result = tracks.send(engine, choice);
+        if (result == TrackResult.cancelled) continue;
+        if (result != TrackResult.accepted) _failures[choice.subtitle] = result;
+      }
       _restore.remove(choice.subtitle);
     }
   }

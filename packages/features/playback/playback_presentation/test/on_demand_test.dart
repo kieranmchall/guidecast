@@ -190,6 +190,78 @@ void main() {
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
+      '$platform restore guidance stays in the picker with the real selection',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final session = _Screening()..position = const Duration(seconds: 23);
+        final closed = await _open(tester, session, tv);
+        const tracks = [
+          PlaybackTrack('Audio 1', subtitle: false, selected: true),
+          PlaybackTrack('Subtitles off', subtitle: true, selected: false),
+          PlaybackTrack('Subtitle 1', subtitle: true, selected: true),
+        ];
+        for (final (failure, guidance) in [
+          (
+            TrackResult.unsupported,
+            'Track unavailable. Choose another track. (TRACK-107)',
+          ),
+          (
+            TrackResult.unknown,
+            'Cannot change track. Keep the current selection or choose another. (TRACK-199)',
+          ),
+        ]) {
+          session.information = session.information.withTracks(
+            tracks,
+            restoreFailures: (audio: null, subtitle: failure),
+          );
+          session.report();
+          await tester.pumpAndSettle();
+          expect(find.textContaining('TRACK-'), findsNothing);
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('TRACK-'), findsNothing);
+          await tester.tap(find.byKey(const ValueKey('track-selector')));
+          await tester.pumpAndSettle();
+          expect(
+            find.text('Couldn’t restore subtitles. $guidance').hitTestable(),
+            findsOneWidget,
+          );
+          expect(
+            tester
+                .widget<GcButton>(find.widgetWithText(GcButton, 'Subtitle 1'))
+                .selected,
+            isTrue,
+          );
+          expect(
+            tester
+                .widget<GcButton>(
+                  find.widgetWithText(GcButton, 'Subtitles off'),
+                )
+                .selected,
+            isFalse,
+          );
+          await _capture(tester, '$platform-restore-${failure.code}');
+          session.information = session.information.withTracks(tracks);
+          session.report();
+          await tester.pumpAndSettle();
+          expect(find.textContaining('TRACK-'), findsNothing);
+          await tester.tap(find.text('Subtitle 1'));
+          await tester.pumpAndSettle();
+        }
+        expect(session.opens, 1);
+        expect(session.picks, [tracks.last, tracks.last]);
+        expect(session.pauses, isEmpty);
+        expect(session.seeks, isEmpty);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        await closed.done;
+      },
+    );
+    testWidgets(
       '$platform first picture press, held seeking, options and cancel',
       (tester) async {
         tester.view.devicePixelRatio = 1;

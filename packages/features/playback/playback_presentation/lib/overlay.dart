@@ -114,7 +114,19 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   TrackResult _result = TrackResult.accepted;
 
   String? get _trackMessage {
-    final guidance = switch (_result) {
+    if (_result != TrackResult.accepted) return _guidance(_result);
+    final failures = widget.information?.restoreFailures;
+    if (failures == null) return null;
+    return [
+      if (failures.audio case final failure?)
+        'Couldn’t restore audio. ${_guidance(failure)}',
+      if (failures.subtitle case final failure?)
+        'Couldn’t restore subtitles. ${_guidance(failure)}',
+    ].join('\n');
+  }
+
+  String? _guidance(TrackResult result) {
+    final guidance = switch (result) {
       TrackResult.accepted => null,
       TrackResult.stale => 'Tracks changed. Choose from the current list.',
       TrackResult.denied =>
@@ -151,7 +163,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       TrackResult.unknown =>
         'Cannot change track. Keep the current selection or choose another.',
     };
-    return guidance == null ? null : '$guidance (${_result.code})';
+    return guidance == null ? null : '$guidance (${result.code})';
   }
 
   late FocusNode _returnTo;
