@@ -98,25 +98,30 @@ class _ResultRowState extends State<GcResultRow> {
             _schedule();
             return SizedBox(
               height: height,
-              child: ListView.builder(
-                primary: false,
-                controller: _scroll,
-                scrollDirection: Axis.horizontal,
-                itemCount: widget.feed.count,
-                itemExtent: _step,
-                itemBuilder: (_, index) {
-                  final card = widget.feed.card(index);
-                  if (card == null) return const SizedBox.shrink();
-                  return Padding(
-                    padding: EdgeInsetsDirectional.only(end: roles.cardGap),
-                    child: widget.programmes
-                        ? Align(
-                            alignment: AlignmentDirectional.topStart,
-                            child: card,
-                          )
-                        : card,
-                  );
-                },
+              child: ListFocus.row(
+                child: ListViewport(
+                  horizontal: true,
+                  child: ListView.builder(
+                    primary: false,
+                    controller: _scroll,
+                    scrollDirection: Axis.horizontal,
+                    itemCount: widget.feed.count,
+                    itemExtent: _step,
+                    itemBuilder: (_, index) {
+                      final card = widget.feed.card(index);
+                      if (card == null) return const SizedBox.shrink();
+                      return Padding(
+                        padding: EdgeInsetsDirectional.only(end: roles.cardGap),
+                        child: widget.programmes
+                            ? Align(
+                                alignment: AlignmentDirectional.topStart,
+                                child: card,
+                              )
+                            : card,
+                      );
+                    },
+                  ),
+                ),
               ),
             );
           },

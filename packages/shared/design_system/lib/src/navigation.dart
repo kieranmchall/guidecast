@@ -87,10 +87,12 @@ class GcNavigationBar extends StatelessWidget {
             ),
           ],
         ),
-        Wrap(
-          spacing: roles.controlGap,
-          runSpacing: roles.controlGap,
-          children: items,
+        ListFocus.row(
+          child: Wrap(
+            spacing: roles.controlGap,
+            runSpacing: roles.controlGap,
+            children: items,
+          ),
         ),
       ],
     );
@@ -279,21 +281,26 @@ class _ShelfState extends State<GcShelf> {
                     _posterColumns(available, roles),
                   )
                 : roles.shelfWidth(context, available);
-            return Wrap(
-              spacing: roles.cardGap,
-              runSpacing: roles.cardGap,
-              children: [
-                for (final item in widget.children)
-                  SizedBox(
-                    key: ValueKey(_id(item)),
-                    width: width,
-                    child: Focus(
-                      focusNode: _groups.putIfAbsent(_id(item), FocusNode.new),
-                      canRequestFocus: false,
-                      child: item,
+            return ListFocus.row(
+              child: Wrap(
+                spacing: roles.cardGap,
+                runSpacing: roles.cardGap,
+                children: [
+                  for (final item in widget.children)
+                    SizedBox(
+                      key: ValueKey(_id(item)),
+                      width: width,
+                      child: Focus(
+                        focusNode: _groups.putIfAbsent(
+                          _id(item),
+                          FocusNode.new,
+                        ),
+                        canRequestFocus: false,
+                        child: item,
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             );
           },
         ),

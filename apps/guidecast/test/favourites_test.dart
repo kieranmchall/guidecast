@@ -149,6 +149,15 @@ void main() {
         await key(LogicalKeyboardKey.arrowRight);
         expect(grid.hasPrimaryFocus, isTrue);
         await key(LogicalKeyboardKey.arrowUp);
+        expect(grid.hasPrimaryFocus, isTrue);
+        // The rail exposes the header action without overloading the
+        // channel boundary. Use only arrows and Select on the remote.
+        await key(LogicalKeyboardKey.arrowLeft);
+        await key(LogicalKeyboardKey.arrowLeft);
+        for (var i = 0; i < 6; i++) {
+          await key(LogicalKeyboardKey.arrowUp);
+        }
+        await key(LogicalKeyboardKey.arrowRight);
         expect(grid.hasPrimaryFocus, isFalse);
         await key(choose);
         expect(savedIn(LibraryKind.live), isTrue);
@@ -161,7 +170,13 @@ void main() {
       await tap('Favourites');
       expect(find.text('Other'), findsNothing);
       expect(find.text('Shore TV'), findsWidgets);
-      await tap('Manage groups');
+      await key(LogicalKeyboardKey.arrowLeft);
+      for (var i = 0; i < 6; i++) {
+        await key(LogicalKeyboardKey.arrowDown);
+      }
+      await key(LogicalKeyboardKey.arrowRight);
+      expect(focused('Manage groups'), isTrue);
+      await key(choose);
       expect(find.text('Favourites'), findsNothing);
       await tap('Done');
       expect(find.text('Other'), findsNothing);

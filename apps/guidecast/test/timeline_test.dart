@@ -299,6 +299,17 @@ void main() {
         expect(find.text('Station 0'), findsNothing);
         expect(find.text('Region 10'), findsOneWidget);
         expect(selections, isEmpty);
+        // Scrolling another pane must leave the group actionable. Enter
+        // the grid deliberately before inspecting its selected programme.
+        expect(groupFocused('Region 10'), isTrue);
+        await key(LogicalKeyboardKey.arrowRight);
+        expect(
+          tester
+              .widget<GcTimeline>(find.byType(GcTimeline))
+              .focusNode
+              .hasPrimaryFocus,
+          isTrue,
+        );
         await paint(37);
         expect(reportViewport(), capacity);
         await capture('timeline_scroll');

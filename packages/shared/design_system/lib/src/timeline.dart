@@ -1,10 +1,15 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart'
-    show PointerScrollEvent, PointerSignalEvent, GestureBinding;
+    show
+        PointerDeviceKind,
+        PointerScrollEvent,
+        PointerSignalEvent,
+        GestureBinding;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'focus.dart';
 import 'foundations.dart';
 import 'video.dart';
 
@@ -236,16 +241,9 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     if (!node.hasPrimaryFocus) return KeyEventResult.ignored;
-    // Do not let directional traversal pick a lower control in another pane.
-    if (key == LogicalKeyboardKey.arrowDown && widget.down == null) {
+    if (key == LogicalKeyboardKey.arrowDown && widget.down == null ||
+        key == LogicalKeyboardKey.arrowUp && widget.up == null) {
       return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowUp && widget.up == null) {
-      final star = _favourite.traversalDescendants.firstOrNull;
-      if (star != null) {
-        star.requestFocus();
-        return KeyEventResult.handled;
-      }
     }
     final action =
         key == LogicalKeyboardKey.home || key == LogicalKeyboardKey.keyN
@@ -279,14 +277,44 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     final action = delta.dx.abs() > delta.dy.abs()
         ? (delta.dx.isNegative ? widget.earlier : widget.later)
         : (delta.dy.isNegative ? widget.up : widget.down);
-    if (action == null && delta.dy.isNegative) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (_) {
-      // Absorb remaining downward wheel momentum at the channel boundary.
-      if (action == null) return;
-      widget.focusNode.requestFocus();
-      action();
+      // Own both ends of the timeline, including residual wheel momentum.
+      event.respond(allowPlatformDefault: false);
+      action?.call();
     });
   }
+
+  double _drag = browse.first.toDouble();
+
+  void _pan(double delta, bool horizontal) {
+    final threshold = Roles.of(context).timelineRow(context);
+    _drag += delta;
+    while (_drag.abs() >= threshold) {
+      final forward = _drag.isNegative;
+      _drag += forward ? threshold : -threshold;
+      final action = horizontal
+          ? (forward ? widget.later : widget.earlier)
+          : (forward ? widget.down : widget.up);
+      if (action == null) {
+        _drag = browse.first.toDouble();
+        break;
+      }
+      action();
+    }
+  }
+
+  Widget _gestures(Widget child) => Listener(
+    onPointerSignal: _scroll,
+    child: GestureDetector(
+      supportedDevices: const {PointerDeviceKind.trackpad},
+      behavior: HitTestBehavior.opaque,
+      onVerticalDragStart: (_) => _drag = browse.first.toDouble(),
+      onHorizontalDragStart: (_) => _drag = browse.first.toDouble(),
+      onVerticalDragUpdate: (details) => _pan(details.delta.dy, false),
+      onHorizontalDragUpdate: (details) => _pan(details.delta.dx, true),
+      child: child,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -329,7 +357,7 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
       onTap: widget.detailsPanel == null ? widget.activate : null,
       child: Focus(
         focusNode: widget.focusNode,
-        canRequestFocus: widget.detailsPanel == null,
+        canRequestFocus: widget.detailsPanel == null && widget.rows.isNotEmpty,
         onKeyEvent: widget.detailsPanel == null ? _key : null,
         onFocusChange: (focus) {
           setState(() => _focused = widget.focusNode.hasPrimaryFocus);
@@ -474,9 +502,8 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
             if (widget.detailsPanel case final details?)
               details
             else
-              Listener(
-                onPointerSignal: _scroll,
-                child: LayoutBuilder(
+              _gestures(
+                LayoutBuilder(
                   builder: (context, box) {
                     final narrow = roles.stackSections(context, box.maxWidth);
                     final lane = roles.timelineLabel(box.maxWidth, narrow);
@@ -712,9 +739,11 @@ class GcGuideActions extends StatelessWidget {
   const GcGuideActions({super.key, required this.children});
   final List<Widget> children;
   @override
-  Widget build(BuildContext context) => Wrap(
-    spacing: Roles.of(context).controlGap,
-    runSpacing: Roles.of(context).controlGap,
-    children: [for (final child in children) IntrinsicWidth(child: child)],
+  Widget build(BuildContext context) => ListFocus.row(
+    child: Wrap(
+      spacing: Roles.of(context).controlGap,
+      runSpacing: Roles.of(context).controlGap,
+      children: [for (final child in children) IntrinsicWidth(child: child)],
+    ),
   );
 }
