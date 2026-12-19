@@ -54,13 +54,14 @@ final class _MediaInput {
   InputCause? _cause;
   HttpClient? _mediaClient;
 
+  bool _mediaShape(Uri uri) => policy.isMediaCandidate(
+    source.uri,
+    uri,
+    interactivePlayback: _interactive,
+  );
+
   bool _candidate(Uri uri) =>
-      policy.isMediaCandidate(
-        source.uri,
-        uri,
-        interactivePlayback: _interactive,
-      ) &&
-      source.permitsHandoff?.call(uri) == true;
+      _mediaShape(uri) && source.permitsHandoff?.call(uri) == true;
 
   bool _delegated(Uri uri) =>
       _mediaOrigin != null &&
@@ -176,6 +177,12 @@ final class _MediaInput {
     if (literal != null && !publicMediaAddress(literal)) {
       _cause = InputCause.address;
     }
+    // A target can look public but still echo a login. Only the source
+    // knows that veto. Never include the rejected value in diagnostics.
+    final eligible = _interactive && _candidate(next);
+    if (_interactive && !eligible && _mediaShape(next)) {
+      _cause ??= InputCause.unsafe;
+    }
     final origin = _mediaOrigin;
     if (delegatedResponse && next.origin != from.origin) {
       // A temporary range host cannot redirect back to the opening host.
@@ -187,6 +194,15 @@ final class _MediaInput {
           : next.scheme != bound.scheme
           ? RedirectDetail.providerSchemeChange
           : RedirectDetail.providerPortChange;
+      // Keep the verifier's host-first detail. For the interactive viewer,
+      // identify what ruled out an otherwise possible host replacement.
+      if (_interactive) {
+        if (next.scheme != bound.scheme) {
+          _cause ??= InputCause.schemeChange;
+        } else if (next.port != bound.port) {
+          _cause ??= InputCause.portChange;
+        }
+      }
       // Never follow or look up the refused destination. A fresh tune may
       // ask the original provider again, with its own validation and pin.
       if (directRefresh &&
@@ -194,7 +210,7 @@ final class _MediaInput {
           next.host != bound.host &&
           next.scheme == bound.scheme &&
           next.port == bound.port &&
-          _candidate(next)) {
+          eligible) {
         if (literal == null || publicMediaAddress(literal)) {
           liveRefresh = LiveRefreshFailure.providerHostChanged;
         }
@@ -355,7 +371,8 @@ final class _MediaInput {
       if (status >= 500) _cause = InputCause.server;
       if (_interactiveFile && status >= 400) {
         if (status == 416 && fileRange) _cause = InputCause.unsatisfiedRange;
-        if (status == 401 || status == 403) _cause = InputCause.denied;
+        // Remaining client errors are refusals, never retryable 5xx errors.
+        if (status < 500) _cause ??= InputCause.denied;
         if (status == 415) throw PlayerFailure.unsupported;
         throw PlayerFailure.serverRejected;
       }

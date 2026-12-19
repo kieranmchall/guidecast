@@ -28,6 +28,14 @@ from a media server. H127 covers a blocked redirect without further
 detail. Retry asks the provider for the channel again. A server limit,
 explicit backoff or authentication failure ends automatic recovery.
 
+If the provider redirects without a Location header or sends an empty
+one, playback stops. This can happen when opening a channel (N1303,
+N1304) or refreshing a playing channel (N2303, N2304). Retry rechecks
+access and asks the original provider again. After a failed refresh,
+the new tune starts at the live edge. A port change (N2316), connection
+type change (N2317) or restricted data in the address (N2319) stops an
+ordinary refresh without automatic recovery.
+
 Account settings displays the local account status. Credential changes
 belong to #23.
 
@@ -157,6 +165,10 @@ afresh, then checks the partial response, original size and strong ETag
 before using any bytes. It never sends the validator to the replacement.
 The replacement cannot redirect again. The unattended command cannot
 delegate media.
+
+A server error such as 503 at open (N1313) or resume (N6313) offers a
+manual Retry with a fresh access check. A denial (including 451), rate
+limit or explicit backoff does not. Retry preserves the saved position.
 
 When the server cannot satisfy the saved range (N6326), keep the checkpoint
 and offer Start over. Recheck access before clearing progress. Explicit

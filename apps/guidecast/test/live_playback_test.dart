@@ -233,6 +233,7 @@ void main() {
         ]) {
           redirect = '$target$suffix';
           expect(await start(session, '1'), LiveStatus.redirectBlocked);
+          expect(session.streamProblem?.code, 'N1319');
         }
         expect(only.pinned, 0);
         redirect = target.toString();
@@ -258,6 +259,9 @@ void main() {
     'private',
     'login',
     'port',
+    'scheme',
+    'empty',
+    'missing',
     'backoff',
     'unsafeReopen',
     'invalidReopen',
@@ -290,9 +294,13 @@ void main() {
                 '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:6,\npart.ts\n',
               );
               backoff = scenario == 'backoff';
+              if (scenario == 'missing') rejection = 302;
               redirect = switch (scenario) {
+                'missing' => null,
+                'empty' => '',
                 'private' => blocked.toString(),
                 'login' => changed.replace(path: '/synthetic').toString(),
+                'scheme' => changed.replace(scheme: 'https').toString(),
                 'port' =>
                   changed.replace(port: media.port == 80 ? 81 : 80).toString(),
                 _ => changed.toString(),
@@ -352,9 +360,13 @@ void main() {
             'limitReopen' => (LiveStatus.providerLimit, 'N1310'),
             'loginReopen' => (LiveStatus.rejected, 'N1314'),
             'deniedReopen' => (LiveStatus.blocked, 'N1311'),
+            'missing' => (LiveStatus.failed, 'N2303'),
+            'empty' => (LiveStatus.failed, 'N2304'),
             'backoff' => (LiveStatus.providerLimit, 'N2309'),
             'private' => (LiveStatus.redirectBlocked, 'N2320'),
-            'login' || 'port' => (LiveStatus.redirectBlocked, 'N2315'),
+            'login' => (LiveStatus.redirectBlocked, 'N2319'),
+            'port' => (LiveStatus.redirectBlocked, 'N2316'),
+            'scheme' => (LiveStatus.redirectBlocked, 'N2317'),
             _ => throw StateError('Unexpected scenario'),
           };
           expect(stopped, status);
@@ -610,6 +622,37 @@ void main() {
       expect(session.status, LiveStatus.idle);
       expect(requests.skip(2), ['/live/test/synthetic/2.m3u8', '/stream.ts']);
     });
+  }
+  for (final (location, code) in [(null, 'N1303'), ('', 'N1304')]) {
+    test(
+      'an incomplete live redirect asks the original provider again only on Retry: $code',
+      () async {
+        rejection = 302;
+        redirect = location;
+        final player = createMpvPlayer(policy, silent: true);
+        addTearDown(player.dispose);
+        final session = PlaybackSession(
+          XtreamLive(player, vault, policy, db, interactive: true),
+        );
+        addTearDown(session.dispose);
+        expect(await start(session, '1'), LiveStatus.failed);
+        expect(session.streamProblem?.code, code);
+        final original = requests.single;
+        rejection = 403;
+        redirect = null;
+        final stopped = session.states.firstWhere(
+          (s) => s != LiveStatus.loading,
+        );
+        session.retry();
+        expect(
+          await stopped.timeout(const Duration(seconds: 5)),
+          LiveStatus.blocked,
+        );
+        expect(session.streamProblem?.code, 'N1311');
+        session.retry();
+        expect(requests, [original, original]);
+      },
+    );
   }
   for (final (status, result, code) in [
     (401, LiveStatus.rejected, 'N1314'),

@@ -745,8 +745,18 @@ void main() {
                   ? PlayerFailure.transport
                   : PlayerFailure.redirectBlocked,
             );
-            if (mode == 'opaqueMismatch') {
-              expect(result.inputProblem?.cause, InputCause.representation);
+            final cause = switch (mode) {
+              'opaqueMismatch' => InputCause.representation,
+              'echo' || 'query' => InputCause.unsafe,
+              'private' => InputCause.address,
+              'scheme' => InputCause.schemeChange,
+              'port' => InputCause.portChange,
+              _ => null,
+            };
+            if (cause != null) {
+              expect(result.inputProblem?.cause, cause);
+              expect(result.inputProblem?.operation, InputOperation.range);
+              expect(result.inputProblem?.stage, InputStage.response);
             }
             expect(rangeRequests, 1);
             expect(alternateReads, dataError || mode == 'onward' ? 1 : 0);

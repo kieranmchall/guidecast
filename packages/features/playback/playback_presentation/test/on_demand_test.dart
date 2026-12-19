@@ -987,7 +987,7 @@ void main() {
       },
     );
     testWidgets(
-      '$platform a rejected resume offers only a fresh start with current access',
+      '$platform a rejected range or server failure offers one access-checked action',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = tv
@@ -1001,45 +1001,59 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        for (final relock in [false, true]) {
-          final session = _Refusal(OnDemandPhase.refused)
-            ..streamProblem = const StreamProblem(
-              StreamOperation.resume,
-              StreamStage.response,
-              StreamCause.unsatisfiedRange,
+        for (final (operation, cause, code) in [
+          (StreamOperation.resume, StreamCause.unsatisfiedRange, 'N6326'),
+          (StreamOperation.open, StreamCause.server, 'N1313'),
+          (StreamOperation.resume, StreamCause.server, 'N6313'),
+        ]) {
+          final restart = cause == StreamCause.unsatisfiedRange;
+          for (final relock in [false, true]) {
+            final session = _Refusal(OnDemandPhase.refused)
+              ..streamProblem = StreamProblem(
+                operation,
+                StreamStage.response,
+                cause,
+              );
+            var allowed = true;
+            final closed = showOnDemand(
+              tester.element(find.text('Ready')),
+              WatchOnDemand(session),
+              OnDemandTarget(
+                '42',
+                'Fixture',
+                format: 'mp4',
+                episode: tv
+                    ? (id: '2', title: 'Part', number: 1, season: 1)
+                    : null,
+              ),
+              (_) => const GcStatus(message: 'No picture'),
+              () => allowed,
             );
-          var allowed = true;
-          final closed = showOnDemand(
-            tester.element(find.text('Ready')),
-            WatchOnDemand(session),
-            OnDemandTarget(
-              '42',
-              'Fixture',
-              format: 'mp4',
-              episode: tv
-                  ? (id: '2', title: 'Part', number: 1, season: 1)
-                  : null,
-            ),
-            (_) => const GcStatus(message: 'No picture'),
-            () => allowed,
-          );
-          await tester.pumpAndSettle();
-          expect(find.textContaining('(N6326)'), findsOneWidget);
-          expect(find.text('Retry'), findsNothing);
-          expect(find.text('Start over').hitTestable(), findsOneWidget);
-          expect(session.starts, [false]);
-          if (!relock) await _capture(tester, '$platform-unsatisfied');
-          allowed = !relock;
-          await tester.sendKeyEvent(
-            tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
-          );
-          await tester.pumpAndSettle();
-          expect(session.starts, [false, if (!relock) true]);
-          if (!relock) {
-            await tester.tap(find.text('Exit playback'));
             await tester.pumpAndSettle();
+            expect(find.textContaining('($code)'), findsOneWidget);
+            expect(find.text(restart ? 'Retry' : 'Start over'), findsNothing);
+            expect(
+              find.text(restart ? 'Start over' : 'Retry').hitTestable(),
+              findsOneWidget,
+            );
+            expect(session.starts, [false]);
+            if (!relock)
+              await _capture(
+                tester,
+                restart ? '$platform-unsatisfied' : '$platform-$code',
+              );
+            allowed = !relock;
+            await tester.sendKeyEvent(
+              tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+            );
+            await tester.pumpAndSettle();
+            expect(session.starts, [false, if (!relock) restart]);
+            if (!relock) {
+              await tester.tap(find.text('Exit playback'));
+              await tester.pumpAndSettle();
+            }
+            await closed;
           }
-          await closed;
         }
       },
     );

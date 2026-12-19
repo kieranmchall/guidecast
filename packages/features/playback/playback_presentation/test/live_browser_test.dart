@@ -758,6 +758,58 @@ void main() {
         expect(find.byType(GcPlaybackInput), findsNothing);
         await key(LogicalKeyboardKey.escape);
         expect(feed.active, isFalse);
+        for (final (operation, cause, code) in [
+          (StreamOperation.open, StreamCause.missingRedirect, 'N1303'),
+          (StreamOperation.open, StreamCause.emptyRedirect, 'N1304'),
+          (StreamOperation.refresh, StreamCause.missingRedirect, 'N2303'),
+          (StreamOperation.refresh, StreamCause.emptyRedirect, 'N2304'),
+        ]) {
+          await tester.tap(find.text('Harbour TV'));
+          await tester.pumpAndSettle();
+          if (operation == StreamOperation.refresh) {
+            feed.current.add(LiveEvent.playing);
+            await tester.pumpAndSettle();
+          }
+          final attempts = feed.calls.length;
+          feed.streamProblem = StreamProblem(
+            operation,
+            StreamStage.response,
+            cause,
+          );
+          feed.current.add(LiveEvent.redirectBlocked);
+          await tester.pumpAndSettle();
+          expect(feed.active, isFalse);
+          expect(feed.calls, hasLength(attempts));
+          expect(find.textContaining('($code)'), findsOneWidget);
+          expect(find.text('Retry').hitTestable(), findsOneWidget);
+          final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+          if (directory != null) {
+            final shot = captureImage(tester.element(find.byType(GcApp)));
+            await tester.runAsync(() async {
+              final image = await shot;
+              final bytes = await image.toByteData();
+              image.dispose();
+              await File('$directory/$platform-live-$code.rgba')
+                  .writeAsBytes(bytes!.buffer.asUint8List());
+            });
+          }
+          await key(choose);
+          expect(feed.calls, hasLength(attempts + 1));
+          expect(feed.calls.last, '41');
+          expect(find.textContaining('($code)'), findsNothing);
+          feed.streamProblem = const StreamProblem(
+            StreamOperation.open,
+            StreamStage.response,
+            StreamCause.denied,
+          );
+          feed.current.add(LiveEvent.blocked);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('(N1311)'), findsOneWidget);
+          expect(find.text('Retry'), findsNothing);
+          await key(choose);
+          expect(feed.active, isFalse);
+          expect(feed.calls, hasLength(attempts + 1));
+        }
         for (final refusal in {
           LiveEvent.redirectBlocked: 'Guidecast couldn’t verify the new stream address. Contact your provider. (N0001)',
           LiveEvent.providerLimit:

@@ -286,6 +286,88 @@ void main() {
       });
     });
   }
+  for (final operation in [StreamOperation.open, StreamOperation.refresh]) {
+    for (final cause in [
+      StreamCause.missingRedirect,
+      StreamCause.emptyRedirect,
+    ]) {
+      test('only explicit retry rechecks access after $operation $cause', () {
+        fakeAsync((time) {
+          for (final relock in [false, true]) {
+            final source = _Restricted();
+            final live = PlaybackSession(source);
+            live.tune(channel);
+            final refresh = operation == StreamOperation.refresh;
+            if (refresh) {
+              source.attempts.single.add(LiveEvent.playing);
+              time.flushMicrotasks();
+            }
+            source.streamProblem = StreamProblem(
+              operation,
+              StreamStage.response,
+              cause,
+            );
+            source.attempts.single.add(LiveEvent.redirectBlocked);
+            time.elapse(const Duration(minutes: 1));
+            expect(live.status, LiveStatus.failed);
+            expect(live.streamProblem?.cause, cause);
+            expect(source.active, isFalse);
+            expect(source.calls, [LiveFormat.hls]);
+            if (relock) source.failure = LiveAccessFailure.unavailable;
+            live.retry();
+            live.retry();
+            expect(source.calls, [LiveFormat.hls, if (!relock) LiveFormat.hls]);
+            expect(source.edgeRequests, refresh && !relock ? 1 : 0);
+            expect(live.streamProblem, isNull);
+            expect(
+              live.status,
+              relock ? LiveStatus.blocked : LiveStatus.loading,
+            );
+            live.dispose();
+          }
+        });
+      });
+    }
+  }
+  for (final issue in [
+    const StreamProblem(
+      StreamOperation.segment,
+      StreamStage.response,
+      StreamCause.missingRedirect,
+    ),
+    const StreamProblem(
+      StreamOperation.refresh,
+      StreamStage.response,
+      StreamCause.emptyRedirect,
+    ),
+    const StreamProblem(
+      StreamOperation.open,
+      StreamStage.connection,
+      StreamCause.emptyRedirect,
+    ),
+    for (final cause in [
+      StreamCause.unsafe,
+      StreamCause.address,
+      StreamCause.tls,
+      StreamCause.denied,
+      StreamCause.backoff,
+      StreamCause.rateLimit,
+    ])
+      StreamProblem(StreamOperation.open, StreamStage.response, cause),
+  ]) {
+    test('no redirect retry for unestablished ${issue.code}', () {
+      fakeAsync((time) {
+        session.tune(channel);
+        transport.streamProblem = issue;
+        transport.attempts.single.add(LiveEvent.redirectBlocked);
+        time.elapse(const Duration(minutes: 1));
+        expect(session.status, LiveStatus.redirectBlocked);
+        session.retry();
+        expect(transport.calls, hasLength(1));
+      });
+    });
+  }
+
   test('rotations replace the stall timer and share the retry budget', () {
     fakeAsync((time) {
       session.tune(channel);

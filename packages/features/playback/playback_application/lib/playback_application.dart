@@ -239,8 +239,22 @@ final class PlaybackSession {
       ? _transport.selectTrack(choice)
       : TrackResult.inactive;
 
+  bool get _incompleteLocation =>
+      _streamProblem?.stage == StreamStage.response &&
+      (_streamProblem?.cause == StreamCause.missingRedirect ||
+          _streamProblem?.cause == StreamCause.emptyRedirect);
+
   void retry() {
     if (_status != LiveStatus.failed || _channel == null) return;
+    if (_incompleteLocation &&
+        _streamProblem?.operation == StreamOperation.refresh) {
+      // No target was supplied. Ask the provider for a new live window,
+      // checking access again in _start before opening any source.
+      _attempt = 0;
+      _publish(LiveStatus.loading);
+      _start(liveEdge: true);
+      return;
+    }
     if (_reconnectProblem != null) {
       // An explicit retry of the same live selection must also skip the
       // old window. Only this user action replenishes the retry budget.
@@ -257,7 +271,7 @@ final class PlaybackSession {
     _start();
   }
 
-  void _start() {
+  void _start({bool liveEdge = false}) {
     _streamProblem = null;
     if (!_checkAccess()) return;
     final generation = _generation;
@@ -318,6 +332,14 @@ final class PlaybackSession {
             // explicit choice can start a new, independently checked tune.
             _reconnectProblem = LiveReconnectProblem.redirectBlocked;
             _finish(LiveStatus.failed);
+          } else if (_incompleteLocation &&
+              (!established &&
+                      _streamProblem?.operation == StreamOperation.open ||
+                  established &&
+                      _format == LiveFormat.hls &&
+                      _streamProblem?.operation == StreamOperation.refresh)) {
+            // No automatic attempt, format change or destination reuse.
+            _finish(LiveStatus.failed);
           } else {
             _finish(LiveStatus.redirectBlocked);
           }
@@ -339,7 +361,7 @@ final class PlaybackSession {
     }
 
     try {
-      final events = reopening && recovery != null
+      final events = (reopening || liveEdge) && recovery != null
           ? recovery.startAtLiveEdge(_channel!)
           : _transport.start(_channel!, _format);
       _events = events.listen(
