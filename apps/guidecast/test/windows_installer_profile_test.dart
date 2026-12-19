@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:account_application/account_application.dart';
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
+import 'package:guide_data/guide_data.dart';
+import 'package:guide_domain/guide_domain.dart' show ScheduleFeed;
 import 'package:guidecast/main_windows.dart' hide main;
 import 'package:protection_application/protection_application.dart';
 import 'package:protection_data/protection_data.dart';
@@ -329,6 +331,7 @@ Future<void> _fixture(
       final hidden = LibraryKey(LibraryKind.series, '7');
       const group = (family: Family.movies, id: '7');
       final policy = SecureProtection(db, session.vault);
+      final guide = ProviderGuide(db, session.network, session.vault);
       if (step == 'seed') {
         // Keep every section fresh to suppress automatic refresh. No
         // artwork, media or external references are present.
@@ -350,19 +353,28 @@ Future<void> _fixture(
           ..stage([
             GuideStation('8'),
             GuideInterval('8', now, now.add(const Duration(hours: 1)), 'Show'),
+            GuideStation(_manual.id),
+            GuideInterval(
+              _manual.id,
+              now,
+              now.add(const Duration(minutes: 10)),
+              'Regional bulletin',
+            ),
           ])
           ..commit(now);
+        // The corrected window and the raw one do not overlap.
+        guide.save('8', _manual, 30, 0, -5);
         db.save(favourite, enabled: true);
         db.changeGroup(hidden, GroupChange.hide);
         expect(await policy.replace('0359', current: () => true), isTrue);
         policy.protect(group, enabled: true);
+        policy.protect(_liveGroup, enabled: true);
         return;
       }
 
       for (final kind in LibraryKind.values) {
         expect(db.count(kind), 1);
       }
-      expect(db.hasStation(GuideSource.provider, '8'), isTrue);
       expect(db.isSaved(favourite), isTrue);
       expect(db.groupIndex(hidden, includeHidden: true), 0);
       expect(db.groupIndex(hidden, includeHidden: false), isNull);
@@ -382,6 +394,8 @@ Future<void> _fixture(
           Decision.accepted,
         );
         expect(db.listings(page), hasLength(1));
+        // The movie and live groups share an ID, but never an unlock.
+        await _verifyOfflineGuide(db, guide, access);
       } finally {
         access.close();
       }
@@ -408,4 +422,54 @@ Future<void> _fixture(
   } finally {
     app.host.close();
   }
+}
+
+const _liveGroup = (family: Family.live, id: '7');
+const _manual = (feed: ScheduleFeed.provider, id: 'regional');
+
+Future<void> _verifyOfflineGuide(
+  LocalDatabase db,
+  ProviderGuide guide,
+  ManageProtection access,
+) async {
+  final raw = guide.lastSuccess!;
+  final corrected = raw.add(const Duration(minutes: 25));
+  final end = corrected.add(const Duration(minutes: 10));
+  final saved = LibraryPage(LibraryKind.live, group: LibraryPage.favourites);
+  Future<List<LibraryMatch>> matches() async =>
+      (await db.search.read('bulletin', offset: 0, limit: 5)).programmes;
+
+  Future<void> expectConcealed() async {
+    expect(access.access(_liveGroup), Access.locked);
+    expect(db.listings(saved), isEmpty);
+    expect(db.hasStation(GuideSource.provider, '8'), isFalse);
+    expect(db.hasStation(GuideSource.provider, _manual.id), isFalse);
+    expect(guide.read('8', corrected, end), isEmpty);
+    expect(await matches(), isEmpty);
+  }
+
+  await expectConcealed();
+  const unlock = (action: Action.unlock, group: _liveGroup);
+  expect(await access.submit(unlock, current: '0359'), Decision.accepted);
+  expect(db.listings(saved).single.id, '8');
+  expect(db.hasStation(GuideSource.provider, '8'), isTrue);
+  expect(db.hasStation(GuideSource.provider, _manual.id), isTrue);
+  final settings = guide.settings('8');
+  expect(settings.automatic, (feed: ScheduleFeed.provider, id: '8'));
+  expect(settings.manual, _manual);
+  expect((settings.provider, settings.channel), (30, -5));
+  expect(guide.read('8', raw, corrected), isEmpty);
+  final show = guide.read('8', corrected, end).single;
+  expect(show.title, 'Regional bulletin');
+  expect((show.start, show.stop), (corrected, end));
+  final hit = (await matches()).single;
+  expect((hit.id, hit.title, hit.start), ('8', show.title, corrected));
+  expect(hit.slot!.from, raw);
+  bool selectable() =>
+      db.search.contains(hit.id, hit.title, hit.start!, hit.slot!);
+  expect(selectable(), isTrue);
+
+  access.relock();
+  await expectConcealed();
+  expect(selectable(), isFalse);
 }
