@@ -55,13 +55,17 @@ final class Media3Host implements MethodChannel.MethodCallHandler {
 
     void setForeground(boolean visible) {
         if (detached) return;
+        Attempt previous = current;
+        // A terminal listener has already relinquished focus, so the focus
+        // owner cannot send lost for that pending attempt on Home or detach.
+        boolean pending = previous != null && previous.grant.activeId() <= 0;
         if (!visible) current = null;
         focus.setForeground(visible);
+        if (!visible && pending) notifyDart("lost", previous.id);
     }
 
     void detach() {
-        current = null;
-        focus.detach();
+        setForeground(false);
         detached = true;
     }
 
@@ -189,7 +193,8 @@ final class Media3Host implements MethodChannel.MethodCallHandler {
         Media3Session.Status status = reply.status();
         return response(reply.result().code == null ? "ACCEPTED" : reply.result().code, reply.cleanup(),
                 status == null ? null : Arrays.asList(status.buffering(), status.playing(),
-                        status.paused(), status.seekable(), status.positionMs(), status.durationMs()));
+                        status.paused(), status.seekable(), status.positionMs(),
+                        status.durationMs() < 0 ? null : status.durationMs()));
     }
 
     private static List<?> response(String code, PlaybackFocus.Cleanup cleanup, List<?> status) {

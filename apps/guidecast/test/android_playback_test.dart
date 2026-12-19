@@ -76,6 +76,7 @@ void main() {
     late Uri root;
     late void Function(HttpResponse) reply;
     late int hits;
+    const deadline = Duration(seconds: 5);
 
     Future<Object?> pull(Object request) async {
       Object? result;
@@ -165,11 +166,11 @@ void main() {
           final id = reader.grantId;
           await expectLater(reader.play(), throwsA(PlayerFailure.unavailable));
           expect(
-            (await reader.startSession()).result,
+            (await reader.startSession(deadline: deadline)).result,
             AndroidMediaResult.accepted,
           );
           await expectLater(
-            reader.startSession(),
+            reader.startSession(deadline: deadline),
             throwsA(PlayerFailure.unavailable),
           );
           await reader.pause();
@@ -210,7 +211,7 @@ void main() {
         };
         final reader = await ready();
         final cancelled = expectLater(
-          reader.startSession(),
+          reader.startSession(deadline: deadline),
           throwsA(PlayerFailure.cancelled),
         );
         await sent.future;
@@ -238,7 +239,7 @@ void main() {
       command = (_) async => ['ACCEPTED', null, null];
       final reader = await ready();
       final id = reader.grantId;
-      await reader.startSession();
+      await reader.startSession(deadline: deadline);
       await terminal([id + 1, 'TVR73', null, 'PLAYER']);
       await terminal([id.toDouble(), null, null, 'CLEAN']);
       expect(releases, isEmpty);
@@ -252,10 +253,55 @@ void main() {
       expect(await pull([id, 0, 1]), 'CLOSED');
     });
 
+    test(
+      'pending teardown times out once and isolates the replacement',
+      () async {
+        command = (_) async => ['PENDING', null, null];
+        final reader = await ready();
+        await reader.startSession(deadline: const Duration(milliseconds: 100));
+        final end = await reader.terminal.timeout(const Duration(seconds: 2));
+        expect(end?.code, 'TVM-ENDTIMEOUT');
+        expect(end?.cleanup, isNull);
+        expect(releases, [reader.grantId]);
+        final replacement = await ready();
+        command = (_) async => ['ACCEPTED', null, null];
+        await replacement.startSession(deadline: deadline);
+        await terminal([reader.grantId, 'TVR73', null, 'BOTH']);
+        expect((await reader.terminal)?.code, 'TVM-ENDTIMEOUT');
+        expect((await replacement.play()).result, AndroidMediaResult.accepted);
+        expect(releases, [reader.grantId]);
+      },
+    );
+
+    for (final action in ['lost', 'home', 'dispose']) {
+      test('pending teardown cancels on $action before its deadline', () async {
+        command = (_) async => ['PENDING', null, null];
+        final reader = await ready();
+        await reader.startSession(deadline: deadline);
+        switch (action) {
+          case 'lost':
+            await notify('lost', reader.grantId);
+          case 'home':
+            transition(AppLifecycleState.paused);
+          case 'dispose':
+            player.dispose();
+        }
+        expect(
+          await reader.terminal.timeout(const Duration(seconds: 2)),
+          isNull,
+        );
+        await terminal([reader.grantId, 'TVR73', null, 'BOTH']);
+        expect(releases, [reader.grantId]);
+      });
+    }
+
     test('pending teardown preserves the subsequent terminal cause', () async {
       command = (_) async => ['PENDING', null, null];
       final reader = await ready();
-      expect((await reader.startSession()).result, AndroidMediaResult.pending);
+      expect(
+        (await reader.startSession(deadline: deadline)).result,
+        AndroidMediaResult.pending,
+      );
       expect((await reader.status()).result, AndroidMediaResult.pending);
       expect(releases, isEmpty);
       await terminal([reader.grantId, 'TVP73', null, 'PLAYER']);
@@ -269,7 +315,7 @@ void main() {
         command = (_) async => ['TVM-SEEK', 'CLEAN', null];
         final reader = await ready();
         expect(
-          (await reader.startSession()).result,
+          (await reader.startSession(deadline: deadline)).result,
           AndroidMediaResult.malformed,
         );
         expect(releases, requests);
@@ -281,7 +327,7 @@ void main() {
       () async {
         command = (_) async => ['TVM-TARGET', 'BOTH', null];
         final reader = await ready();
-        final failure = await reader.startSession();
+        final failure = await reader.startSession(deadline: deadline);
         expect(failure.result, AndroidMediaResult.target);
         expect(failure.cleanup?.playerCode, 'TVM-RELEASE');
         expect(failure.cleanup?.focusCode, 'TVM-ABANDON');
@@ -298,7 +344,7 @@ void main() {
         call.method == 'status' ? [false, true, true, false, 0, -1] : null,
       ];
       final reader = await ready();
-      await reader.startSession();
+      await reader.startSession(deadline: deadline);
       expect((await reader.status()).result, AndroidMediaResult.malformed);
       expect(releases, requests);
     });
@@ -306,7 +352,7 @@ void main() {
     test('natural completion is distinct from cancellation', () async {
       command = (_) async => ['ACCEPTED', null, null];
       final reader = await ready();
-      await reader.startSession();
+      await reader.startSession(deadline: deadline);
       await terminal([reader.grantId, null, null, 'CLEAN']);
       final end = (await reader.terminal)!;
       expect(end.code, isNull);
@@ -317,7 +363,7 @@ void main() {
     test('malformed terminal payload cannot inject a diagnostic', () async {
       command = (_) async => ['ACCEPTED', null, null];
       final reader = await ready();
-      await reader.startSession();
+      await reader.startSession(deadline: deadline);
       await terminal([reader.grantId, 'TVP18', 'private-marker', 'CLEAN']);
       final end = (await reader.terminal)!;
       expect(end.code, 'TVM-TERMINAL');
@@ -334,7 +380,7 @@ void main() {
           return ['private-marker', null, null];
         };
         final reader = await ready();
-        final reply = await reader.startSession();
+        final reply = await reader.startSession(deadline: deadline);
         expect(reply.result.code, failure);
         expect(releases, requests);
         expect(await reader.terminal, isNull);
@@ -430,7 +476,7 @@ void main() {
         await tune(StreamFormat.hls);
         final reader = player.readerFor(current);
         await reader.start();
-        await reader.startSession();
+        await reader.startSession(deadline: deadline);
         expect(await pull([reader.grantId, 0, 1]), 'PULL');
         await terminal([reader.grantId, 'TVP20', 'TVM-PULL', 'CLEAN']);
         expect((await reader.terminal)?.refusal, 'TVM-PULL');

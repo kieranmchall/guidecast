@@ -192,6 +192,8 @@ final class AndroidMediaReader {
   final StreamFormat _format;
   int? _length;
   bool _sent = false;
+  late final Duration _deadline;
+  Timer? _terminalTimer;
   final _end = Completer<AndroidMediaEnd?>();
   final _pending = <Completer<void>>{};
 
@@ -257,7 +259,7 @@ final class AndroidMediaReader {
     }
   }
 
-  Future<AndroidMediaReply> startSession() async {
+  Future<AndroidMediaReply> startSession({required Duration deadline}) async {
     if (!_active) throw PlayerFailure.cancelled;
     final length = _length;
     if (length == null || _sent) throw PlayerFailure.unavailable;
@@ -266,6 +268,8 @@ final class AndroidMediaReader {
       StreamFormat.mp4 => 'mp4',
       StreamFormat.mkv => 'mkv',
     };
+    if (deadline <= Duration.zero) throw PlayerFailure.unsupported;
+    _deadline = deadline;
     _sent = true;
     return _command('start', [format, length]);
   }
@@ -296,7 +300,7 @@ final class AndroidMediaReader {
           ...args,
         ]),
         cancelled.future.then<Object?>((_) => null),
-      ]).timeout(const Duration(seconds: 5));
+      ]).timeout(_deadline);
       reply = AndroidMediaReply._decode(method, raw);
     } on TimeoutException {
       reply = const AndroidMediaReply._(AndroidMediaResult.timeout);
@@ -306,6 +310,14 @@ final class AndroidMediaReader {
       _pending.remove(cancelled);
     }
     if (!_active) throw PlayerFailure.cancelled;
+    if (reply.result == AndroidMediaResult.pending) {
+      // Never extend this wait on subsequent status polls.
+      _terminalTimer ??= Timer(_deadline, () {
+        if (!_active) return;
+        _end.complete(const AndroidMediaEnd._('TVM-ENDTIMEOUT', null, null));
+        close();
+      });
+    }
     if (reply.cleanup != null ||
         reply.result.fatal ||
         (method == 'start' &&
@@ -331,6 +343,7 @@ final class AndroidMediaReader {
   void close() {
     if (_closed) return;
     _closed = true;
+    _terminalTimer?.cancel();
     _input.close();
     if (!_end.isCompleted) _end.complete(null);
     for (final cancelled in _pending) {
@@ -423,7 +436,7 @@ typedef AndroidMediaStatus = ({
   bool paused,
   bool seekable,
   int positionMs,
-  int durationMs,
+  int? durationMs,
 });
 
 final class AndroidMediaReply {
@@ -449,11 +462,11 @@ final class AndroidMediaReply {
           bool paused,
           bool seekable,
           int position,
-          int duration,
+          int? duration,
         ]) {
           if (released != null ||
-              position < 0 ||
-              duration < -1 ||
+              position.isNegative ||
+              (duration?.isNegative ?? false) ||
               (playing && (paused || buffering)))
             return bad;
           return AndroidMediaReply._(cause, null, (
@@ -516,8 +529,7 @@ final class AndroidMediaEnd {
         if (code == null && refusal == null)
           return AndroidMediaEnd._(null, null, result);
         if (code is String &&
-            code.length == 5 &&
-            _failure.hasMatch(code) &&
+            _failure.firstMatch(code)?.end == code.length &&
             (refusal == null ||
                 refusal is String && _refusals.contains(refusal))) {
           return AndroidMediaEnd._(code, refusal as String?, result);

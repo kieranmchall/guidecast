@@ -216,6 +216,7 @@ PlayerEngine binding, rendering, integrated runtime checks and user-facing
 recovery are ready.
 
 AndroidMediaReader.startSession follows a successful reader start. The
+caller supplies a positive command deadline. The
 focus channel carries only the increasing grant ID, format (ts for live
 TS and supported HLS, mp4 or mkv for files) and validated byte count or
 -1 for sequential input. Play, pause, status and stop take only the ID.
@@ -230,9 +231,13 @@ contains the grant ID, player code, optional input refusal and cleanup.
 A natural end has no player or input code. A cancelled future result is
 null. Preserve the typed Dart reader failure for transport errors. Separate
 codes identify surface lookup failure (TVM-TARGET), command delivery
-failure (TVM-COMMAND), a five-second command deadline (TVM-DEADLINE),
+failure (TVM-COMMAND), an expired command deadline (TVM-DEADLINE),
+a missing terminal event after PENDING (TVM-ENDTIMEOUT),
 an invalid response (TVM-RESPONSE) or terminal payload (TVM-TERMINAL).
-Discard the grant on these failures before starting another tune.
+The first PENDING reply starts a separate wait of one command deadline.
+Polling never extends it. Home and detach cancel that wait immediately.
+Discard the grant on these failures before starting another tune. The
+channel translates unknown duration to null for the Dart player.
 
 The separate debug probe below exercises the existing
 surface and lifecycle tests. It does not establish Media3 playback,

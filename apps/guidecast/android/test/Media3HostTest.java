@@ -113,6 +113,9 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
                 List.of(false, false, true, true, 3050L, 12000L))));
         command("ACCEPTED", "play", 7);
         check(player.intent);
+        player.duration = androidx.media3.common.C.TIME_UNSET;
+        check(send(host, "status", List.of(7)).equals(Arrays.asList("ACCEPTED", null,
+                Arrays.asList(false, true, false, true, 3050L, null))));
         acquire(8);
         command("ACCEPTED", "start", 8, "ts", -1);
         player.transition(Player.STATE_ENDED);
@@ -167,7 +170,8 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
                 Arrays.asList(9L, null, null, "CLEAN")))));
         else if (action == 1) check(events.equals(List.of(List.of("terminal",
                 List.of(9L, "TVR20", "TVM-PULL", "PLAYER")))));
-        else check(events.isEmpty());
+        else if (action == 2) check(events.isEmpty());
+        else check(events.equals(List.of(List.of("lost", 9L))));
     }
 
     public static void main(String[] args) {
