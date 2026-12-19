@@ -237,9 +237,7 @@ void main() {
       final feed = _Posters()..count = 3;
       final device = tv ? 'android' : 'macos';
       final back = FocusNode();
-      final manage = FocusNode();
       addTearDown(back.dispose);
-      addTearDown(manage.dispose);
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = tv
           ? const Size(1280, 720)
@@ -255,8 +253,6 @@ void main() {
               groups: feed,
               back: back,
               select: (_) {},
-              manage: () {},
-              manageFocus: manage,
               child: GcCollection(
                 section: GcSymbol.movies,
                 feed: feed,
@@ -456,9 +452,8 @@ void main() {
       tester.view.physicalSize = const Size(1280, 720);
       addTearDown(tester.view.reset);
       final feed = _Feed();
-      final back = FocusNode(), manage = FocusNode();
+      final back = FocusNode();
       addTearDown(back.dispose);
-      addTearDown(manage.dispose);
       await tester.pumpWidget(
         GcApp(
           tv: tv,
@@ -471,8 +466,6 @@ void main() {
               selected: null,
               back: back,
               groups: feed,
-              manage: () {},
-              manageFocus: manage,
               select: (_) {},
               child: GcCollection(section: GcSymbol.movies, feed: feed),
             ),

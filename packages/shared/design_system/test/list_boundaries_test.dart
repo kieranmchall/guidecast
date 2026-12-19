@@ -473,9 +473,8 @@ void main() {
     testWidgets(
       '$platform groups, grid and incomplete final row retain the active cell',
       (tester) async {
-        final back = FocusNode(), manage = FocusNode();
+        final back = FocusNode();
         addTearDown(back.dispose);
-        addTearDown(manage.dispose);
         final feed = _Library();
         await mount(
           tester,
@@ -488,8 +487,6 @@ void main() {
               selected: 'g1',
               back: back,
               groups: feed,
-              manage: () {},
-              manageFocus: manage,
               select: (_) => fail('spurious selection'),
               child: GcCollection(
                 section: GcSymbol.movies,
@@ -502,9 +499,11 @@ void main() {
         );
         back.requestFocus();
         await tester.pumpAndSettle();
-        await edge(tester, up, 'All visible');
+        await press(tester, up, 'Group 2');
+        await press(tester, down, 'All visible');
         for (var i = 0; i < 3; i++) await press(tester, down, 'Group $i');
-        await edge(tester, down, 'Group 2');
+        await press(tester, down, 'All visible');
+        await press(tester, up, 'Group 2');
         await press(tester, up, 'Group 1');
         final grid = tester.widget<SliverGrid>(find.byType(SliverGrid));
         final columns =

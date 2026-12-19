@@ -34,6 +34,9 @@ class GuidecastNavigation extends StatefulWidget {
     this.leaveGuide,
     this.extraGuide,
     this.protection,
+    this.account,
+    this.groupEditor,
+    this.libraryProgress,
     this.challenge,
     this.live,
     this.movies,
@@ -42,7 +45,9 @@ class GuidecastNavigation extends StatefulWidget {
   });
   final Widget Function(FocusNode fallback)? home;
   final bool Function()? leaveGuide;
-  final Widget? extraGuide, protection, challenge;
+  final Widget? extraGuide, protection, challenge, account, libraryProgress;
+  final Widget Function(GroupLibrary library, void Function() done)?
+  groupEditor;
   final Widget Function(FocusNode, void Function())? live;
   final Widget Function(FocusNode)? movies, series;
   final Widget Function(FocusNode, void Function())? search;
@@ -70,7 +75,10 @@ class _NavigationState extends State<GuidecastNavigation> {
       if (anchor == Anchor.back && _browser(section) != null) {
         _memories[section]!.restore(_focus[anchor]!);
       } else {
-        GcFocus.afterLayout(_focus[anchor]!);
+        final target = anchor == Anchor.hints && widget.groupEditor != null
+            ? Anchor.manageGroups
+            : anchor;
+        GcFocus.afterLayout(_focus[target]!);
       }
     });
   }
@@ -88,8 +96,13 @@ class _NavigationState extends State<GuidecastNavigation> {
   @override
   void didUpdateWidget(GuidecastNavigation oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.challenge != null && widget.challenge == null) {
-      GcFocus.afterLayout(_focus[Anchor.back]!);
+    if (oldWidget.challenge != null &&
+        widget.challenge == null &&
+        _bloc.state.groups == null) {
+      final target = _bloc.state.section == Section.settings
+          ? (widget.groupEditor == null ? Anchor.hints : Anchor.manageGroups)
+          : Anchor.back;
+      GcFocus.afterLayout(_focus[target]!);
     }
   }
 
@@ -123,6 +136,8 @@ class _NavigationState extends State<GuidecastNavigation> {
                   exitLabel: 'Exit full screen',
                   onExit: _back,
                 )
+              : state.groups != null
+              ? _groups(state.groups!.library)
               : _browser(state.section) != null
               ? GcBrowseShell(
                   key: ValueKey(state.section),
@@ -191,44 +206,110 @@ class _NavigationState extends State<GuidecastNavigation> {
     ],
   );
 
-  Widget _settings(NavigationState state) => GcPanel(
-    title: 'Navigation for this session',
-    child: GcForm(
+  Widget _groups(GroupLibrary? library) {
+    if (library != null) return widget.groupEditor!(library, _back);
+    return GcPage(
+      title: 'Manage groups',
+      description: 'Hide, restore, reorder or protect groups in one library.',
+      body: GcSectionsList(
+        children: [
+          GcShelf(
+            title: 'Choose a library',
+            fallback: _focus[Anchor.back]!,
+            children: [
+              for (final (library, section) in [
+                (GroupLibrary.live, Section.live),
+                (GroupLibrary.movies, Section.movies),
+                (GroupLibrary.series, Section.series),
+              ])
+                GcTile(
+                  key: ValueKey(library),
+                  label: section.label,
+                  symbol: section.symbol,
+                  focusNode: _focus[library.anchor],
+                  onPressed: () => _bloc.add(OpenGroups(library)),
+                ),
+            ],
+          ),
+          GcButton(
+            label: 'Back to Settings',
+            kind: GcButtonKind.secondary,
+            focusNode: _focus[Anchor.back],
+            onPressed: _back,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _settings(NavigationState state) {
+    final secondary = [
+      if (_showAccount)
+        const GcPanel(
+          title: 'Provider account',
+          child: GcStatus(
+            message: 'One login is saved on this device. Check your subscription and connection limit with your provider.',
+          ),
+        ),
+      if (widget.account case final account?) account,
+      if (widget.extraGuide case final extra?) extra,
+    ];
+    final controls = GcPanel(
+      title: widget.groupEditor == null
+          ? 'Navigation for this session'
+          : 'Library and navigation',
+      child: GcForm(
+        children: [
+          if (widget.groupEditor != null)
+            GcButton(
+              label: 'Manage groups',
+              focusNode: _focus[Anchor.manageGroups],
+              onPressed: () => _bloc.add(const OpenGroups()),
+            ),
+          if (widget.libraryProgress case final progress?) progress,
+          GcButton(
+            label: state.hints ? 'Control hints on' : 'Control hints off',
+            selected: state.hints,
+            kind: GcButtonKind.secondary,
+            focusNode: _focus[Anchor.hints],
+            onPressed: () =>
+                _bloc.add(const NavigationAction(ActionKind.toggleHints)),
+          ),
+          GcButton(
+            label: 'Check full screen',
+            kind: GcButtonKind.secondary,
+            focusNode: _focus[Anchor.settingsDisplay],
+            onPressed: _check,
+          ),
+          GcButton(
+            label: 'Reset navigation',
+            focusNode: _focus[Anchor.reset],
+            kind: GcButtonKind.secondary,
+            onPressed: _confirmReset,
+          ),
+          if (secondary.isEmpty) _return(),
+        ],
+      ),
+    );
+    final primary = GcSectionsList(
+      children: [
+        controls,
+        if (widget.protection case final protection?) protection,
+      ],
+    );
+    return GcForm(
       menu: true,
       children: [
-        GcButton(
-          label: state.hints ? 'Control hints on' : 'Control hints off',
-          selected: state.hints,
-          kind: GcButtonKind.secondary,
-          focusNode: _focus[Anchor.hints],
-          onPressed: () =>
-              _bloc.add(const NavigationAction(ActionKind.toggleHints)),
-        ),
-        GcButton(
-          label: 'Check full screen',
-          kind: GcButtonKind.secondary,
-          focusNode: _focus[Anchor.settingsDisplay],
-          onPressed: _check,
-        ),
-        GcButton(
-          label: 'Reset navigation',
-          focusNode: _focus[Anchor.reset],
-          kind: GcButtonKind.secondary,
-          onPressed: _confirmReset,
-        ),
-        if (_showAccount)
-          const GcPanel(
-            title: 'Provider account',
-            child: GcStatus(
-              message: 'One login is saved on this device. Check your subscription and connection limit with your provider.',
-            ),
+        if (secondary.isEmpty)
+          primary
+        else
+          GcSections(
+            primary: primary,
+            secondary: GcSectionsList(children: [...secondary, _return()]),
           ),
-        if (widget.extraGuide case final extra?) extra,
-        if (widget.protection case final settings?) settings,
-        _return(),
       ],
-    ),
-  );
+    );
+  }
 
   Future<void> _confirmReset() async {
     final reset = await GcConfirmation.ask(

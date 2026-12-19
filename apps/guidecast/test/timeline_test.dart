@@ -567,6 +567,17 @@ void main() {
         expect(find.textContaining('Midnight stories'), findsNothing);
         expect(find.byType(GcTimeline), findsNothing);
         expect(selections, ['3', '2', '2', '2']);
+        await tester.scrollUntilVisible(
+          find.text('All visible'),
+          -240,
+          scrollable: find
+              .descendant(
+                of: find.byType(GcGroupsPane),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
         await tap('All visible');
         await focusNow();
         expect(find.text('Separate'), findsOneWidget);

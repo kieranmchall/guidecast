@@ -3,6 +3,46 @@ import 'package:navigation_presentation/src/routes.dart';
 
 void main() {
   test(
+    'group editors unwind to their chooser, Settings and the Home menu',
+    () async {
+      final bloc = NavigationBloc();
+      final focus = <Anchor>[];
+      final states = <NavigationState>[];
+      bloc.requests.listen(focus.add);
+      bloc.stream.listen(states.add);
+      bloc
+        ..add(const OpenGroups())
+        ..add(const OpenSection(Section.settings))
+        ..add(const NavigationAction(ActionKind.toggleHints))
+        ..add(const OpenGroups())
+        ..add(const OpenGroups(GroupLibrary.series))
+        ..add(const NavigationAction(ActionKind.back))
+        ..add(const NavigationAction(ActionKind.back))
+        ..add(const NavigationAction(ActionKind.back));
+      await bloc.close();
+      final pages = states.where((state) => state.groups != null);
+      expect(pages.map((state) => state.groups!.library), [
+        null,
+        GroupLibrary.series,
+        null,
+      ]);
+      expect(
+        pages.every(
+          (state) => state.section == Section.settings && state.hints,
+        ),
+        isTrue,
+      );
+      expect(states.last.atRoot, isTrue);
+      expect(focus, [
+        Anchor.hints,
+        Anchor.live,
+        Anchor.series,
+        Anchor.manageGroups,
+        Anchor.home,
+      ]);
+    },
+  );
+  test(
     'ordered navigation, top layer first, return to invoking controls',
     () async {
       final bloc = NavigationBloc();

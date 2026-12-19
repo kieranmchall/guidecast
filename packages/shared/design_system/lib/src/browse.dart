@@ -50,12 +50,7 @@ final class GcBrowseMemory {
   final _groupList = GlobalKey<_GroupListState>();
   final _nodes = <_Anchor, FocusNode>{};
   bool _inside = false;
-  FocusNode? _groups;
-  bool back() {
-    if (!_inside || _groups?.context?.mounted != true) return false;
-    _groups!.requestFocus();
-    return true;
-  }
+  bool back() => _inside && (_groupList.currentState?.focusAll() ?? false);
 
   void restore(FocusNode fallback) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -65,6 +60,8 @@ final class GcBrowseMemory {
       } else if (fallback.context?.mounted == true &&
           fallback.canRequestFocus) {
         fallback.requestFocus();
+      } else {
+        _groupList.currentState?.focusAll();
       }
     });
   }
@@ -92,32 +89,23 @@ class GcBrowseShell extends StatelessWidget {
   final GcBrowseMemory memory;
   final Widget child;
 
-  // D-pad access to actions outside the vertical lists. The top and
-  // bottom rail entries line up with the header action and group footer.
-  // Right from a group still enters the content at every group index.
+  // Reach the live header without overloading the channel or group edges.
   KeyEventResult _railExit(BuildContext context, _Nav item, KeyEvent event) {
     if (event is KeyUpEvent ||
-        event.logicalKey != LogicalKeyboardKey.arrowRight) {
+        event.logicalKey != LogicalKeyboardKey.arrowRight ||
+        section != GcSymbol.live ||
+        item != items.first) {
       return KeyEventResult.ignored;
     }
-    final header = section == GcSymbol.live && item == items.first;
-    final footer = item == items.last;
-    if (header || footer) {
-      for (final node in FocusScope.of(context).traversalDescendants) {
-        final target = node.context;
-        if (target == null ||
-            target.getInheritedWidgetOfExactType<_Scope>()?.memory != memory)
-          continue;
-        final pane = target.findAncestorWidgetOfExactType<GcGroupsPane>();
-        if (pane == null) continue;
-        if (footer && node == pane.manageFocus ||
-            header &&
-                target.findAncestorWidgetOfExactType<GcFavourite>()?.compact ==
-                    true) {
-          node.requestFocus();
-          target.findRenderObject()?.showOnScreen();
-          return KeyEventResult.handled;
-        }
+    for (final node in FocusScope.of(context).traversalDescendants) {
+      final target = node.context;
+      if (target != null &&
+          target.getInheritedWidgetOfExactType<_Scope>()?.memory == memory &&
+          target.findAncestorWidgetOfExactType<GcFavourite>()?.compact ==
+              true) {
+        node.requestFocus();
+        target.findRenderObject()?.showOnScreen();
+        return KeyEventResult.handled;
       }
     }
     return KeyEventResult.ignored;
@@ -198,8 +186,8 @@ class GcBrowseShell extends StatelessWidget {
   }
 }
 
-/// Keep just the selected group row attached when pointer scrolling takes
-/// it out of the lazy list. This preserves its focus target and offset.
+/// Keep the selected group and the All visible fallback attached when
+/// pointer scrolling takes them out of the lazy list.
 class _GroupRow extends StatefulWidget {
   const _GroupRow(this.active, this.child);
   final bool active;
@@ -225,56 +213,256 @@ class _GroupRowState extends State<_GroupRow>
   }
 }
 
-/// When the selected group is not mounted, start the lazy viewport at
-/// its actual index. Rows can wrap, so an estimated pixel offset is unsafe.
+/// Favourites, All visible and the lazy provider rows share one index space.
+/// Focus is independent of selection and never requests a catalogue change.
 class _GroupList extends StatefulWidget {
-  const _GroupList({
-    required super.key,
-    required this.row,
-    required this.initial,
-  });
-  final NullableIndexedWidgetBuilder row;
-  final Widget initial;
+  const _GroupList({super.key, required this.pane});
+  final GcGroupsPane pane;
   @override
   State<_GroupList> createState() => _GroupListState();
 }
 
 class _GroupListState extends State<_GroupList> {
-  int? _origin;
+  GcGroupsPane get pane => widget.pane;
+  late GcBrowseMemory _memory;
+  final _pages = <int, List<_Group>>{};
+  int? _origin, _pending, _last;
   Key _center = UniqueKey();
 
-  void reveal(int index) {
+  int get _all => pane.favouritesGroup == null ? browse.first : browse.step;
+  int get _selected => pane.selected == null
+      ? _all
+      : pane.selected == pane.favouritesGroup
+      ? browse.first
+      : _all + browse.step + pane.groups.selectedIndex;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _memory = _Scope.of(context) ?? GcBrowseMemory();
+  }
+
+  @override
+  void didUpdateWidget(_GroupList old) {
+    super.didUpdateWidget(old);
+    _pages.clear();
+    _last = null;
+    final previous = _memory._last;
+    if (previous == null ||
+        !previous.group ||
+        _pending != null ||
+        _memory._nodes[previous]?.hasFocus != true)
+      return;
+    // A refresh can remove entire pages, including the focused row.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          _memory._last == previous &&
+          _memory._nodes[previous] == null) {
+        focusSelected();
+      }
+    });
+  }
+
+  List<_Group> _page(int number) {
+    final offset = number * browse.groupRows;
+    final page = _pages[offset] ??= pane.groups.rows(offset, browse.groupRows);
+    if (_pages.length > browse.cache) _pages.remove(_pages.keys.first);
+    return page;
+  }
+
+  _Group? _read(int index) {
+    final position = index - _all - browse.step;
+    return _page(position ~/ browse.groupRows)
+        .elementAtOrNull(position % browse.groupRows);
+  }
+
+  // Locate the last non-empty page only when wrapping upwards. Probing
+  // exponentially then bisecting avoids walking every row in a long feed.
+  int _end() {
+    var low = browse.first, high = browse.step;
+    if (_page(low).length < browse.groupRows) return _all + _page(low).length;
+    while (_page(high).isNotEmpty) {
+      low = high;
+      high += high;
+    }
+    while (low + browse.step < high) {
+      final mid = (low + high) >> browse.step;
+      if (_page(mid).isEmpty) {
+        high = mid;
+      } else {
+        low = mid;
+      }
+    }
+    return _all + low * browse.groupRows + _page(low).length;
+  }
+
+  KeyEventResult _move(int index, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final from = _pending ?? index;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowUp:
+        _focus(from == browse.first ? _last ??= _end() : from - browse.step);
+      case LogicalKeyboardKey.arrowDown:
+        final next = from + browse.step;
+        _focus(next > _all && _read(next) == null ? browse.first : next);
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  bool focusSelected() => _focus(_selected);
+  bool focusAll() => _focus(_all);
+
+  bool _request(int index) {
+    final id = index == _all
+        ? null
+        : index < _all
+        ? pane.favouritesGroup
+        : _read(index)?.id;
+    if (id == null && index != _all) return false;
+    final node = _memory._nodes[(group: true, id: id)];
+    final target = node?.context;
+    if (target == null || !target.mounted || !node!.canRequestFocus)
+      return false;
+    node.requestFocus();
+    // A distant wrap builds the target as the viewport origin. Align the
+    // last row to the bottom so the preceding groups fill the space above.
+    if (index == _last && index == _origin) {
+      Scrollable.ensureVisible(target, alignment: browse.groupEndAnchor);
+      return true;
+    }
+    for (final policy in [
+      ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+    ]) {
+      Scrollable.ensureVisible(target, alignmentPolicy: policy);
+    }
+    return true;
+  }
+
+  bool _focus(int index) {
+    if (_pending == null && _request(index)) return true;
+    // Rows can wrap. Build around the exact index instead of estimating
+    // a pixel offset, coalescing key repeats before the next layout.
     setState(() {
-      _origin = index;
+      _pending = _origin = index;
       _center = UniqueKey();
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _pending != index) return;
+      _pending = null;
+      if (!_request(index)) _request(_all);
+    });
+    return true;
+  }
+
+  Widget? _row(BuildContext context, int index) {
+    final r = Roles.of(context);
+    final styles = Theme.of(context).textTheme;
+    final saved = index < _all;
+    final g = index > _all ? _read(index) : null;
+    if (index > _all && g == null) return null;
+    final label = saved ? 'Favourites' : g?.label ?? 'All visible';
+    final id = saved ? pane.favouritesGroup : g?.id;
+    final active = pane.selected == id;
+    final select = pane.select;
+    final choice = _Choice(
+      focus: index == _all ? pane.back : null,
+      identity: (group: true, id: id),
+      selected: active,
+      press: () => select(id),
+      builder: (focused) => Container(
+        constraints: BoxConstraints(minHeight: r.target),
+        padding: EdgeInsets.symmetric(
+          horizontal: r.panelInset,
+          vertical: r.controlGap,
+        ),
+        decoration: BoxDecoration(
+          color: focused
+              ? cinema.highlight
+              : active
+              ? cinema.active
+              : null,
+          borderRadius: BorderRadius.all(r.corner),
+        ),
+        child: Row(
+          spacing: r.iconGap,
+          children: [
+            if (saved)
+              Icon(
+                Icons.star,
+                color: focused ? cinema.background : cinema.accent,
+                size: r.cardGap,
+              ),
+            if (g?.locked == true)
+              Icon(
+                Icons.lock_outline,
+                size: r.cardGap,
+                color: focused ? cinema.background : cinema.muted,
+              ),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: browse.labelLines,
+                overflow: TextOverflow.ellipsis,
+                style: styles.titleMedium?.copyWith(
+                  color: focused
+                      ? cinema.background
+                      : active
+                      ? cinema.accent
+                      : cinema.highlight,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (_, event) => _move(index, event),
+      child: _GroupRow(active || index == _all, choice),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final origin = _origin;
-    if (origin == null || widget.row(context, origin) == null)
-      return widget.initial;
-    return Padding(
-      padding: EdgeInsets.symmetric(horizontal: Roles.of(context).controlGap),
-      child: CustomScrollView(
-        key: ValueKey(_center),
-        primary: false,
-        center: _center,
-        slivers: [
-          SliverList.builder(
-            itemCount: origin,
-            itemBuilder: (context, index) =>
-                widget.row(context, origin - index - browse.step),
-          ),
-          SliverList.builder(
-            key: _center,
-            itemBuilder: (context, index) =>
-                widget.row(context, origin + index),
-          ),
-        ],
-      ),
+    final padding = EdgeInsets.symmetric(
+      horizontal: Roles.of(context).controlGap,
     );
+    final list = origin == null || origin <= _all || _read(origin) == null
+        ? ListView.builder(
+            key: origin == null
+                ? PageStorageKey((pane.title, 'groups'))
+                : _center,
+            primary: false,
+            padding: padding,
+            itemBuilder: _row,
+          )
+        : Padding(
+            padding: padding,
+            child: CustomScrollView(
+              key: ValueKey(_center),
+              primary: false,
+              center: _center,
+              slivers: [
+                SliverList.builder(
+                  itemCount: origin,
+                  itemBuilder: (context, index) =>
+                      _row(context, origin - index - browse.step),
+                ),
+                SliverList.builder(
+                  key: _center,
+                  itemBuilder: (context, index) =>
+                      _row(context, origin + index),
+                ),
+              ],
+            ),
+          );
+    return _Scope(_memory, child: ListViewport(child: list));
   }
 }
 
@@ -283,39 +471,10 @@ class GcGroupsPane extends StatelessWidget {
     final pane = context.findAncestorWidgetOfExactType<GcGroupsPane>();
     if (pane == null) return false;
     final memory = context.getInheritedWidgetOfExactType<_Scope>()?.memory;
-    final id = pane.selected;
-    bool focus() {
-      final node = id == null
-          ? pane.back
-          : memory?._nodes[(group: true, id: id)];
-      final target = node?.context;
-      if (target == null || !target.mounted || !node!.canRequestFocus)
-        return false;
-      node.requestFocus();
-      // Reveal only the clipped edge. Explicit alignment would also jump
-      // an already visible group to the top on every trip from content.
-      for (final policy in [
-        ScrollPositionAlignmentPolicy.keepVisibleAtStart,
-        ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
-      ]) {
-        Scrollable.ensureVisible(target, alignmentPolicy: policy);
-      }
-      return true;
-    }
-
-    if (focus()) return true;
     final list = memory?._groupList.currentState;
-    if (list == null || id == null || id == pane.favouritesGroup) return false;
-    final grid = FocusManager.instance.primaryFocus;
-    list.reveal(pane.groups.selectedIndex);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (context.mounted &&
-          grid?.hasPrimaryFocus == true &&
-          context.findAncestorWidgetOfExactType<GcGroupsPane>()?.selected ==
-              id) {
-        focus();
-      }
-    });
+    if (list != null) return list.focusSelected();
+    if (pane.selected != null || pane.back.context == null) return false;
+    pane.back.requestFocus();
     return true;
   }
 
@@ -343,8 +502,6 @@ class GcGroupsPane extends StatelessWidget {
     required this.back,
     required this.groups,
     required this.select,
-    required this.manage,
-    required this.manageFocus,
     this.failure,
     required this.child,
   });
@@ -353,8 +510,6 @@ class GcGroupsPane extends StatelessWidget {
   final FocusNode back;
   final GcGroupFeed groups;
   final void Function(String?) select;
-  final VoidCallback manage;
-  final FocusNode manageFocus;
   final Widget? failure;
   final Widget child;
   @override
@@ -362,121 +517,6 @@ class GcGroupsPane extends StatelessWidget {
     final r = Roles.of(context);
     final styles = Theme.of(context).textTheme;
     final memory = _Scope.of(context);
-    final previous = memory?._last;
-    if (previous != null &&
-        previous.group &&
-        previous.id != selected &&
-        memory?._nodes[previous]?.hasFocus == true) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!context.mounted ||
-            memory?._last != previous ||
-            memory?._nodes[previous] != null)
-          return;
-        final target = memory?._nodes[(group: true, id: selected)] ?? back;
-        if (target.context?.mounted == true) target.requestFocus();
-      });
-    }
-    final pages = <int, List<_Group>>{};
-    _Group? read(int pos) {
-      final offset = pos ~/ browse.groupRows * browse.groupRows;
-      final batch = pages[offset] ??= groups.rows(offset, browse.groupRows);
-      if (pages.length > browse.cache) pages.remove(pages.keys.first);
-      return batch.elementAtOrNull(pos - offset);
-    }
-
-    Widget? group(BuildContext context, int index, {String? saved}) {
-      final first = index == browse.first;
-      final g = first ? null : read(index - browse.step);
-      if (!first && g == null) return null;
-      final label = saved != null ? 'Favourites' : g?.label ?? 'All visible';
-      final id = saved ?? g?.id;
-      final active = selected == id;
-      final choice = _Choice(
-        focus: first && saved == null ? back : null,
-        identity: (group: true, id: id),
-        selected: active,
-        press: () => select(id),
-        builder: (focused) => Container(
-          constraints: BoxConstraints(minHeight: r.target),
-          padding: EdgeInsets.symmetric(
-            horizontal: r.panelInset,
-            vertical: r.controlGap,
-          ),
-          decoration: BoxDecoration(
-            color: focused
-                ? cinema.highlight
-                : active
-                ? cinema.active
-                : null,
-            borderRadius: BorderRadius.all(r.corner),
-          ),
-          child: Row(
-            spacing: r.iconGap,
-            children: [
-              if (saved != null)
-                Icon(
-                  Icons.star,
-                  color: focused ? cinema.background : cinema.accent,
-                  size: r.cardGap,
-                ),
-              if (g?.locked == true)
-                Icon(
-                  Icons.lock_outline,
-                  size: r.cardGap,
-                  color: focused ? cinema.background : cinema.muted,
-                ),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: browse.labelLines,
-                  overflow: TextOverflow.ellipsis,
-                  style: styles.titleMedium?.copyWith(
-                    color: focused
-                        ? cinema.background
-                        : active
-                        ? cinema.accent
-                        : cinema.highlight,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-      // Favourites and All visible are pinned entries in the same group
-      // selector. The separate management action is not another group.
-      return Focus(
-        canRequestFocus: false,
-        onKeyEvent: (_, event) {
-          if (event is KeyUpEvent) return KeyEventResult.ignored;
-          if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
-              first &&
-              (saved != null || favouritesGroup == null)) {
-            return KeyEventResult.handled;
-          }
-          if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
-              saved == null &&
-              read(index) == null) {
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
-        },
-        child: first ? choice : _GroupRow(active, choice),
-      );
-    }
-
-    Widget? row(BuildContext context, int index) =>
-        group(context, index + browse.step);
-    final initial = ListView.builder(
-      key: PageStorageKey((title, 'groups')),
-      primary: false,
-      padding: EdgeInsets.symmetric(horizontal: r.controlGap),
-      itemBuilder: row,
-    );
-    final list = memory != null
-        ? _GroupList(key: memory._groupList, row: row, initial: initial)
-        : initial;
-
     return LayoutBuilder(
       builder: (_, box) => Row(
         children: [
@@ -500,24 +540,10 @@ class GcGroupsPane extends StatelessWidget {
                 ),
                 if (failure case final status?)
                   Expanded(child: SingleChildScrollView(child: status))
-                else ...[
-                  if (favouritesGroup case final saved?)
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: r.controlGap),
-                      child: group(context, browse.first, saved: saved),
-                    ),
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: r.controlGap),
-                    child: group(context, browse.first),
+                else
+                  Expanded(
+                    child: _GroupList(key: memory?._groupList, pane: this),
                   ),
-                  Expanded(child: ListViewport(child: list)),
-                ],
-                TextButton.icon(
-                  focusNode: manageFocus,
-                  onPressed: manage,
-                  icon: const Icon(Icons.tune),
-                  label: const Text('Manage groups'),
-                ),
               ],
             ),
           ),
@@ -563,14 +589,11 @@ class _ChoiceState extends State<_Choice> {
   bool focused = false;
   void attach() {
     if (widget.identity case final anchor?) memory?._nodes[anchor] = node;
-    if (widget.focus != null) memory?._groups = node;
   }
 
   void detach(_Choice old) {
     if (memory?._nodes[old.identity] == (old.focus ?? _own))
       memory?._nodes.remove(old.identity);
-    if (old.focus != null && memory?._groups == old.focus)
-      memory?._groups = null;
   }
 
   @override
@@ -1135,6 +1158,9 @@ class _EditorState extends State<_GroupEditor> {
   void didUpdateWidget(_GroupEditor old) {
     super.didUpdateWidget(old);
     _pages.clear();
+    if (old.selected != null && widget.selected == null) {
+      GcFocus.afterLayout(widget.menuFocus);
+    }
     if (old.index != widget.index ||
         old.selected != widget.selected ||
         old.menu.key != widget.menu.key)
@@ -1166,147 +1192,149 @@ class _EditorState extends State<_GroupEditor> {
       _extent = scaled;
       WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
     }
-    return SafeArea(
-      minimum: roles.pageInsets,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: roles.panelInset,
-        children: [
-          Text(widget.title, style: Theme.of(context).textTheme.headlineSmall),
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: roles.cardGap,
-              children: [
-                Expanded(
-                  child: Focus(
-                    focusNode: _list,
-                    canRequestFocus: widget.selected != null,
-                    onFocusChange: (value) => setState(() => _focused = value),
-                    onKeyEvent: (_, event) {
-                      if (event is KeyUpEvent) return KeyEventResult.ignored;
-                      switch (event.logicalKey) {
-                        case LogicalKeyboardKey.arrowDown:
-                          _move(browse.step);
-                        case LogicalKeyboardKey.arrowUp:
-                          _move(-browse.step);
-                        case LogicalKeyboardKey.arrowRight ||
-                            LogicalKeyboardKey.select ||
-                            LogicalKeyboardKey.enter:
-                          _menu();
-                        default:
-                          return KeyEventResult.ignored;
-                      }
-                      return KeyEventResult.handled;
-                    },
-                    child: ListViewport(
-                      child: NotificationListener<ScrollMetricsNotification>(
-                        onNotification: (event) {
-                          if (_viewport != event.metrics.viewportDimension) {
-                            _viewport = event.metrics.viewportDimension;
-                            WidgetsBinding.instance.addPostFrameCallback(
-                              (_) => _reveal(),
-                            );
-                          }
-                          return false;
-                        },
-                        child: ListView.builder(
-                          key: const ValueKey('editable-groups'),
-                          controller: _scroll,
-                          itemExtent: _extent,
-                          itemBuilder: (context, index) {
-                            final row = _row(index);
-                            if (row == null) return null;
-                            final active = row.id == widget.selected;
-                            return Semantics(
-                              selected: active,
-                              button: true,
-                              child: InkWell(
-                                key: ValueKey(row.id),
-                                canRequestFocus: false,
-                                onTap: () {
-                                  widget.select(row.id);
-                                  _list.requestFocus();
-                                },
-                                child: Container(
-                                  alignment: Alignment.centerLeft,
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: roles.panelInset,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: active
-                                        ? cinema.active
-                                        : cinema.groups,
-                                    border: active && _focused
-                                        ? Border.all(
-                                            color: cinema.highlight,
-                                            width: roles.outline,
-                                          )
-                                        : null,
-                                    borderRadius: BorderRadius.all(
-                                      roles.corner,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    spacing: roles.iconGap,
-                                    children: [
-                                      if (active)
-                                        Icon(Icons.check, color: cinema.accent),
-                                      if (row.locked)
-                                        const Icon(
-                                          Icons.lock_outline,
-                                          semanticLabel: 'Locked',
-                                        ),
-                                      Expanded(
-                                        child: Text(
-                                          row.label,
-                                          maxLines: browse.step,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .titleMedium,
-                                        ),
-                                      ),
-                                      if (row.hidden)
-                                        Text(
-                                          'Hidden',
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .labelLarge,
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
+    final list = Focus(
+      focusNode: _list,
+      canRequestFocus: widget.selected != null,
+      onFocusChange: (value) => setState(() => _focused = value),
+      onKeyEvent: (_, event) {
+        if (event is KeyUpEvent) return KeyEventResult.ignored;
+        switch (event.logicalKey) {
+          case LogicalKeyboardKey.arrowDown:
+            _move(browse.step);
+          case LogicalKeyboardKey.arrowUp:
+            _move(-browse.step);
+          case LogicalKeyboardKey.arrowRight ||
+              LogicalKeyboardKey.select ||
+              LogicalKeyboardKey.enter:
+            _menu();
+          default:
+            return KeyEventResult.ignored;
+        }
+        return KeyEventResult.handled;
+      },
+      child: ListViewport(
+        child: NotificationListener<ScrollMetricsNotification>(
+          onNotification: (event) {
+            if (_viewport != event.metrics.viewportDimension) {
+              _viewport = event.metrics.viewportDimension;
+              WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+            }
+            return false;
+          },
+          child: ListView.builder(
+            key: const ValueKey('editable-groups'),
+            controller: _scroll,
+            itemExtent: _extent,
+            itemBuilder: (context, index) {
+              final row = _row(index);
+              if (row == null) return null;
+              final active = row.id == widget.selected;
+              return Semantics(
+                selected: active,
+                button: true,
+                child: InkWell(
+                  key: ValueKey(row.id),
+                  canRequestFocus: false,
+                  onTap: () {
+                    widget.select(row.id);
+                    _list.requestFocus();
+                  },
+                  child: Container(
+                    alignment: Alignment.centerLeft,
+                    padding: EdgeInsets.symmetric(horizontal: roles.panelInset),
+                    decoration: BoxDecoration(
+                      color: active ? cinema.active : cinema.groups,
+                      border: active && _focused
+                          ? Border.all(
+                              color: cinema.highlight,
+                              width: roles.outline,
+                            )
+                          : null,
+                      borderRadius: BorderRadius.all(roles.corner),
+                    ),
+                    child: Row(
+                      spacing: roles.iconGap,
+                      children: [
+                        if (active) Icon(Icons.check, color: cinema.accent),
+                        if (row.locked)
+                          const Icon(
+                            Icons.lock_outline,
+                            semanticLabel: 'Locked',
+                          ),
+                        Expanded(
+                          child: Text(
+                            row.label,
+                            maxLines: browse.step,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
                         ),
-                      ),
+                        if (row.hidden)
+                          Text(
+                            'Hidden',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                      ],
                     ),
                   ),
                 ),
-                SizedBox(
-                  width: browse.groupWidth,
-                  child: CallbackShortcuts(
-                    bindings: {
-                      const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
-                        _list.requestFocus();
-                        _reveal();
-                      },
-                    },
-                    child: ListViewport(
-                      child: SingleChildScrollView(
-                        child: ListFocus.column(
-                          child: FocusRing.retainActionFocus(widget.menu),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+              );
+            },
           ),
-        ],
+        ),
+      ),
+    );
+    final menu = CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
+          _list.requestFocus();
+          _reveal();
+        },
+      },
+      child: ListViewport(
+        child: SingleChildScrollView(
+          child: ListFocus.column(
+            child: FocusRing.retainActionFocus(widget.menu),
+          ),
+        ),
+      ),
+    );
+    return Scaffold(
+      body: SafeArea(
+        minimum: roles.pageInsets,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: roles.panelInset,
+          children: [
+            Text(
+              widget.title,
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final stacked =
+                      box.maxWidth <
+                      browse.groupWidth +
+                          MediaQuery.textScalerOf(context)
+                              .scale(browse.groupWidth);
+                  return Flex(
+                    direction: stacked ? Axis.vertical : Axis.horizontal,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: roles.cardGap,
+                    children: [
+                      Expanded(child: list),
+                      if (stacked)
+                        Expanded(child: menu)
+                      else
+                        SizedBox(width: browse.groupWidth, child: menu),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

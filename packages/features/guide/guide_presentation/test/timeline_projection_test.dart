@@ -64,9 +64,8 @@ void main() {
       final source = _Schedule();
       final window = WatchGuideWindow(source, now: () => DateTime.utc(2027));
       final navigation = ScheduleNavigation();
-      final back = FocusNode(), manage = FocusNode();
+      final back = FocusNode();
       addTearDown(back.dispose);
-      addTearDown(manage.dispose);
       addTearDown(window.dispose);
       addTearDown(source.updates.close);
       await tester.pumpWidget(
@@ -77,8 +76,6 @@ void main() {
             selected: null,
             groups: _FailedGroups(),
             back: back,
-            manageFocus: manage,
-            manage: () {},
             select: (_) {},
             failure: GcButton(label: 'Reload groups', onPressed: () {}),
             child: GcGuideViewport(
