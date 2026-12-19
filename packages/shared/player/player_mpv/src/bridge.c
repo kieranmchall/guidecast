@@ -1,5 +1,9 @@
 // One libmpv instance per tune. Only this private stream may supply bytes.
 // libmpv never receives a provider location or a provider playlist.
+// Request the nanosleep declaration when compiling in strict C11 mode.
+#if defined(__STRICT_ANSI__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <mpv/client.h>
 #include "presentation.h"
 #include <mpv/stream_cb.h>
