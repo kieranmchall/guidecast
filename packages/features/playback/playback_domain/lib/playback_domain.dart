@@ -139,8 +139,8 @@ enum TrackResult {
   videoRenderer('TRACK-119'),
   videoSurface('TRACK-120'),
   videoDraw('TRACK-121'),
+  videoConversion('TRACK-124'),
   videoOutput('TRACK-122'),
-  videoConversion('TRACK-123'),
   unknown('TRACK-199');
 
   const TrackResult(this.code);
