@@ -1,6 +1,7 @@
 package com.kieranmchall.guidecast;
 
 import android.net.Uri;
+import androidx.media3.common.C;
 import androidx.media3.datasource.DataSpec;
 import java.io.IOException;
 import java.util.Arrays;
@@ -22,10 +23,68 @@ public final class Media3InputTest {
         if (!ok) throw new AssertionError();
     }
 
+    private static void hls() throws Exception {
+        check(ROLE.code.equals("TVM-ROLE") && KEY_REQUEST.code.equals("TVM-KEY")
+                && LOAD_TYPE.code.equals("TVM-LOAD"));
+        int[] calls = {0};
+        Pull pull = (position, bytes, limit, stop) -> {
+            calls[0]++;
+            bytes[0] = (byte) position;
+            return 1;
+        };
+        // Identical extensions ensure only the host registration decides the role.
+        DataSpec index = new DataSpec(Uri.parse(ROOT + "index.bin"), 0, -1);
+        DataSpec child = new DataSpec(Uri.parse(ROOT + "child.bin"), 0, -1);
+        DataSpec part = new DataSpec(Uri.parse(ROOT + "part.bin"), 5, 1);
+        DataSpec film = new DataSpec(Uri.parse(ROOT + "film.bin"), 5, 1);
+        try (ControlledMedia scope = ControlledMedia.streaming(Map.of(
+                "index.bin", new Resource(Role.PLAYLIST, 1, pull),
+                "child.bin", new Resource(Role.PLAYLIST, 1, pull),
+                "part.bin", new Resource(Role.SEGMENT, 6, pull),
+                "film.bin", new Resource(Role.PROGRESSIVE, 6, pull)))) {
+            Media3Input playlist = new Media3Input(scope, C.DATA_TYPE_MANIFEST);
+            Media3Input segment = new Media3Input(scope, C.DATA_TYPE_MEDIA);
+            Media3Input progressive = new Media3Input(scope);
+            Media3Input key = new Media3Input(scope, C.DATA_TYPE_DRM);
+            refused(KEY_REQUEST, () -> key.open(part));
+            refused(KEY_REQUEST, () -> key.open(index));
+            for (int type : new int[] {-1, 0, 2, 5, 6, 7, 10000, Integer.MAX_VALUE}) {
+                Media3Input unknown = new Media3Input(scope, type);
+                refused(LOAD_TYPE, () -> unknown.open(part));
+                check(unknown.starts == 0 && unknown.getUri() == null);
+            }
+            refused(ROLE, () -> playlist.open(part));
+            refused(ROLE, () -> playlist.open(film));
+            refused(ROLE, () -> segment.open(child));
+            refused(ROLE, () -> segment.open(film));
+            refused(ROLE, () -> progressive.open(index));
+            refused(ROLE, () -> progressive.open(part));
+            for (Media3Input input : new Media3Input[] {playlist, segment}) {
+                refused(DESTINATION, () -> input.open(new DataSpec(
+                        Uri.parse("https://private-marker.invalid/part.bin"), 0, -1)));
+                refused(DESTINATION, () -> input.open(new DataSpec(
+                        Uri.parse(ROOT + "part.bin?private-marker"), 0, -1)));
+            }
+            refused(RANGE, () -> segment.open(new DataSpec(part.uri, 5, 2)));
+            for (Media3Input input : new Media3Input[] {key, playlist, segment, progressive}) {
+                check(input.starts == 0 && input.getUri() == null && input.transferred == 0);
+            }
+            check(calls[0] == 0);
+            byte[] out = new byte[1];
+            for (DataSpec request : new DataSpec[] {index, child, child}) {
+                check(playlist.open(request) == 1 && playlist.read(out, 0, 1) == 1);
+                playlist.close();
+            }
+            check(segment.open(part) == 1 && segment.read(out, 0, 1) == 1 && out[0] == 5);
+            segment.close();
+            check(calls[0] == 4 && playlist.ends == 3 && segment.ends == 1);
+        }
+    }
+
     private static void ranges() throws Exception {
         long start = 1L << 33;
         int[] calls = {0};
-        Resource movie = new Resource(Long.MAX_VALUE, (position, bytes, limit, stop) -> {
+        Resource movie = new Resource(Role.PROGRESSIVE, Long.MAX_VALUE, (position, bytes, limit, stop) -> {
             check(!stop.cancelled() && bytes.length == 65536);
             check(position == start + calls[0] * 65536L);
             check(limit == (calls[0]++ == 0 ? 65536 : 1));
@@ -71,7 +130,7 @@ public final class Media3InputTest {
 
     private static void sequential() throws Exception {
         int[] pulls = {0};
-        Resource live = new Resource(-1, (position, bytes, limit, stop) -> {
+        Resource live = new Resource(Role.PROGRESSIVE, -1, (position, bytes, limit, stop) -> {
             check(position == pulls[0] && limit == 4);
             if (++pulls[0] == 4) return -1;
             bytes[0] = (byte) pulls[0];
@@ -94,7 +153,7 @@ public final class Media3InputTest {
 
     private static void failure(Cause cause, String code, Pull pull) throws Exception {
         check(cause.code.equals(code));
-        Resource resource = new Resource(10, (position, buffer, limit, stop) -> {
+        Resource resource = new Resource(Role.PROGRESSIVE, 10, (position, buffer, limit, stop) -> {
             buffer[0] = 1;
             return pull.read(position, buffer, limit, stop);
         });
@@ -113,13 +172,13 @@ public final class Media3InputTest {
     private static void cancellation(boolean revokeGrant) throws Exception {
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch finish = new CountDownLatch(1);
-        Resource blocked = new Resource(-1, (position, buffer, limit, stop) -> {
+        Resource blocked = new Resource(Role.PROGRESSIVE, -1, (position, buffer, limit, stop) -> {
             started.countDown();
             check(stop.await(2000) && finish.await(2, TimeUnit.SECONDS));
             buffer[0] = 42;
             return 1;
         });
-        Resource other = new Resource(1, (position, buffer, limit, stop) -> {
+        Resource other = new Resource(Role.PROGRESSIVE, 1, (position, buffer, limit, stop) -> {
             buffer[0] = 9;
             return 1;
         });
@@ -149,14 +208,14 @@ public final class Media3InputTest {
                 check(input.open(part) == 1);
                 check(sibling.read(out, 0, 1) == 1 && out[0] == 9);
                 // The old pull still holds a slot alongside the two current loads.
-                for (int i = 3; i < 8; i++) scope.open(ROOT + KEY, true, false, 0, -1);
-                refused(BUSY, () -> scope.open(ROOT + KEY, true, false, 0, -1));
+                for (int i = 3; i < 8; i++) scope.open(Role.PROGRESSIVE, ROOT + KEY, true, false, 0, -1);
+                refused(BUSY, () -> scope.open(Role.PROGRESSIVE, ROOT + KEY, true, false, 0, -1));
             }
             finish.countDown();
             waiting.get(2, TimeUnit.SECONDS);
             check(out[0] == (revokeGrant ? 7 : 9) && input.transferred == 0);
             if (!revokeGrant) {
-                scope.open(ROOT + KEY, true, false, 0, -1).close();
+                scope.open(Role.PROGRESSIVE, ROOT + KEY, true, false, 0, -1).close();
                 check(input.read(out, 0, 1) == 1 && input.transferred == 1);
             }
             sibling.close();
@@ -168,9 +227,11 @@ public final class Media3InputTest {
 
     public static void main(String[] args) throws Exception {
         Pull eof = (p, b, n, s) -> -1;
-        refused(INPUT, () -> ControlledMedia.streaming(Map.of("../bad.ts", new Resource(1, eof))));
-        refused(INPUT, () -> ControlledMedia.streaming(Map.of(KEY, new Resource(-2, eof))));
-        refused(INPUT, () -> ControlledMedia.streaming(Map.of(KEY, new Resource(1, null))));
+        refused(INPUT, () -> ControlledMedia.streaming(Map.of("../bad.ts", new Resource(Role.PROGRESSIVE, 1, eof))));
+        refused(INPUT, () -> ControlledMedia.streaming(Map.of(KEY, new Resource(Role.PROGRESSIVE, -2, eof))));
+        refused(INPUT, () -> ControlledMedia.streaming(Map.of(KEY, new Resource(Role.PROGRESSIVE, 1, null))));
+        refused(INPUT, () -> ControlledMedia.streaming(Map.of(KEY, new Resource(null, 1, eof))));
+        hls();
         ranges();
         sequential();
         failure(TRUNCATED, "TVM-SHORT", eof);
@@ -187,6 +248,6 @@ public final class Media3InputTest {
         failure(INTERRUPTED, "TVM-INTERRUPTED", (p, b, n, s) -> { throw new InterruptedException(); });
         cancellation(false);
         cancellation(true);
-        System.out.println("Media3 bounded pulls, ranges, revocation and redaction passed.");
+        System.out.println("Media3 request roles, bounded pulls, ranges, revocation and redaction passed.");
     }
 }

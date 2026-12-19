@@ -18,8 +18,11 @@ final class ControlledMedia implements AutoCloseable {
     private static final int MAX_READERS = 8;
     private static final int CHUNK = 64 * 1024;
 
+    enum Role { PROGRESSIVE, PLAYLIST, SEGMENT }
+
     enum Cause {
         CLOSED("TVM-CLOSED"), METHOD("TVM-METHOD"), HEADERS("TVM-HEADERS"),
+        ROLE("TVM-ROLE"), KEY_REQUEST("TVM-KEY"), LOAD_TYPE("TVM-LOAD"),
         DESTINATION("TVM-SOURCE"), RANGE("TVM-RANGE"), READ("TVM-READ"),
         BUSY("TVM-BUSY"), INPUT("TVM-INPUT"), PULL("TVM-PULL"),
         COUNT("TVM-COUNT"), TRUNCATED("TVM-SHORT"), INTERRUPTED("TVM-INTERRUPTED");
@@ -51,12 +54,26 @@ final class ControlledMedia implements AutoCloseable {
         }
     }
 
+    // The host assigns the role. A filename or a reference in a playlist
+    // cannot give an existing handle a different purpose.
+    static final class Snapshot {
+        final Role role;
+        final byte[] bytes;
+
+        Snapshot(Role role, byte[] bytes) {
+            this.role = role;
+            this.bytes = bytes;
+        }
+    }
+
     static final class Resource {
+        final Role role;
         final long size;
         final Pull pull;
 
         // -1 denotes an unbounded, sequential input.
-        Resource(long size, Pull pull) {
+        Resource(Role role, long size, Pull pull) {
+            this.role = role;
             this.size = size;
             this.pull = pull;
         }
@@ -86,29 +103,33 @@ final class ControlledMedia implements AutoCloseable {
 
     private void register(String name, Resource resource) throws Refused {
         if (name == null || !NAME.matcher(name).matches() || resource == null
-                || resource.pull == null || resource.size == 0 || resource.size < -1) {
+                || resource.role == null || resource.pull == null
+                || resource.size == 0 || resource.size < -1) {
             throw new Refused(Cause.INPUT);
         }
         content.put(ROOT + name, resource);
     }
 
-    ControlledMedia(Map<String, byte[]> resources) throws Refused {
+    ControlledMedia(Map<String, Snapshot> resources) throws Refused {
         checkTable(resources);
         int available = MAX_BYTES;
         try {
-            for (Map.Entry<String, byte[]> entry : resources.entrySet()) {
-                byte[] bytes = entry.getValue();
+            for (Map.Entry<String, Snapshot> entry : resources.entrySet()) {
+                Snapshot input = entry.getValue();
+                if (input == null) throw new Refused(Cause.INPUT);
+                byte[] bytes = input.bytes;
                 if (bytes == null || bytes.length > available) throw new Refused(Cause.INPUT);
                 byte[] snapshot = bytes.clone();
                 snapshots.add(snapshot);
                 available -= snapshot.length;
-                register(entry.getKey(), new Resource(snapshot.length, (position, buffer, limit, stop) -> {
+                Pull copy = (position, buffer, limit, stop) -> {
                     synchronized (ControlledMedia.this) {
                         if (stop.cancelled()) throw new Refused(Cause.CLOSED);
                         System.arraycopy(snapshot, (int) position, buffer, 0, limit);
                         return limit;
                     }
-                }));
+                };
+                register(entry.getKey(), new Resource(input.role, snapshot.length, copy));
             }
         } catch (Refused error) {
             close();
@@ -116,13 +137,14 @@ final class ControlledMedia implements AutoCloseable {
         }
     }
 
-    synchronized Reader open(String target, boolean plainGet, boolean headers,
+    synchronized Reader open(Role role, String target, boolean plainGet, boolean headers,
                              long position, long length) throws Refused {
         if (closed) throw new Refused(Cause.CLOSED);
         if (!plainGet) throw new Refused(Cause.METHOD);
         if (headers) throw new Refused(Cause.HEADERS);
         Resource resource = content.get(target);
         if (resource == null) throw new Refused(Cause.DESTINATION);
+        if (role != resource.role) throw new Refused(Cause.ROLE);
         if (resource.size == -1) {
             if (position != 0 || length != -1) throw new Refused(Cause.RANGE);
         } else if (position < 0 || position > resource.size || length < -1 || length == 0

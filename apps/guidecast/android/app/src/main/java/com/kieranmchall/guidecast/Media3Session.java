@@ -6,7 +6,6 @@ import android.view.Surface;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.util.UnstableApi;
-import androidx.media3.datasource.DataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
@@ -63,10 +62,9 @@ final class Media3Session {
         }
         Start stage = Start.SOURCE_FAILED;
         try {
-            DataSource.Factory data = () -> new Media3Input(scope);
             MediaSource.Factory source = format == Format.HLS
-                    ? new HlsMediaSource.Factory(data)
-                    : new ProgressiveMediaSource.Factory(data);
+                    ? new HlsMediaSource.Factory(type -> new Media3Input(scope, type))
+                    : new ProgressiveMediaSource.Factory(() -> new Media3Input(scope));
             source.setDrmSessionManagerProvider(item -> DrmSessionManager.DRM_UNSUPPORTED);
             source.setLoadErrorHandlingPolicy(new NoRetry());
             stage = Start.ENGINE_FAILED;

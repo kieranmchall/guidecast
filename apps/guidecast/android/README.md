@@ -105,7 +105,16 @@ Media3Session prepares a muted, paused ExoPlayer. Switching the video
 surface keeps the player and media source. Both progressive and HLS
 factories receive only Media3Input. Every open, including child playlists,
 segments and byte ranges, must match an exact registered synthetic resource.
-ControlledMedia registers at most 64 handles per attempt. It refuses
+ControlledMedia registers at most 64 handles per attempt. Each handle
+belongs to one role assigned by the host. Media3 requests HLS playlists
+and segments through separate data sources. A playlist cannot reuse a
+segment or progressive handle, even for a byte range. The request type
+comes from Media3, independently of the filename. A mismatched role
+(TVM-ROLE), HLS key request (TVM-KEY) or unsupported HLS load type
+(TVM-LOAD) fails before a transfer starts. Media3 can create its key
+data source for clear HLS without ever opening it.
+
+ControlledMedia also refuses
 unknown destinations, headers, bodies, methods other than GET and invalid
 ranges before asking for bytes. There is no delegate for network, files or
 content providers. No redirect, license acquisition, fallback or automatic

@@ -3,6 +3,8 @@ package com.kieranmchall.guidecast;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoTimeoutException;
+import com.kieranmchall.guidecast.ControlledMedia.Role;
+import com.kieranmchall.guidecast.ControlledMedia.Snapshot;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -32,8 +34,9 @@ public final class Media3FailureTest {
         boolean failPlayer, failFocus, reenter;
 
         Trial() throws Exception {
-            scope = new ControlledMedia(Map.of("segment.ts", new byte[] {1, 2, 3}));
-            input = scope.open(ControlledMedia.ROOT + "segment.ts", true, false, 0, -1);
+            scope = new ControlledMedia(Map.of("segment.ts",
+                    new Snapshot(Role.SEGMENT, new byte[] {1, 2, 3})));
+            input = scope.open(Role.SEGMENT, ControlledMedia.ROOT + "segment.ts", true, false, 0, -1);
             focus.setForeground(true);
             check(focus.acquire(7) == GRANTED);
             PlaybackFocus.Grant grant = focus.grant(7);

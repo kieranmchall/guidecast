@@ -1,6 +1,7 @@
 package com.kieranmchall.guidecast;
 
 import android.net.Uri;
+import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.BaseDataSource;
 import androidx.media3.datasource.DataSpec;
@@ -11,17 +12,35 @@ import static com.kieranmchall.guidecast.ControlledMedia.*;
 @UnstableApi
 final class Media3Input extends BaseDataSource {
     private final ControlledMedia scope;
+    private final Integer hlsType;
     private ControlledMedia.Reader reader;
     private Uri current;
 
     Media3Input(ControlledMedia scope) {
+        this(scope, null);
+    }
+
+    Media3Input(ControlledMedia scope, Integer hlsType) {
         super(false);
         this.scope = scope;
+        this.hlsType = hlsType;
+    }
+
+    // Media3 creates a key data source even for clear HLS. Refuse the
+    // actual open, before allocating a reader or notifying any listeners.
+    private Role role() throws Refused {
+        if (hlsType == null) return Role.PROGRESSIVE;
+        return switch (hlsType) {
+            case C.DATA_TYPE_MANIFEST -> Role.PLAYLIST;
+            case C.DATA_TYPE_MEDIA -> Role.SEGMENT;
+            case C.DATA_TYPE_DRM -> throw new Refused(Cause.KEY_REQUEST);
+            default -> throw new Refused(Cause.LOAD_TYPE);
+        };
     }
 
     @Override public synchronized long open(DataSpec request) throws Refused {
         if (reader != null) throw new Refused(Cause.BUSY);
-        ControlledMedia.Reader next = scope.open(request.uri.toString(),
+        ControlledMedia.Reader next = scope.open(role(), request.uri.toString(),
                 request.httpMethod == DataSpec.HTTP_METHOD_GET && request.httpBody == null,
                 !request.httpRequestHeaders.isEmpty(), request.position, request.length);
         try {

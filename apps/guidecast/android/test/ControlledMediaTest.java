@@ -46,10 +46,12 @@ public final class ControlledMediaTest {
         String manifest = "#EXTM3U\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n";
         byte[] listing = manifest.getBytes(StandardCharsets.US_ASCII);
         ControlledMedia media = new ControlledMedia(Map.of(
-                "index.m3u8", listing, "segment.ts", source));
+                "index.m3u8", new Snapshot(Role.PLAYLIST, listing),
+                "segment.ts", new Snapshot(Role.SEGMENT, source)));
         Arrays.fill(source, (byte) 0);
+        refused(ROLE, () -> media.open(Role.SEGMENT, ROOT + "index.m3u8", true, false, 0, -1));
         String segment = ROOT + "segment.ts";
-        ControlledMedia.Reader playlist = media.open(ROOT + "index.m3u8", true, false, 0, -1);
+        ControlledMedia.Reader playlist = media.open(Role.PLAYLIST, ROOT + "index.m3u8", true, false, 0, -1);
         byte[] out = new byte[listing.length];
         check(playlist.read(out, 0, out.length) == listing.length && Arrays.equals(out, listing));
         check(playlist.read(out, 0, 1) == -1);
@@ -60,23 +62,26 @@ public final class ControlledMediaTest {
                 "data:private-marker", ROOT + "../segment.ts", ROOT + "other.ts",
                 segment + "?private-marker", segment + "#private-marker",
                 ROOT + "private-marker%2fsegment.ts")) {
-            refused(DESTINATION, () -> media.open(target, true, false, 0, -1));
+            refused(DESTINATION, () -> media.open(Role.SEGMENT, target, true, false, 0, -1));
         }
-        refused(METHOD, () -> media.open(segment, false, false, 0, -1));
-        refused(HEADERS, () -> media.open(segment, true, true, 0, -1));
-        refused(INPUT, () -> new ControlledMedia(Map.of("a.ts", new byte[2097153])));
-        refused(INPUT, () -> new ControlledMedia(Map.of("../file", new byte[1])));
+        refused(METHOD, () -> media.open(Role.SEGMENT, segment, false, false, 0, -1));
+        refused(HEADERS, () -> media.open(Role.SEGMENT, segment, true, true, 0, -1));
+        refused(INPUT, () -> new ControlledMedia(Map.of(
+                "a.ts", new Snapshot(Role.SEGMENT, new byte[2097153]))));
+        refused(INPUT, () -> new ControlledMedia(Map.of(
+                "../file", new Snapshot(Role.SEGMENT, new byte[1]))));
+        refused(INPUT, () -> new ControlledMedia(Map.of("a.ts", new Snapshot(null, new byte[1]))));
         for (long[] range : new long[][] {{-1, 1}, {0, 0}, {0, -2}, {2, 4},
                 {6, -1}, {Long.MAX_VALUE, 2}, {2, Long.MAX_VALUE}}) {
-            refused(RANGE, () -> media.open(segment, true, false, range[0], range[1]));
+            refused(RANGE, () -> media.open(Role.SEGMENT, segment, true, false, range[0], range[1]));
         }
-        ControlledMedia.Reader reader = media.open(segment, true, false, 1, 3);
+        ControlledMedia.Reader reader = media.open(Role.SEGMENT, segment, true, false, 1, 3);
         check(reader.remaining() == 3 && reader.read(out, 0, 0) == 0);
         refused(READ, () -> reader.read(out, 1, Integer.MAX_VALUE));
         check(reader.read(out, 0, 2) == 2 && out[0] == 2 && out[1] == 3);
         check(reader.read(out, 2, 8) == 1 && out[2] == 4);
         check(reader.read(out, 0, 1) == -1);
-        ControlledMedia.Reader active = media.open(segment, true, false, 0, -1);
+        ControlledMedia.Reader active = media.open(Role.SEGMENT, segment, true, false, 0, -1);
         Platform platform = new Platform();
         List<Long> lost = new ArrayList<>();
         PlaybackFocus focus = new PlaybackFocus(platform, lost::add);
@@ -89,7 +94,7 @@ public final class ControlledMediaTest {
         check(focus.acquire(1) == GRANTED);
         check(first != focus.grant(1) && !first.bind(() -> {}));
         refused(CLOSED, () -> active.read(out, 0, 1));
-        refused(CLOSED, () -> media.open(segment, true, false, 0, -1));
+        refused(CLOSED, () -> media.open(Role.SEGMENT, segment, true, false, 0, -1));
         stale.run();
         check(lost.isEmpty() && focus.grant(1) != null);
         platform.lost.run();
