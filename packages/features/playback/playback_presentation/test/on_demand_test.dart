@@ -1089,6 +1089,8 @@ void main() {
               ? 'Access to this episode is restricted.'
               : 'Access to this movie is restricted.',
           OnDemandPhase.unsupported: 'Unsupported video format.',
+          OnDemandPhase.videoConversion:
+              'Video output failed (VIDEO-CONVERSION). Retry playback or exit.',
           OnDemandPhase.videoDraw:
               'Video output failed (VIDEO-DRAW). Retry playback or exit.',
           OnDemandPhase.subtitleTimeout:
@@ -1130,6 +1132,7 @@ void main() {
           }
           final recoverable = const {
             OnDemandPhase.videoDraw,
+            OnDemandPhase.videoConversion,
             OnDemandPhase.subtitleOff,
             OnDemandPhase.subtitleOffUnconfirmed,
             OnDemandPhase.subtitleTimeout,

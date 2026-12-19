@@ -30,6 +30,7 @@ enum PlayerFailure {
   videoRenderer,
   videoSurface,
   videoDraw,
+  videoConversion,
   videoOutput,
   subtitleOff,
   subtitleOffUnconfirmed,

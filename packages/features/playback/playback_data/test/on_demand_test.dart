@@ -131,34 +131,37 @@ void main() {
     },
   );
 
-  test('an output failure cannot report a completed movie', () async {
-    final db = MemoryDatabase();
-    addTearDown(db.close);
-    db.beginSection(LibraryKind.movies)
-      ..stage([ListingRow('1', 'Film')])
-      ..commit();
-    final vault = FakeVaultStore().open(VaultAccount.generate());
-    addTearDown(vault.close);
-    await vault.replace(
-      ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
-    );
-    final driver = ScriptedPlayer();
-    addTearDown(driver.dispose);
-    final session = XtreamOnDemandSession(driver, db, vault, OriginPolicy());
-    addTearDown(session.stop);
-    final phases = session.play(
-      const OnDemandTarget('1', 'Film', format: 'mp4'),
-      () => true,
-    );
-    final result = await phases.map((p) {
-      if (p.phase == OnDemandPhase.playing)
-        driver.interrupt(PlayerFailure.videoDraw);
-      return p.phase;
-    }).toList();
-    expect(result.last.videoProblem?.code, 'VIDEO-DRAW');
-    expect(result, isNot(contains(OnDemandPhase.ended)));
-    expect(driver.commands, ['open', 'stop']);
-  });
+  for (final (reason, code) in [
+    (PlayerFailure.videoDraw, 'VIDEO-DRAW'),
+    (PlayerFailure.videoConversion, 'VIDEO-CONVERSION'),
+  ])
+    test('an output failure $code cannot report a completed movie', () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Film')])
+        ..commit();
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+      );
+      final driver = ScriptedPlayer();
+      addTearDown(driver.dispose);
+      final session = XtreamOnDemandSession(driver, db, vault, OriginPolicy());
+      addTearDown(session.stop);
+      final phases = session.play(
+        const OnDemandTarget('1', 'Film', format: 'mp4'),
+        () => true,
+      );
+      final result = await phases.map((p) {
+        if (p.phase == OnDemandPhase.playing) driver.interrupt(reason);
+        return p.phase;
+      }).toList();
+      expect(result.last.videoProblem?.code, code);
+      expect(result, isNot(contains(OnDemandPhase.ended)));
+      expect(driver.commands, ['open', 'stop']);
+    });
 
   test(
     'resume failures preserve the checkpoint and release the tune',

@@ -364,7 +364,7 @@ void main() {
           ('movies', 'Item 1', red),
           ('series', 'Item 2', navy),
         ]) {
-          final row = find.widgetWithText(GcShelf, 'Recently added $shelf');
+          final row = find.widgetWithText(GcResultRow, 'Recently added $shelf');
           await tester.ensureVisible(row);
           await tester.pumpAndSettle();
           await verifyCard(label, colour, inRow: row, evidence: 'home-$shelf');

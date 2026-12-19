@@ -143,16 +143,94 @@ void positionCaptionsFor(PlayerEngine player, double? bottom) {
       : (bottom * _captionBottom).floor().clamp(0, _captionBottom);
 }
 
-/// Private to this package. Only the Flutter bridge subscribes to frames.
-Stream<Frame?> framesFor(PlayerEngine player) {
+/// Only an attached software picture applies backpressure. A passive
+/// observer (for example, the diagnostics harness) never owes a reply.
+final class SoftwareDelivery {
+  SoftwareDelivery({Duration Function()? now}) {
+    final clock = Stopwatch()..start();
+    _now = now ?? () => clock.elapsed;
+  }
+
+  // An absent completion cannot stall rendering or block input indefinitely.
+  static const deadline = Duration(milliseconds: 125);
+  late final Duration Function() _now;
+  int _displays = 0;
+  Uint8List? _pending;
+  // Weak keys identify in-flight and queued frames without retaining any
+  // old raster. A newer draw is still valid until seek, stop or retune.
+  final _epochs = Expando<Object>();
+  Object _epoch = Object();
+
+  bool valid(Uint8List pixels) => identical(_epochs[pixels], _epoch);
+  Duration _sent = Duration.zero;
+
+  void attach([Uint8List? replay]) {
+    _displays++;
+    if (replay != null && valid(replay) && _pending == null) sent(replay);
+  }
+
+  void detach() {
+    if (--_displays == 0) _pending = null;
+  }
+
+  void sent(Uint8List pixels) {
+    _epochs[pixels] = _epoch;
+    if (_displays == 0) return;
+    _pending = pixels;
+    _sent = _now();
+  }
+
+  // Each software draw has a distinct buffer. A late release from a
+  // previous picture or tune must never release its successor.
+  bool complete(Uint8List pixels) {
+    if (!identical(_pending, pixels)) return false;
+    _pending = null;
+    return true;
+  }
+
+  void reset() {
+    _pending = null;
+    _epoch = Object();
+  }
+
+  bool defer({required bool playing, required bool redraw}) {
+    if (_pending == null || !playing || redraw) return false;
+    return _now() - _sent < deadline;
+  }
+}
+
+bool validFor(PlayerEngine player, Uint8List pixels) =>
+    (player as _Engine)._delivery.valid(pixels);
+
+void completeFor(
+  PlayerEngine player,
+  Uint8List pixels, {
+  required bool failed,
+}) {
+  final engine = player as _Engine;
+  engine._delivery.complete(pixels);
+  // One consumer completing (or going away) must not mask failure of the
+  // same current picture on a second display, including a paused replay.
+  if (!failed || !identical(engine._latest?.rgba, pixels)) return;
+  final tune = engine._currentPlayback?.tune;
+  if (tune == null || !tune.active) return;
+  // The native output reason remains available independently.
+  engine.fail(tune, PlayerFailure.videoConversion);
+}
+
+Stream<Frame?> framesFor(PlayerEngine player, {bool display = false}) {
   final engine = player as _Engine;
   return Stream<Frame?>.multi((controller) {
+    if (display) engine._delivery.attach(engine._latest?.rgba);
     controller.add(engine._latest);
     final subscription = engine._frames.stream.listen(
       controller.add,
       onDone: controller.close,
     );
-    controller.onCancel = subscription.cancel;
+    controller.onCancel = () {
+      if (display) engine._delivery.detach();
+      return subscription.cancel();
+    };
   });
 }
 
@@ -221,6 +299,7 @@ final class _Engine extends SessionPlayer
   final OriginPolicy _policy;
   final bool _silent;
   final _frames = StreamController<Frame?>.broadcast();
+  final _delivery = SoftwareDelivery();
   Frame? _latest;
   // A renderer lost mid-stream may disable the last active track. Only the
   // next explicit open uses this fallback, and it never initiates a request.
@@ -269,6 +348,7 @@ final class _Engine extends SessionPlayer
 
   @override
   void release() {
+    _delivery.reset();
     _currentPlayback?.close();
     _currentPlayback = null;
     _latest = null;
@@ -302,6 +382,10 @@ final class _Engine extends SessionPlayer
   @override
   void setPosition(Duration position) {
     _send(1, position.inMilliseconds);
+    // Keep an already presented image until the replacement arrives, but
+    // never replay or finish a pre-seek software conversion.
+    if (_latest?.rgba != null) _latest = null;
+    _delivery.reset();
     _diagnostics?._seek++;
     _diagnostics?._delegatedRange = null;
     _diagnostics?._seekAccepted = null;
@@ -1115,6 +1199,13 @@ final class _Playback {
         diagnostics?.onFirstFrame?.call(id);
       return;
     }
+    // Leave mpv's pending update intact for the next poll. Controls,
+    // input, observations, recovery and the GPU path continue as usual.
+    if (engine._delivery.defer(
+      playing: _phase == PlaybackPhase.playing && !_recovery.waiting,
+      redraw: _resized,
+    ))
+      return;
     // Bound CPU work only when a Mac cannot use the GPU. Keep original
     // stream metadata in _observeVideo, including the actual resolution.
     if (Platform.isMacOS &&
@@ -1141,9 +1232,12 @@ final class _Playback {
       if (!_recovery.present(fresh: fresh)) return;
       if (!_pictures.present(fresh: fresh)) return;
       engine._diagnostics?._frames = _pictures.decoded;
+      final pixels = Uint8List.fromList(_pixels.asTypedList(length));
+      // Reserve before asynchronous stream delivery, not on receipt.
+      engine._delivery.sent(pixels);
       engine._latest = (
         textureId: null,
-        rgba: Uint8List.fromList(_pixels.asTypedList(length)),
+        rgba: pixels,
         sourceColumns: sourceW,
         sourceRows: sourceH,
         columns: w,
