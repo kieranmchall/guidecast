@@ -149,6 +149,22 @@ public final class Media3FailureTest {
             }
         }
         check(seen.size() == EXPECTED.size() * 2);
+        for (boolean ready : new boolean[] {false, true}) {
+            Trial trial = new Trial();
+            if (ready) trial.listener.onPlaybackStateChanged(Player.STATE_READY);
+            Media3Failure detach = trial.fail(PlaybackException.ERROR_CODE_TIMEOUT,
+                    new ExoTimeoutException(ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE));
+            check(detach.cause == Media3Failure.Cause.DETACH_SURFACE_TIMEOUT);
+            check(detach.code().equals(ready ? "TVR73" : "TVP73") && seen.add(detach.code()));
+            Trial unknownOperation = new Trial();
+            if (ready) unknownOperation.listener.onPlaybackStateChanged(Player.STATE_READY);
+            Media3Failure generic = unknownOperation.fail(PlaybackException.ERROR_CODE_TIMEOUT,
+                    new ExoTimeoutException(945789));
+            check(generic.cause == Media3Failure.Cause.TIMEOUT);
+            check(generic.code().equals(ready ? "TVR18" : "TVP18"));
+        }
+        check(new Trial().fail(4001, new ExoTimeoutException(
+                ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE)).code().equals("TVP41"));
         check(seen.size() == (Media3Failure.Cause.values().length - 1) * 2);
         check(new Trial().fail(3002, null).code().equals("TVP32"));
         check(new Trial().fail(4001, null).code().equals("TVP41"));

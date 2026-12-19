@@ -220,6 +220,8 @@ final class Media3Session {
                 if (paused.result() != Result.ACCEPTED) return paused;
             }
             player.setVideoSurface(surface);
+            // A reentrant terminal callback owns the failure and cleanup.
+            if (!active()) return reply(Result.CLOSED);
             attached = surface != null;
             return reply(Result.ACCEPTED);
         } catch (RuntimeException failure) {

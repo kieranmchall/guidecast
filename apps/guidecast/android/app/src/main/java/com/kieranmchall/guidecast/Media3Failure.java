@@ -73,6 +73,7 @@ final class Media3Failure {
         DRM_LICENSE_EXPIRED(ERROR_CODE_DRM_LICENSE_EXPIRED, "68"),
         VIDEO_FRAME_PROCESSOR_INIT_FAILED(ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED, "71"),
         VIDEO_FRAME_PROCESSING_FAILED(ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED, "72"),
+        DETACH_SURFACE_TIMEOUT(null, "73"),
         UNKNOWN(null, "99");
 
         private final Integer nativeCode;
@@ -83,9 +84,16 @@ final class Media3Failure {
             this.suffix = suffix;
         }
 
-        static Cause from(int code) {
+        static Cause from(PlaybackException error) {
+            // Media3 reports a timed-out surface switch via onPlayerError
+            // inside setVideoSurface. The method itself can return normally.
+            if (error.errorCode == ERROR_CODE_TIMEOUT
+                    && error.getCause() instanceof ExoTimeoutException timeout
+                    && timeout.timeoutOperation == ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE) {
+                return DETACH_SURFACE_TIMEOUT;
+            }
             for (Cause cause : values()) {
-                if (cause.nativeCode != null && cause.nativeCode == code) return cause;
+                if (cause.nativeCode != null && cause.nativeCode == error.errorCode) return cause;
             }
             return UNKNOWN;
         }
@@ -168,7 +176,7 @@ final class Media3Failure {
             }
             if (terminal) return;
             terminal = true;
-            Cause cause = Cause.from(error.errorCode);
+            Cause cause = Cause.from(error);
             ControlledMedia.Cause refusal = sourceCause(error);
             grant.finishLater(cancel, post, cleanup ->
                     report.accept(new Media3Failure(stage, cause, refusal, cleanup)));

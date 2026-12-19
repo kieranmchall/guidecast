@@ -3,6 +3,7 @@ package androidx.media3.exoplayer;
 import android.content.Context;
 import android.view.Surface;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.source.MediaSource;
 import java.util.concurrent.LinkedBlockingDeque;
@@ -37,6 +38,7 @@ public final class ExoPlayer implements Player {
     public long duration = 12000, position;
     public int state = STATE_IDLE;
     public Surface surface;
+    public boolean detachTimeout, releaseTimeout;
     public MediaItem item;
 
     private ExoPlayer(MediaSource.Factory source) { this.source = source; }
@@ -48,7 +50,14 @@ public final class ExoPlayer implements Player {
     }
     public void addListener(Listener value) { call("listen"); listener = value; }
     public void setPlayWhenReady(boolean value) { call("intent"); intent = value; }
-    public void setVideoSurface(Surface value) { call("surface"); surface = value; }
+    public void setVideoSurface(Surface value) {
+        call("surface");
+        if (detachTimeout && surface != null && surface != value) {
+            listener.onPlayerError(new PlaybackException(PlaybackException.ERROR_CODE_TIMEOUT,
+                    new ExoTimeoutException(ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE)));
+        }
+        surface = value;
+    }
     public void setMediaItem(MediaItem value) { call("item"); item = value; }
     public void prepare() { call("prepare"); transition(STATE_BUFFERING); }
     public void play() { call("play"); intent = true; }
@@ -68,6 +77,10 @@ public final class ExoPlayer implements Player {
 
     public void release() {
         call("release");
+        if (releaseTimeout) {
+            listener.onPlayerError(new PlaybackException(PlaybackException.ERROR_CODE_TIMEOUT,
+                    new ExoTimeoutException(ExoTimeoutException.TIMEOUT_OPERATION_RELEASE)));
+        }
         if (listener != null) transition(STATE_ENDED);
         if (releaseFails) throw new IllegalStateException("private-marker");
     }

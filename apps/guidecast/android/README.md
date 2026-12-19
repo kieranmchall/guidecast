@@ -175,7 +175,11 @@ TVP identifies errors while preparing. TVR identifies errors after the
 first ready event, even during later buffering. Readiness alone establishes
 neither playback nor visible frames. Each pinned Media3 cause has a stable
 two-digit suffix. Examples include 32 for a malformed manifest, 41 for
-decoder startup and 52 for an audio write. Unknown causes use 99 while
+decoder startup and 52 for an audio write. TVP73 and TVR73 identify a
+timeout detaching the old video surface. The surface command can return
+closed immediately. The deferred terminal event carries the cause and
+any separate release failure. Other timeout operations retain TVP18 or
+TVR18. Unknown causes use 99 while
 preserving the stage. Typed input refusals retain their separate TVM code.
 Native exception text, raw error numbers and addresses stay out of the event.
 The JVM fixture injects callbacks for both phases and simulates stale and

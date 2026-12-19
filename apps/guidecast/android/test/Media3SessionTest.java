@@ -161,6 +161,31 @@ public final class Media3SessionTest extends MethodChannel implements PlaybackFo
         }
     }
 
+    private static void surfaceTimeout(boolean ready, boolean replace) throws Exception {
+        Media3SessionTest trial = new Media3SessionTest(MOVIE, 100);
+        ExoPlayer player = trial.start();
+        if (ready) player.transition(Player.STATE_READY);
+        player.detachTimeout = true;
+        player.releaseTimeout = replace;
+        Media3Session.Reply reply = trial.session.surface(replace ? new Surface() : null);
+        check(reply.result() == CLOSED && reply.cleanup() == null);
+        check(!player.calls.contains("release") && trial.focus.acquire(7) == CLEANUP_PENDING);
+        check(trial.errors.isEmpty() && trial.abandoned == 0);
+        player.transition(Player.STATE_ENDED);
+        player.listener.onPlayerError(new PlaybackException(4001, null));
+        trial.closed();
+        trial.context.getMainLooper().remove().run();
+        check(trial.context.getMainLooper().isEmpty() && trial.abandoned == 1);
+        check(player.calls.contains("release") && trial.errors.size() == 1 && trial.ends.isEmpty());
+        Media3Failure failure = trial.errors.get(0);
+        check(failure.cause == Media3Failure.Cause.DETACH_SURFACE_TIMEOUT);
+        check(failure.code().equals(ready ? "TVR73" : "TVP73"));
+        check(!failure.toString().contains("private-marker") && !reply.toString().contains("private-marker"));
+        check(failure.cleanup == (replace ? PlaybackFocus.Cleanup.PLAYER : PlaybackFocus.Cleanup.CLEAN));
+        check(replace == "TVM-RELEASE".equals(failure.playerCleanupCode()));
+        check(trial.focus.acquire(7) == (replace ? CLEANUP_FAILED : GRANTED));
+    }
+
     private static void terminal(boolean error) throws Exception {
         Media3SessionTest trial = new Media3SessionTest(MKV, 200);
         ExoPlayer player = trial.start();
@@ -230,6 +255,10 @@ public final class Media3SessionTest extends MethodChannel implements PlaybackFo
         ended.closed();
         check(ended.focus.grant(7) != null);
         lifecycle();
+        for (boolean ready : new boolean[] {false, true}) {
+            surfaceTimeout(ready, false);
+            surfaceTimeout(ready, true);
+        }
         terminal(true);
         terminal(false);
         failed("factory", "TVM-FACTORY");
