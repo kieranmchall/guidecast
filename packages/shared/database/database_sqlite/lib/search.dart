@@ -287,6 +287,12 @@ List<LibraryMatch> _titles(
 /// admits candidates, including possible matches across a separator.
 /// The original title, access and slot predicates still decide every hit.
 void _indexProgrammes(Database db, String source) {
+  // WITHOUT ROWID uses SQLite index pages. On a default 4096-byte page
+  // a payload above 1002 bytes needs an overflow read for every station.
+  // Allow 16 bytes for the record header, serial types and block number.
+  final page = db.select('PRAGMA page_size').single['page_size'] as int;
+  final local = (page - 12) * 64 ~/ 255 - 23;
+  final overhead = 16 + utf8.encode(source).length;
   db.execute('DELETE FROM guide_search WHERE source=?', [source]);
   final rows = db.prepare('''
     SELECT channel,title FROM guide_entries WHERE source=?
@@ -296,19 +302,35 @@ void _indexProgrammes(Database db, String source) {
   try {
     final titles = <String>[];
     String? channel;
-    var block = 0;
+    var block = 0, used = 0, budget = 0;
     void flush() {
       if (titles.isEmpty) return;
       insert.execute([source, channel, block++, titles.join('\n')]);
       titles.clear();
+      used = 0;
     }
 
     final cursor = rows.selectCursor([source]);
     while (cursor.moveNext()) {
       final row = cursor.current;
-      if (channel != row['channel'] || titles.length == 128) flush();
-      channel = row['channel'] as String;
-      titles.add((row['title'] as String).toLowerCase());
+      if (channel != row['channel']) {
+        flush();
+        channel = row['channel'] as String;
+        final key = overhead + utf8.encode(channel).length;
+        // Very wide keys would otherwise be copied once per short title.
+        // Prefer bounded overflow to amplifying a large station identifier.
+        budget = key > local ~/ 2 ? page : local - key;
+      }
+      final folded = (row['title'] as String).toLowerCase();
+      final bytes = utf8.encode(folded).length;
+      // Count the newline too. Keep even an oversized title whole so an
+      // exact substring can never be split across two candidate blocks.
+      if (titles.length == 128 ||
+          (titles.isNotEmpty && used + 1 + bytes > budget)) {
+        flush();
+      }
+      used += titles.isEmpty ? bytes : bytes + 1;
+      titles.add(folded);
     }
     flush();
   } finally {

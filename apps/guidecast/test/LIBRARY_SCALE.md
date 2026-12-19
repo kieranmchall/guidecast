@@ -99,6 +99,19 @@ source precedence, access and duplicate checks all happen before paging.
 The projection adds storage and one streaming pass at upgrade or publication.
 Reset, extra-guide removal and failed publications cover it transactionally.
 
+The `guide_search` table uses SQLite index pages. With a default 4096-byte
+page, payloads above 1002 bytes spill onto overflow pages. In the synthetic
+fixture the refresh suffix expands each station's 50 folded titles from
+849–850 to 1049–1050 UTF-8 bytes. Keeping them together added 20,000
+overflow pages. The index builder now budgets for the folded text, newline
+separators, key and record header. The refreshed fixture fits in 40,000
+blocks with no overflow pages, checked with SQLite `dbstat` on Linux.
+A single long title stays intact. When a key alone would occupy over half
+the budget, a page-sized text limit avoids repeating the key for every
+short title. Both cases may still use overflow pages. Existing installations
+pick up the new layout on the next successful guide refresh for each
+source. The stored format and query are unchanged.
+
 ## Signed-in app in release mode
 
 Use a Linux x86-64 Flutter SDK with release artifacts, GTK 3, OpenGL ES 2, a

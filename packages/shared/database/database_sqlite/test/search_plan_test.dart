@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:database_core/database_core.dart';
@@ -95,6 +96,111 @@ void main() {
       );
       expect(titles, contains('SEARCH c USING INDEX'));
       expect(titles, isNot(contains('USE TEMP B-TREE')));
+    },
+  );
+
+  test(
+    'refresh packs complete folded titles into local index records',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('guidecast_packing_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/library.sqlite';
+      final db = openLocalDatabase(path);
+      addTearDown(db.close);
+      final inspect = sqlite3.open(path);
+      addTearDown(inspect.close);
+      final at = DateTime.utc(2027);
+      final unicode = '站' * 20;
+      final wide = '局' * 512;
+      final long = '${'畫' * 512}Final';
+      final fixtures = {
+        's10000': [
+          for (var i = 1; i <= 50; i++)
+            'Programme ${i.toString().padLeft(6, '0')} new',
+        ],
+        unicode: [
+          for (var i = 1; i <= 60; i++)
+            'Été Œuvre 劇 ${i.toString().padLeft(2, '0')}',
+        ],
+        'mixed': ['Before', long, 'After'],
+        'short': List.filled(129, 'X'),
+        wide: List.filled(129, 'Wide'),
+      };
+      db.beginSection(LibraryKind.live)
+        ..stage([
+          for (final (i, channel) in fixtures.keys.indexed)
+            ListingRow(i.toString(), 'Channel', guideId: channel),
+        ])
+        ..commit();
+      db.beginGuide(GuideSource.provider)
+        ..stage([
+          GuideStation('s10000'),
+          GuideInterval(
+            's10000',
+            at,
+            at.add(const Duration(minutes: 1)),
+            'Old',
+          ),
+        ])
+        ..commit(at.subtract(const Duration(days: 1)));
+      final load = db.beginGuide(GuideSource.provider);
+      for (final MapEntry(key: channel, value: titles) in fixtures.entries) {
+        load.stage([
+          GuideStation(channel),
+          for (final (index, title) in titles.indexed)
+            GuideInterval(
+              channel,
+              at.add(Duration(minutes: index)),
+              at.add(Duration(minutes: index + 1)),
+              title,
+            ),
+        ]);
+      }
+      load.commit(at);
+      final pageSize =
+          inspect.select('PRAGMA page_size').single['page_size'] as int;
+      final local = ((pageSize - 12) * 64 ~/ 255) - 23;
+      for (final MapEntry(key: channel, value: titles) in fixtures.entries) {
+        final blocks = inspect
+            .select(
+              'SELECT folded FROM guide_search WHERE channel=? ORDER BY block',
+              [channel],
+            )
+            .map((row) => row['folded'] as String)
+            .toList();
+        expect(
+          blocks.join('\n'),
+          titles.map((title) => title.toLowerCase()).join('\n'),
+        );
+        if (channel == wide) {
+          expect(blocks, hasLength(2));
+          continue;
+        }
+        final keyBytes = utf8.encode('provider$channel').length;
+        for (final block in blocks) {
+          expect(block.split('\n').length, lessThanOrEqualTo(128));
+          if (block != long.toLowerCase()) {
+            expect(
+              utf8.encode(block).length + keyBytes + 16,
+              lessThanOrEqualTo(local),
+            );
+          }
+        }
+        if (channel == 'mixed' &&
+            utf8.encode(long).length + keyBytes + 16 > local) {
+          expect(blocks, contains(long.toLowerCase()));
+        }
+      }
+      Future<List<String>> read(String term) async => (await db.search.read(
+        term,
+        offset: 0,
+        limit: 7,
+      )).programmes.map((hit) => hit.title).toList();
+      expect(await read('old'), isEmpty);
+      expect(await read('000050 new'), [fixtures['s10000']!.last]);
+      expect(await read('œuvre 劇 60'), [fixtures[unicode]!.last]);
+      expect(await read('畫final'), [long]);
+      expect(await read('after'), ['After']);
     },
   );
 
