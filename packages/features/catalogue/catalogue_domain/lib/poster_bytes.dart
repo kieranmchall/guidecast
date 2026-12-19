@@ -48,8 +48,9 @@ PosterCause? _inspectPoster(Uint8List bytes) {
         data.getUint16(28, Endian.little) != 24 ||
         data.getUint32(30, Endian.little) != 0)
       return bad;
-    final width = data.getInt32(18, Endian.little);
-    final height = data.getInt32(22, Endian.little).abs();
+    const columnsAt = 18, rowsAt = 22;
+    final width = data.getInt32(columnsAt, Endian.little);
+    final height = data.getInt32(rowsAt, Endian.little).abs();
     if (width <= 0 || height == 0 || width > n || height > n) return bad;
     return 54 + ((width * 3 + 3) & ~3) * height == n ? null : bad;
   }
