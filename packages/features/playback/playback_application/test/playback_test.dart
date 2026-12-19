@@ -339,33 +339,108 @@ void main() {
       });
     });
   }
+  test('a fresh window ends on playback, fallback or a different channel', () {
+    fakeAsync((time) {
+      for (final event in [LiveEvent.playing, LiveEvent.incompatible, null]) {
+        final source = _Transport();
+        final live = PlaybackSession(source);
+        live.tune(channel);
+        source.attempts.single.add(LiveEvent.playing);
+        time.flushMicrotasks();
+        source.streamProblem = const StreamProblem(
+          StreamOperation.refresh,
+          StreamStage.response,
+          StreamCause.emptyRedirect,
+        );
+        source.attempts.single.add(LiveEvent.redirectBlocked);
+        time.flushMicrotasks();
+        live.retry();
+        expect(source.edgeRequests, 1);
+        if (event == null) {
+          live.tune(LiveChannel('2'));
+        } else {
+          source.attempts.last.add(event);
+          if (event == LiveEvent.playing) {
+            source.attempts.last.add(LiveEvent.interrupted);
+          }
+          time.elapse(const Duration(seconds: 1));
+        }
+        expect(source.calls, hasLength(3));
+        expect(source.edgeRequests, 1);
+        expect(
+          source.calls.last,
+          event == LiveEvent.incompatible
+              ? LiveFormat.transportStream
+              : LiveFormat.hls,
+        );
+        live.dispose();
+      }
+    });
+  });
   for (final operation in [StreamOperation.open, StreamOperation.refresh]) {
     for (final cause in [
       StreamCause.missingRedirect,
       StreamCause.emptyRedirect,
     ]) {
+      final refresh = operation == StreamOperation.refresh;
+      PlaybackSession failLocation(FakeAsync time, _Restricted source) {
+        final live = PlaybackSession(source);
+        live.tune(channel);
+        if (refresh) {
+          source.attempts.single.add(LiveEvent.playing);
+          time.flushMicrotasks();
+        }
+        source.streamProblem = StreamProblem(
+          operation,
+          StreamStage.response,
+          cause,
+        );
+        source.attempts.single.add(LiveEvent.redirectBlocked);
+        time.elapse(const Duration(minutes: 1));
+        expect(live.status, LiveStatus.failed);
+        expect(live.streamProblem?.cause, cause);
+        expect(source.active, isFalse);
+        expect(source.calls, [LiveFormat.hls]);
+        return live;
+      }
+
+      test('focus denial preserves the retry window for $operation $cause', () {
+        fakeAsync((time) {
+          for (final relock in [false, true]) {
+            final source = _Restricted();
+            final live = failLocation(time, source);
+            live.retry();
+            expect(source.edgeRequests, refresh ? 1 : 0);
+            source.audioFocusProblem = AudioFocusProblem.denied;
+            source.attempts.last.add(LiveEvent.failed);
+            time.elapse(const Duration(minutes: 1));
+            expect(live.status, LiveStatus.failed);
+            expect(live.audioFocusProblem?.code, 'FOCUS-DENIED');
+            expect(live.streamProblem, isNull);
+            expect(live.reconnectProblem, isNull);
+            expect(source.calls, hasLength(2));
+            expect(source.active, isFalse);
+            source.audioFocusProblem = null;
+            if (relock) source.failure = LiveAccessFailure.unavailable;
+            live.retry();
+            expect(source.calls, hasLength(relock ? 2 : 3));
+            expect(source.edgeRequests, refresh ? (relock ? 1 : 2) : 0);
+            expect(
+              live.status,
+              relock ? LiveStatus.blocked : LiveStatus.loading,
+            );
+            expect(live.audioFocusProblem, isNull);
+            expect(live.streamProblem, isNull);
+            expect(live.reconnectProblem, isNull);
+            live.dispose();
+          }
+        });
+      });
       test('only explicit retry rechecks access after $operation $cause', () {
         fakeAsync((time) {
           for (final relock in [false, true]) {
             final source = _Restricted();
-            final live = PlaybackSession(source);
-            live.tune(channel);
-            final refresh = operation == StreamOperation.refresh;
-            if (refresh) {
-              source.attempts.single.add(LiveEvent.playing);
-              time.flushMicrotasks();
-            }
-            source.streamProblem = StreamProblem(
-              operation,
-              StreamStage.response,
-              cause,
-            );
-            source.attempts.single.add(LiveEvent.redirectBlocked);
-            time.elapse(const Duration(minutes: 1));
-            expect(live.status, LiveStatus.failed);
-            expect(live.streamProblem?.cause, cause);
-            expect(source.active, isFalse);
-            expect(source.calls, [LiveFormat.hls]);
+            final live = failLocation(time, source);
             if (relock) source.failure = LiveAccessFailure.unavailable;
             live.retry();
             live.retry();
