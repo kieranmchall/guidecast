@@ -1133,7 +1133,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   await tap(play);
   await choose(_caption);
   expect(player.attached, _digest);
-  await controls.activate();
+  await controls.openOptions();
   await tap('Subtitle timing');
   await controls.activate();
   const earlier = Duration(milliseconds: -100);

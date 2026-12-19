@@ -325,6 +325,16 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
     _bloc.add(_OverlayIntent.enter);
   }
 
+  // Visiting the timeline from a submenu launcher should return there on
+  // Down. A direct seek from the picture still opens the primary action.
+  FocusNode? _timelineOrigin;
+  void _rememberOption() {
+    final focused = FocusManager.instance.primaryFocus;
+    if (focused != widget.timeline?.controller.focus) {
+      _timelineOrigin = focused == widget.returnFocus ? focused : null;
+    }
+  }
+
   bool _keysHeld = false, _seeking = false;
   void _activity() {
     if (!_bloc.isClosed) {
@@ -351,6 +361,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     widget.timeline?.controller.addListener(_timelineChanged);
+    FocusManager.instance.addListener(_rememberOption);
     WidgetsBinding.instance.addObserver(this);
     _announce();
     // A refusal can arrive before the modal's first frame.
@@ -362,6 +373,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   void didUpdateWidget(PlaybackOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.timeline?.controller != widget.timeline?.controller) {
+      _timelineOrigin = null;
       oldWidget.timeline?.controller.removeListener(_timelineChanged);
       widget.timeline?.controller.addListener(_timelineChanged);
       _timelineChanged();
@@ -431,6 +443,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   @override
   void dispose() {
     widget.timeline?.controller.removeListener(_timelineChanged);
+    FocusManager.instance.removeListener(_rememberOption);
     WidgetsBinding.instance.removeObserver(this);
     _lookup?.close();
     _lookupButton.dispose();
@@ -496,7 +509,16 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       final playback = widget.playback;
       void options() {
         if (visible) {
-          _primary.requestFocus();
+          final origin = _timelineOrigin;
+          if (layer == _Layer.controls &&
+              origin != null &&
+              origin == widget.returnFocus &&
+              origin.context?.mounted == true &&
+              origin.canRequestFocus) {
+            origin.requestFocus();
+          } else {
+            _primary.requestFocus();
+          }
         } else {
           _bloc.add(_OverlayIntent.reveal);
         }
