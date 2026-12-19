@@ -12,11 +12,21 @@ LibraryKind _section(SearchKind kind) => switch (kind) {
 final class StoredSearch implements SearchSource {
   StoredSearch(this._db);
   final LocalDatabase _db;
+  bool _retired = false;
+
+  /// Seal this session immediately, then wait for its last database read.
+  /// The owner can then stop its reader before resetting or closing storage.
+  /// View subscriptions remain caller-owned and may still be paused.
+  Future<void> retire() {
+    _retired = true;
+    return _tail;
+  }
 
   @override
   Stream<void> get changes => _db.changes
       .where(
         (change) =>
+            !_retired &&
             change != DatabaseChange.favourites &&
             change != DatabaseChange.progress,
       )
@@ -28,6 +38,7 @@ final class StoredSearch implements SearchSource {
   /// Validate and resolve in one pass. Missing access and unreadable storage
   /// have different recovery paths, including on a later activation.
   ListingRow? resolve(SearchHit hit) {
+    if (_retired) return null;
     try {
       final listing = _db.search.listing(
         LibraryKey(_section(hit.kind), hit.id),
@@ -60,10 +71,17 @@ final class StoredSearch implements SearchSource {
         cancelled = true;
       },
       onListen: () {
+        if (_retired) {
+          result.addError(SearchFailure.closed);
+          unawaited(result.close());
+          return;
+        }
         _tail = _tail.then((_) async {
           if (cancelled) return;
           try {
+            if (_retired) throw SearchFailure.closed;
             final page = await _page(query);
+            if (_retired) throw SearchFailure.closed;
             if (!cancelled) result.add(page);
           } catch (error) {
             if (!cancelled)
@@ -76,7 +94,11 @@ final class StoredSearch implements SearchSource {
         });
       },
     );
-    return result.stream;
+    // A paused listener can receive a previously buffered page after reset.
+    return result.stream.map((page) {
+      if (_retired) throw SearchFailure.closed;
+      return page;
+    });
   }
 
   Future<SearchPage> _page(SearchQuery query) async {
