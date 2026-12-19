@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max, min;
 
+import 'library_scale_diagnostics.dart';
+
 Future<void> main() async {
   stdout.writeln('Running the synthetic AOT library benchmark');
   await _aot('apps/guidecast/test/library_scale_benchmark', (run) async {
@@ -64,24 +66,62 @@ Future<String> runChecked(
         for (final key in ['TEMP', 'TMP', 'TMPDIR']) key: scratch.path,
       },
     );
-    final output = child.stdout.transform(utf8.decoder).join();
-    final errors = child.stderr.drain<void>();
+    final output = child.stdout.expand((chunk) => chunk).toList();
+    final diagnostics = ScaleDiagnostics();
+    final errors = diagnostics.read(child.stderr);
+    var timedOut = false;
     final status = await child.exitCode.timeout(
       budget,
       onTimeout: () async {
+        timedOut = true;
         child.kill(ProcessSignal.sigkill);
-        await child.exitCode;
-        return -1;
+        return child.exitCode;
       },
     );
     await errors;
     final report = await output;
-    if (status != 0) {
-      throw StateError('Scale check failed or exceeded its budget');
+    diagnostics.check(args, status, timedOut: timedOut);
+    try {
+      return utf8.decode(report);
+    } on FormatException {
+      throw StateError('Invalid scale report encoding');
     }
-    return report;
   } finally {
     await scratch.delete(recursive: true);
+  }
+}
+
+// Read progress separately from the strictly validated numeric report.
+// Ignore unrelated stderr, including invalid UTF-8 and partial matches.
+final class ScaleDiagnostics {
+  var _phase = ScalePhase.start;
+  var _cause = 'unknown';
+
+  Future<void> read(Stream<List<int>> stderr) async {
+    final lines = stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter());
+    await for (final line in lines) {
+      if (line.length > 64) continue;
+      for (final phase in ScalePhase.values) {
+        if (line == 'scale-phase ${phase.name}') _phase = phase;
+      }
+      for (final cause in scaleCauses) {
+        if (line == 'scale-cause $cause') _cause = cause;
+      }
+    }
+  }
+
+  void check(List<String> args, int status, {required bool timedOut}) {
+    if (!timedOut && status == 0) return;
+    final operation = switch (args) {
+      ['--cached-search-samples'] => 'cached',
+      ['--search-samples'] => 'standard',
+      [] => 'comparison',
+      _ => 'build',
+    };
+    final reason = timedOut ? 'timeout' : 'exit cause=$_cause';
+    throw StateError('Scale $operation phase=${_phase.name} $reason');
   }
 }
 

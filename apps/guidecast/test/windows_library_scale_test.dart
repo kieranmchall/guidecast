@@ -1,5 +1,11 @@
-import 'package:flutter_test/flutter_test.dart';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:database_core/database_core.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:library_domain/search.dart';
+
+import 'library_scale_diagnostics.dart';
 import 'windows_library_scale.dart';
 
 String _report({bool cached = false}) {
@@ -62,6 +68,65 @@ String _report({bool cached = false}) {
 }
 
 void main() {
+  const cached = ['--cached-search-samples'];
+  Matcher failsWith(String message) => throwsA(
+    isA<StateError>().having((error) => error.message, 'message', message),
+  );
+
+  test('uses typed scale causes without inspecting raw exception text', () {
+    expect(scaleCause(SearchFailure.finished), 'search-S106');
+    expect(scaleCause(DatabaseFailure.busy), 'database-busy');
+    expect(scaleCause(ScaleCheck.snapshotTimings), 'check-snapshotTimings');
+    expect(scaleCause(const FileSystemException('MARKER')), 'filesystem');
+    expect(scaleCause(StateError('database-busy MARKER')), 'unknown');
+    expect(
+      scaleCauses,
+      hasLength(
+        SearchFailure.values.length +
+            DatabaseFailure.values.length +
+            ScaleCheck.values.length +
+            2,
+      ),
+    );
+  });
+
+  test('reports only exact phase and cause markers on a failed exit', () async {
+    final diagnostics = ScaleDiagnostics();
+    await diagnostics.read(
+      Stream.fromIterable([
+        utf8.encode('scale-phase baseline\r\nscale-phase ref'),
+        utf8.encode('resh\r\nscale-cause search-S106\r\n'),
+        [255, ...utf8.encode('MARKER\nscale-phase home MARKER\n')],
+        utf8.encode('scale-cause database-busy MARKER\n'),
+      ]),
+    );
+    diagnostics.check(cached, 0, timedOut: false);
+    expect(
+      () => diagnostics.check(cached, -1, timedOut: false),
+      failsWith('Scale cached phase=refresh exit cause=search-S106'),
+    );
+    expect(
+      () => diagnostics.check(cached, 0, timedOut: true),
+      failsWith('Scale cached phase=refresh timeout'),
+    );
+  });
+
+  test(
+    'a crash without a recognised cause keeps its last known phase',
+    () async {
+      final diagnostics = ScaleDiagnostics();
+      await diagnostics.read(
+        Stream.value(
+          utf8.encode('scale-phase readerShutdown\nscale-cause MARKER\n'),
+        ),
+      );
+      expect(
+        () => diagnostics.check(cached, 1, timedOut: false),
+        failsWith('Scale cached phase=readerShutdown exit cause=unknown'),
+      );
+    },
+  );
+
   const comparison = '''
 100000 600000 900000 1
 0 2

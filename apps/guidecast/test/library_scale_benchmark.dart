@@ -7,6 +7,7 @@ import 'package:guidecast/home.dart';
 import 'package:library_data/search.dart';
 import 'package:library_domain/search.dart';
 
+import 'library_scale_diagnostics.dart';
 import 'library_scale_fixture.dart';
 
 /// Explicit opt-in, never run on an existing library. Measure storage and
@@ -41,6 +42,21 @@ Future<void> main(List<String> args) async {
     File(scaleReadyName).createSync(exclusive: true);
     return;
   }
+  try {
+    await _benchmark(cached: cached, trace: trace);
+  } catch (error) {
+    if (!trace) rethrow;
+    stderr.writeln('scale-cause ${scaleCause(error)}');
+    exitCode = 1;
+  }
+}
+
+Future<void> _benchmark({required bool cached, required bool trace}) async {
+  void stage(ScalePhase phase) {
+    if (trace) stderr.writeln('scale-phase ${phase.name}');
+  }
+
+  stage(ScalePhase.populate);
   final root = Directory.systemTemp.createTempSync('guidecast_scale_');
   final path = '${root.path}/library.sqlite';
   try {
@@ -49,11 +65,13 @@ Future<void> main(List<String> args) async {
       final clock = Stopwatch()..start();
       await populateScale(seed);
       stdout.writeln('Import ${clock.elapsedMilliseconds} ms');
+      stage(ScalePhase.verifySeed);
       _verify(seed, refresh: false);
     } finally {
       seed.close();
     }
     stdout.writeln('SQLite bytes ${File(path).lengthSync()}');
+    stage(ScalePhase.home);
     final warm = _Timings('Reopen and read Home');
     for (var i = 0; i < 5; i++) {
       final clock = Stopwatch()..start();
@@ -62,28 +80,34 @@ Future<void> main(List<String> args) async {
         final home = homeFeed(db, (_) => true).read();
         warm.record(clock);
         if (home.failures.isNotEmpty || home.shelves.isEmpty) {
-          throw StateError('Home failed');
+          throw ScaleCheck.home;
         }
       } finally {
         db.close();
       }
     }
     warm.report();
+    stage(ScalePhase.open);
     final snapshots = trace ? <SearchSnapshotTiming>[] : null;
     final db = openLocalDatabase(path, onSearchTiming: snapshots?.add);
     try {
       Future<void> series() async {
+        stage(ScalePhase.baseline);
         await _measure(db, _Phase.baseline, snapshots: snapshots);
+        stage(ScalePhase.refresh);
         await _measure(db, _Phase.refresh, snapshots: snapshots);
         // The concurrent series may end before the refreshed guide is visible.
         // Read again immediately, before _verify warms every station window.
         if (trace) {
+          stage(ScalePhase.postRefresh);
           stdout.writeln('Post-refresh search series');
           await _measure(db, _Phase.postRefresh, snapshots: snapshots);
         }
+        if (cached) stage(ScalePhase.readerShutdown);
       }
 
       if (cached) {
+        stage(ScalePhase.readerStartup);
         final reader = await compareCachedSearch(db, series);
         stdout.writeln(
           'Cached reader kib=16384 attempts=${reader.attempts} '
@@ -92,11 +116,14 @@ Future<void> main(List<String> args) async {
       } else {
         await series();
       }
+      stage(ScalePhase.verifyRefresh);
       _verify(db, refresh: true);
+      stage(ScalePhase.close);
     } finally {
       db.close();
     }
     stdout.writeln('Process peak RSS bytes ${ProcessInfo.maxRss}');
+    stage(ScalePhase.cleanup);
   } finally {
     root.deleteSync(recursive: true);
   }
@@ -110,7 +137,7 @@ void _verify(LocalDatabase db, {required bool refresh}) {
     if (db.count(entry.key) != entry.value ||
         tail.single.id != '${entry.value}' ||
         tail.single.title.endsWith(' new') != refresh) {
-      throw StateError('Wrong catalogue count, order or snapshot');
+      throw ScaleCheck.catalogue;
     }
     stdout.writeln('${entry.key.name} ${entry.value}');
   }
@@ -129,7 +156,7 @@ void _verify(LocalDatabase db, {required bool refresh}) {
     );
     if (slots.length != scaleSlots ||
         slots.last.title.endsWith(' new') != refresh) {
-      throw StateError('Wrong guide count or snapshot');
+      throw ScaleCheck.guide;
     }
     total += slots.length;
   }
@@ -182,7 +209,7 @@ Future<void> _measure(
           ),
         );
         guideTimes.record(sample);
-        if (guide.length != 5) throw StateError('Wrong visible guide');
+        if (guide.length != 5) throw ScaleCheck.visibleGuide;
         final number = (id * scaleSlots).toString().padLeft(6, '0');
         final query = switch (i % 5) {
           0 => SearchQuery('programme $number'),
@@ -212,7 +239,7 @@ Future<void> _measure(
                         !page.hits.first.title.startsWith(
                           'Programme 000007',
                         )))) {
-              throw StateError('Unexpected search page');
+              throw ScaleCheck.searchPage;
             }
             break;
           } on SearchFailure catch (error) {
@@ -241,12 +268,13 @@ Future<void> _measure(
   guideTimes.report();
   queryTimes.report();
   if (refresh) {
+    if (overlap._samples.isEmpty) throw ScaleCheck.noOverlap;
     overlap.report();
     stdout.writeln('Snapshot invalidations $invalidations');
   }
   if (snapshots == null) return;
   if (snapshots.length != samples.length + invalidations) {
-    throw StateError('Incomplete snapshot timings');
+    throw ScaleCheck.snapshotTimings;
   }
   if (refresh) stdout.writeln('Publications us ${publications.join(' ')}');
   // Ordinal, start, all read attempts, then page validation and access checks.
