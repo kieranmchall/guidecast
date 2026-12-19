@@ -1,6 +1,9 @@
 package com.kieranmchall.guidecast;
 
 import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
@@ -17,6 +20,41 @@ import java.util.Arrays;
 
 public final class MainActivity extends FlutterActivity {
     private MethodChannel storage;
+    private MethodChannel audio;
+    private MediaFocus focus;
+
+    private static final class AudioService implements MediaFocus.Platform {
+        private final AudioManager manager;
+        private AudioFocusRequest request;
+
+        AudioService(Context app) {
+            manager = app.getSystemService(AudioManager.class);
+        }
+
+        @Override
+        public boolean acquire(Runnable lost) {
+            if (manager == null) return false;
+            request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build())
+                    .setWillPauseWhenDucked(true)
+                    .setOnAudioFocusChangeListener(change -> {
+                        // Permanent, transient and duck requests all stop playback.
+                        if (change < 0) lost.run();
+                    })
+                    .build();
+            return manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        }
+
+        @Override
+        public void abandon() {
+            AudioFocusRequest old = request;
+            request = null;
+            if (old != null) manager.abandonAudioFocusRequest(old);
+        }
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -36,6 +74,23 @@ public final class MainActivity extends FlutterActivity {
         super.configureFlutterEngine(engine);
         Context app = getApplicationContext();
         BinaryMessenger messenger = engine.getDartExecutor().getBinaryMessenger();
+        audio = new MethodChannel(messenger, "guidecast.android/focus");
+        focus = new MediaFocus(new AudioService(app), id -> audio.invokeMethod("lost", id));
+        audio.setMethodCallHandler((call, result) -> {
+            if (!(call.arguments instanceof Number)) {
+                result.notImplemented();
+                return;
+            }
+            long id = ((Number) call.arguments).longValue();
+            if ("acquire".equals(call.method)) {
+                result.success(focus.acquire(id));
+            } else if ("abandon".equals(call.method)) {
+                focus.abandon(id);
+                result.success(null);
+            } else {
+                result.notImplemented();
+            }
+        });
         storage = new MethodChannel(messenger, "guidecast.android/storage",
                 StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue());
         storage.setMethodCallHandler((call, result) -> {
@@ -66,6 +121,8 @@ public final class MainActivity extends FlutterActivity {
 
     @Override
     public void cleanUpFlutterEngine(FlutterEngine engine) {
+        if (focus != null) focus.detach();
+        if (audio != null) audio.setMethodCallHandler(null);
         if (storage != null) storage.setMethodCallHandler(null);
         super.cleanUpFlutterEngine(engine);
     }

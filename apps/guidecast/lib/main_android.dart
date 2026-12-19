@@ -40,14 +40,20 @@ Future<GcApp> androidTvApp({
         video: (_) => GcVideoPicture.placeholder(
           'Video is unavailable in this TV setup build. Press Back to browse.',
         ),
-        openSession: () => GuidecastSession(
-          host.activePolicy,
-          account: host.account,
-          databasePath: '${home.path}/${host.libraryId}.sqlite',
-          openVault: openVault,
-          connect: connect,
-          createPlayer: (_) => AndroidPlayback(_SetupPlayer()),
-        ),
+        openSession: () {
+          late final GuidecastSession session;
+          return session = GuidecastSession(
+            host.activePolicy,
+            account: host.account,
+            databasePath: '${home.path}/${host.libraryId}.sqlite',
+            openVault: openVault,
+            connect: connect,
+            createPlayer: (_) => AndroidPlayback(
+              _SetupPlayer(),
+              onLiveInterruption: () => session.playback.stop(),
+            ),
+          );
+        },
       ),
     );
   } catch (failure) {

@@ -313,8 +313,19 @@ class DesignRules extends GeneralizingAstVisitor<void> {
         element.name == 'lifecycleState') {
       return;
     }
-    // Only the Android storage bridge owns a platform channel. A different
-    // host file, feature or a visual symbol still follows the ordinary rules.
+    // Only the two Android bridges and their corresponding tests own
+    // platform channels. Playback needs no access to vault exceptions.
+    if (owner == 'flutter' &&
+        (path == '$hostPath/lib/android_playback.dart' &&
+                const {'MethodChannel', 'MethodCall'}.contains(name) ||
+            path == '$hostPath/test/android_playback_test.dart' &&
+                const {
+                  'MethodChannel',
+                  'MethodCall',
+                  'MethodCodec',
+                }.contains(name))) {
+      return;
+    }
     if (owner == 'flutter' &&
         (path == '$hostPath/lib/android_storage.dart' &&
                 const {

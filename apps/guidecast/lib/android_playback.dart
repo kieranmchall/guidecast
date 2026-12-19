@@ -1,5 +1,9 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter/widgets.dart'
     show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
+import 'package:player_core/audio_focus.dart';
 import 'package:player_core/player_core.dart';
 
 /// The library stops its current sessions on Home or sleep. Guard the engine
@@ -8,13 +12,19 @@ final class AndroidPlayback
     with WidgetsBindingObserver
     implements PlayerEngine {
   // A restored session can be created midway through a lifecycle change.
-  AndroidPlayback(this._engine)
+  AndroidPlayback(this._engine, {required this.onLiveInterruption})
     : _suspended =
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed {
     WidgetsBinding.instance.addObserver(this);
   }
 
   final PlayerEngine _engine;
+  // Live retries are owned by the session, outside the player. Cancel them
+  // together with the current tune so an interruption cannot restart audio.
+  final void Function() onLiveInterruption;
+  static const _channel = MethodChannel('guidecast.android/focus');
+  static AudioFocusLease? _owner;
+  AudioFocusLease? _focus;
   bool _suspended;
   bool _disposed = false;
 
@@ -27,7 +37,7 @@ final class AndroidPlayback
       _suspended = false;
     } else if (!_suspended) {
       _suspended = true;
-      _engine.stop();
+      stop();
     }
   }
 
@@ -35,7 +45,50 @@ final class AndroidPlayback
   Future<int> open(MediaKind kind, ResolveSource resolve) {
     if (_disposed) return Future.error(PlayerFailure.closed);
     if (_suspended) return Future.error(PlayerFailure.cancelled);
-    return _engine.open(kind, resolve);
+    // The setup engine intentionally refuses to resolve. Browsing must
+    // never take audio focus away from another application.
+    return _engine.open(kind, (tune) async {
+      final source = await resolve(tune);
+      if (!tune.active || _disposed || _suspended)
+        throw PlayerFailure.cancelled;
+      final lease = _focus = _owner = AudioFocusLease(
+        acquire: (id) => _channel.invokeMethod<bool>('acquire', id),
+        abandon: (id) => unawaited(_abandon(id)),
+      );
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'lost' && call.arguments == lease.id) {
+          _interrupt(lease, tune);
+        }
+      });
+      // End-of-media, replacement and driver failure also end the lease.
+      unawaited(tune.cancelled.then((_) => _release(lease)));
+      if (!await lease.granted) _interrupt(lease, tune);
+      if (_focus != lease || !tune.active) throw PlayerFailure.cancelled;
+      return source;
+    });
+  }
+
+  void _interrupt(AudioFocusLease lease, Tune tune) {
+    if (lease != _focus || !tune.active) return;
+    stop();
+    if (tune.kind == MediaKind.live) onLiveInterruption();
+  }
+
+  void _release(AudioFocusLease lease) {
+    lease.release();
+    if (lease == _focus) _focus = null;
+    if (lease == _owner) {
+      _owner = null;
+      _channel.setMethodCallHandler(null);
+    }
+  }
+
+  Future<void> _abandon(int request) async {
+    try {
+      await _channel.invokeMethod<void>('abandon', request);
+    } catch (_) {
+      // Audio is already stopped. Native cleanup also abandons on detach.
+    }
   }
 
   @override
@@ -52,7 +105,10 @@ final class AndroidPlayback
       _engine.select(kind, id, expected: expected);
 
   @override
-  void stop() => _engine.stop();
+  void stop() {
+    _engine.stop();
+    if (_focus case final lease?) _release(lease);
+  }
 
   @override
   void dispose() {
@@ -60,5 +116,6 @@ final class AndroidPlayback
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _engine.dispose();
+    if (_focus case final lease?) _release(lease);
   }
 }

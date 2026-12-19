@@ -150,7 +150,9 @@ def sources():
         subprocess.run(["java", "-m", "jdk.compiler/com.sun.tools.javac.Main",
                         "-source", "17", "-target", "17", "-Xlint:-options",
                         "-d", work, native / "VaultStore.java",
-                        ANDROID / "test/VaultStoreTest.java"], check=True)
+                        ANDROID / "test/VaultStoreTest.java", native / "MediaFocus.java",
+                        ANDROID / "test/MediaFocusTest.java"], check=True)
+        subprocess.run(["java", "-cp", work, APP + ".MediaFocusTest"], check=True)
         subprocess.run(["java", "-cp", work, APP + ".VaultStoreTest", work], check=True)
     print("TV launcher, SDK, backup and storage checks passed.")
 

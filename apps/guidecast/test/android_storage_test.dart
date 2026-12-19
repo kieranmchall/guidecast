@@ -196,7 +196,13 @@ void main() {
     tester,
   ) async {
     tv(tester);
-    var requests = 0, reads = 0, resolutions = 0;
+    var requests = 0, reads = 0, resolutions = 0, focusCalls = 0;
+    const focus = MethodChannel('guidecast.android/focus');
+    messenger.setMockMethodCallHandler(focus, (_) async {
+      focusCalls++;
+      return false;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(focus, null));
     final home = privateHome();
     final server = (await tester.runAsync(() async {
       final listener = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -295,6 +301,7 @@ void main() {
     await verifyAndReturn();
     await closed;
     expect(resolutions, 0);
+    expect(focusCalls, 0);
     expect(reads, 1, reason: 'Only the initial offline account restoration');
     expect(requests, 0);
   });

@@ -70,10 +70,14 @@ future transitions, so the Android player reads the current Flutter lifecycle
 state before subscribing. The design checks permit only this scheduler
 getter in that host file.
 
-The shared player contract and lifecycle tests exercise this guard with
-a scripted engine. The setup build still refuses foreground playback before
-resolving a source. Native audio focus loss and audible output require the
-Android engine integration.
+The Android host takes media audio focus only after a source resolves and
+before loading it. A denied, missing or late grant cancels the selection.
+Permanent loss, transient loss and duck requests stop playback and cancel
+live retries. A gain alone never reopens media. The shared player contract
+and lifecycle tests exercise this guard with a scripted engine. JVM checks
+cover ownership and stale callbacks. The setup build refuses playback before
+resolving a source, so it never requests audio focus. Actual Android focus
+delivery and audible output remain unverified until engine integration.
 
 The reset test reopens a library with a pending reset, interrupts the first
 vault clear and uses Select to retry. It checks for a clean setup on relaunch
