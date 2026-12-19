@@ -3,7 +3,10 @@
 Choose Live TV, a group and a current programme. The first activation
 starts a preview in the guide. Activate the same channel again to expand
 it, even while connecting. Moving focus leaves the current tune alone.
-In full screen, tap, Enter or Select reveals the controls. Back dismisses
+In full screen, tap, Enter or Select reveals the controls. Choose **Add to
+favourites** or **Remove from favourites** to update the playing channel.
+Focus stays on the action and the picture keeps playing. Switching channels
+updates the label to match the new channel. Back dismisses
 the overlay, then returns to the same guide row with playback continuing.
 Back in the guide stops the preview. Leaving Live TV also stops playback.
 Every tune rechecks visibility, including retries after catalogue refresh.

@@ -757,6 +757,14 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         }
       },
     );
+    // The overlay keeps focus even when removing the current row from
+    // the guide's Favourites group. Never send focus behind the player.
+    Widget playbackFavourite(String id, String title) => FavouriteAction(
+      library: _favourites,
+      item: favouriteId(Shelf.live, id),
+      title: title,
+      onRemoved: () {},
+    );
     CatalogueList catalogue(Shelf shelf, FocusNode back) => CatalogueList(
       bloc: bloc,
       shelf: shelf,
@@ -876,6 +884,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       surface: _video!,
       now: widget.now,
       catalogue: (shelf) => catalogue(shelf, field),
+      playbackFavourite: playbackFavourite,
       selection: selection,
       available: _available,
       onTune: widget.onTune,
@@ -905,6 +914,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         live: (back, settings) => LiveBrowser(
           session: _session!.playback,
           directory: _channels,
+          favourite: playbackFavourite,
           now: widget.now,
           surface: _video!,
           openSettings: settings,
