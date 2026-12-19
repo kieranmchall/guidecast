@@ -27,10 +27,14 @@ final class ManageProtection {
     }
   }
 
-  bool mayOpen(GroupId item, Iterable<GroupId> memberships) {
+  bool mayOpen(GroupId item, Iterable<GroupId> memberships) =>
+      _away == null && mayContinue(item, memberships);
+
+  /// Recheck read-only projections and existing playback during suspension.
+  /// New selections must still use mayOpen.
+  bool mayContinue(GroupId item, Iterable<GroupId> memberships) {
     try {
       return !_closed &&
-          _away == null &&
           allOpen(memberships.map(access)) &&
           _store.accessible(item);
     } catch (_) {
@@ -166,12 +170,24 @@ final class ManageProtection {
     }
   }
 
-  void relock() {
+  /// Only the current item may survive expiry, and only after checking
+  /// its current memberships with every temporary grant removed.
+  bool relock({GroupId? playing}) {
     _generation++;
+    var retained = false;
     try {
       _store.relock();
+      // A failed optional read denies continuation. The grants are already
+      // revoked and the viewer should not have to retry a successful lock.
+      retained = playing != null && mayContinue(playing, const []);
+      return retained;
+    } catch (error) {
+      throw PinFailure(
+        PinStep.relock,
+        error is PinCause ? error : PinCause.unknown,
+      );
     } finally {
-      stop();
+      if (!retained) stop();
     }
   }
 
@@ -179,17 +195,30 @@ final class ManageProtection {
     if (_closed || _away != null) return;
     _generation++;
     _away = now().toUtc();
-    _expiry = Timer(timeout, expire);
+    _expiry = Timer(timeout, () {
+      _expiry = null;
+      expire();
+    });
   }
 
-  /// A suspended application can miss timer delivery.
-  bool resume() {
-    _expiry?.cancel();
+  /// A suspended application can miss timer delivery. An uncovered window
+  /// may paint before it regains focus, while new opens must stay suspended.
+  bool checkExpiry() {
     final start = _away;
-    _away = null;
-    if (start == null) return false;
+    if (start == null || _expiry == null) return false;
     final elapsed = now().toUtc().difference(start);
-    return elapsed.isNegative || elapsed >= timeout;
+    if (!elapsed.isNegative && elapsed < timeout) return false;
+    _expiry?.cancel();
+    _expiry = null;
+    return true;
+  }
+
+  bool resume() {
+    final expired = checkExpiry();
+    _expiry?.cancel();
+    _expiry = null;
+    _away = null;
+    return expired;
   }
 
   void close() {

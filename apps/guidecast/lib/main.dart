@@ -96,6 +96,7 @@ class _SetupState extends State<GuidecastRoot> {
         ? const GuidecastNavigation()
         : SignedInLibrary(
             key: _generation,
+            keepPlayingWhenHidden: Platform.isMacOS,
             editor: widget.editor,
             onReplaced: () => setState(() => _generation = UniqueKey()),
             openSession: widget.openSession!,

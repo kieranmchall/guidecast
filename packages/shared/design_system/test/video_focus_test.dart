@@ -28,6 +28,39 @@ Future<Uint32List> _pixels(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('queued focus rechecks permission at dispatch', (tester) async {
+    final opener = FocusNode(), target = FocusNode();
+    addTearDown(opener.dispose);
+    addTearDown(target.dispose);
+    final app = GcApp(
+      home: GcForm(
+        children: [
+          GcButton(
+            label: 'Open',
+            onPressed: () {},
+            autofocus: true,
+            focusNode: opener,
+          ),
+          GcButton(label: 'Playback', onPressed: () {}, focusNode: target),
+        ],
+      ),
+    );
+    await tester.pumpWidget(app);
+    await tester.pumpAndSettle();
+    expect(opener.hasPrimaryFocus, isTrue);
+    var active = true;
+    GcFocus.afterLayout(target, when: () => active);
+    active = false;
+    await tester.pumpWidget(app);
+    await tester.pumpAndSettle();
+    expect(opener.hasPrimaryFocus, isTrue);
+    GcFocus.afterLayout(target, when: () => active);
+    active = true;
+    await tester.pumpWidget(app);
+    await tester.pumpAndSettle();
+    expect(target.hasPrimaryFocus, isTrue);
+  });
+
   for (final tv in [false, true]) {
     testWidgets('only preview input paints a focus edge (tv=$tv)', (
       tester,
