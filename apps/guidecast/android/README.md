@@ -139,15 +139,24 @@ Repeat the following on an API 26 armeabi-v7a TV and an arm64-v8a TV.
 Use an isolated lab profile, synthetic fixtures and an authorized external
 test signing setup. The unsigned build helper cannot perform these steps.
 
-1. Run the Flutter integration target
-   `apps/guidecast/integration_test/android_contracts_test.dart` on each device
-   using the lab's signed test harness. This binds the same three suites to
-   Android Keystore, SQLite and loopback networking. It also runs the offline
-   reopen and reset scenarios in isolated directories. Confirm ciphertext
-   placement, interrupted cleanup and retry. Check an actual Keystore denial
-   separately and verify that restoration stays blocked.
-2. Install a trusted build on an empty profile. Launch from TV Home using a
-   basic remote. Enter synthetic details through the system keyboard. Close
+1. Run the full integration target on each device in the lab's externally
+   signed **debug** harness. Set `DEVICE_ID` to the lab device identifier
+   and run the following from `apps/guidecast`.
+
+   ```sh
+   flutter test --no-pub --reporter expanded -d "$DEVICE_ID" integration_test/android_contracts_test.dart
+   ```
+
+   Flutter uses debug key names to simulate Select during reset. Collect the
+   full Flutter runner result and check its exit status. Some instrumentation
+   result maps list only `testWidgets` cases. Confirm that the plain Dart
+   `test` cases for the vault, loopback network, SQLite, offline reopen and
+   Keystore ciphertext placement all ran and passed alongside the reset
+   and retry widget test. Record missing results as unverified. Check an
+   actual Keystore denial separately and verify that restoration stays blocked.
+2. For the separate release check, install a trusted release build on an
+   empty profile. Launch from TV Home using a basic physical remote.
+   Enter synthetic details through the system keyboard. Close
    and reopen the keyboard, decline an insecure origin and confirm zero
    requests, then sign in against the controlled fixture. Save a movie,
    change the group order, hide a group and protect the movie's group.
