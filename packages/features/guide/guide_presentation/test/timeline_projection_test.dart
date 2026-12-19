@@ -54,6 +54,46 @@ class _FailedGroups implements GcGroupFeed {
 }
 
 void main() {
+  for (final (id, label, allowed, interrupted) in [
+    ('missing', 'Channel', true, false),
+    ('1', 'Replaced', true, false),
+    ('1', 'Channel', false, false),
+    ('1', 'Channel', true, true),
+  ]) {
+    testWidgets(
+      'skip a stale shortcut ($id, $label, $allowed, interrupted=$interrupted) even after refresh',
+      (tester) async {
+        final source = _Schedule();
+        final now = DateTime.utc(2027);
+        final window = WatchGuideWindow(source, now: () => now);
+        final navigation = ScheduleNavigation()..openChannel(id, label, 0, now);
+        // An intervening frame without the guide cancels the shortcut.
+        if (interrupted) await tester.pump();
+        var canPlay = allowed;
+        addTearDown(window.dispose);
+        addTearDown(source.updates.close);
+        await tester.pumpWidget(
+          GcApp(
+            home: GcGuideViewport(
+              child: ScheduleBrowser(
+                navigation: navigation,
+                window: window,
+                allowed: (_) => canPlay,
+                onTune: (_, _) => fail('Unexpected preview'),
+                playFullScreen: (_, _) => fail('Unexpected shortcut'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        canPlay = true;
+        source.updates.add(null);
+        await tester.pumpAndSettle();
+        expect(find.byType(GcTimeline), findsOneWidget);
+      },
+    );
+  }
+
   for (final tv in [false, true]) {
     testWidgets('a failed group list leaves route Back to the host, tv=$tv', (
       tester,

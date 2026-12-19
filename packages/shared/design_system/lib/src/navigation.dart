@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +10,7 @@ import 'foundations.dart';
 import 'layout.dart';
 
 part 'browse.dart';
+part 'poster_image.dart';
 part 'result_row.dart';
 
 /// Native Back uses the route's pop protocol. Escape and remote key events
@@ -67,7 +69,7 @@ class GcNavigationBar extends StatelessWidget {
     final roles = Roles.of(context);
     return Wrap(
       crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: roles.panelInset,
+      spacing: roles.browseInset,
       runSpacing: roles.controlGap,
       children: [
         Row(
@@ -82,7 +84,7 @@ class GcNavigationBar extends StatelessWidget {
             Flexible(
               child: Text(
                 brand,
-                style: Theme.of(context).textTheme.headlineSmall,
+                style: roles.navigationTitle(Theme.of(context).textTheme),
               ),
             ),
           ],
@@ -127,7 +129,7 @@ class GcNavigationItem extends StatelessWidget {
           onPressed: onPressed,
           style: FilledButton.styleFrom(
             padding: EdgeInsets.symmetric(
-              horizontal: roles.panelInset,
+              horizontal: roles.browseInset,
               vertical: roles.controlGap,
             ),
             backgroundColor: selected ? roles.selected : scheme.surface,
@@ -171,8 +173,9 @@ class GcShelf extends StatefulWidget {
     required this.fallback,
     this.selectedKey,
     this.posters = false,
+    this.channelPreview = false,
   });
-  final bool posters;
+  final bool posters, channelPreview;
   final String title;
   final List<Widget> children;
   final FocusNode fallback;
@@ -185,6 +188,7 @@ class GcShelf extends StatefulWidget {
     required FocusNode fallback,
     required GcResultMemory memory,
     required bool posters,
+    bool channelPreview = false,
     required bool complete,
     required GcResultFeed feed,
   }) => LayoutBuilder(
@@ -192,17 +196,24 @@ class GcShelf extends StatefulWidget {
     builder: (context, constraints) {
       final roles = Roles.of(context);
       final width = constraints.maxWidth;
-      final columns = posters
-          ? _posterColumns(width, roles)
-          : ((width + roles.cardGap) /
-                    (roles.shelfWidth(context, width) + roles.cardGap))
-                .round();
-      if (complete && feed.count <= columns) {
+      int columns() {
+        if (posters) return _posterColumns(width, roles);
+        final card = roles.shelfWidth(
+          context,
+          width,
+          channelPreview: channelPreview,
+        );
+        final slots = (width + roles.cardGap) / (card + roles.cardGap);
+        return channelPreview ? slots.floor() : slots.round();
+      }
+
+      if (complete && feed.count <= columns()) {
         memory._offset = browse.first.toDouble();
         return GcShelf(
           title: title,
           fallback: fallback,
           posters: posters,
+          channelPreview: channelPreview,
           children: [
             for (var i = browse.first; i < feed.count; i++) feed.card(i)!,
           ],
@@ -213,7 +224,8 @@ class GcShelf extends StatefulWidget {
         title: title,
         memory: memory,
         posters: posters,
-        programmes: !posters,
+        programmes: !posters && !channelPreview,
+        channelPreview: channelPreview,
         compact: true,
         feed: feed,
       );
@@ -307,13 +319,13 @@ class _ShelfState extends State<GcShelf> {
     final roles = Roles.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: roles.panelInset,
+      spacing: roles.browseInset,
       children: [
         Semantics(
           header: true,
           child: Text(
             widget.title,
-            style: Theme.of(context).textTheme.titleLarge,
+            style: roles.sectionTitle(Theme.of(context).textTheme),
           ),
         ),
         LayoutBuilder(
@@ -326,7 +338,11 @@ class _ShelfState extends State<GcShelf> {
                     roles,
                     _posterColumns(available, roles),
                   )
-                : roles.shelfWidth(context, available);
+                : roles.shelfWidth(
+                    context,
+                    available,
+                    channelPreview: widget.channelPreview,
+                  );
             return ListFocus.row(
               child: Wrap(
                 spacing: roles.cardGap,

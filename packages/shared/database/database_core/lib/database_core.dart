@@ -149,7 +149,8 @@ final class CatalogueTransaction {
 abstract interface class LocalDatabase {
   ProgressStore get progress;
 
-  /// Filter access and availability before applying the offset and limit.
+  /// In latest playback order. Filter access and availability, then group
+  /// episodes by series before applying the offset and limit.
   List<UnfinishedRow> unfinishedTitles(
     int limit, {
     int offset = 0,
@@ -377,12 +378,16 @@ final class GroupRow extends LibraryRow {
   final bool hidden;
 }
 
+/// No rejected address or input fragment survives the import.
+enum ArtworkRejection { invalid, private }
+
 final class ListingRow extends LibraryRow {
   ListingRow(
     super.id,
     super.title, {
     Iterable<String> groups = const [],
     this.artwork,
+    this.artworkRejection,
     this.summary,
     this.rating,
     this.year,
@@ -399,28 +404,53 @@ final class ListingRow extends LibraryRow {
           format,
           guideId,
         ].whereType<String>().any((value) => !LibraryRow._safe(value)) ||
-        (artwork != null && !publicArtwork(artwork!))) {
+        (artwork != null &&
+            (artworkRejection != null || !publicPoster(artwork!)))) {
       throw DatabaseFailure.invalid;
     }
   }
   final List<String> groups;
   // The original channel cursor predates opaque provider IDs.
   int? get numericId => int.tryParse(id, radix: 10);
+  final ArtworkRejection? artworkRejection;
   final String? artwork, summary, rating, year, added, format, guideId;
 
-  // Only public static image references. Never persist a query, user info,
-  // fragment, signed link, encoded path or provider media route.
-  static bool publicArtwork(String text) {
-    if (text.length > 1024 ||
-        !RegExp(
-          r'^(?:https?://[A-Za-z0-9.-]+(?::[0-9]+)?)?/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:png|jpe?g|webp|gif|avif)$',
-          caseSensitive: false,
-        ).hasMatch(text))
+  // Channel logos keep their original path, suffix and host policy.
+  static bool publicArtwork(String text) =>
+      !text.contains('[') &&
+      !text.contains('%') &&
+      _logoPath.hasMatch(text) &&
+      publicPoster(text);
+
+  static final _logoPath = RegExp(
+    r'^(?:https?://[a-z0-9.-]+(?::[0-9]+)?)?/(?:[a-z0-9_-]+/)*'
+    r'[a-z0-9_.-]+\.(?:png|jpe?g|webp|gif|avif)$',
+    caseSensitive: false,
+  );
+  static final _poster = RegExp(
+    r'^(?:https?://(?:[a-z0-9.-]+|\[[a-f0-9:.]{2,45}\])(?::[0-9]+)?)?/'
+    // A directory dot must separate two words. Keep dot segments invalid.
+    r'(?:[a-z0-9_-]+(?:(?:\.| +)[a-z0-9_-]+)*/)*'
+    r'[a-z0-9_.-]+(?: +[a-z0-9_.-]+)*(?: \([0-9]{4}\))?'
+    r'\.(?:png|jpe?g|jpgv|jpe|jfif|bmp|webp|gif|avif)$',
+    caseSensitive: false,
+  );
+  static final _private = RegExp(
+    r'/(?:live|movie|series|play)/|(?:^|[/_. -])(?:token|auth|access[_ -]?token|auth[_ -]?token|signed|signature|sig|password|username|credentials?|api[_ -]?key|secret|bearer|hmac|expires?)(?:[/_. -])',
+    caseSensitive: false,
+  );
+
+  // Only %20 can be an escape. Validate the decoded spelling without
+  // resolving segments or changing the stored spelling. No spaces in hosts.
+  static bool publicPoster(String text) {
+    if (text.length > 1024 || text.contains(' ')) return false;
+    final decoded = text.replaceAll('%20', ' ');
+    if (!_poster.hasMatch(decoded) ||
+        _private.hasMatch(text) ||
+        _private.hasMatch(decoded))
       return false;
-    return !RegExp(
-      r'/(?:live|movie|series|play)/|(?:^|[/_.-])(?:token|auth|access[_-]?token|auth[_-]?token|signed|signature|sig|password|username|credentials?|api[_-]?key|secret|bearer|hmac|expires?)(?:[/_.-])',
-      caseSensitive: false,
-    ).hasMatch(text);
+    // Check syntax before Uri can normalise an ambiguous authority.
+    return !text.contains('[') || Uri.tryParse(text) != null;
   }
 }
 

@@ -64,6 +64,26 @@ class _Source implements ScheduleSource {
 }
 
 void main() {
+  test(
+    'a shortcut starts in the selected group at the actual viewport size',
+    () {
+      final source = _Source();
+      final window = WatchGuideWindow(source, now: () => start);
+      addTearDown(window.dispose);
+      window.selectGroup('saved');
+      window.startAt('15000', start, index: 15000);
+      window.resize(3, null);
+      expect(source.calls, 0);
+      final view = window.read();
+      expect(source.group, 'saved');
+      expect(source.calls, 1);
+      expect(view.channel, '15000');
+      expect(view.channels.map((c) => c.id), ['14999', '15000', '15001']);
+      window.selectGroup('other');
+      expect(window.read().channel, '0');
+    },
+  );
+
   test('an initial slot does not read eagerly or change ordinary re-entry', () {
     final source = _Source();
     final window = WatchGuideWindow(source, now: () => start);

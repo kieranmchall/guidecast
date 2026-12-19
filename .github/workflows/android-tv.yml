@@ -9,6 +9,7 @@ on:
       - 'apps/guidecast/integration_test/*android*.dart'
       - 'apps/guidecast/lib/account.dart'
       - 'apps/guidecast/lib/main.dart'
+      - 'packages/shared/player/player_core/lib/**'
       - 'packages/shared/vault/**'
       - 'pubspec.lock'
 permissions:

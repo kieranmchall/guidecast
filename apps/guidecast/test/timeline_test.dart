@@ -257,28 +257,42 @@ void main() {
           await key(LogicalKeyboardKey.arrowDown);
         }
         await key(choose);
-        int reportViewport() {
+        int reportViewport({bool compact = false}) {
           final video = tester.getRect(find.byType(GcVideoPicture));
           final rows = tester.widget<GcTimeline>(find.byType(GcTimeline)).rows;
           final guide = tester.getRect(find.byType(GcTimeline));
           expect(video.width, greaterThan(184));
-          expect(video.width, closeTo(tv ? 305.85 : 246.18, 0.1));
           expect(
-            guide.bottom,
-            lessThanOrEqualTo(
-              tester.view.physicalSize.height - (tv ? 48 : 24) + 0.01,
+            video.width,
+            closeTo(
+              compact
+                  ? (tv ? 199.68 : 218.91)
+                  : tv
+                  ? 346.5
+                  : 265.96,
+              0.1,
             ),
           );
+          final pane = tester.getRect(find.byType(GcGroupsPane));
+          expect(pane.top, 0);
+          expect(
+            pane.bottomRight,
+            (Offset.zero & tester.view.physicalSize).bottomRight,
+          );
+          expect(guide.top, greaterThanOrEqualTo(pane.top));
+          expect(guide.right, closeTo(pane.right, .01));
+          expect(
+            guide.bottom,
+            lessThanOrEqualTo(tester.view.physicalSize.height + 0.01),
+          );
           expect(video.width / video.height, closeTo(16 / 9, 0.001));
-          expect(rows.length, greaterThan(4));
+          if (!compact) expect(rows.length, greaterThan(4));
           for (final row in rows) {
             final box = tester.getRect(find.text(row.label));
             expect(box.top, greaterThanOrEqualTo(guide.top));
             expect(
               box.bottom,
-              lessThanOrEqualTo(
-                tester.view.physicalSize.height - (tv ? 48 : 24),
-              ),
+              lessThanOrEqualTo(tester.view.physicalSize.height),
             );
           }
           expect(preview.subscriptions, bound);
@@ -286,7 +300,7 @@ void main() {
         }
 
         final capacity = reportViewport();
-        expect(capacity, tv ? 5 : 9);
+        expect(capacity, tv ? 6 : 10);
         expect(find.text('Station 0'), findsOneWidget);
         // Repeated selection must keep the same group, even across windows.
         await key(choose);
@@ -317,6 +331,16 @@ void main() {
         tester.view.physicalSize = Size(size.width, size.height + 240);
         await tester.pumpAndSettle();
         expect(reportViewport(), greaterThan(capacity));
+        tester.view.physicalSize = const Size(860, 360);
+        await tester.pumpAndSettle();
+        expect(reportViewport(compact: true), 3);
+        expect(
+          tester
+              .widget<GcTimeline>(find.byType(GcTimeline))
+              .focusNode
+              .hasPrimaryFocus,
+          isTrue,
+        );
         tester.view.physicalSize = size;
         await tester.pumpAndSettle();
         expect(reportViewport(), capacity);

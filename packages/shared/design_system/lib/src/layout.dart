@@ -15,7 +15,8 @@ class GcApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final roles = Roles(
+    final roles = Roles.forViewport(
+      context,
       tv: tv ?? defaultTargetPlatform == TargetPlatform.android,
     );
     return MaterialApp(
@@ -70,7 +71,7 @@ class GcPage extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     return Scaffold(
       body: SafeArea(
-        minimum: roles.pageInsets,
+        minimum: roles.contentInsets,
         child: SizedBox.expand(
           child: LayoutBuilder(
             builder: (context, constraints) => _PageViewport(
@@ -85,7 +86,7 @@ class GcPage extends StatelessWidget {
                     ],
                     Semantics(
                       header: true,
-                      child: Text(title, style: text.headlineLarge),
+                      child: Text(title, style: roles.pageTitle(text)),
                     ),
                     if (description case final description?) ...[
                       SizedBox(height: roles.metadataGap),

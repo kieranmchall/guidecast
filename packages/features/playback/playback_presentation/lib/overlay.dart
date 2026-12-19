@@ -70,6 +70,7 @@ class PlaybackOverlay extends StatefulWidget {
     this.message,
     this.timeline,
     this.playback,
+    this.playing = false,
     this.systemMedia = false,
     this.information,
     this.switching,
@@ -87,6 +88,7 @@ class PlaybackOverlay extends StatefulWidget {
   final String? message;
   final GcSeekBar? timeline;
   final void Function(bool? paused)? playback;
+  final bool playing;
   final bool systemMedia;
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
@@ -114,7 +116,19 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   TrackResult _result = TrackResult.accepted;
 
   String? get _trackMessage {
-    final guidance = switch (_result) {
+    if (_result != TrackResult.accepted) return _guidance(_result);
+    final failures = widget.information?.restoreFailures;
+    if (failures == null) return null;
+    return [
+      if (failures.audio case final failure?)
+        'Couldn’t restore audio. ${_guidance(failure)}',
+      if (failures.subtitle case final failure?)
+        'Couldn’t restore subtitles. ${_guidance(failure)}',
+    ].join('\n');
+  }
+
+  String? _guidance(TrackResult result) {
+    final guidance = switch (result) {
       TrackResult.accepted => null,
       TrackResult.stale => 'Tracks changed. Choose from the current list.',
       TrackResult.denied =>
@@ -151,7 +165,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       TrackResult.unknown =>
         'Cannot change track. Keep the current selection or choose another.',
     };
-    return guidance == null ? null : '$guidance (${_result.code})';
+    return guidance == null ? null : '$guidance (${result.code})';
   }
 
   late FocusNode _returnTo;
@@ -414,6 +428,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       return GcBack(
         onBack: _back,
         child: GcPlaybackInput(
+          fullScreenPlaying: widget.playing,
           onDemand: playback == null || _choosing || widget.submenu != null
               ? null
               : (
@@ -509,7 +524,9 @@ class AspectPlayback extends StatefulWidget {
     required this.exit,
     this.message,
     this.timeline,
+    this.favourite,
     this.playback,
+    this.playing = false,
     this.systemMedia = false,
     this.information,
     this.switching,
@@ -523,7 +540,9 @@ class AspectPlayback extends StatefulWidget {
   final void Function() exit;
   final String? message;
   final GcSeekBar? timeline;
+  final Widget? favourite;
   final void Function(bool? paused)? playback;
+  final bool playing;
   final bool systemMedia;
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
@@ -568,6 +587,7 @@ class _AspectState extends State<AspectPlayback> {
           exit: widget.exit,
           message: widget.message,
           timeline: widget.timeline,
+          playing: widget.playing,
           playback: widget.playback,
           systemMedia: widget.systemMedia,
           information: widget.information,
@@ -589,6 +609,7 @@ class _AspectState extends State<AspectPlayback> {
                   focusNode: _launcher,
                   onPressed: _open,
                 ),
+              ?widget.favourite,
             ];
           },
           submenu: _choosing

@@ -6,6 +6,9 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
+part 'resume_tracks.dart';
+part 'stream_problem.dart';
+
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
   _TrackBinding(this.event, this.allowed, this.active) {
@@ -43,6 +46,7 @@ final class _TrackBinding {
   final bool Function() allowed, active;
   final _ids = Map<PlaybackTrack, int?>.identity();
   late final List<PlaybackTrack> choices = List.unmodifiable(_ids.keys);
+  late final _resumeKeysByChoice = _resumeKeys(this);
 
   TrackResult send(PlayerEngine engine, PlaybackTrack choice) {
     if (!_ids.containsKey(choice)) return TrackResult.stale;
@@ -98,7 +102,12 @@ Stream<void> _accessChanges(LocalDatabase db) => db.changes
 
 /// One app-scoped session. Subscription lifetime and generation both have to
 /// match before a driver event is allowed to update the viewer.
-final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
+final class XtreamOnDemandSession
+    implements OnDemandSession, PlaybackAccess, StreamFailureSource {
+  StreamProblem? _streamProblem;
+  @override
+  StreamProblem? get streamProblem => _streamProblem;
+
   XtreamOnDemandSession(
     this._engine,
     this._db,
@@ -126,9 +135,16 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
   StreamSubscription<PlayerEvent>? _events;
   StreamController<OnDemandProgress>? _output;
   _TrackBinding? _tracks;
+  _ResumeSelections? _selections;
+
   @override
-  TrackResult selectTrack(PlaybackTrack choice) =>
-      _tracks?.send(_engine, choice) ?? TrackResult.stale;
+  TrackResult selectTrack(PlaybackTrack choice) {
+    final tracks = _tracks;
+    if (tracks == null) return TrackResult.stale;
+    final result = tracks.send(_engine, choice);
+    if (result == TrackResult.accepted) _selections?.requested(tracks, choice);
+    return result;
+  }
 
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
@@ -169,6 +185,13 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
       final active =
           phase == OnDemandPhase.playing || phase == OnDemandPhase.paused;
       if (active && resume != null) return;
+      final failures = _selections?.failures;
+      if (information?.restoreFailures != failures && _tracks != null) {
+        information = information?.withTracks(
+          _tracks!.choices,
+          restoreFailures: failures,
+        );
+      }
       out.add((
         phase: phase,
         resumeFailure: problem,
@@ -185,8 +208,13 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
       report(OnDemandPhase.failed, problem);
     }
 
-    void failure(Object reason, [SeekFailure? seekFailure]) {
+    void failure(
+      Object reason, [
+      SeekFailure? seekFailure,
+      InputProblem? detail,
+    ]) {
       if (!permitted()) return report(OnDemandPhase.denied);
+      _streamProblem = _problem(detail, resuming: resumeSent && resume != null);
       // Drivers can report a decode error while the seek is pending.
       // That alone does not establish rejection of the seek command.
       if (resumeSent && resume != null && reason == PlayerFailure.decode) {
@@ -262,26 +290,30 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
       if (out.isClosed || event.generation != generation) return;
       switch (event) {
         case PlaybackFailed(failure: final reason, :final seekFailure):
-          failure(reason, seekFailure);
-        case PhaseChanged(:final phase):
-          if (phase == PlaybackPhase.playing) {
+          failure(reason, seekFailure, event.inputProblem);
+        case PhaseChanged(phase: final playerPhase):
+          if (playerPhase == PlaybackPhase.playing) {
             playing = true;
             resumeIfReady();
           }
           if (out.isClosed) return;
-          if (phase == PlaybackPhase.ended && resume != null) {
+          if (playerPhase == PlaybackPhase.ended && resume != null) {
             resumeFailed(const ResumeFailure(ResumeStep.ended));
             return;
           }
-          if (phase == PlaybackPhase.paused) _history?.flush();
-          report(switch (phase) {
+          if (playerPhase == PlaybackPhase.paused) _history?.flush();
+          phase = switch (playerPhase) {
             PlaybackPhase.playing => OnDemandPhase.playing,
             PlaybackPhase.paused => OnDemandPhase.paused,
             PlaybackPhase.buffering => OnDemandPhase.buffering,
             PlaybackPhase.opening => OnDemandPhase.loading,
             PlaybackPhase.ended => OnDemandPhase.ended,
             PlaybackPhase.stopped => OnDemandPhase.cancelled,
-          });
+          };
+          if (phase == OnDemandPhase.playing || phase == OnDemandPhase.paused) {
+            _selections?.update(_engine, _tracks);
+          }
+          report(phase);
         case PositionChanged(position: final current, :final duration):
           final saved = resume;
           if (saved != null) {
@@ -330,6 +362,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
           information = information?.withTracks(tracks.choices);
           seek = capabilities.seek;
           resumeIfReady();
+          if (!out.isClosed) _selections?.update(_engine, tracks);
           if (!out.isClosed) report(phase);
       }
     });
@@ -350,6 +383,8 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
           );
         }
         resume = _history?.resume;
+        if (_history case final history?)
+          _selections = _ResumeSelections(history, () => report(phase));
         await _engine.open(MediaKind.onDemand, (tune) async {
           if (out.isClosed || !tune.active) throw PlayerFailure.cancelled;
           _tune = tune;
@@ -394,7 +429,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
           );
         });
       } catch (error) {
-        failure(error);
+        failure(error, null, _tune?.inputProblem);
       }
     }
 
@@ -432,6 +467,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
 
   @override
   void stop() {
+    _streamProblem = null;
     _output?.add((
       phase: OnDemandPhase.cancelled,
       resumeFailure: null,
@@ -449,6 +485,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
     _resumeDeadline = null;
     _history?.finish(ended);
     _history = null;
+    _selections = null;
     _clearManualSeek();
     _tracks = null;
     _output?.close();
@@ -466,7 +503,18 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
 
 /// Borrows the host's one engine. Never save an address between attempts.
 final class XtreamLive
-    implements LiveTransport, VideoFailureSource, LiveAccess {
+    implements
+        LiveTransport,
+        VideoFailureSource,
+        LiveAccess,
+        StreamFailureSource,
+        LiveRecoverySource {
+  StreamProblem? _streamProblem;
+  @override
+  StreamProblem? get streamProblem => _streamProblem;
+  bool _providerHostChanged = false;
+  @override
+  bool get providerHostChanged => _providerHostChanged;
   VideoProblem? _videoProblem;
   @override
   VideoProblem? get videoProblem => _videoProblem;
@@ -500,6 +548,12 @@ final class XtreamLive
   @override
   Stream<void> get accessChanges => _accessChanges(_database);
 
+  // A saved channel can be the last visible reference to a hidden group.
+  // Only the current running engine may continue after removal. A new
+  // source, a retry and history all go through the normal listing check.
+  LiveChannel? _active;
+  bool _saved = false;
+
   @override
   LiveAccessFailure? restriction(LiveChannel channel) {
     try {
@@ -507,9 +561,21 @@ final class XtreamLive
       final current = channel.searchCurrent;
       // Hidden groups are searchable. A route cannot override a lock or
       // substitute a renamed channel, even on a delayed retry.
-      final allowed = current == null
-          ? _database.containsListing(key)
-          : current() && _database.search.listing(key)?.title == channel.label;
+      final bool allowed;
+      if (current != null) {
+        allowed =
+            current() && _database.search.listing(key)?.title == channel.label;
+      } else if (_database.containsListing(key)) {
+        if (identical(channel, _active)) _saved = _database.isSaved(key);
+        allowed = true;
+      } else {
+        allowed =
+            identical(channel, _active) &&
+            _saved &&
+            channel.label != null &&
+            _database.canAccessListing(key) &&
+            _database.search.listing(key)?.title == channel.label;
+      }
       return allowed ? null : LiveAccessFailure.unavailable;
     } on DatabaseFailure catch (error) {
       return switch (error) {
@@ -530,14 +596,26 @@ final class XtreamLive
   LiveAccessFailure? get accessFailure => _accessFailure;
 
   @override
-  Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
+  Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) =>
+      _start(channel, format, liveEdge: false);
+
+  @override
+  Stream<LiveEvent> startAtLiveEdge(LiveChannel channel) =>
+      _start(channel, LiveFormat.hls, liveEdge: true);
+
+  Stream<LiveEvent> _start(
+    LiveChannel channel,
+    LiveFormat format, {
+    required bool liveEdge,
+  }) {
     stop();
     final events = _events = StreamController<LiveEvent>();
     int? generation;
     var playing = false, started = false;
     Tune? opening;
-    void failed(Object error, UnsupportedMedia? detail) {
+    void failed(Object error, UnsupportedMedia? detail, InputProblem? issue) {
       if (events.isClosed) return;
+      _streamProblem = _problem(issue);
       final event = _failure(error);
       _incompatibility = event == LiveEvent.incompatible
           ? _incompatible(format, detail, started)
@@ -564,13 +642,21 @@ final class XtreamLive
           change == DatabaseChange.progress ||
           (change == DatabaseChange.guide && channel.searchCurrent == null))
         return;
+      if (change != DatabaseChange.favourites) _saved = false;
       permitted();
     });
     _subscription = _engine.events.listen((event) {
       if (events.isClosed || event.generation != generation) return;
       switch (event) {
+        case PlaybackFailed(
+              failure: PlayerFailure.redirectBlocked,
+              liveRefresh: LiveRefreshFailure.providerHostChanged,
+            )
+            when interactive && started && format == LiveFormat.hls:
+          _providerHostChanged = true;
+          failed(event.failure, event.unsupported, event.inputProblem);
         case PlaybackFailed(:final failure, :final unsupported):
-          failed(failure, unsupported);
+          failed(failure, unsupported, event.inputProblem);
         case TracksChanged():
           final tracks = _tracks = _TrackBinding(
             event,
@@ -580,6 +666,8 @@ final class XtreamLive
           _information = _information?.withTracks(tracks.choices);
           if (playing && _information != null) events.add(LiveEvent.playing);
         case PhaseChanged(phase: PlaybackPhase.playing):
+          _active = channel;
+          if (!permitted()) return;
           started = true;
           playing = true;
           events.add(LiveEvent.playing);
@@ -644,6 +732,7 @@ final class XtreamLive
             uri,
             hls ? StreamFormat.hls : StreamFormat.transportStream,
             outputRetryKey: _outputKey(channel),
+            liveEdge: liveEdge,
             permitsHandoff: !interactive
                 ? null
                 : (target) {
@@ -659,9 +748,12 @@ final class XtreamLive
                   },
           );
         });
-        if (!events.isClosed) events.add(LiveEvent.playing);
+        if (!events.isClosed) {
+          _active = channel;
+          if (permitted()) events.add(LiveEvent.playing);
+        }
       } catch (error) {
-        failed(error, opening?.unsupported);
+        failed(error, opening?.unsupported, opening?.inputProblem);
       }
     }
 
@@ -711,6 +803,10 @@ final class XtreamLive
       UnsupportedCause.unknownFeature => LiveCause.unknownFeature,
       UnsupportedCause.trackLimit => LiveCause.trackLimit,
       UnsupportedCause.frameLimit => LiveCause.frameLimit,
+      UnsupportedCause.emptyInput => LiveCause.emptyInput,
+      UnsupportedCause.playerError => LiveCause.playerError,
+      UnsupportedCause.startupTimeout => LiveCause.startupTimeout,
+      UnsupportedCause.earlyEnd => LiveCause.earlyEnd,
     };
     return LiveIncompatibility(format, operation, cause);
   }
@@ -741,11 +837,15 @@ final class XtreamLive
 
   @override
   void stop() {
+    _streamProblem = null;
+    _providerHostChanged = false;
     _accessFailure = null;
     _release();
   }
 
   void _release() {
+    _active = null;
+    _saved = false;
     _tracks = null;
     _videoProblem = null;
     _information = null;

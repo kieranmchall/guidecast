@@ -25,18 +25,18 @@ final class XtreamMapper {
   static final _address = RegExp(r'^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//');
 
   String? _artwork(Object? value) {
+    final validate = shelf == Shelf.live
+        ? ListingRow.publicArtwork
+        : ListingRow.publicPoster;
     if (value is! String || value.isEmpty || _login.containsCredential(value))
       return null;
-    if (ListingRow.publicArtwork(value)) return value;
+    if (validate(value)) return value;
     // Root-relative and absolute paths retain their original semantics.
     // Check bare paths before resolving to avoid normalising away traversal.
-    if (value.startsWith('/') || !ListingRow.publicArtwork('/$value'))
-      return null;
+    if (value.startsWith('/') || !validate('/$value')) return null;
     final base = Uri.parse(_login.server);
     final path = '${base.path.replaceFirst(RegExp(r'/+$'), '')}/$value';
-    return ListingRow.publicArtwork(path) && !_login.containsCredential(path)
-        ? path
-        : null;
+    return validate(path) && !_login.containsCredential(path) ? path : null;
   }
 
   LibraryRow parse(String source) {
@@ -79,6 +79,9 @@ final class XtreamMapper {
         }
       }
       final art = json[shelf == Shelf.series ? 'cover' : 'stream_icon'];
+      final path = _artwork(art);
+      final rejected =
+          shelf != Shelf.live && path == null && art != null && art != '';
       final title = field('name', title: true) ?? field('title', title: true);
       if (title == null) {
         // Reject missing names and standalone addresses. Keep the identity of
@@ -92,7 +95,12 @@ final class XtreamMapper {
         id,
         title ?? 'Listing $id',
         groups: groups,
-        artwork: _artwork(art),
+        artwork: path,
+        artworkRejection: !rejected
+            ? null
+            : art is String && _login.containsCredential(art)
+            ? ArtworkRejection.private
+            : ArtworkRejection.invalid,
         summary: field('plot') ?? field('genre'),
         rating: field('rating') ?? field('rating_5based'),
         // A metadata correction is not a new addition to the library.

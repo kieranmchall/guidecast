@@ -8,6 +8,8 @@ final class _PosterLoad {
   final String path;
   _PosterKey get key => (item.id, item.title, path);
   var stage = PosterStage.original;
+  bool recovering = false;
+  String? refusedSource;
   final result = Completer<PosterResult?>();
   NetworkCall? call;
   int consumers = 0;
@@ -15,41 +17,57 @@ final class _PosterLoad {
 
 /// Artwork references stay in data. Neither endpoint nor login enters UI state.
 final class XtreamTitles implements TitleRepository {
-  XtreamTitles(this._db, this._network, this._vault, this._policy) {
+  XtreamTitles(
+    this._db,
+    this._network,
+    this._vault,
+    this._policy, {
+    Future<PosterCause?> Function(PosterResult)? checkPoster,
+  }) : _checkPoster = checkPoster {
     _changes = _db.changes.listen((change) {
       if (change == DatabaseChange.groups ||
           change == DatabaseChange.reset ||
           change == DatabaseChange.catalogue) {
         _generation++;
-        if (change != DatabaseChange.groups) _references = Expando<String>();
+        if (change != DatabaseChange.groups)
+          _references = Expando<(String?, ArtworkRejection?)>();
         _clearArt();
       }
     });
   }
   late final StreamSubscription<DatabaseChange> _changes;
   int _generation = 0;
+  final _revoked = StreamController<void>.broadcast();
   final LocalDatabase _db;
   final NetworkClient _network;
   final CredentialVault _vault;
   final OriginPolicy _policy;
+  final Future<PosterCause?> Function(PosterResult)? _checkPoster;
   // A long browse can evict the first page's paths while the UI still owns
   // those listings. Associate paths with their projections until released.
-  var _references = Expando<String>();
+  var _references = Expando<(String?, ArtworkRejection?)>();
   // Cache eviction must never revoke another tile's pending read.
   final _art = <_PosterKey, PosterResult>{};
+  // Remember fixed limits independently of the much smaller byte cache.
+  // A recovered card can go straight to the smaller width after eviction.
+  final _sizes =
+      <_PosterKey, ({PosterStage stage, PosterCause cause, bool trySmaller})>{};
   final _loads = <_PosterKey, _PosterLoad>{};
   final _waiting = <_PosterLoad>{};
   int _loading = 0;
   static const _parallel = 8;
   static const _metadataLimit = 512 * 1024;
   static const _posterLimit = 512 * 1024;
-  static final _tmdbOriginal = RegExp(
-    r'^/t/p/original/([a-zA-Z0-9_-]+\.(?:jpe?g|png|webp))$',
+  static final _tmdbPoster = RegExp(
+    r'^/t/p/(original|w500|w780|w1280|w600_and_h900_bestv2)/'
+    r'((?:[a-zA-Z0-9_-]|%20)+\.[a-zA-Z]{3,4})$',
   );
   final _active = <NetworkCall>{};
   bool _closed = false;
-  void _remember(Listing item, String? path) {
-    if (path != null) _references[item] = path;
+  void _remember(Listing item, ListingRow row) {
+    if (row.artwork != null || row.artworkRejection != null) {
+      _references[item] = (row.artwork, row.artworkRejection);
+    }
   }
 
   @override
@@ -91,6 +109,29 @@ final class XtreamTitles implements TitleRepository {
     }
   }
 
+  PosterCause _posterCause(NetworkRefusal? reason) => switch (reason) {
+    NetworkRefusal.redirectDisabled => PosterCause.redirect,
+    NetworkRefusal.redirectLoop => PosterCause.redirectLoop,
+    NetworkRefusal.redirectLimit => PosterCause.redirectLimit,
+    NetworkRefusal.redirectDowngrade => PosterCause.redirectDowngrade,
+    NetworkRefusal.redirectAmbiguous => PosterCause.redirectAmbiguous,
+    NetworkRefusal.privateReference => PosterCause.privateReference,
+    NetworkRefusal.nonPublicAddress => PosterCause.nonPublicAddress,
+    NetworkRefusal.noAddress => PosterCause.noAddress,
+    NetworkRefusal.posterOrigin => PosterCause.blockedOrigin,
+    NetworkRefusal.invalidLiteral => PosterCause.invalidLiteral,
+    NetworkRefusal.restrictedLiteral => PosterCause.restrictedLiteral,
+    NetworkRefusal.posterPort => PosterCause.posterPort,
+    NetworkRefusal.providerMismatch => PosterCause.providerMismatch,
+    NetworkRefusal.redirectInvalidLiteral => PosterCause.redirectInvalidLiteral,
+    NetworkRefusal.redirectRestrictedLiteral =>
+      PosterCause.redirectRestrictedLiteral,
+    NetworkRefusal.redirectPosterPort => PosterCause.redirectPosterPort,
+    NetworkRefusal.redirectProviderMismatch =>
+      PosterCause.redirectProviderMismatch,
+    null => PosterCause.unsafe,
+  };
+
   Future<Uint8List> _read(
     Listing item,
     NetworkRequest request, {
@@ -105,6 +146,12 @@ final class XtreamTitles implements TitleRepository {
       if (response.status == 401 || response.status == 403) {
         if (artwork != null) throw PosterCause.denied;
         throw ImportFailure.denied;
+      }
+      if (artwork != null &&
+          (response.status == 429 ||
+              response.status == 509 ||
+              response.headers['retry-after'].isNotEmpty)) {
+        throw PosterCause.backoff;
       }
       if (artwork != null &&
           (response.status == 404 || response.status == 410)) {
@@ -125,6 +172,9 @@ final class XtreamTitles implements TitleRepository {
       }
       if (!visible(item)) throw ImportFailure.blocked;
       return result.takeBytes();
+    } on NetworkFailure catch (failure) {
+      if (artwork == null || failure != NetworkFailure.refused) rethrow;
+      throw _posterCause(call.refusal);
     } finally {
       _active.remove(call);
       artwork?.call = null;
@@ -260,16 +310,29 @@ final class XtreamTitles implements TitleRepository {
     Listing item, {
     Future<void>? released,
   }) async {
-    final path = _references[item];
-    if (path == null || !visible(item)) return null;
+    final reference = _references[item];
+    if (reference == null || !visible(item)) return null;
+    final (path, rejection) = reference;
+    if (path == null) {
+      return PosterResult.failed(PosterStage.original, switch (rejection) {
+        ArtworkRejection.private => PosterCause.importPrivate,
+        ArtworkRejection.invalid => PosterCause.importInvalid,
+        null => PosterCause.unknown,
+      });
+    }
     final key = (item.id, item.title, path);
     final generation = _generation;
+    final size = _sizes.remove(key);
+    if (size != null) _sizes[key] = size;
     final cached = _art.remove(key);
     if (cached != null) _art[key] = cached;
+    final failure = size != null && !size.trySmaller
+        ? PosterResult.failed(size.stage, size.cause)
+        : null;
     // Recheck access after the asynchronous handoff, including cache hits.
-    final result = await (cached == null
+    final result = await (cached == null && failure == null
         ? _request(item, path, released)
-        : Future.value(cached));
+        : Future.value(cached ?? failure));
     return generation == _generation && visible(item) ? result : null;
   }
 
@@ -304,10 +367,12 @@ final class XtreamTitles implements TitleRepository {
   }
 
   void _clearArt() {
+    _revoked.add(null);
     for (final load in _loads.values.toList()) {
       _cancel(load);
     }
     _art.clear();
+    _sizes.clear();
   }
 
   void _drain() {
@@ -323,36 +388,182 @@ final class XtreamTitles implements TitleRepository {
     _PosterLoad load,
     ProviderCredentials login,
   ) async {
-    final base = Uri.parse(login.server);
+    final base = Uri.tryParse(login.server);
+    if (base == null) throw PosterCause.vaultInvalid;
+    final access = PosterAccess(
+      provider: base,
+      active: () => !load.result.isCompleted && visible(load.item),
+      publicReference: ListingRow.publicPoster,
+      containsCredential: login.containsCredential,
+    );
     NetworkRequest checked(String path) {
-      if (!ListingRow.publicArtwork(path) || login.containsCredential(path)) {
-        throw NetworkFailure.refused;
+      if (!ListingRow.publicPoster(path)) throw PosterCause.unsafe;
+      if (login.containsCredential(path)) throw PosterCause.privateReference;
+      try {
+        final target = base.resolve(path);
+        if (login.containsCredential(target.toString())) {
+          throw PosterCause.privateReference;
+        }
+        final reason = _policy.posterRefusal(access, target);
+        if (reason != null) {
+          // Only a refusal here proves the original never left the device.
+          // Never reconstruct a provider URL or disclose a redirect target.
+          if (load.stage == PosterStage.original &&
+              path == load.path &&
+              !path.startsWith('/')) {
+            load.refusedSource = _displaySource(path, target, load.item.title);
+          }
+          throw _posterCause(reason);
+        }
+        return NetworkRequest.anonymousArtwork(target, poster: access);
+      } on FormatException {
+        // Port parsing can also fail lazily during the policy check.
+        throw PosterCause.invalidReference;
       }
-      final target = base.resolve(path);
-      if (login.containsCredential(target.toString()))
-        throw NetworkFailure.refused;
-      return _policy.artwork(base, target);
     }
 
-    // Keep the saved path for identity and access. Only the anonymous request
-    // for an exact TMDB original gets a width, without cropping the image.
+    Future<Uint8List> read(NetworkRequest request) async {
+      if (load.result.isCompleted) throw NetworkFailure.cancelled;
+      final bytes = await _read(load.item, request, artwork: load);
+      final check = _checkPoster;
+      if (bytes.isNotEmpty && check != null) {
+        final failure = await check(PosterResult.loaded(load.stage, bytes));
+        if (failure != null) throw failure;
+      }
+      return bytes;
+    }
+
+    // Validate the stored spelling even on a recovery hit. Never derive a
+    // request from a redirect or treat the account server as an image CDN.
     final original = checked(load.path);
     final uri = original.uri;
-    final key = original.publicArtwork && uri.origin == 'https://image.tmdb.org'
-        ? _tmdbOriginal.firstMatch(uri.path)?.group(1)
+    final match =
+        uri.origin != base.origin && uri.origin == 'https://image.tmdb.org'
+        ? _tmdbPoster.firstMatch(uri.path)
         : null;
-    if (key != null) {
-      load.stage = PosterStage.thumbnail;
-      final small = checked(uri.replace(path: '/t/p/w500/$key').toString());
+    if (match == null) return read(original);
+    NetworkRequest width(String size) =>
+        checked(uri.replace(path: '/t/p/$size/${match[2]}').toString());
+
+    Future<Uint8List> preferred() async {
+      if (match[1] != 'w500') {
+        load.stage = PosterStage.thumbnail;
+        try {
+          return await read(width('w500'));
+        } on PosterCause catch (failure) {
+          if (failure != PosterCause.missing || load.result.isCompleted)
+            rethrow;
+          load.stage = PosterStage.originalAfterMissing;
+        }
+      }
+      return read(original);
+    }
+
+    final prior = _sizes[load.key];
+    if (prior == null) {
       try {
-        return await _read(load.item, small, artwork: load);
+        return await preferred();
       } on PosterCause catch (failure) {
-        // Only a missing variant can fall back to the bounded original.
-        if (failure != PosterCause.missing || load.result.isCompleted) rethrow;
-        load.stage = PosterStage.originalAfterMissing;
+        if (!failure.sizeLimit || load.result.isCompleted) rethrow;
+        _rememberSize(load, failure, trySmaller: true);
       }
     }
-    return _read(load.item, original, artwork: load);
+    // One smaller rendition, never a larger original after a size refusal.
+    final previous = _sizes[load.key]!;
+    load.recovering = true;
+    load.stage = PosterStage.thumbnail;
+    try {
+      return await read(width('w342'));
+    } on PosterCause catch (failure) {
+      if (failure != PosterCause.missing) rethrow;
+      load.stage = previous.stage;
+      throw previous.cause;
+    }
+  }
+
+  // The static-image and credential checks above are necessary but arbitrary
+  // directory names and opaque file identifiers can still be bearer tokens.
+  // Preserve only known artwork words or the already visible title.
+  static final _artWord = RegExp(
+    r'^(?:art|artwork|images?|img|covers?|posters?|static|assets|thumbs?|'
+    r'thumbnail|original|card|t|p|w[0-9]{2,4})$',
+    caseSensitive: false,
+  );
+  static final _sensitive = RegExp(
+    r'token|secret|private|pass|credential|session|auth|key|'
+    r'signature|bearer|access|hmac|signed|jwt|cookie|login|user|nonce|'
+    r'pwd|sid|otp|(?:^|[.-])(?:pin|uid|usr|sig|sess|sso)(?:[.0-9-]|$)',
+    caseSensitive: false,
+  );
+
+  String? _displaySource(String path, Uri target, String title) {
+    final host = target.host;
+    if (_sensitive.hasMatch(host) ||
+        !host.contains(':') &&
+            host
+                .split('.')
+                .any(
+                  (part) =>
+                      part.isEmpty ||
+                      part.length > 24 ||
+                      RegExp(r'[0-9].*[a-z].*[0-9]|[a-z].*[0-9].*[a-z]')
+                          .hasMatch(part),
+                )) {
+      return null;
+    }
+    final start = path.indexOf('/', path.indexOf('://') + 3);
+    final parts = path.substring(start + 1).split('/');
+    final file = parts.removeLast();
+    final dot = file.lastIndexOf('.');
+    final stem = file.substring(0, dot);
+    final name =
+        _artWord.hasMatch(stem) ||
+            (!_sensitive.hasMatch(stem) && stem.replaceAll('%20', ' ') == title)
+        ? stem
+        : '…';
+    return path.substring(0, start + 1) +
+        [
+          for (final part in parts) _artWord.hasMatch(part) ? part : '…',
+          name + file.substring(dot),
+        ].join('/');
+  }
+
+  bool _currentArtwork(Listing item, int generation) {
+    if (generation != _generation || !visible(item)) return false;
+    // Publication is synchronous, but the change stream may still be queued.
+    // Compare the full reference in data, never the masked display text.
+    final original = _references[item]?.$1;
+    if (original == null) return false;
+    try {
+      final row = _db.search.listing(
+        LibraryKey(_kind(item.id.shelf), item.id.providerId),
+      );
+      return row != null && row.title == item.title && row.artwork == original;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _transient(PosterCause cause) => switch (cause) {
+    PosterCause.offline ||
+    PosterCause.timeout ||
+    PosterCause.interrupted ||
+    PosterCause.noAddress ||
+    PosterCause.response => true,
+    _ => false,
+  };
+
+  void _rememberSize(
+    _PosterLoad load,
+    PosterCause cause, {
+    bool trySmaller = false,
+  }) {
+    _sizes[load.key] = (
+      stage: load.stage,
+      cause: cause,
+      trySmaller: trySmaller,
+    );
+    if (_sizes.length > 256) _sizes.remove(_sizes.keys.first);
   }
 
   Future<void> _load(_PosterLoad load) async {
@@ -371,7 +582,7 @@ final class XtreamTitles implements TitleRepository {
         NetworkFailure.closed ||
         NetworkFailure.cancelled => null,
         PosterCause reason => reason,
-        NetworkFailure.refused || FormatException() => PosterCause.unsafe,
+        NetworkFailure.refused => PosterCause.unsafe,
         NetworkFailure.tls => PosterCause.tls,
         NetworkFailure.offline => PosterCause.offline,
         NetworkFailure.timeout => PosterCause.timeout,
@@ -388,13 +599,35 @@ final class XtreamTitles implements TitleRepository {
         },
         _ => PosterCause.unknown,
       };
-      if (cause != null) result = PosterResult.failed(load.stage, cause);
+      if (cause != null) {
+        final source = load.refusedSource;
+        final generation = _generation;
+        final item = load.item;
+        result = PosterResult.failed(
+          load.stage,
+          cause,
+          localAddress: source == null
+              ? null
+              : (
+                  reveal: () =>
+                      _currentArtwork(item, generation) ? source : null,
+                  revoked: _revoked.stream,
+                ),
+        );
+      }
     } finally {
       if (!load.result.isCompleted) {
         _loads.remove(load.key);
         if (result != null && result.bytes != null) {
           _art[load.key] = result;
           if (_art.length > 32) _art.remove(_art.keys.first);
+        }
+        // A refused or invalid smaller rendition is terminal too. A later
+        // remount must not repeat the request or discard the precise cause.
+        final failure = result?.failure;
+        if (failure != null &&
+            (failure.sizeLimit || load.recovering && !_transient(failure))) {
+          _rememberSize(load, failure);
         }
         load.result.complete(result);
       }
@@ -412,5 +645,6 @@ final class XtreamTitles implements TitleRepository {
     }
     _pending.clear();
     _clearArt();
+    unawaited(_revoked.close());
   }
 }

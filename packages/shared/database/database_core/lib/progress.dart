@@ -29,15 +29,38 @@ final class ProgressKey {
 
 /// A completed item has no resume position. An absent record means unstarted.
 final class WatchProgress {
-  WatchProgress.watched(DateTime at) : updated = at.toUtc(), position = null;
+  WatchProgress.watched(DateTime at, {this.playbackCompletion = true})
+    : tracks = (audio: null, subtitle: null),
+      updated = at.toUtc(),
+      position = null;
 
-  WatchProgress.resume(Duration offset, DateTime at)
-    : updated = at.toUtc(),
-      position = offset {
-    if (offset <= Duration.zero) throw DatabaseFailure.invalid;
+  WatchProgress.resume(
+    Duration offset,
+    DateTime at, {
+    this.tracks = (audio: null, subtitle: null),
+  }) : playbackCompletion = false,
+       updated = at.toUtc(),
+       position = offset {
+    if (offset <= Duration.zero ||
+        !_valid(tracks.audio) ||
+        (tracks.subtitle != 'off' && !_valid(tracks.subtitle))) {
+      throw DatabaseFailure.invalid;
+    }
   }
 
+  // Only bounded numeric fingerprints, with an optional duplicate count
+  // and track ID. Never persist raw media tags, titles or addresses.
+  static final _fingerprint = RegExp(
+    r'^-?[0-9]{1,19}(:[1-9][0-9]{0,9}:[1-9][0-9]{0,9})?$',
+  );
+  static bool _valid(String? key) => key == null || _fingerprint.hasMatch(key);
+  final ({String? audio, String? subtitle}) tracks;
+
+  /// A watched record can retain a playback timestamp even when the viewer
+  /// cleared the resume point manually. Legacy and unplayed edits have none.
+  final bool playbackCompletion;
   final DateTime updated;
+  DateTime? get _playedAt => !watched || playbackCompletion ? updated : null;
   final Duration? position;
   bool get watched => position == null;
 }
@@ -98,9 +121,18 @@ final class ProgressStore {
 
   /// A null time marks the item unwatched and clears its saved position.
   bool markWatched(ProgressKey key, DateTime? at) {
-    if (!_persist(key, at == null ? null : WatchProgress.watched(at))) {
-      return false;
-    }
+    // Changing an episode's status must neither erase its last playback nor
+    // promote it above content played since. A never-played edit stays inert.
+    final playedAt = at == null || key.episodeId == null
+        ? null
+        : _read(key)?._playedAt;
+    final value = at == null
+        ? null
+        : WatchProgress.watched(
+            playedAt ?? at,
+            playbackCompletion: playedAt != null,
+          );
+    if (!_persist(key, value)) return false;
     if (_writer?._key == key) invalidate();
     return true;
   }

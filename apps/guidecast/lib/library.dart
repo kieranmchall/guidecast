@@ -5,7 +5,8 @@ import 'package:catalogue_application/catalogue_application.dart';
 import 'package:catalogue_data/catalogue_data.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:catalogue_presentation/catalogue_presentation.dart';
-import 'package:database_core/database_core.dart' show DatabaseFailure;
+import 'package:database_core/database_core.dart'
+    show DatabaseFailure, LibraryKind;
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
     show
@@ -155,7 +156,10 @@ class SignedInLibrary extends StatefulWidget {
 class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
+  bool _firstDownload = false;
+  String? _openFailure;
   WatchOnDemand? _watch;
+  ViewingId? _recordedEpisode;
   ({Object token, EpisodeCheckpoint result})? _completedEpisode;
   GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
@@ -199,6 +203,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   CorrectSchedule? _corrections;
   final _navigation = ScheduleNavigation();
+  final _homeChannels = HomeChannelMemory();
   ExtraGuideBloc? _extra;
   ProtectionBloc? _protection;
   bool _resetting = false, _failed = false;
@@ -222,6 +227,9 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _resetJob = _erase();
         return;
       }
+      _firstDownload = LibraryKind.values.every(
+        (kind) => session.database.count(kind) == null,
+      );
       _search = StoredSearch(session.database);
       _history = ManageHistory(StoredHistory(session.database), widget.now);
       _watch = WatchOnDemand(
@@ -254,11 +262,22 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             );
             return (
               resume: recorder.resume,
+              tracks: recorder.tracks,
+              rememberTracks: recorder.rememberTracks,
               observe: recorder.observe,
               flush: recorder.flush,
               finish: (ended) {
-                if (identical(_viewing?.recorder, recorder)) _viewing = null;
+                final current = identical(_viewing?.recorder, recorder);
+                if (current) _viewing = null;
                 recorder.finish(ended);
+                if (current &&
+                    recorder.playbackRecorded &&
+                    item.episode != null) {
+                  _recordedEpisode = (
+                    listing: item.providerId,
+                    episode: item.episode?.id,
+                  );
+                }
                 if (ended && item.episode != null) {
                   _completedEpisode = (
                     token: item.selectionToken,
@@ -310,12 +329,14 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         session.network,
         session.vault,
         session.origins,
+        checkPoster: posterSizeFailure,
       );
       _catalogue = XtreamCatalogue(
         session.database,
         session.network,
         session.vault,
         titles: titles,
+        detailedImportErrors: true,
         now: widget.now,
       );
       final catalogue = _bloc = CatalogueBloc(
@@ -374,7 +395,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         () => _guide?.add(RecalculateListings()),
       );
       catalogue.add(OpenLibrary());
-    } catch (_) {
+    } catch (error) {
+      _openFailure = libraryOpenIssue(error).code;
       _shutdown();
       _bloc = null;
       _protection = null;
@@ -636,10 +658,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         title: 'Open your library',
         body: GcForm(
           children: [
-            const GcStatus(
+            GcStatus(
               kind: GcStatusKind.error,
               message:
-                  'Cannot open the library. Check access to local storage.',
+                  'Signed in on this device. Cannot open the library. Check local storage and retry. ($_openFailure)',
             ),
             GcButton(
               label: 'Try again',
@@ -648,6 +670,12 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             ),
           ],
         ),
+      );
+    }
+    if (_firstDownload) {
+      return FirstLibraryDownload(
+        bloc: bloc,
+        openHome: () => setState(() => _firstDownload = false),
       );
     }
     final protection = _protection!;
@@ -746,6 +774,14 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         }
       },
     );
+    // The overlay keeps focus even when removing the current row from
+    // the guide's Favourites group. Never send focus behind the player.
+    Widget playbackFavourite(String id, String title) => FavouriteAction(
+      library: _favourites,
+      item: favouriteId(Shelf.live, id),
+      title: title,
+      onRemoved: () {},
+    );
     CatalogueList catalogue(Shelf shelf, FocusNode back) => CatalogueList(
       bloc: bloc,
       shelf: shelf,
@@ -782,35 +818,43 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             restart,
             following,
             advanced,
-          ) => showOnDemand(
-            context,
-            _watch!,
-            episodeTarget(show, episode),
-            _video!,
-            allowed,
-            restart: restart,
-            episodes: (
-              recorded: (finished) {
-                final saved = _completedEpisode;
-                return saved != null && saved.token == finished.selectionToken
-                    ? saved.result
-                    : const EpisodeCheckpoint.stale();
-              },
-              following: (finished) {
-                final window = following(finished.streamId);
-                if (window == null || window.current.id.series != show.id)
-                  return null;
-                final current = episodeTarget(show, window.current);
-                if (current.episode != finished.episode ||
-                    current.format != finished.format)
-                  return null;
-                final next = window.next;
-                if (next != null && next.id.series != show.id) return null;
-                return (next: next == null ? null : episodeTarget(show, next));
-              },
-              advanced: advanced,
-            ),
-          ),
+          ) async {
+            _recordedEpisode = null;
+            await showOnDemand(
+              context,
+              _watch!,
+              episodeTarget(show, episode),
+              _video!,
+              allowed,
+              restart: restart,
+              episodes: (
+                recorded: (finished) {
+                  final saved = _completedEpisode;
+                  return saved != null && saved.token == finished.selectionToken
+                      ? saved.result
+                      : const EpisodeCheckpoint.stale();
+                },
+                following: (finished) {
+                  final window = following(finished.streamId);
+                  if (window == null || window.current.id.series != show.id)
+                    return null;
+                  final current = episodeTarget(show, window.current);
+                  if (current.episode != finished.episode ||
+                      current.format != finished.format)
+                    return null;
+                  final next = window.next;
+                  if (next != null && next.id.series != show.id) return null;
+                  return (
+                    next: next == null ? null : episodeTarget(show, next),
+                  );
+                },
+                advanced: advanced,
+              ),
+            );
+            final saved = _recordedEpisode;
+            _recordedEpisode = null;
+            return saved?.listing == show.id.providerId ? saved?.episode : null;
+          },
       canPlay: (item) =>
           item.id.shelf == Shelf.movies && target(item).supported,
       playMovie: (context, item, allowed, restart) => showOnDemand(
@@ -865,6 +909,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       surface: _video!,
       now: widget.now,
       catalogue: (shelf) => catalogue(shelf, field),
+      playbackFavourite: playbackFavourite,
       selection: selection,
       available: _available,
       onTune: widget.onTune,
@@ -894,6 +939,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         live: (back, settings) => LiveBrowser(
           session: _session!.playback,
           directory: _channels,
+          favourite: playbackFavourite,
           now: widget.now,
           surface: _video!,
           openSettings: settings,
@@ -917,6 +963,17 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                       : null,
                   navigation: _navigation,
                   window: _window!,
+                  playFullScreen: (id, label) {
+                    if (_liveGroup != StoredFavourites.group ||
+                        _channels.inGroup(id)?.label != label)
+                      return;
+                    selection.activate(
+                      id,
+                      label,
+                      widget.onTune ??
+                          (id, label) => play(id, label, fullScreen: true),
+                    );
+                  },
                   corrections: _corrections,
                   favourite: (id, title, {required compact}) =>
                       favourite(Shelf.live, back, id, title, compact: compact),
@@ -940,7 +997,21 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           back: back,
           open: (context, hit) => openLocal(context, hit, field),
         ),
-        home: (fallback) => HomeShelves(
+        home: (fallback, openLive) => HomeShelves(
+          channels: (
+            memory: _homeChannels,
+            open: (id, title, index) {
+              if (!current() || !_available(id)) return;
+              const group = StoredFavourites.group;
+              _groups[Shelf.live]!.select(group);
+              // Set the first guide window before the group pane publishes
+              // the same selection to the catalogue.
+              _liveGroup = group;
+              _window!.selectGroup(group);
+              _navigation.openChannel(id, title, index, widget.now());
+              openLive();
+            },
+          ),
           feed: _home,
           poster: (card) => loadPoster(homeDestination(card)),
           fallback: fallback,

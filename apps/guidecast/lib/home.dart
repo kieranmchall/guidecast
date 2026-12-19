@@ -23,7 +23,7 @@ ObserveHome homeFeed(
   (card) => allowed(card.item),
 );
 
-/// Home and Search open the same local title or single-channel preview.
+/// Home and Search share the artwork and detail lookup for local titles.
 SearchHit homeDestination(HomeCard card) => (
   kind: switch (card.item.family) {
     GroupFamily.live => SearchKind.channel,

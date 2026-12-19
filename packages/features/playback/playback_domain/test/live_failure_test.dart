@@ -26,9 +26,32 @@ void main() {
       LiveCause.unknownFeature: '19',
       LiveCause.trackLimit: '20',
       LiveCause.frameLimit: '21',
+      LiveCause.emptyInput: '22',
+      LiveCause.playerError: '23',
+      LiveCause.startupTimeout: '24',
+      LiveCause.earlyEnd: '25',
     };
     expect(suffix.keys, unorderedEquals(LiveCause.values));
     final codes = <String>{};
+    for (final (problem, operation, stage, code) in [
+      (
+        LiveReconnectProblem.providerHostChanged,
+        LiveOperation.refresh,
+        LiveFailureStage.response,
+        'H226',
+      ),
+      (
+        LiveReconnectProblem.redirectBlocked,
+        LiveOperation.open,
+        LiveFailureStage.unknown,
+        'H127',
+      ),
+    ]) {
+      expect(problem.operation, operation);
+      expect(problem.stage, stage);
+      expect(problem.code, code);
+      expect(codes.add(problem.code), isTrue);
+    }
     for (final cause in LiveCause.values) {
       for (final (operation, number) in [
         (LiveOperation.open, '1'),

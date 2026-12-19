@@ -3,15 +3,41 @@
 Choose Live TV, a group and a current programme. The first activation
 starts a preview in the guide. Activate the same channel again to expand
 it, even while connecting. Moving focus leaves the current tune alone.
-In full screen, tap, Enter or Select reveals the controls. Back dismisses
+In full screen, tap, Enter or Select reveals the controls. Choose **Add to
+favourites** or **Remove from favourites** to update the playing channel.
+Focus stays on the action and the picture keeps playing. Switching channels
+updates the label to match the new channel. Back dismisses
 the overlay, then returns to the same guide row with playback continuing.
 Back in the guide stops the preview. Leaving Live TV also stops playback.
 Every tune rechecks visibility, including retries after catalogue refresh.
 Relocking or backgrounding stops playback. An unavailable or incompatible
 HLS manifest permits one direct MPEG-TS fallback. Up to two retries share the same
 budget, including fallback. A buffering event gets five seconds to recover.
-A refusal or authentication error ends the attempt immediately. Account
-settings displays the local account status. Credential changes belong to #23.
+A refusal or authentication error ends the attempt immediately.
+
+If a direct HLS playlist refresh from the provider changes only the media
+host after playback has shown a picture, Guidecast discards the redirect.
+An otherwise eligible interactive handoff can use the same retry budget
+to request the channel afresh from the original provider. The new tune
+checks access, consent, credentials and the new destination independently.
+It joins the newest complete segment of a live playlist, keeping the preview
+or full-screen view and the last successful channels. H226 identifies
+exhausted retries after a host change. A fresh failure has its own code,
+such as N1305 for an invalid redirect or N1318 for an onward redirect
+from a media server. H127 covers a blocked redirect without further
+detail. Retry asks the provider for the channel again. A server limit,
+explicit backoff or authentication failure ends automatic recovery.
+
+If the provider redirects without a Location header or sends an empty
+one, playback stops. This can happen when opening a channel (N1303,
+N1304) or refreshing a playing channel (N2303, N2304). Retry rechecks
+access and asks the original provider again. After a failed refresh,
+the new tune starts at the live edge. A port change (N2316), connection
+type change (N2317) or restricted data in the address (N2319) stops an
+ordinary refresh without automatic recovery.
+
+Account settings displays the local account status. Credential changes
+belong to #23.
 
 ## Movie and episode commands
 
@@ -48,8 +74,19 @@ Open the full-screen controls and select **Audio and subtitles**. The
 chooser lists embedded tracks by number and adds a recognised language
 when available. A check marks the current selection. Choose a track or
 **Subtitles off** to return focus to the picture. Back cancels and
-restores the control. A new tune discards previous choices, including
-IDs that also occur in the new stream.
+restores the control. For a resumed movie or episode, the player restores
+confirmed choices from the same local checkpoint, including an explicit
+**Subtitles off**. A new item or Start over uses the player defaults.
+
+Embedded tracks are matched by an opaque fingerprint of language, title,
+codec and other stable metadata. For indistinguishable copies, the same
+number of copies and track ID must still be present. A missing match leaves
+the player default in place and the chooser shows the actual selection.
+If the player rejects a restore command, the chooser shows the affected
+track type, recovery guidance and code until a selection is confirmed for
+that type or a new tune begins. Missing tracks need no action.
+Run the host tests in `resume_tracks_test.dart` and `resume_picker_test.dart`
+for generated multi-track media, SQLite relaunch and Continue Watching.
 
 A failed selection keeps the current track and position. The chooser
 shows recovery guidance and a stable code. TRACK-101–TRACK-103 identify a stale
@@ -119,11 +156,25 @@ handoff to a checked public media origin. An HTTP provider must have
 explicit sign-in consent. An anonymous HTTP destination can be delegated
 for the active playback only. This does not grant general HTTP access to it.
 On-demand byte ranges start at the provider and use the same checks on
-each seek. For a positive byte offset, only a direct response from the
-original provider address may select a different public media host. The
-scheme and port must match the opening media origin. The player validates
-and pins the replacement afresh for that single request. It cannot redirect
-again. The unattended command cannot delegate media.
+each seek. Only a direct response from the original provider can select a
+replacement for a single range. A positive offset can move to a different
+public host on the opening media scheme and port. An HTTPS opening with a
+strong ETag also permits a provider-selected unprivileged HTTPS port or a
+replacement at byte zero. The player validates and pins the destination
+afresh, then checks the partial response, original size and strong ETag
+before using any bytes. It never sends the validator to the replacement.
+The replacement cannot redirect again. The unattended command cannot
+delegate media.
+
+A request timeout (408, N1324 at open or N6324 at resume) or a server
+error such as 503 (N1313 or N6313) offers a manual Retry with a fresh
+access check. A denial (including 451), rate limit or explicit backoff
+does not. Retry preserves the saved position.
+
+When the server cannot satisfy the saved range (N6326), keep the checkpoint
+and offer Start over. Recheck access before clearing progress. Explicit
+backoff (N6309) suppresses this action. A missing file validator (N6325)
+is distinct from a changed one (N6323).
 
 The player pins a validated address and sends no login, cookies or provider
 headers. Reject a downgrade, user information, a copied login, a query, an

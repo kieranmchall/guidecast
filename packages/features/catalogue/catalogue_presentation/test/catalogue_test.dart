@@ -17,6 +17,8 @@ class _Repository implements CatalogueRepository {
   bool fault = false;
   int failures = 0;
   ImportFailure? readError;
+  bool failFirstLiveRead = false;
+  ImportIssue? downloadError;
   @override
   void cancel() {
     closed = true;
@@ -28,6 +30,14 @@ class _Repository implements CatalogueRepository {
   Stream<void> get changes => events.stream;
   @override
   ListingPage read(Shelf shelf, int offset, int limit, {String? group}) {
+    if (shelf == Shelf.live && failFirstLiveRead) {
+      failFirstLiveRead = false;
+      throw const ImportIssue(
+        ImportStep.read,
+        ImportCause.busy,
+        ImportFailure.storage,
+      );
+    }
     if (shelf == Shelf.movies && readError != null) throw readError!;
     if (fault && offset > 0) {
       failures++;
@@ -52,7 +62,7 @@ class _Repository implements CatalogueRepository {
   @override
   Stream<int> importSection(Shelf shelf) async* {
     runs.add(shelf);
-    if (runs.length == 1) throw ImportFailure.unreachable;
+    if (runs.length == 1) throw downloadError ?? ImportFailure.unreachable;
     yield 4;
     await gate.future;
     if (closed) throw ImportFailure.cancelled;
@@ -86,6 +96,111 @@ void main() {
     await tester.pumpAndSettle();
     back.requestFocus();
     await tester.pumpAndSettle();
+  }
+
+  const interrupted = ImportIssue(
+    ImportStep.listings,
+    ImportCause.interrupted,
+    ImportFailure.unreachable,
+  );
+  const detail =
+      'Downloading listings failed. Connection interrupted. Check your network and retry. (LI523)';
+
+  testWidgets(
+    'a recovered local read does not acknowledge a failed first import',
+    (tester) async {
+      repo = _Repository()
+        ..failFirstLiveRead = true
+        ..downloadError = interrupted
+        ..totals.clear();
+      bloc = CatalogueBloc(RefreshCatalogue(ImportCatalogue(repo)))
+        ..add(OpenLibrary());
+      await tester.pumpWidget(
+        GcApp(
+          tv: true,
+          home: FirstLibraryDownload(bloc: bloc, openHome: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(repo.runs, [Shelf.live, Shelf.movies]);
+      expect(bloc.state[Shelf.live]?.issue, interrupted);
+      repo.gate.complete();
+      await tester.pumpAndSettle();
+      expect(repo.runs, Shelf.values);
+      expect(bloc.state[Shelf.live]?.page?.savedTotal, isNull);
+      expect(find.textContaining(detail), findsOneWidget);
+      await tester.tap(find.text('Retry download'));
+      await tester.pumpAndSettle();
+      expect(repo.runs, [...Shelf.values, Shelf.live]);
+      expect(find.text('Your library is ready.'), findsOneWidget);
+      expect(find.textContaining('LI523'), findsNothing);
+      await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      unawaited(bloc.close());
+      await tester.pumpAndSettle();
+      expect(repo.closed, isTrue);
+    },
+  );
+
+  for (final saved in [0, 3]) {
+    testWidgets(
+      'keeps listing interruption in Settings and browse with $saved saved',
+      (tester) async {
+        repo = _Repository()
+          ..downloadError = interrupted
+          ..totals.addAll({Shelf.live: saved, Shelf.movies: 1, Shelf.series: 1})
+          ..gate.complete();
+        bloc = CatalogueBloc(RefreshCatalogue(ImportCatalogue(repo)))
+          ..add(OpenLibrary());
+        await tester.pumpWidget(
+          GcApp(
+            home: GcPage(
+              title: 'Settings',
+              body: LibraryProgress(bloc: bloc),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        bloc.add(RefreshLibrary());
+        await tester.pumpAndSettle();
+        expect(repo.runs, Shelf.values);
+        expect(find.textContaining('Live TV · $detail'), findsOneWidget);
+        expect(find.textContaining('LI102'), findsNothing);
+        expect(find.text('Retry Live TV'), findsOneWidget);
+        back = FocusNode();
+        await tester.pumpWidget(
+          GcApp(
+            home: GcBrowseShell(
+              memory: GcBrowseMemory(),
+              section: GcSymbol.live,
+              items: [
+                (
+                  label: 'Return',
+                  icon: GcSymbol.home,
+                  focus: back,
+                  open: () {},
+                ),
+              ],
+              child: CatalogueList(bloc: bloc, shelf: Shelf.live, back: back),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining(detail), findsOneWidget);
+        expect(find.textContaining('Showing saved listings'), findsOneWidget);
+        expect(bloc.state[Shelf.live]!.page!.savedTotal, saved);
+        if (saved != 0) expect(find.text('Listing 1'), findsOneWidget);
+        await tester.tap(find.text('Retry Live TV'));
+        await tester.pumpAndSettle();
+        expect(repo.runs, [...Shelf.values, Shelf.live]);
+        expect(find.textContaining('LI523'), findsNothing);
+        expect(bloc.state[Shelf.live]!.page!.savedTotal, 4);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+        unawaited(bloc.close());
+        await tester.pumpAndSettle();
+        expect(repo.closed, isTrue);
+        back.dispose();
+      },
+    );
   }
 
   for (final tv in [false, true]) {

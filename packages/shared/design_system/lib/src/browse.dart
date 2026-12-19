@@ -29,7 +29,8 @@ typedef _Entry = ({
 /// or decode only on its own placeholder, without carrying raw exceptions.
 typedef GcPosterArtwork = ({
   Uint8List? bytes,
-  String Function()? explainFailure,
+  String Function([GcPosterFailure? failure])? explainFailure,
+  ({String? Function() reveal, Stream<void> revoked})? localAddress,
 });
 
 abstract interface class GcPosterFeed implements GcListingFeed {
@@ -50,6 +51,7 @@ final class GcBrowseMemory {
   final _groupList = GlobalKey<_GroupListState>();
   final _nodes = <_Anchor, FocusNode>{};
   bool _inside = false;
+  bool Function(GuideBackButton, GuidePress)? _guideBack;
   bool back() => _inside && (_groupList.currentState?.focusAll() ?? false);
 
   void restore(FocusNode fallback) {
@@ -116,14 +118,16 @@ class GcBrowseShell extends StatelessWidget {
     final r = Roles.of(context);
     return Scaffold(
       body: SafeArea(
-        minimum: r.pageInsets,
+        // The panes own their internal spacing. Only the system can inset
+        // the whole rail, groups and guide or grid.
         child: LayoutBuilder(
           builder: (context, box) {
+            final buttons = r.railButtons(box.maxHeight, items.length);
             final shell = Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SizedBox(
-                  width: browse.rail,
+                  width: r.railWidth,
                   child: ColoredBox(
                     color: cinema.nav,
                     child: Center(
@@ -132,7 +136,7 @@ class GcBrowseShell extends StatelessWidget {
                           child: SingleChildScrollView(
                             primary: false,
                             child: Column(
-                              spacing: r.controlGap,
+                              spacing: buttons.gap,
                               children: [
                                 for (final item in items)
                                   Focus(
@@ -150,7 +154,10 @@ class GcBrowseShell extends StatelessWidget {
                                             ? cinema.accent
                                             : cinema.muted,
                                         style: IconButton.styleFrom(
-                                          minimumSize: Size.square(r.target),
+                                          minimumSize: Size(
+                                            r.target,
+                                            buttons.height,
+                                          ),
                                           backgroundColor: item.icon == section
                                               ? cinema.active
                                               : null,
@@ -297,6 +304,12 @@ class _GroupListState extends State<_GroupList> {
   }
 
   KeyEventResult _move(int index, KeyEvent event) {
+    final button = event.guideButton;
+    if (button != null &&
+        button != GuideBackButton.left &&
+        _memory._guideBack?.call(button, event.guidePress) == true) {
+      return KeyEventResult.handled;
+    }
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final from = _pending ?? index;
     switch (event.logicalKey) {
@@ -375,7 +388,7 @@ class _GroupListState extends State<_GroupList> {
       builder: (focused) => Container(
         constraints: BoxConstraints(minHeight: r.target),
         padding: EdgeInsets.symmetric(
-          horizontal: r.panelInset,
+          horizontal: r.browseInset,
           vertical: r.controlGap,
         ),
         decoration: BoxDecoration(
@@ -466,6 +479,42 @@ class _GroupListState extends State<_GroupList> {
   }
 }
 
+enum GuideBackButton { left, escape, remote, browser }
+
+enum GuidePress { down, up, repeat, cancel }
+
+extension GuideBackEvent on KeyEvent {
+  GuideBackButton? get guideButton => switch (logicalKey) {
+    LogicalKeyboardKey.arrowLeft => GuideBackButton.left,
+    LogicalKeyboardKey.escape => GuideBackButton.escape,
+    LogicalKeyboardKey.goBack => GuideBackButton.remote,
+    LogicalKeyboardKey.browserBack => GuideBackButton.browser,
+    _ => null,
+  };
+
+  GuidePress get guidePress {
+    if (synthesized) return GuidePress.cancel;
+    if (this is KeyDownEvent) return GuidePress.down;
+    if (this is KeyUpEvent) return GuidePress.up;
+    return GuidePress.repeat;
+  }
+}
+
+extension GuideGroupInput on BuildContext {
+  // The grid and group list are siblings. Forward only events that reach
+  // this list, so a covered guide cannot intercept another route's Back.
+  VoidCallback? listenForGuideBack(
+    bool Function(GuideBackButton, GuidePress) handle,
+  ) {
+    final memory = _Scope.of(this);
+    if (memory == null) return null;
+    memory._guideBack = handle;
+    return () {
+      if (memory._guideBack == handle) memory._guideBack = null;
+    };
+  }
+}
+
 class GcGroupsPane extends StatelessWidget {
   static bool focusSelected(BuildContext context) {
     final pane = context.findAncestorWidgetOfExactType<GcGroupsPane>();
@@ -521,7 +570,7 @@ class GcGroupsPane extends StatelessWidget {
       builder: (_, box) => Row(
         children: [
           Container(
-            width: (box.maxWidth * browse.groupShare).clamp(
+            width: (box.maxWidth * r.groupShare).clamp(
               browse.groupMin,
               browse.groupWidth,
             ),
@@ -530,12 +579,12 @@ class GcGroupsPane extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: EdgeInsets.all(r.panelInset),
+                  padding: EdgeInsets.all(r.browseInset),
                   child: Text(
                     title,
-                    style: styles.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
+                    style: r
+                        .navigationTitle(styles)
+                        ?.copyWith(fontWeight: FontWeight.bold),
                   ),
                 ),
                 if (failure case final status?)
@@ -549,7 +598,7 @@ class GcGroupsPane extends StatelessWidget {
           ),
           Expanded(
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: r.cardGap),
+              padding: EdgeInsetsDirectional.only(start: r.cardGap),
               child: Focus(
                 canRequestFocus: false,
                 onFocusChange: (value) => memory?._inside = value,
@@ -587,6 +636,7 @@ class _ChoiceState extends State<_Choice> {
   FocusNode get node => widget.focus ?? _own;
   GcBrowseMemory? memory;
   bool focused = false;
+  _PosterState? blockedPoster;
   void attach() {
     if (widget.identity case final anchor?) memory?._nodes[anchor] = node;
   }
@@ -623,15 +673,16 @@ class _ChoiceState extends State<_Choice> {
   Widget build(BuildContext context) {
     // Only the poster at the start of each row can exit the grid,
     // regardless of its vertical offset.
-    if (!widget.leadingPoster) return _button();
     return Focus(
       canRequestFocus: false,
-      onKeyEvent: (_, event) =>
-          event is! KeyUpEvent &&
-              event.logicalKey == LogicalKeyboardKey.arrowLeft &&
-              GcGroupsPane.focusSelected(context)
-          ? KeyEventResult.handled
-          : KeyEventResult.ignored,
+      onKeyEvent: (_, event) {
+        if (widget.leadingPoster &&
+            event is! KeyUpEvent &&
+            event.logicalKey == LogicalKeyboardKey.arrowLeft &&
+            GcGroupsPane.focusSelected(context))
+          return KeyEventResult.handled;
+        return blockedPoster?.handleKey(event) ?? KeyEventResult.ignored;
+      },
       child: _button(),
     );
   }
@@ -667,7 +718,7 @@ abstract interface class GcPosterLoader {
 }
 
 int _posterColumns(double available, Roles roles) =>
-    (available / (browse.posterWidth + roles.cardGap)).round().clamp(
+    (available / (roles.posterWidth + roles.cardGap)).round().clamp(
       browse.minPosters,
       browse.maxPosters,
     );
@@ -675,9 +726,20 @@ int _posterColumns(double available, Roles roles) =>
 double _posterWidth(double available, Roles roles, int columns) =>
     (available - (columns - browse.step) * roles.cardGap) / columns;
 
-double _posterHeight(BuildContext context, double width) =>
-    width / browse.posterRatio +
-    MediaQuery.textScalerOf(context).scale(browse.posterCaption);
+double _posterHeight(
+  BuildContext context,
+  double width, {
+  double viewport = double.infinity,
+}) {
+  final caption = MediaQuery.textScalerOf(context).scale(browse.posterCaption);
+  final height = width / browse.posterRatio + caption;
+  // Fit a complete focus ring in a short grid without squeezing the label
+  // or losing the artwork. Very small viewports still scroll.
+  if (viewport < height && viewport >= caption + Roles.of(context).artExtent) {
+    return viewport;
+  }
+  return height;
+}
 
 /// The same poster surface, caption and focus treatment as [GcCollection].
 /// Keep the control stable across refreshes but change [artworkKey] when
@@ -703,12 +765,12 @@ class GcPosterCard extends StatelessWidget {
   final FocusNode? focusNode;
 
   static double height(BuildContext context) =>
-      _posterHeight(context, browse.posterWidth);
+      _posterHeight(context, Roles.of(context).posterWidth);
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final width = constraints.constrainWidth(browse.posterWidth);
+      final width = constraints.constrainWidth(Roles.of(context).posterWidth);
       final compact = continueWatching != null;
       final rating = continueWatching?.rating?.trim();
       return SizedBox(
@@ -876,7 +938,11 @@ class GcCollection extends StatelessWidget {
                   crossAxisCount: columns,
                   mainAxisSpacing: roles.cardGap,
                   crossAxisSpacing: roles.cardGap,
-                  mainAxisExtent: _posterHeight(context, width),
+                  mainAxisExtent: _posterHeight(
+                    context,
+                    width,
+                    viewport: box.viewportMainAxisExtent,
+                  ),
                 ),
                 itemBuilder: (context, index) {
                   final entry = posters.itemAt(index);
@@ -1018,10 +1084,80 @@ class _Poster extends StatefulWidget {
 
 class _PosterState extends State<_Poster> {
   final _release = Completer<void>();
-  late final image = widget.load(_release.future);
+  late final image = _load();
+  _ChoiceState? _choice;
+  _PosterDetails? _details;
+  Timer? _hold;
+  LogicalKeyboardKey? _pressed;
+
+  Future<GcPosterArtwork?> _load() async {
+    final artwork = await widget.load(_release.future);
+    final address = artwork?.localAddress;
+    final explanation = artwork?.explainFailure;
+    if (mounted && address != null && explanation != null) {
+      _choice = context.findAncestorStateOfType<_ChoiceState>();
+      _choice?.blockedPoster = this;
+      _details = _PosterDetails(address, explanation());
+    }
+    return artwork;
+  }
+
+  Future<void> _open() async {
+    if (!mounted) return;
+    final node = _choice?.node;
+    if (node == null) return;
+    if (!node.hasFocus) {
+      node.requestFocus();
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
+    await _details?.open(context);
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      node.requestFocus();
+    }
+  }
+
+  // Preserve ordinary title activation. Wait for release so repeats from
+  // holding OK cannot activate Show URL on the newly opened dialog.
+  KeyEventResult handleKey(KeyEvent event) {
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.keyI || key == LogicalKeyboardKey.info) {
+      if (event is KeyDownEvent) _open();
+      return KeyEventResult.handled;
+    }
+    if (key != LogicalKeyboardKey.enter && key != LogicalKeyboardKey.select) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent) {
+      _pressed = key;
+      _hold?.cancel();
+      _hold = Timer(posterDetailsHold, () => _hold = null);
+    } else if (event is KeyUpEvent && _pressed == key) {
+      _pressed = null;
+      if (_hold == null) {
+        _open();
+      } else {
+        _hold?.cancel();
+        _choice?.widget.press();
+      }
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  void didUpdateWidget(_Poster oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.focused) {
+      _pressed = null;
+      _hold?.cancel();
+    }
+  }
 
   @override
   void dispose() {
+    if (_choice?.blockedPoster == this) _choice?.blockedPoster = null;
+    _hold?.cancel();
+    _details?.dispose();
     _release.complete();
     super.dispose();
   }
@@ -1029,8 +1165,8 @@ class _PosterState extends State<_Poster> {
   @override
   Widget build(BuildContext context) {
     final r = Roles.of(context);
-    Widget fallback(GcPosterArtwork? artwork) {
-      final explanation = artwork?.explainFailure?.call();
+    Widget fallback(GcPosterArtwork? artwork, [GcPosterFailure? failure]) {
+      final explanation = artwork?.explainFailure?.call(failure);
       final icon = Icon(
         Icons.movie_outlined,
         size: r.brandExtent,
@@ -1057,12 +1193,24 @@ class _PosterState extends State<_Poster> {
                           mainAxisSize: MainAxisSize.min,
                           spacing: r.iconGap,
                           children: [
-                            icon,
+                            if (_details == null) icon,
                             Text(
                               explanation,
                               textAlign: TextAlign.center,
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
+                            if (_details != null)
+                              ExcludeFocus(
+                                child: TextButton(
+                                  onPressed: _open,
+                                  child: Text(
+                                    r.tv
+                                        ? 'Details · Hold OK'
+                                        : 'Details · Hold Enter',
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -1073,7 +1221,16 @@ class _PosterState extends State<_Poster> {
         ),
       );
       if (explanation == null || widget.focused) return placeholder;
-      return Tooltip(message: explanation, child: placeholder);
+      return Tooltip(
+        message: explanation,
+        child: _details == null
+            ? placeholder
+            : GestureDetector(
+                onSecondaryTap: _open,
+                onLongPress: _open,
+                child: placeholder,
+              ),
+      );
     }
 
     return FutureBuilder<GcPosterArtwork?>(
@@ -1083,15 +1240,13 @@ class _PosterState extends State<_Poster> {
         final bytes = artwork?.bytes;
         if (bytes == null || bytes.isEmpty) return fallback(artwork);
         return Image(
-          image: ResizeImage(
-            MemoryImage(bytes),
-            width: browse.posterPixels,
-            height: browse.posterHeightPixels,
-            policy: ResizeImagePolicy.fit,
-          ),
+          image: _StaticPoster(bytes),
           fit: BoxFit.cover,
           excludeFromSemantics: true,
-          errorBuilder: (_, _, _) => fallback(artwork),
+          errorBuilder: (_, error, _) => fallback(
+            artwork,
+            error is GcPosterFailure ? error : GcPosterFailure.malformed,
+          ),
         );
       },
     );

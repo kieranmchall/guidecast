@@ -43,7 +43,7 @@ class GuidecastNavigation extends StatefulWidget {
     this.series,
     this.search,
   });
-  final Widget Function(FocusNode fallback)? home;
+  final Widget Function(FocusNode fallback, void Function() openLive)? home;
   final bool Function()? leaveGuide;
   final Widget? extraGuide, protection, challenge, account, libraryProgress;
   final Widget Function(GroupLibrary library, void Function() done)?
@@ -57,6 +57,9 @@ class GuidecastNavigation extends StatefulWidget {
 
 class _NavigationState extends State<GuidecastNavigation> {
   final _bloc = NavigationBloc();
+  final _settingsTab = FocusNode();
+  Anchor get _firstSetting =>
+      widget.groupEditor == null ? Anchor.hints : Anchor.manageGroups;
   final _memories = {for (final s in Section.values) s: GcBrowseMemory()};
   Widget Function(FocusNode)? _browser(Section s) => switch (s) {
     Section.live =>
@@ -75,9 +78,7 @@ class _NavigationState extends State<GuidecastNavigation> {
       if (anchor == Anchor.back && _browser(section) != null) {
         _memories[section]!.restore(_focus[anchor]!);
       } else {
-        final target = anchor == Anchor.hints && widget.groupEditor != null
-            ? Anchor.manageGroups
-            : anchor;
+        final target = anchor == Anchor.hints ? _firstSetting : anchor;
         GcFocus.afterLayout(_focus[target]!);
       }
     });
@@ -87,6 +88,7 @@ class _NavigationState extends State<GuidecastNavigation> {
   void dispose() {
     _requests.cancel();
     _bloc.close();
+    _settingsTab.dispose();
     for (final node in _focus.values) {
       node.dispose();
     }
@@ -100,7 +102,7 @@ class _NavigationState extends State<GuidecastNavigation> {
         widget.challenge == null &&
         _bloc.state.groups == null) {
       final target = _bloc.state.section == Section.settings
-          ? (widget.groupEditor == null ? Anchor.hints : Anchor.manageGroups)
+          ? _firstSetting
           : Anchor.back;
       GcFocus.afterLayout(_focus[target]!);
     }
@@ -155,21 +157,29 @@ class _NavigationState extends State<GuidecastNavigation> {
                   child: _browser(state.section)!(_focus[Anchor.back]!),
                 )
               : GcPage(
-                  navigation: GcNavigationBar(
-                    brand: 'Guidecast',
-                    items: [
-                      for (final section in Section.values)
-                        GcNavigationItem(
-                          label: section.label,
-                          symbol: section.symbol,
-                          selected: state.section == section,
-                          autofocus: section == Section.home && state.atRoot,
-                          focusNode: section == Section.home
-                              ? _focus[Anchor.home]
-                              : null,
-                          onPressed: () => _bloc.add(OpenSection(section)),
-                        ),
-                    ],
+                  navigation: GcFocus.menuHeader(
+                    tab: _settingsTab,
+                    firstAction: state.section == Section.settings
+                        ? _focus[_firstSetting]
+                        : null,
+                    child: GcNavigationBar(
+                      brand: 'Guidecast',
+                      items: [
+                        for (final section in Section.values)
+                          GcNavigationItem(
+                            label: section.label,
+                            symbol: section.symbol,
+                            selected: state.section == section,
+                            autofocus: section == Section.home && state.atRoot,
+                            focusNode: switch (section) {
+                              Section.home => _focus[Anchor.home],
+                              Section.settings => _settingsTab,
+                              _ => null,
+                            },
+                            onPressed: () => _bloc.add(OpenSection(section)),
+                          ),
+                      ],
+                    ),
                   ),
                   title: state.atRoot ? 'Explore' : state.section.label,
                   description: state.hints
@@ -177,7 +187,10 @@ class _NavigationState extends State<GuidecastNavigation> {
                       : null,
                   body: switch (state.section) {
                     Section.home =>
-                      widget.home?.call(_focus[Anchor.home]!) ??
+                      widget.home?.call(
+                            _focus[Anchor.home]!,
+                            () => _bloc.add(const OpenSection(Section.live)),
+                          ) ??
                           const GcStatus(
                             message: 'Choose a section from the menu to get started.',
                           ),
@@ -297,17 +310,19 @@ class _NavigationState extends State<GuidecastNavigation> {
         if (widget.protection case final protection?) protection,
       ],
     );
-    return GcForm(
-      menu: true,
-      children: [
-        if (secondary.isEmpty)
-          primary
-        else
-          GcSections(
-            primary: primary,
-            secondary: GcSectionsList(children: [...secondary, _return()]),
-          ),
-      ],
+    return GcFocus.pageMenu(
+      tab: _settingsTab,
+      child: GcForm(
+        children: [
+          if (secondary.isEmpty)
+            primary
+          else
+            GcSections(
+              primary: primary,
+              secondary: GcSectionsList(children: [...secondary, _return()]),
+            ),
+        ],
+      ),
     );
   }
 

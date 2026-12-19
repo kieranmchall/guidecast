@@ -1,3 +1,5 @@
+export 'stream_problem.dart';
+
 /// The provider's episode ID is independent of list order and display number.
 typedef EpisodeSelection = ({
   String id,
@@ -151,6 +153,9 @@ abstract interface class TrackSelection {
   TrackResult selectTrack(PlaybackTrack choice);
 }
 
+/// Only failed automatic commands appear here. A missing match is normal.
+typedef TrackRestoreFailures = ({TrackResult? audio, TrackResult? subtitle});
+
 /// Public playback state. Identity comes from the authorised catalogue row,
 /// never from the player or its media tags. An update replaces all fields,
 /// including values which became unavailable during a quality change.
@@ -159,6 +164,7 @@ final class PlaybackInformation {
     this.generation,
     this.identity, {
     this.tracks,
+    this.restoreFailures,
     this.codec,
     this.width,
     this.height,
@@ -167,16 +173,20 @@ final class PlaybackInformation {
   final int generation;
   final String identity;
   final List<PlaybackTrack>? tracks;
-  PlaybackInformation withTracks(List<PlaybackTrack> choices) =>
-      PlaybackInformation(
-        generation,
-        identity,
-        tracks: choices,
-        codec: codec,
-        width: width,
-        height: height,
-        fps: fps,
-      );
+  final TrackRestoreFailures? restoreFailures;
+  PlaybackInformation withTracks(
+    List<PlaybackTrack> choices, {
+    TrackRestoreFailures? restoreFailures,
+  }) => PlaybackInformation(
+    generation,
+    identity,
+    tracks: choices,
+    restoreFailures: restoreFailures,
+    codec: codec,
+    width: width,
+    height: height,
+    fps: fps,
+  );
   final String? codec;
   final int? width, height;
   final double? fps;
@@ -254,9 +264,14 @@ extension OnDemandControls on OnDemandProgress {
   }
 }
 
+/// Opaque embedded track keys. Null means no explicit choice.
+typedef ResumeTracks = ({String? audio, String? subtitle});
+
 /// Bound by the host to a single authorised movie or episode.
 typedef PlaybackHistory = ({
   Duration? resume,
+  ResumeTracks tracks,
+  void Function(ResumeTracks tracks) rememberTracks,
   void Function(Duration position, Duration? duration) observe,
   void Function() flush,
   void Function(bool ended) finish,
@@ -329,7 +344,7 @@ enum LiveOperation {
   final String code;
 }
 
-enum LiveFailureStage { unknown, response, manifest, tracks, render }
+enum LiveFailureStage { unknown, response, manifest, tracks, render, startup }
 
 /// Explicit values are permanent. Never derive a support code from enum order.
 enum LiveCause {
@@ -354,7 +369,11 @@ enum LiveCause {
   initMap(LiveFailureStage.manifest, '18'),
   unknownFeature(LiveFailureStage.manifest, '19'),
   trackLimit(LiveFailureStage.tracks, '20'),
-  frameLimit(LiveFailureStage.render, '21');
+  frameLimit(LiveFailureStage.render, '21'),
+  emptyInput(LiveFailureStage.startup, '22'),
+  playerError(LiveFailureStage.startup, '23'),
+  startupTimeout(LiveFailureStage.startup, '24'),
+  earlyEnd(LiveFailureStage.startup, '25');
 
   const LiveCause(this.stage, this.code);
   final LiveFailureStage stage;
@@ -370,6 +389,23 @@ final class LiveIncompatibility {
     final prefix = format == LiveFormat.hls ? 'H' : 'T';
     return '$prefix${operation.code}${cause.code}';
   }
+}
+
+/// Only a provider rotation during playback enters this recovery path.
+enum LiveReconnectProblem {
+  providerHostChanged(LiveOperation.refresh, LiveFailureStage.response, 'H226'),
+  redirectBlocked(LiveOperation.open, LiveFailureStage.unknown, 'H127');
+
+  const LiveReconnectProblem(this.operation, this.stage, this.code);
+  final LiveOperation operation;
+  final LiveFailureStage stage;
+  final String code;
+}
+
+/// Optional detail on a refused redirect, never a permission to reuse it.
+abstract interface class LiveRecoverySource {
+  bool get providerHostChanged;
+  Stream<LiveEvent> startAtLiveEdge(LiveChannel channel);
 }
 
 enum LiveEvent {

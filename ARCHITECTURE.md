@@ -72,6 +72,8 @@ Maintain an allowlisted mapping to short codes. Keep each meaning stable across 
 
 Use only bounded, allowlisted values in codes, messages, logs and telemetry. Exclude raw exceptions, URLs, hosts, request data, credentials, tokens, identifiers and media. The private playback verifier maps failures to fixed values in its existing `result` field. Preserve all seven fields and every review and evidence requirement.
 
+A viewer can explicitly choose **Show URL** on a locally blocked poster. This on-device view is separate from the explanation and diagnostics. Show only a checked static original, mask ambiguous path components and withhold sensitive sources. Never reconstruct a provider address or expose a filtered import or redirect. Recheck visibility on reveal and dismiss on access or catalogue changes. Do not open, fetch, copy, log or export the address.
+
 These illustrative user-facing codes for [#101](https://github.com/kieranmchall/guidecast/issues/101) and [#104](https://github.com/kieranmchall/guidecast/issues/104) describe failures under the existing redirect policy. Keep the verifier’s fixed result values.
 
 | Example UI code | Operation | Stage | Known cause |

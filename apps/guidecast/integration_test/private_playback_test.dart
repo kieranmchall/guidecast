@@ -40,6 +40,16 @@ void main() {
   late Map<String, String> env;
   late HttpServer server;
   late String mode;
+  const mediaFailures = {
+    'limit': (status: 429, exit: 1, result: Outcome.backoff),
+    'unauthenticated': (
+      status: 401,
+      exit: 1,
+      result: Outcome.playerAuthentication,
+    ),
+    'denied': (status: 403, exit: 64, result: Outcome.refused),
+    'failure': (status: 503, exit: 1, result: Outcome.transport),
+  };
   const seriesActions = [
     'get_series_categories',
     'get_series',
@@ -324,16 +334,14 @@ void main() {
           } else if (mode == 'redirect') {
             reply.statusCode = 302;
             reply.headers.set('location', 'http://127.0.0.1:1/forbidden');
-          } else if (mode == 'limit' || mode == 'denied' || mode == 'failure') {
-            reply.statusCode = mode == 'limit'
-                ? 429
-                : mode == 'denied'
-                ? 403
-                : 503;
+          } else if (mediaFailures[mode] case final failure?) {
+            reply.statusCode = failure.status;
             reply.write('fixture-body');
           } else if (mode == 'live404' || mode == 'live415') {
             reply.statusCode = mode == 'live404' ? 404 : 415;
             reply.write('fixture-private');
+          } else if (mode == 'emptyTs') {
+            reply.contentLength = 0;
           } else if (mode == 'badHeader') {
             reply.write('fixture-private');
           } else if (mode == 'tooLarge') {
@@ -343,7 +351,7 @@ void main() {
             reply.write(
               mode == 'master'
                   ? '#EXT-X-STREAM-INF:fixture-private\n'
-                  : '#fixture-private\n',
+                  : '#EXT-X-FIXTURE:fixture-private\n',
             );
           } else if (path.endsWith('7.m3u8')) {
             reply.write(
@@ -854,7 +862,7 @@ void main() {
     );
   });
   for (final (scenario, category, count) in [
-    ('redirect', 'connection.localPolicy', 1),
+    ('redirect', 'response.provider.crossOrigin', 1),
     ('malformedRedirect', 'response.provider.invalidRedirect', 1),
     ('unsafe', 'response.provider.sameOriginPolicy.unsafeReference', 1),
     ('missingLocation', 'response.provider.missingRedirect', 1),
@@ -895,14 +903,24 @@ void main() {
       expect(streams, 1);
     });
   }
-  for (final scenario in ['limit', 'denied', 'failure']) {
-    test('one attempt on $scenario', () async {
-      mode = scenario;
-      await verify(await start(), 1, switch (mode) {
-        'limit' => Outcome.backoff,
-        'denied' => Outcome.playerAuthentication,
-        _ => Outcome.transport,
-      });
+  test(
+    'isolated TS empty input preserves the fixed result and cleanup',
+    () async {
+      mode = 'emptyTs';
+      await verify(
+        await start(),
+        1,
+        Outcome.unsupported,
+        unsupported: 'unsupported.ts.open.startup.emptyInput',
+      );
+      expect(auth, 2);
+      expect(streams, 1);
+    },
+  );
+  for (final entry in mediaFailures.entries) {
+    test('one attempt on ${entry.key}', () async {
+      mode = entry.key;
+      await verify(await start(), entry.value.exit, entry.value.result);
       expect(auth, 2);
       expect(streams, 1);
     });

@@ -164,6 +164,75 @@ void main() {
     });
 
   test(
+    'a failed resume keeps the checkpoint and clears its code on a fresh tune',
+    () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Film')])
+        ..commit();
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+      );
+      final driver = _DelayedSeek();
+      addTearDown(driver.dispose);
+      final finished = <bool>[];
+      const saved = Duration(seconds: 50);
+      final session = XtreamOnDemandSession(
+        driver,
+        db,
+        vault,
+        OriginPolicy(),
+        beginHistory: (_) => (
+          resume: saved,
+          tracks: (audio: null, subtitle: null),
+          rememberTracks: (_) {},
+          observe: (_, _) => fail('No confirmed position'),
+          flush: () => fail('No confirmed position'),
+          finish: finished.add,
+        ),
+      );
+      addTearDown(session.stop);
+      for (final (failure, cause, code) in [
+        (PlayerFailure.redirectBlocked, InputCause.missingRedirect, 'N6303'),
+        (PlayerFailure.transport, InputCause.representation, 'N6323'),
+        (PlayerFailure.providerLimit, InputCause.rateLimit, 'N6310'),
+        (PlayerFailure.serverRejected, InputCause.denied, 'N6311'),
+        (PlayerFailure.serverRejected, InputCause.interrupted, 'N6324'),
+        (PlayerFailure.serverRejected, InputCause.unsatisfiedRange, 'N6326'),
+        (PlayerFailure.transport, InputCause.missingValidator, 'N6325'),
+        (PlayerFailure.providerLimit, InputCause.backoff, 'N6309'),
+      ]) {
+        final result = session
+            .play(const OnDemandTarget('1', 'Film', format: 'mp4'), () => true)
+            .last;
+        expect(session.streamProblem, isNull);
+        await Future<void>.delayed(Duration.zero);
+        driver.tracks(true);
+        await Future<void>.delayed(Duration.zero);
+        expect(driver.seeks.last, saved);
+        driver.fail(
+          driver.tune,
+          failure,
+          inputProblem: (
+            operation: InputOperation.range,
+            stage: InputStage.response,
+            cause: cause,
+          ),
+        );
+        final event = await result;
+        expect(event.information, isNull);
+        expect(session.streamProblem?.code, code);
+        expect(driver.tune.active, isFalse);
+      }
+      expect(driver.seeks, List.filled(8, saved));
+      expect(finished, List.filled(8, false));
+    },
+  );
+
+  test(
     'resume failures preserve the checkpoint and release the tune',
     () async {
       final db = MemoryDatabase();
@@ -193,6 +262,8 @@ void main() {
             if (step == ResumeStep.restart)
               throw const ResumeFailure(ResumeStep.restart, ProgressCause.busy);
             return (
+              tracks: (audio: null, subtitle: null),
+              rememberTracks: (_) {},
               resume: const Duration(seconds: 50),
               observe: (_, _) => fail('No confirmed position'),
               flush: () => fail('No confirmed position'),
@@ -282,6 +353,8 @@ void main() {
         vault,
         OriginPolicy(),
         beginHistory: (_) => (
+          tracks: (audio: null, subtitle: null),
+          rememberTracks: (_) {},
           resume: null,
           observe: (position, _) => stored.add(position),
           flush: () => flushed.add(stored.last),
@@ -375,6 +448,8 @@ void main() {
           vault,
           OriginPolicy(),
           beginHistory: (_) => (
+            tracks: (audio: null, subtitle: null),
+            rememberTracks: (_) {},
             resume: saved,
             observe: (position, duration) => stored.add(position),
             flush: () {},
@@ -505,7 +580,24 @@ void main() {
     ]);
     final player = ScriptedPlayer();
     addTearDown(player.dispose);
-    final session = XtreamOnDemandSession(player, db, vault, OriginPolicy());
+    final saved = <String, ResumeTracks>{};
+    final session = XtreamOnDemandSession(
+      player,
+      db,
+      vault,
+      OriginPolicy(),
+      beginHistory: (item) {
+        final id = item.episode!.id;
+        return (
+          resume: saved.containsKey(id) ? const Duration(seconds: 12) : null,
+          tracks: saved[id] ?? (audio: null, subtitle: null),
+          rememberTracks: (tracks) => saved[id] = tracks,
+          observe: (_, _) {},
+          flush: () {},
+          finish: (_) {},
+        );
+      },
+    );
     addTearDown(session.stop);
     final progress = <OnDemandProgress>[];
     var allowed = true;
@@ -559,6 +651,13 @@ void main() {
     allowed = false;
     expect(session.selectTrack(tracks().last), TrackResult.denied);
     expect(player.commands, ['open', 'stop', 'open']);
+    expect(saved.keys, ['1']);
+    expect(saved['1']!.subtitle, 'off');
+    allowed = true;
+    await open('1');
+    expect(tracks()[1].selected, isTrue);
+    expect(tracks()[2].selected, isTrue);
+    expect(progress.last.position, position);
   });
 
   for (final format in ['mp4', 'mkv']) {

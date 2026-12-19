@@ -28,6 +28,7 @@ class GcResultRow extends StatefulWidget {
     this.posters = false,
     this.programmes = false,
     this.compact = false,
+    this.channelPreview = false,
   });
 
   /// Keep one focused card mounted while its row scrolls away. The
@@ -44,7 +45,7 @@ class GcResultRow extends StatefulWidget {
   final String title;
   final GcResultFeed feed;
   final GcResultMemory memory;
-  final bool posters, programmes, compact;
+  final bool posters, programmes, compact, channelPreview;
 
   @override
   State<GcResultRow> createState() => _ResultRowState();
@@ -56,22 +57,25 @@ class _ResultRowState extends State<GcResultRow> {
     keepScrollOffset: false,
   )..addListener(_schedule);
   bool _scheduled = false;
-  late double _step;
+  late double _step, _revealWidth;
 
   void _reveal(int index) {
     if (!_scroll.hasClients || !_scroll.position.hasContentDimensions) return;
     final position = _scroll.position;
     final start = index * _step;
-    final end = start + _step;
+    final end = start + _revealWidth;
     final target = start < position.pixels
         ? start
         : end > position.pixels + position.viewportDimension
         ? end - position.viewportDimension
         : position.pixels;
     if (target != position.pixels) {
-      _scroll.jumpTo(
-        target.clamp(position.minScrollExtent, position.maxScrollExtent),
+      // Activating the card can unmount this row before the next frame.
+      widget.memory._offset = target.clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
       );
+      _scroll.jumpTo(widget.memory._offset);
     }
   }
 
@@ -111,24 +115,35 @@ class _ResultRowState extends State<GcResultRow> {
     final roles = Roles.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: roles.panelInset,
+      spacing: roles.browseInset,
       children: [
         Semantics(
           header: true,
           child: Text(
             widget.title,
-            style: Theme.of(context).textTheme.titleLarge,
+            style: roles.sectionTitle(Theme.of(context).textTheme),
           ),
         ),
         LayoutBuilder(
           builder: (context, box) {
             final width = widget.posters
-                ? browse.posterWidth
-                : roles.shelfWidth(context, box.maxWidth);
+                ? roles.posterWidth
+                : roles.shelfWidth(
+                    context,
+                    box.maxWidth,
+                    channelPreview: widget.channelPreview,
+                  );
             final height = widget.posters
                 ? GcPosterCard.height(context)
-                : roles.resultHeight(context, programmes: widget.programmes);
+                : roles.resultHeight(
+                    context,
+                    programmes: widget.programmes,
+                    channelPreview: widget.channelPreview,
+                  );
             _step = width + roles.cardGap;
+            // A fully visible preview needs no extra scroll to expose the
+            // trailing gap when it opens. Preserve the user's position.
+            _revealWidth = widget.channelPreview ? width : _step;
             _schedule();
             return SizedBox(
               height: height,

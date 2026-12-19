@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:network_core/network_core.dart';
 import 'package:network_dio/network_dio.dart';
+import 'package:network_dio/src/transport.dart';
 import 'package:network_testing/network_testing.dart';
 import 'package:test/test.dart';
 
@@ -300,6 +301,58 @@ void main() {
             .response,
         throwsA(NetworkFailure.tls),
       );
+      // An HTTP poster upgrade must still verify the requested hostname and
+      // system trust. Only the injected socket routes to the loopback server.
+      final start = await listen((request) {
+        request.response.statusCode = 308;
+        request.response.headers.set(
+          'Location',
+          'https://static.example.org/next.png',
+        );
+        unawaited(request.response.close());
+      });
+      final limits = NetworkLimits(maxRetries: 0);
+      final ports = <int>[];
+      final posters = ScopedNetworkClient(
+        DioTransport(
+          limits,
+          resolve: (_) async => [InternetAddress('93.184.216.34')],
+          connect: (_, port) {
+            ports.add(port);
+            return Socket.startConnect(
+              InternetAddress.loopbackIPv4,
+              port == 80 ? start.port : server.port,
+            );
+          },
+        ),
+        OriginPolicy(),
+        limits,
+      );
+      addTearDown(posters.close);
+      final poster = NetworkRequest.anonymousArtwork(
+        Uri.parse('http://images.example.org/first.png'),
+        poster: PosterAccess(
+          provider: Uri.parse('https://source.example.org'),
+          active: () => true,
+          publicReference: (_) => true,
+          containsCredential: (_) => false,
+        ),
+      );
+      await expectLater(
+        posters.send(poster).response,
+        throwsA(NetworkFailure.tls),
+      );
+      for (final host in ['93.184.216.34', '[2606:4700:4700::1111]']) {
+        final request = NetworkRequest.anonymousArtwork(
+          Uri.parse('https://$host/next.png'),
+          poster: poster.poster,
+        );
+        await expectLater(
+          posters.send(request).response,
+          throwsA(NetworkFailure.tls),
+        );
+      }
+      expect(ports, [80, 443, 443, 443]);
       expect(count, 0);
     },
   );

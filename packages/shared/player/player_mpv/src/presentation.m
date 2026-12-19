@@ -270,6 +270,16 @@ static void render_next(GCPresenter *p) {
     }
 }
 
+static void detach_renderer(GCPresenter *p) {
+    mpv_render_context_set_update_callback(p->render, NULL, NULL);
+    // A failed target can leave the video thread waiting for a draw.
+    // Acknowledge it here while GL is current. The software handoff
+    // joins this thread and must keep the same input running.
+    if (atomic_load(&p->completion) < 0) gc_discard_update(p->render);
+    mpv_render_context_free(p->render);
+    p->render = NULL;
+}
+
 static void run_renderer(GCPresenter *p, mpv_handle *mpv) {
     @autoreleasepool {
         int status = GC_NO_GL;
@@ -297,9 +307,7 @@ static void run_renderer(GCPresenter *p, mpv_handle *mpv) {
                     atomic_store(&p->requested, false);
                 render_next(p);
             }
-            mpv_render_context_set_update_callback(p->render, NULL, NULL);
-            mpv_render_context_free(p->render);
-            p->render = NULL;
+            detach_renderer(p);
         }
         CGLSetCurrentContext(NULL);
         dispatch_semaphore_signal(p->done);

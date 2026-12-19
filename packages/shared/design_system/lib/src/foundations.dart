@@ -1,12 +1,14 @@
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:material_ui/material_ui.dart';
 
 /// A single deadline governs entry information and recalled controls.
 const playbackInactivity = Duration(seconds: 5);
+const playbackPointerInactivity = Duration(seconds: 3);
 const seekFeedback = Duration(seconds: 2);
 const seekHold = Duration(milliseconds: 500);
 const seekRepeat = Duration(milliseconds: 200);
+const posterDetailsHold = Duration(milliseconds: 500);
 const guideBackHold = Duration(milliseconds: 500);
 const guideBackRepeat = Duration(milliseconds: 200);
 const _informationLines = 2;
@@ -29,6 +31,13 @@ const _artOpacity = 0.24;
 const _outline = 2.0;
 const _dialogLimit = 480.0;
 const _guidePreviewShare = 0.375;
+const _compactPreviewShare = 0.32;
+const _compactPreviewLimit = 240.0;
+const _compactGroupShare = 0.20;
+const _posterWidth = 156.0;
+const _compactPosterWidth = 116.0;
+const _largeTvHeight = 640.0;
+const _widescreen = 16 / 10;
 const _guideMaxRows = 64;
 const _summaryLines = 3;
 const _wideLayout = 800.0;
@@ -53,12 +62,42 @@ final scheme = ColorScheme.fromSeed(
 class Roles extends ThemeExtension<Roles> {
   const Roles({required this.tv, this.panelInset = _regular});
 
+  // A TV can present the same short logical canvas at very different
+  // output resolutions. Use logical height and honour the viewer's text scale.
+  factory Roles.forViewport(BuildContext context, {required bool tv}) {
+    if (!tv) return const Roles(tv: false);
+    final size = MediaQuery.sizeOf(context);
+    if (size.aspectRatio < _widescreen || size.height >= _largeTvHeight) {
+      return const Roles(tv: true);
+    }
+    // Give enlarged captions more room, up to the regular TV card width.
+    final scale = MediaQuery.textScalerOf(context).scale(_baseFont) / _baseFont;
+    return _CompactTvRoles(
+      posterWidth: (_compactPosterWidth * scale).clamp(
+        _compactPosterWidth,
+        _posterWidth,
+      ),
+    );
+  }
+
+  double get browseInset => panelInset;
+  double get railWidth => browse.rail;
+  double get groupShare => browse.groupShare;
+  double get posterWidth => _posterWidth;
+  TextStyle? pageTitle(TextTheme text) => text.headlineLarge;
+  TextStyle? sectionTitle(TextTheme text) => text.titleLarge;
+  TextStyle? navigationTitle(TextTheme text) => text.headlineSmall;
+
   final bool tv;
   final double panelInset;
   double get artExtent => _artExtent;
   int get channelDetailLines => _minimumColumns;
 
-  double resultHeight(BuildContext context, {required bool programmes}) {
+  double resultHeight(
+    BuildContext context, {
+    required bool programmes,
+    bool channelPreview = false,
+  }) {
     final text = Theme.of(context).textTheme;
     double line(TextStyle? style) {
       final painter = TextPainter(
@@ -83,18 +122,29 @@ class Roles extends ThemeExtension<Roles> {
     // Allow a wrapped channel name or one line each of name and metadata.
     // Measure both styles independently for non-linear accessibility scales.
     final name = line(text.titleMedium);
-    final summary = name + metadataGap + line(text.bodyMedium);
+    // Preview keeps its action below up to two lines of channel name.
+    final summary =
+        (channelPreview ? name * informationLines : name) +
+        metadataGap +
+        line(text.bodyMedium);
     return padding + max(symbolExtent, max(name * informationLines, summary));
   }
 
   double get brandExtent => _section;
   double get symbolExtent => _large;
+  double get timelineBadge => _regular;
   double get artOpacity => _artOpacity;
-  double shelfWidth(BuildContext context, double available) {
+  double shelfWidth(
+    BuildContext context,
+    double available, {
+    bool channelPreview = false,
+  }) {
     final minimum =
         _tileWidth *
         MediaQuery.textScalerOf(context).scale(_baseFont) /
         _baseFont;
+    // Keep favourites the same width in a short wrap and a scrolling row.
+    if (channelPreview) return minimum.clamp(_none, available);
     final columns = ((available + cardGap) / (minimum + cardGap)).floor().clamp(
       _minimumColumns,
       _maximumColumns,
@@ -127,7 +177,19 @@ class Roles extends ThemeExtension<Roles> {
   double get timelineInset => _unit;
   double get dialogLimit => _dialogLimit;
   double get pageMargin => tv ? _wide : _large;
+  EdgeInsets get contentInsets => pageInsets;
   double get target => tv ? _jumbo : _wide;
+
+  // Fit short rails in grid steps. Tighten the gaps before scrolling,
+  // but keep at least a desktop-sized hit target for every action.
+  ({double height, double gap}) railButtons(double height, int count) {
+    if (count <= browse.step) return (height: target, gap: controlGap);
+    final gaps = count - browse.step;
+    final gap = height < count * _wide + gaps * controlGap ? _unit : controlGap;
+    final units = ((height - gap * gaps) / count / _unit).floor();
+    return (height: (units * _unit).clamp(_wide, target), gap: gap);
+  }
+
   double get sectionGap => _section;
   double get controlGap => _small;
   double get cardGap => _regular;
@@ -206,6 +268,48 @@ class Roles extends ThemeExtension<Roles> {
   }
 }
 
+class _CompactTvRoles extends Roles {
+  const _CompactTvRoles({required this.posterWidth, super.panelInset})
+    : super(tv: true);
+
+  @override
+  final double posterWidth;
+
+  @override
+  double get browseInset => _medium;
+  @override
+  double get railWidth => _jumbo;
+  @override
+  double get groupShare => _compactGroupShare;
+  @override
+  double guidePreviewWidth(double width) =>
+      min(width * _compactPreviewShare, _compactPreviewLimit);
+  @override
+  EdgeInsets get contentInsets => const EdgeInsets.all(_large);
+  @override
+  double get target => _wide;
+  @override
+  double get sectionGap => _medium;
+  @override
+  double get cardGap => _medium;
+
+  @override
+  TextStyle? pageTitle(TextTheme text) => text.titleLarge;
+  @override
+  TextStyle? sectionTitle(TextTheme text) => text.titleMedium;
+  @override
+  TextStyle? navigationTitle(TextTheme text) => text.titleLarge;
+
+  @override
+  Roles copyWith({double? panelInset}) => _CompactTvRoles(
+    posterWidth: posterWidth,
+    panelInset: panelInset ?? this.panelInset,
+  );
+}
+
+// Intrinsic image bounds, checked before decoding the first frame.
+const posterLimits = (dimension: 4096, pixels: 8000000, frames: 1, minimum: 1);
+
 // Shared proportions for the browsing rail and the two independent panes.
 const browse = (
   rail: 76.0,
@@ -216,7 +320,6 @@ const browse = (
   groupRows: 32,
   groupEndAnchor: 1.0,
   choiceRows: 4,
-  posterWidth: 156.0,
   posterRatio: 2 / 3,
   posterCaption: 96.0,
   posterPixels: 320,

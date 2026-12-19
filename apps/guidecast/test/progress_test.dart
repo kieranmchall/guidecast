@@ -51,6 +51,9 @@ void main() {
       writer.observe(const Duration(seconds: 15), total);
       await tester.pump(const Duration(seconds: 1));
       expect(library.read(_movie).position, const Duration(seconds: 15));
+      const choices = (audio: '2', subtitle: 'off');
+      writer.rememberTracks(choices);
+      expect(db.progress.read(ProgressKey.movie('1'))!.tracks, choices);
       final newer = library.begin(_movie, restart: true);
       writer.finish(true);
       expect(library.read(_movie), (position: null, watched: false));
@@ -68,6 +71,27 @@ void main() {
       );
     },
   );
+
+  test('only saved playback can move Last watched', () {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    _seed(db);
+    final library = ManageHistory(StoredHistory(db), _now);
+    const id = (listing: '1', episode: '3');
+    ViewingSession begin() => library.begin(id, restart: false);
+    final unopened = begin()..finish(false);
+    expect(unopened.playbackRecorded, isFalse);
+    final zero = begin()
+      ..observe(Duration.zero, null)
+      ..finish(false);
+    expect(zero.playbackRecorded, isFalse);
+    final stale = begin()..observe(const Duration(seconds: 10), null);
+    final current = begin();
+    stale.finish(false);
+    expect(stale.playbackRecorded, isFalse);
+    current.finish(true);
+    expect(current.playbackRecorded, isTrue);
+  });
 
   for (final episode in [false, true]) {
     test(
@@ -111,6 +135,8 @@ void main() {
               final writer = history.begin(id, restart: target.restart);
               return (
                 resume: writer.resume,
+                tracks: writer.tracks,
+                rememberTracks: writer.rememberTracks,
                 observe: writer.observe,
                 flush: writer.flush,
                 finish: writer.finish,

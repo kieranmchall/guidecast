@@ -43,6 +43,10 @@ final class ObserveHome {
 
   HomePage read([HomePage? previous]) => _load(previous);
 
+  /// Restore a distant channel without loading every card before it.
+  HomePage restoreChannel(int channelIndex) =>
+      _load(null, channelIndex: channelIndex);
+
   /// A viewport update only reads the affected shelf. Keep several cards on
   /// either side so held keys can cross the next boundary without a stop.
   HomePage reveal(HomePage page, HomeShelf shelf, int first, int last) {
@@ -64,6 +68,7 @@ final class ObserveHome {
   HomePage _load(
     HomePage? previous, {
     HomeShelf? only,
+    int? channelIndex,
     int offset = 0,
     int size = limit,
   }) {
@@ -82,9 +87,13 @@ final class ObserveHome {
         var start = only == null ? old?.offset ?? 0 : offset;
         // A full read also validates activation. Keep the entire previously
         // loaded range so wide displays can open their trailing visible card.
-        final length = only == null && old != null && old.count > limit
+        var length = only == null && old != null && old.count > limit
             ? old.cards.length.clamp(_window, _maximum)
             : size;
+        if (shelf == HomeShelf.channels && channelIndex != null) {
+          start = channelIndex > limit ? channelIndex - limit : 0;
+          length = _window;
+        }
         // The repository applies visibility, locks and format support before
         // the offset. The host rechecks the same canAccessListing rule and
         // can also deny the whole session during pause, reset or relock.

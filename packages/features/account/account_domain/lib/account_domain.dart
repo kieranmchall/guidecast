@@ -100,6 +100,21 @@ enum LoginStorageCause {
   closed('06'),
   pending('07'),
   changed('08'),
+  channel('10'),
+  reply('11'),
+  fileAccess('12'),
+  fileDenied('13'),
+  fileRead('14'),
+  fileWrite('15'),
+  envelope('16'),
+  keyMissing('17'),
+  keyDenied('18'),
+  keyAccess('19'),
+  keyCreate('20'),
+  authentication('21'),
+  decrypt('22'),
+  encrypt('23'),
+  decode('24'),
   unknown('99');
 
   const LoginStorageCause(this.digits);
