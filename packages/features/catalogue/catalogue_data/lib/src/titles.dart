@@ -21,7 +21,8 @@ final class XtreamTitles implements TitleRepository {
           change == DatabaseChange.reset ||
           change == DatabaseChange.catalogue) {
         _generation++;
-        if (change != DatabaseChange.groups) _references = Expando<String>();
+        if (change != DatabaseChange.groups)
+          _references = Expando<(String?, ArtworkRejection?)>();
         _clearArt();
       }
     });
@@ -34,7 +35,7 @@ final class XtreamTitles implements TitleRepository {
   final OriginPolicy _policy;
   // A long browse can evict the first page's paths while the UI still owns
   // those listings. Associate paths with their projections until released.
-  var _references = Expando<String>();
+  var _references = Expando<(String?, ArtworkRejection?)>();
   // Cache eviction must never revoke another tile's pending read.
   final _art = <_PosterKey, PosterResult>{};
   final _loads = <_PosterKey, _PosterLoad>{};
@@ -44,12 +45,14 @@ final class XtreamTitles implements TitleRepository {
   static const _metadataLimit = 512 * 1024;
   static const _posterLimit = 512 * 1024;
   static final _tmdbOriginal = RegExp(
-    r'^/t/p/original/([a-zA-Z0-9_-]+\.(?:jpe?g|png|webp))$',
+    r'^/t/p/original/((?:[a-zA-Z0-9_-]|%20)+\.(?:jpe?g|jpgv|jpe|jfif|bmp|png|webp))$',
   );
   final _active = <NetworkCall>{};
   bool _closed = false;
-  void _remember(Listing item, String? path) {
-    if (path != null) _references[item] = path;
+  void _remember(Listing item, ListingRow row) {
+    if (row.artwork != null || row.artworkRejection != null) {
+      _references[item] = (row.artwork, row.artworkRejection);
+    }
   }
 
   @override
@@ -286,8 +289,16 @@ final class XtreamTitles implements TitleRepository {
     Listing item, {
     Future<void>? released,
   }) async {
-    final path = _references[item];
-    if (path == null || !visible(item)) return null;
+    final reference = _references[item];
+    if (reference == null || !visible(item)) return null;
+    final (path, rejection) = reference;
+    if (path == null) {
+      return PosterResult.failed(PosterStage.original, switch (rejection) {
+        ArtworkRejection.private => PosterCause.importPrivate,
+        ArtworkRejection.invalid => PosterCause.importInvalid,
+        null => PosterCause.unknown,
+      });
+    }
     final key = (item.id, item.title, path);
     final generation = _generation;
     final cached = _art.remove(key);

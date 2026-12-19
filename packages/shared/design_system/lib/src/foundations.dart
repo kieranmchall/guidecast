@@ -233,6 +233,9 @@ class Roles extends ThemeExtension<Roles> {
   }
 }
 
+// Intrinsic image bounds, checked before decoding the first frame.
+const posterLimits = (dimension: 4096, pixels: 8000000, frames: 1, minimum: 1);
+
 // Shared proportions for the browsing rail and the two independent panes.
 const browse = (
   rail: 76.0,

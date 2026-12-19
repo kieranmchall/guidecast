@@ -79,7 +79,7 @@ final class OriginPolicy {
         !_valid(target) ||
         target.hasQuery ||
         target.authority.contains('@') ||
-        !_staticImage.hasMatch(target.path) ||
+        !_posterImage.hasMatch(target.path) ||
         !access.publicReference(target.toString())) {
       return NetworkRefusal.posterOrigin;
     }
@@ -126,7 +126,7 @@ final class OriginPolicy {
   // authority, backslash, escape, empty user info or malformed port away.
   static final _posterLocation = RegExp(
     r'^(?:(?:https?:)?//(?:[a-z0-9.-]+|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?/|/?)'
-    r'(?:[a-z0-9_-]+/|\.\.?/)*[a-z0-9_.-]+$',
+    r'(?:(?:[a-z0-9_-]|%20)+/|\./)*(?:[a-z0-9_.-]|%20)+$',
     caseSensitive: false,
   );
 
@@ -187,6 +187,12 @@ final class OriginPolicy {
 
   static bool _publicImageHost(String host) =>
       _hostCandidate(host) && RegExp(r'\.[a-z]{2,63}$').hasMatch(host);
+
+  // Additional formats and escapes are exclusive to anonymous posters.
+  static final _posterImage = RegExp(
+    r'^/(?:(?:[a-z0-9_-]|%20)+/)*(?:[a-z0-9_.-]|%20)+\.(?:png|jpe?g|jpgv|jpe|jfif|bmp|webp|gif|avif)$',
+    caseSensitive: false,
+  );
 
   static final _staticImage = RegExp(
     r'^/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:png|jpe?g|webp|gif|avif)$',

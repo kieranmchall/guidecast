@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+part 'poster_bytes.dart';
+
 enum Shelf { live, movies, series }
 
 enum ImportFailure implements Exception {
@@ -235,6 +237,10 @@ enum PosterCause implements Exception {
   redirectRestrictedLiteral('34'),
   redirectPosterPort('35'),
   redirectProviderMismatch('36'),
+  importInvalid('37'),
+  importPrivate('38'),
+  unsupportedImage('39'),
+  animatedImage('40'),
   unknown('99');
 
   const PosterCause(this.suffix);
@@ -251,6 +257,10 @@ final class PosterResult {
   final PosterStage stage;
   final Uint8List? bytes;
   final PosterCause? failure;
+
+  /// Validate the bounded transfer before exposing bytes to an image codec.
+  PosterCause? get displayFailure =>
+      bytes == null ? failure : _inspectPoster(bytes!);
 }
 
 abstract interface class TitleRepository {
