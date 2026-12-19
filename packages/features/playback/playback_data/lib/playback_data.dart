@@ -507,10 +507,14 @@ final class XtreamLive
         LiveTransport,
         VideoFailureSource,
         LiveAccess,
-        StreamFailureSource {
+        StreamFailureSource,
+        LiveRecoverySource {
   StreamProblem? _streamProblem;
   @override
   StreamProblem? get streamProblem => _streamProblem;
+  bool _providerHostChanged = false;
+  @override
+  bool get providerHostChanged => _providerHostChanged;
   VideoProblem? _videoProblem;
   @override
   VideoProblem? get videoProblem => _videoProblem;
@@ -592,7 +596,18 @@ final class XtreamLive
   LiveAccessFailure? get accessFailure => _accessFailure;
 
   @override
-  Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
+  Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) =>
+      _start(channel, format, liveEdge: false);
+
+  @override
+  Stream<LiveEvent> startAtLiveEdge(LiveChannel channel) =>
+      _start(channel, LiveFormat.hls, liveEdge: true);
+
+  Stream<LiveEvent> _start(
+    LiveChannel channel,
+    LiveFormat format, {
+    required bool liveEdge,
+  }) {
     stop();
     final events = _events = StreamController<LiveEvent>();
     int? generation;
@@ -633,6 +648,13 @@ final class XtreamLive
     _subscription = _engine.events.listen((event) {
       if (events.isClosed || event.generation != generation) return;
       switch (event) {
+        case PlaybackFailed(
+              failure: PlayerFailure.redirectBlocked,
+              liveRefresh: LiveRefreshFailure.providerHostChanged,
+            )
+            when interactive && started && format == LiveFormat.hls:
+          _providerHostChanged = true;
+          failed(event.failure, event.unsupported, event.inputProblem);
         case PlaybackFailed(:final failure, :final unsupported):
           failed(failure, unsupported, event.inputProblem);
         case TracksChanged():
@@ -710,6 +732,7 @@ final class XtreamLive
             uri,
             hls ? StreamFormat.hls : StreamFormat.transportStream,
             outputRetryKey: _outputKey(channel),
+            liveEdge: liveEdge,
             permitsHandoff: !interactive
                 ? null
                 : (target) {
@@ -815,6 +838,7 @@ final class XtreamLive
   @override
   void stop() {
     _streamProblem = null;
+    _providerHostChanged = false;
     _accessFailure = null;
     _release();
   }

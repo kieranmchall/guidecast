@@ -81,6 +81,7 @@ final class MediaSource {
     this.format, {
     this.permitsHandoff,
     this.outputRetryKey,
+    this.liveEdge = false,
   });
 
   /// Interactive sources only. A caller must reject any echoed login data.
@@ -90,6 +91,10 @@ final class MediaSource {
   /// Opaque identity shared only by manual retries of the same selection.
   /// Never pass a media address, title, provider ID or account here.
   final Object? outputRetryKey;
+
+  /// A new live tune after a server change starts at the latest complete
+  /// segment. Never compare sequence numbers between unrelated servers.
+  final bool liveEdge;
   final Uri uri;
   final StreamFormat format;
   @override
@@ -133,14 +138,21 @@ final class PhaseChanged extends PlayerEvent {
 /// Only an explicit negative reply establishes that the command was rejected.
 enum SeekFailure { rejected }
 
+/// A refused live playlist refresh response, never a destination grant.
+/// A player may report this only for a direct, otherwise eligible provider
+/// handoff after a picture. The rejected address must not leave the adapter.
+enum LiveRefreshFailure { providerHostChanged }
+
 final class PlaybackFailed extends PlayerEvent {
   const PlaybackFailed(
     super.generation,
     this.failure, {
     this.unsupported,
     this.seekFailure,
+    this.liveRefresh,
     this.inputProblem,
   });
+  final LiveRefreshFailure? liveRefresh;
   final UnsupportedMedia? unsupported;
   final PlayerFailure failure;
   final SeekFailure? seekFailure;
@@ -297,6 +309,7 @@ abstract base class SessionPlayer implements PlayerEngine {
     PlayerFailure failure, {
     UnsupportedMedia? unsupported,
     SeekFailure? seekFailure,
+    LiveRefreshFailure? liveRefresh,
     InputProblem? inputProblem,
   }) {
     if (!identical(tune, _current)) return;
@@ -313,6 +326,12 @@ abstract base class SessionPlayer implements PlayerEngine {
         unsupported: tune.unsupported,
         inputProblem: inputProblem,
         seekFailure: seekFailure,
+        liveRefresh:
+            tune.kind == MediaKind.live &&
+                failure == PlayerFailure.redirectBlocked &&
+                _opening == null
+            ? liveRefresh
+            : null,
       ),
       failure,
     );

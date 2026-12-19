@@ -501,6 +501,9 @@ final class _Playback {
           ? PlayerFailure.refused
           : PlayerFailure.transport,
       inputProblem: input.problem(error),
+      liveRefresh: operation == MediaOperation.read && _pictures.decoded > 0
+          ? input.liveRefresh
+          : null,
       unsupported: error == PlayerFailure.unsupported
           ? input.unsupported
           : null,

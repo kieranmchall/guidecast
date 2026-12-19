@@ -107,6 +107,7 @@ final class _MediaInput {
     String location,
     bool root, {
     required bool directRange,
+    required bool directRefresh,
   }) {
     if (location.trim().isEmpty) _refuse(MediaRefusal.emptyRedirect);
     refusal = MediaRefusal.invalidRedirect;
@@ -186,6 +187,18 @@ final class _MediaInput {
           : next.scheme != bound.scheme
           ? RedirectDetail.providerSchemeChange
           : RedirectDetail.providerPortChange;
+      // Never follow or look up the refused destination. A fresh tune may
+      // ask the original provider again, with its own validation and pin.
+      if (directRefresh &&
+          _interactive &&
+          next.host != bound.host &&
+          next.scheme == bound.scheme &&
+          next.port == bound.port &&
+          _candidate(next)) {
+        if (literal == null || publicMediaAddress(literal)) {
+          liveRefresh = LiveRefreshFailure.providerHostChanged;
+        }
+      }
     }
     throw PlayerFailure.refused;
   }
@@ -196,6 +209,7 @@ final class _MediaInput {
   late final HttpClient _client;
   bool _closed = false;
   RedirectDetail? redirectDetail;
+  LiveRefreshFailure? liveRefresh;
   bool delegatedResponse = false;
   MediaStage stage = MediaStage.connection;
   int length = -1;
@@ -233,15 +247,16 @@ final class _MediaInput {
   }
 
   Future<({Uri uri, HttpClientResponse response})> _get(
-    Uri start, [
+    Uri start, {
     int offset = 0,
-  ]) async {
+    bool playlistRefresh = false,
+  }) async {
     final fileRange = _interactiveFile && length > 0;
     _request = fileRange
         ? InputOperation.range
         : start != source.uri
         ? InputOperation.segment
-        : _operation == UnsupportedOperation.refresh
+        : playlistRefresh
         ? InputOperation.refresh
         : InputOperation.open;
     if (_interactiveFile && _mediaOrigin != null) {
@@ -329,6 +344,7 @@ final class _MediaInput {
                 (offset > 0 ||
                     (_strongTag != null &&
                         _mediaOrigin?.startsWith('https:') == true)),
+            directRefresh: playlistRefresh && hop == 0 && uri == source.uri,
           );
         } catch (_) {
           throw PlayerFailure.refused;
@@ -435,7 +451,7 @@ final class _MediaInput {
   Future<bool> reposition(int offset) async {
     if (length <= 0) throw PlayerFailure.unsupported;
     await _iterator?.cancel();
-    final reply = await _get(source.uri, offset);
+    final reply = await _get(source.uri, offset: offset);
     _iterator = StreamIterator(reply.response.timeout(_timeout));
     return reply.uri.origin != source.uri.origin;
   }
@@ -456,7 +472,10 @@ final class _MediaInput {
   // Fail closed on master playlists, keys, alternate renditions, byte ranges
   // and every unknown tag. No playlist syntax reaches the native demuxer.
   Future<_Page> _page() async {
-    final reply = await _get(source.uri);
+    final reply = await _get(
+      source.uri,
+      playlistRefresh: _operation == UnsupportedOperation.refresh,
+    );
     final bytes = BytesBuilder(copy: false);
     await for (final chunk in reply.response.timeout(_timeout)) {
       if (bytes.length + chunk.length > _manifestLimit)
@@ -554,7 +573,13 @@ final class _MediaInput {
   }
 
   Stream<List<int>> _hls(_Page page) async* {
+    // The entire new page was validated first. It may include the previous
+    // server's history. Join the last complete segment once, then consume
+    // every subsequent segment normally. A finite stream starts at the top.
     var next = page.sequence;
+    if (_interactive && source.liveEdge && !page.end) {
+      next += page.segments.length - 1;
+    }
     while (!_closed) {
       if (next < page.sequence) throw PlayerFailure.transport;
       while (next - page.sequence < page.segments.length) {
