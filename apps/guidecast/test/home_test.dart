@@ -430,7 +430,7 @@ void main() {
           expect(find.text('Watch'), findsNothing);
           expect(find.text('Quick access'), findsNothing);
           expect(find.text('Check full screen'), findsNothing);
-          expect(find.text('Refresh library'), findsOneWidget);
+          expect(find.text('Refresh library'), findsNothing);
         }
 
         checkHome();
