@@ -72,8 +72,29 @@ static void burst(GCPresenter *p, uint32_t start) {
         5 * NSEC_PER_SEC)) == 0);
 }
 
+static void sustained_pressure(void) {
+    GCPresenter *p = [GCPresenter new];
+    p->wake = dispatch_semaphore_create(0);
+    void *state = (__bridge void *)p;
+    int fresh = 0;
+    const uint64_t start = 7 * NSEC_PER_SEC;
+    // Even a dropped first update must not wait forever for another.
+    finish_draw(p, 0, YES, start);
+    assert(!p->hasPicture && needs_draw(p, NO, NO));
+    assert(next_wake(p) != DISPATCH_TIME_FOREVER);
+    finish_draw(p, 0, YES, start + 3 * NSEC_PER_SEC - 1);
+    assert(atomic_load(&p->completion) == 0 && p->retry);
+    finish_draw(p, 0, YES, start + 3 * NSEC_PER_SEC);
+    assert(!p->retry && next_wake(p) == DISPATCH_TIME_FOREVER);
+    // Leave the surface failure latched for the existing software handoff.
+    assert(gc_gpu_draw(state, 1920, 1080, &fresh, 0) == GC_NO_TARGET);
+    assert(gc_gpu_draw(state, 1920, 1080, &fresh, 0) == GC_NO_TARGET);
+    assert(!fresh && !p->hasPicture);
+}
+
 int main(void) {
     @autoreleasepool {
+        sustained_pressure();
         TestRegistry *registry = [TestRegistry new];
         GCPresenter *p = [GCPresenter new];
         p->registry = registry;
@@ -116,8 +137,22 @@ int main(void) {
         CVPixelBufferRef extra = NULL;
         assert(acquire(p, HD_WIDTH, 1080, &extra) == kCVReturnWouldExceedAllocationThreshold);
         assert(gc_gpu_consumed(state) == 4);
+        // A paused resize can be the last redraw. With no decoder update
+        // this attempt needs neither GL nor an mpv skip on an exhausted pool.
+        p->hasPicture = YES;
+        assert(!needs_draw(p, NO, NO) && needs_draw(p, NO, YES));
+        int dropped = target(p, HD_WIDTH, 1080, NO, NO);
+        assert(dropped == 0);
+        finish_draw(p, dropped, NO, 0);
+        assert(needs_draw(p, NO, NO) && next_wake(p) != DISPATCH_TIME_FOREVER);
+        assert(atomic_load(&p->completion) == 0);
         CVPixelBufferRelease(held[1]);
         produce(p, HD_WIDTH, 1004);
+        finish_draw(p, GC_GPU, NO, 0);
+        assert(!needs_draw(p, NO, NO) && next_wake(p) == DISPATCH_TIME_FOREVER);
+        int fresh = 1;
+        assert(gc_gpu_draw(state, HD_WIDTH, 1080, &fresh, 0) == 1);
+        assert(!fresh && gc_gpu_draw(state, HD_WIDTH, 1080, &fresh, 0) == 0);
         CVPixelBufferRef recovered = [p->texture copyPixelBuffer];
         check_pixel(recovered, HD_WIDTH, 1004);
         CVPixelBufferRelease(recovered);
