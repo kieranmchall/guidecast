@@ -6,6 +6,7 @@ import 'dart:isolate';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
+import 'package:database_sqlite/src/guide_queries.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 const _size = 100000;
@@ -82,17 +83,98 @@ void _transaction(Database db, List<int> marks, {bool memory = false}) {
   marks.add(Timeline.now);
 }
 
+// The second publication uses the adapter's actual visibility and search
+// statements, with the same four sections and page size as _search. Only
+// timestamps leave the isolate. The granted group and query are synthetic.
+void _searchTransaction(
+  Database db,
+  List<int> marks, {
+  required bool granted,
+  String? expected,
+  bool abort = false,
+}) {
+  marks.add(Timeline.now);
+  db.execute('BEGIN');
+  try {
+    if (granted) {
+      db.execute('PRAGMA query_only=OFF');
+      db.execute("INSERT INTO temp.session_unlocks VALUES('movies','g0')");
+      db.execute('PRAGMA query_only=ON');
+    }
+    marks.add(Timeline.now);
+    if (abort) throw DatabaseFailure.invalid;
+    if (db
+        .select('SELECT 1 FROM channels c WHERE $allowedListing LIMIT 1')
+        .isEmpty) {
+      throw StateError('Missing visible fixture');
+    }
+    const term = 'movie $_size';
+    for (final section in SearchSection.values) {
+      final kind = section.family;
+      final rows = kind == null
+          ? db.select(programmeSearchSql, [term, 1, 0])
+          : db.select(titleSearchSql, [kind.name, term, 1, 0]);
+      if (kind == LibraryKind.movies && granted) {
+        final row = rows.single;
+        final title = row['title'];
+        if (row['id'] != '$_size' ||
+            (title != 'Movie $_size' && title != 'Movie $_size new') ||
+            (expected != null && title != expected)) {
+          throw StateError('Wrong search result');
+        }
+      } else if (rows.isNotEmpty) {
+        throw StateError('Unexpected search result');
+      }
+    }
+    marks.add(Timeline.now);
+  } finally {
+    // Roll back the temporary grant together with the read snapshot, even
+    // on failure. The underlying file was opened read-only throughout.
+    db.execute('ROLLBACK');
+    if (db.select('SELECT 1 FROM temp.session_unlocks LIMIT 1').isNotEmpty) {
+      throw StateError('Residual grant');
+    }
+    marks.add(Timeline.now);
+  }
+}
+
+void _checkSearch(Database db, String suffix) {
+  _searchTransaction(db, [], granted: false);
+  _searchTransaction(db, [], granted: true, expected: 'Movie $_size$suffix');
+  _searchTransaction(db, [], granted: false);
+  try {
+    _searchTransaction(db, [], granted: true, abort: true);
+    throw StateError('Missing aborted read');
+  } on DatabaseFailure catch (failure) {
+    if (failure != DatabaseFailure.invalid) rethrow;
+  }
+  _searchTransaction(db, [], granted: false);
+}
+
 // Hold only a synthetic read-only handle between requests, never a snapshot.
 // Check the old and new titles on that same handle outside the sample window.
 Future<void> _persistent(
   String path,
   SendPort replies,
+  bool searches,
 ) => Isolate.run(() async {
   final db = sqlite3.open(path, mode: OpenMode.readOnly);
   final requests = ReceivePort();
   try {
+    if (searches) {
+      db.execute('PRAGMA temp_store=MEMORY');
+      db.execute(
+        'CREATE TEMP TABLE session_unlocks(kind TEXT,id TEXT,PRIMARY KEY(kind,id))',
+      );
+      db.createFunction(
+        functionName: 'fold_title',
+        deterministic: true,
+        function: (args) => (args.single as String).toLowerCase(),
+      );
+    }
     db.execute('PRAGMA query_only=ON');
     void check(String suffix) {
+      if (searches) return _checkSearch(db, suffix);
       final value = db
           .select(
             "SELECT title FROM channels WHERE kind='movies' AND id='$_size'",
@@ -111,7 +193,11 @@ Future<void> _persistent(
         return;
       }
       final marks = <int>[];
-      _transaction(db, marks);
+      if (searches) {
+        _searchTransaction(db, marks, granted: true);
+      } else {
+        _transaction(db, marks);
+      }
       replies.send(marks);
     }
   } finally {
@@ -128,7 +214,7 @@ Future<String> _search(LocalDatabase db) async {
   return result.title;
 }
 
-Future<void> main() async {
+Future<String> _comparison({required bool searches}) async {
   final root = Directory.systemTemp.createTempSync('close_control_');
   final path = '${root.path}/library.sqlite';
   final report = StringBuffer();
@@ -137,6 +223,11 @@ Future<void> main() async {
     final db = openLocalDatabase(path, onSearchTiming: times.add);
     try {
       await (await _stage(db, '')).finish(success: DateTime.utc(2027));
+      final group = LibraryKey(LibraryKind.movies, 'g0');
+      if (searches) {
+        db.setProtected(group, enabled: true);
+        db.unlockGroup(group);
+      }
       if (await _search(db) != 'Movie $_size') throw StateError('Missing seed');
       final replacement = await _stage(db, ' new');
       times.clear();
@@ -191,8 +282,8 @@ Future<void> main() async {
               },
             ),
             sample(read),
-            sample(() async => file.add(await _control(path))),
-            sample(() async => memory.add(await _control(null))),
+            if (!searches) sample(() async => file.add(await _control(path))),
+            if (!searches) sample(() async => memory.add(await _control(null))),
             sample(() async {
               requests.send(true);
               if (!await messages.moveNext())
@@ -208,17 +299,39 @@ Future<void> main() async {
 
       // Closing replies also unblocks the caller on an early isolate failure.
       await Future.wait([
-        _persistent(path, replies.sendPort).whenComplete(replies.close),
+        _persistent(
+          path,
+          replies.sendPort,
+          searches,
+        ).whenComplete(replies.close),
         compare(),
       ]);
       if (db.count(LibraryKind.movies) != _size ||
           await _search(db) != 'Movie $_size new') {
         throw StateError('Replacement missing');
       }
+      if (searches) {
+        // The real search must discard a read already dispatched on relock.
+        final pending = db.search.read('movie $_size', offset: 0, limit: 1);
+        db.relockGroups();
+        try {
+          await pending;
+          throw StateError('Stale page returned');
+        } on DatabaseFailure catch (failure) {
+          if (failure != DatabaseFailure.finished) rethrow;
+        }
+        final page = await db.search.read('movie $_size', offset: 0, limit: 1);
+        if (page.titles[LibraryKind.movies]!.isNotEmpty) {
+          throw StateError('Relock failed');
+        }
+      }
       report.writeln(
         '$_size ${published - origin} ${Timeline.now - origin} $stale',
       );
-      for (final (role, rows) in [standard, file, memory, persistent].indexed) {
+      final readers = searches
+          ? [standard, persistent]
+          : [standard, file, memory, persistent];
+      for (final (role, rows) in readers.indexed) {
         report.writeln('$role ${rows.length}');
         for (final marks in rows) {
           report.writeln(marks.map((t) => t - origin).join(' '));
@@ -230,5 +343,12 @@ Future<void> main() async {
   } finally {
     root.deleteSync(recursive: true);
   }
-  stdout.write(report);
+  return report.toString();
+}
+
+Future<void> main() async {
+  final controls = await _comparison(searches: false);
+  final searches = await _comparison(searches: true);
+  stdout.write(controls);
+  stdout.write(searches);
 }

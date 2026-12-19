@@ -104,6 +104,45 @@ past publication. `peak_start_us` locates it relative to publication start.
 A missing gap or tail reports zero. Compare roles separately because they
 run concurrently. Their totals must never be added together.
 
+### Windows search on a pre-opened connection
+
+The probe then creates a second disposable file and publishes another
+100,000-movie replacement. The last movie belongs to a protected group.
+Two readers search for that movie with a one-row limit per section. The
+same 25 ms delay and 512-attempt cap apply to each reader independently.
+
+* **fresh** calls the normal adapter search with an unlocked group. Each
+  attempt opens and closes its own read-only connection. The probe retains
+  invalidated attempts. After publication it relocks the group during a real
+  search, requires the outstanding page to be discarded and checks that the
+  next page excludes the movie.
+* **warm** owns one pre-opened read-only connection on one isolate. It runs
+  the adapter's [visibility, title and programme SQL](../../../packages/shared/database/database_sqlite/lib/src/guide_queries.dart)
+  across all four sections. Only the movie section has fixture data. Setup
+  starts a transaction, installs the synthetic grant in a memory-only temp
+  table and enables query-only mode before reading. Release rolls back that
+  transaction and verifies the grant table is empty. Before and after the
+  publication, the same handle must hide the movie without the grant, find
+  the correct title with it and hide it again after both success and a
+  simulated failure. Only timings return to the caller.
+
+Each **Worker** line measures the whole attempt on that isolate, including
+the fresh connection's open and close or the warm reader's setup and release.
+The warm reader opens before the trial and closes after all requests finish.
+The harness awaits its shutdown before deleting the database. Worker times
+exclude dispatch, caller-side validation and paint. The warm worker checks
+rows locally and never delivers results to the app. It also reuses the
+isolate, callback and cache. Use this trial to locate delays, and keep the
+500 ms target on the original 300 searches.
+
+Production still closes each search connection before returning its result.
+[LocalDatabase](../../../packages/shared/database/database_core/lib/database_core.dart)
+has synchronous `close` and `reset` methods. They cannot await shutdown of a
+persistent isolate before account replacement or file removal. Blocking on
+SQLite cleanup there could stall the UI. Reuse in production needs an
+awaitable shutdown path that stops new work, discards pending pages and
+confirms the worker has released its handle before replacement.
+
 ### Cloud storage sample
 
 Guidecast `e1518963548043b075ffcb8f94cbb496662400fd` has no declared

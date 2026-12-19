@@ -217,11 +217,18 @@ String _summary(Iterable<int> values) {
   return 'median=${ms(0.5)} p95=${ms(0.95)} max=${ms(1)} ms';
 }
 
-// Keep the diagnostic separate from the search latency target. All four
-// readers must enter during the same publication, but may finish after it.
+// Each comparison has a separate disposable file and publication clock.
+// All readers must enter their publication but may finish after it.
 String verifyComparison(String report) {
   final lines = const LineSplitter().convert(report).iterator;
-  Never reject() => throw StateError('Invalid SQLite close comparison');
+  final controls = _publication(lines, searches: false);
+  final searches = _publication(lines, searches: true);
+  if (lines.moveNext()) throw StateError('Unexpected comparison evidence');
+  return controls + searches;
+}
+
+String _publication(Iterator<String> lines, {required bool searches}) {
+  Never reject() => throw StateError('Invalid SQLite comparison');
   List<int> row(int fields) {
     if (!lines.moveNext() || lines.current.length > 80) reject();
     final parts = lines.current.split(' ');
@@ -234,18 +241,25 @@ String verifyComparison(String report) {
   final [size, publication, end, stale] = row(4);
   if (size != 100000 || publication == 0 || end < publication || stale > 1)
     reject();
+  final label = searches ? 'Search' : 'Close';
   final output = StringBuffer()
     ..writeln(
-      'Close comparison movies=$size publication_us=$publication stale=$stale',
+      '$label comparison movies=$size publication_us=$publication stale=$stale',
     );
-  const roles = ['search', 'file', 'memory', 'persistent'];
+  final roles = searches
+      ? const ['fresh', 'warm']
+      : const ['search', 'file', 'memory', 'persistent'];
   for (final (role, name) in roles.indexed) {
     final [tag, count] = row(2);
     if (tag != role || count < 1 || count > 512) reject();
     final persistent = name == 'persistent';
-    final stages = persistent
-        ? const ['begin', 'query', 'end']
-        : const ['open', 'setup', 'query', 'end', 'close'];
+    final stages = switch (name) {
+      'persistent' => const ['begin', 'query', 'end'],
+      'warm' => const ['setup', 'query', 'release'],
+      _ => const ['open', 'setup', 'query', 'end', 'close'],
+    };
+    final worker = _StageTime();
+    var entered = 0;
     final transaction = _StageTime();
     var began = 0;
     final times = {
@@ -256,7 +270,7 @@ String verifyComparison(String report) {
     for (var i = 0; i < count; i++) {
       final marks = row(switch (name) {
         'file' => 7,
-        'persistent' => 4,
+        'persistent' || 'warm' => 4,
         _ => 6,
       });
       if (persistent || name == 'file') {
@@ -272,16 +286,19 @@ String verifyComparison(String report) {
       if (marks.first >= publication && (i == 0 || i != count - 1)) reject();
       for (final (index, mark) in marks.indexed) {
         if (mark < last || mark > end) reject();
-        // The persistent worker starts at BEGIN and returns after END.
         final key = index == 0
             ? (i == 0 ? 'initial' : 'gap')
             : stages[index - 1];
         times[key]!.add(last, mark, publication);
         last = mark;
       }
-      if (persistent) continue;
-      final [start, _, _, _, ended, closed] = marks;
-      if (start == closed) reject();
+      if (marks.first == marks.last) reject();
+      if (searches) {
+        worker.add(marks.first, marks.last, publication);
+        if (marks.first < publication) entered++;
+      }
+      if (persistent || name == 'warm') continue;
+      final [_, _, _, _, ended, closed] = marks;
       if (ended < publication) overlap++;
       if (closed - ended > 500000) {
         output.writeln(
@@ -299,6 +316,13 @@ String verifyComparison(String report) {
         'peak_start_us=${transaction.start}',
       );
     }
+    if (searches) {
+      output.writeln(
+        'Worker $name n=$count started_before_publish=$entered '
+        'during_us=${worker.during} max_us=${worker.peak} '
+        'peak_start_us=${worker.start}',
+      );
+    }
     if (times['close'] case final close?) {
       output.writeln(
         'Close $name n=$count started_before_publish=$overlap '
@@ -312,7 +336,6 @@ String verifyComparison(String report) {
       );
     });
   }
-  if (lines.moveNext()) reject();
   return output.toString();
 }
 

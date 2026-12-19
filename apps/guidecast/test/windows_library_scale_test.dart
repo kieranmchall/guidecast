@@ -72,6 +72,12 @@ void main() {
 3 2
 100 110 130 150
 599900 599910 650000 650020
+100000 400000 950000 0
+0 1
+10 100 200 300 310 800310
+1 2
+25 30 55 60
+399900 399910 420000 420006
 ''';
   test('compares independent readers and keeps END out of close time', () {
     final report = verifyComparison(comparison.replaceAll('\n', '\r\n'));
@@ -92,7 +98,8 @@ void main() {
         'Close memory n=1 started_before_publish=0 max_end_us=699996 max_close_us=11 peak_start_us=700000',
       ),
     );
-    expect('Slow close'.allMatches(report), hasLength(1));
+    expect(report, contains('Slow close fresh start_us=310 close_us=800000'));
+    expect('Slow close'.allMatches(report), hasLength(2));
   });
 
   test('accounts for the entire publication independently per reader', () {
@@ -228,8 +235,72 @@ void main() {
     },
   );
 
+  test(
+    'keeps fresh close and warm grant cleanup in separate worker totals',
+    () {
+      final report = verifyComparison(comparison);
+      expect(
+        report,
+        contains(
+          'Search comparison movies=100000 publication_us=400000 stale=0',
+        ),
+      );
+      expect(
+        report,
+        contains(
+          'Worker fresh n=1 started_before_publish=1 during_us=399990 max_us=800300 peak_start_us=10',
+        ),
+      );
+      expect(
+        report,
+        contains(
+          'Worker warm n=2 started_before_publish=2 during_us=135 max_us=20106 peak_start_us=399900',
+        ),
+      );
+      expect(
+        report,
+        contains(
+          'Stage warm setup during_us=15 max_us=10 peak_start_us=399900',
+        ),
+      );
+      expect(
+        report,
+        contains(
+          'Stage warm query during_us=115 max_us=20090 peak_start_us=399910',
+        ),
+      );
+      expect(
+        report,
+        contains(
+          'Stage warm release during_us=5 max_us=6 peak_start_us=420000',
+        ),
+      );
+      expect(report, isNot(contains('Close warm')));
+      for (final role in ['fresh', 'warm']) {
+        final rows = RegExp('Stage $role [a-z]+ during_us=([0-9]+)')
+            .allMatches(report);
+        expect(rows, hasLength(role == 'warm' ? 6 : 8));
+        expect(rows.fold<int>(0, (n, m) => n + int.parse(m[1]!)), 400000);
+      }
+    },
+  );
+
   test('incomplete, mistimed or untrusted control rows fail closed', () {
+    final second = comparison.indexOf('100000 400000');
+    expect(
+      () => verifyComparison(comparison.substring(0, second)),
+      throwsStateError,
+    );
     for (final (before, after) in [
+      ('400000 950000 0', '400000 950000 2'),
+      ('310 800310', '310 950001'),
+      ('25 30 55 60', '25 30 55 54'),
+      ('25 30 55 60', '25 25 25 25'),
+      ('25 30 55 60', '25 30 55'),
+      ('399900 399910', '59 399910'),
+      ('420006', '950001'),
+      ('420006', 'private'),
+      ('420006', '420006\nunexpected'),
       ('100000 ', '10000 '),
       ('600000 900000', '0 900000'),
       ('600000 900000', '900001 900000'),
