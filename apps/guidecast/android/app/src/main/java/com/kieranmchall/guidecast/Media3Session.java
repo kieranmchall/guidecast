@@ -12,17 +12,19 @@ import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import io.flutter.plugin.common.MethodChannel;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * In-process preparation only. No channel entry point or production inputs.
+ * Preparation only. No start command registered by the setup host.
  * The caller owns the texture, the foreground grant owns this session.
  */
 @UnstableApi
 final class Media3Session {
     enum Format {
-        HLS("index.m3u8"), TS("live.ts"), MOVIE("movie.mp4"), WEBM("probe.webm");
+        HLS("index.m3u8"), TS("live.ts"), MOVIE("movie.mp4"), MKV("movie.mkv"), WEBM("probe.webm");
         final String key;
         Format(String key) { this.key = key; }
     }
@@ -40,6 +42,7 @@ final class Media3Session {
     }
 
     private final ControlledMedia scope;
+    private PlaybackFocus.Grant inputOwner;
     private ExoPlayer player;
     private Media3Failure.Listener listener;
     private boolean closed, releaseFailed;
@@ -51,12 +54,34 @@ final class Media3Session {
         this.failure = Objects.requireNonNull(failure);
     }
 
+    // The Dart reader consumes supported HLS manifests and emits TS bytes.
+    // Keep synthetic HLS and probe handles outside this progressive path.
+    static Media3Session protectedInput(PlaybackFocus.Grant grant, Format format, long length,
+                                        Handler main, MethodChannel focus,
+                                        Consumer<Media3Failure> failure) throws ControlledMedia.Refused {
+        if (format != Format.TS && format != Format.MOVIE && format != Format.MKV) {
+            throw new ControlledMedia.Refused(ControlledMedia.Cause.INPUT);
+        }
+        ControlledMedia input = ControlledMedia.forGrant(grant, format.key, length, main::post,
+                (id, position, limit, reply) -> focus.invokeMethod("read",
+                        Arrays.asList(id, position, limit), new MethodChannel.Result() {
+                            @Override public void success(Object value) { reply.accept(value); }
+                            @Override public void error(String code, String message, Object details) {
+                                reply.accept("PULL");
+                            }
+                            @Override public void notImplemented() { reply.accept("PULL"); }
+                        }));
+        Media3Session session = new Media3Session(input, failure);
+        session.inputOwner = grant;
+        return session;
+    }
+
     // Platform thread. The session never accepts a URL, caller-created
     // MediaItem, sidecar, DRM configuration or alternate player factory.
     Start prepare(Context context, PlaybackFocus.Grant grant, Format format, Surface surface) {
         if (closed) return Start.CLOSED;
         if (player != null) return Start.BUSY;
-        if (grant == null || !grant.bind(this::release)) {
+        if (grant == null || (inputOwner != null && inputOwner != grant) || !grant.bind(this::release)) {
             release();
             return Start.NO_GRANT;
         }

@@ -31,6 +31,10 @@ final class PlaybackFocus {
 
         private Grant(long id) { this.id = id; }
 
+        // Platform-thread dispatch must check object identity, even when
+        // an earlier attempt used the same wire id.
+        long activeId() { return active && current == this && foreground ? id : -1; }
+
         boolean bind(Runnable action) {
             if (!active || release != null || action == null) return false;
             release = action;

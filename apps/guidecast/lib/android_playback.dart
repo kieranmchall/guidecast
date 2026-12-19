@@ -4,8 +4,10 @@ import 'package:design_system/design_system.dart' show GcVideoFeed;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter/widgets.dart'
     show AppLifecycleState, WidgetsBinding, WidgetsBindingObserver;
+import 'package:network_core/network_core.dart';
 import 'package:player_core/audio_focus.dart';
 import 'package:player_core/player_core.dart';
+import 'package:player_mpv/protected_media.dart';
 
 /// The library stops its current sessions on Home or sleep. Guard the engine
 /// too, so a late selection cannot resolve a new source after that stop.
@@ -13,9 +15,12 @@ final class AndroidPlayback
     with WidgetsBindingObserver
     implements PlayerEngine {
   // A restored session can be created midway through a lifecycle change.
-  AndroidPlayback(this._engine, {required this.onLiveInterruption})
-    : _suspended =
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed {
+  AndroidPlayback(
+    this._engine, {
+    required this.onLiveInterruption,
+    this.mediaPolicy,
+  }) : _suspended =
+           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed {
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -25,6 +30,22 @@ final class AndroidPlayback
   final void Function() onLiveInterruption;
   static const _channel = MethodChannel('guidecast.android/focus');
   static AudioFocusLease? _owner;
+  // The channel, foreground grant and input have exactly one owner across
+  // account changes. The setup host supplies no policy and cannot read.
+  final OriginPolicy? mediaPolicy;
+  static AndroidMediaReader? _reader;
+
+  AndroidMediaReader readerFor(Tune tune) {
+    final reader = _reader;
+    if (reader == null ||
+        reader._lease != _focus ||
+        reader._tune != tune ||
+        !reader._active) {
+      throw PlayerFailure.cancelled;
+    }
+    return reader;
+  }
+
   AudioFocusLease? _focus;
   bool _suspended;
   bool _disposed = false;
@@ -52,6 +73,8 @@ final class AndroidPlayback
       final source = await resolve(tune);
       if (!tune.active || _disposed || _suspended)
         throw PlayerFailure.cancelled;
+      _reader?.close();
+      _reader = null;
       final lease = _focus = _owner = AudioFocusLease(
         acquire: (id) async =>
             switch (await _channel.invokeMethod<Object>('acquire', id)) {
@@ -69,14 +92,28 @@ final class AndroidPlayback
         if (call.method == 'lost' && call.arguments == lease.id) {
           _interrupt(lease, tune);
         }
+        if (call.method == 'read') {
+          final reader = _reader;
+          if (reader == null || reader._lease != lease) return 'CLOSED';
+          return reader._pull(call.arguments);
+        }
+        return null;
       });
       // End-of-media, replacement and driver failure also end the lease.
       unawaited(tune.cancelled.then((_) => _release(lease)));
       final result = await lease.decision;
-      if (_focus != lease || !tune.active) throw PlayerFailure.cancelled;
+      if (_owner != lease || _focus != lease || !tune.active)
+        throw PlayerFailure.cancelled;
       // A failed initial request is actionable. Leave ordinary focus loss
       // and supersession on the separate, silent stop path.
       if (result.failure case final failure?) throw failure;
+      if (mediaPolicy case final policy?) {
+        _reader = AndroidMediaReader._(
+          lease,
+          tune,
+          ProtectedMedia(tune, policy, source),
+        );
+      }
       return source;
     });
   }
@@ -88,6 +125,10 @@ final class AndroidPlayback
   }
 
   void _release(AudioFocusLease lease) {
+    if (_reader?._lease == lease) {
+      _reader?.close();
+      _reader = null;
+    }
     lease.release();
     if (lease == _focus) _focus = null;
     if (lease == _owner) {
@@ -130,6 +171,71 @@ final class AndroidPlayback
     WidgetsBinding.instance.removeObserver(this);
     _engine.dispose();
     if (_focus case final lease?) _release(lease);
+  }
+}
+
+/// One Media3 source. The driver starts it in load and closes it in release.
+/// Only grantId and the validated length are needed to prepare native input.
+/// Keep transport failures here for SessionPlayer.fail, including the original
+/// stage and cause. Never pass an exception or a source through the channel.
+final class AndroidMediaReader {
+  AndroidMediaReader._(this._lease, this._tune, this._input);
+  final AudioFocusLease _lease;
+  final Tune _tune;
+  final ProtectedMedia _input;
+  bool _closed = false;
+  PlaybackFailed? _failure;
+
+  int get grantId => _lease.id;
+  PlaybackFailed? get failure => _failure;
+  bool get _active =>
+      !_closed && _tune.active && _lease == AndroidPlayback._owner;
+
+  Future<int> start() async {
+    if (!_active) throw PlayerFailure.cancelled;
+    try {
+      final length = await _input.start();
+      if (!_active) throw PlayerFailure.cancelled;
+      return length;
+    } on PlayerFailure catch (error) {
+      if (!_active) throw PlayerFailure.cancelled;
+      if (error != PlayerFailure.unavailable) _failed(error);
+      rethrow;
+    }
+  }
+
+  Future<Object> _pull(Object? request) async {
+    if (!_active) return 'CLOSED';
+    if (request case [int id, int position, int count]) {
+      if (id != grantId) return 'CLOSED';
+      try {
+        final bytes = await _input.read(position, count);
+        if (!_active) return 'CLOSED';
+        return bytes ?? 'EOF';
+      } on PlayerFailure catch (error) {
+        if (!_active) return 'CLOSED';
+        if (error == PlayerFailure.unavailable) return 'BUSY';
+        _failed(error);
+        return 'PULL';
+      }
+    }
+    return 'INPUT';
+  }
+
+  void _failed(PlayerFailure error) {
+    _failure = PlaybackFailed(
+      _tune.generation,
+      error,
+      inputProblem: _input.inputProblem,
+      unsupported: _input.unsupported,
+      liveRefresh: _input.liveRefresh,
+    );
+    close();
+  }
+
+  void close() {
+    _closed = true;
+    _input.close();
   }
 }
 

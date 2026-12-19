@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
@@ -17,6 +18,9 @@ import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
 part 'android_fixture_player.dart';
+
+// Use real socket behaviour only for the loopback source in the reader group.
+final class _Loopback extends HttpOverrides {}
 
 Future<MediaSource> _movie(Tune _) async =>
     MediaSource(Uri.parse('https://example.invalid/movie'), StreamFormat.mkv);
@@ -62,6 +66,165 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
   });
   tearDown(() => transition(AppLifecycleState.resumed));
+  group('Protected Android input', () {
+    late AndroidPlayback player;
+    late HttpServer server;
+    late Tune current;
+    late Uri root;
+    late void Function(HttpResponse) reply;
+    late int hits;
+
+    Future<Object?> pull(Object request) async {
+      Object? result;
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(MethodCall('read', request)),
+        (data) {
+          if (data != null) result = channel.codec.decodeEnvelope(data);
+        },
+      );
+      return result;
+    }
+
+    Future<void> tune([StreamFormat format = StreamFormat.transportStream]) =>
+        HttpOverrides.runWithHttpOverrides(() async {
+          await player.open(MediaKind.live, (tune) async {
+            current = tune;
+            return MediaSource(root, format, permitsHandoff: (_) => false);
+          });
+        }, _Loopback());
+
+    setUp(() async {
+      hits = 0;
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      root = Uri.parse('http://127.0.0.1:${server.port}/private-marker');
+      server.listen((request) {
+        hits++;
+        reply(request.response);
+      });
+      addTearDown(() => server.close(force: true));
+      player = AndroidPlayback(
+        ScriptedPlayer(),
+        onLiveInterruption: () => interruptions++,
+        mediaPolicy: OriginPolicy(consentedHttp: [root]),
+      );
+      addTearDown(player.dispose);
+    });
+
+    test('focus refusal and a pending grant cannot open media', () async {
+      final waiting = Completer<String>();
+      grant = () => waiting.future;
+      final denied = expectLater(tune(), throwsA(PlayerFailure.focusDenied));
+      await Future<void>.delayed(Duration.zero);
+      expect(() => player.readerFor(current), throwsA(PlayerFailure.cancelled));
+      expect(await pull([requests.single, 0, 1]), 'CLOSED');
+      waiting.complete('DENIED');
+      await denied;
+      expect(hits, 0);
+    });
+
+    test('the current grant reads only bounded bytes and EOF', () async {
+      reply = (response) {
+        response.add([3, 4]);
+        unawaited(response.close());
+      };
+      await tune();
+      final reader = player.readerFor(current);
+      final id = reader.grantId;
+      expect(id, requests.single);
+      expect(await pull([id, 0, 1]), 'BUSY');
+      expect(await reader.start(), -1);
+      expect(await pull([id, 'private-marker', 1]), 'INPUT');
+      expect(await pull([id + 1, 0, 1]), 'CLOSED');
+      expect(await pull([id, 0, 1]), [3]);
+      expect(await pull([id, 1, 65536]), [4]);
+      expect(await pull([id, 2, 1]), 'EOF');
+      expect(reader.failure, isNull);
+      expect(hits, 1);
+    });
+
+    for (final change in ['loss', 'replacement', 'sleep']) {
+      test('blocked pull discards late delivery on $change', () async {
+        reply = (response) {
+          response.bufferOutput = false;
+          response.add([7]);
+          unawaited(response.flush());
+        };
+        await tune();
+        final previous = current;
+        final reader = player.readerFor(previous);
+        final id = reader.grantId;
+        await reader.start();
+        expect(await pull([id, 0, 1]), [7]);
+        final blocked = pull([id, 1, 1]);
+        expect(await pull([id, 1, 1]), 'BUSY');
+        switch (change) {
+          case 'loss':
+            await notify('lost', id);
+          case 'replacement':
+            await tune();
+            expect(await pull([id, 1, 1]), 'CLOSED');
+            expect(player.readerFor(current).grantId, isNot(id));
+          case 'sleep':
+            transition(AppLifecycleState.paused);
+        }
+        expect(await blocked.timeout(const Duration(seconds: 2)), 'CLOSED');
+        await expectLater(reader.start(), throwsA(PlayerFailure.cancelled));
+        expect(
+          () => player.readerFor(previous),
+          throwsA(PlayerFailure.cancelled),
+        );
+        expect(reader.failure, isNull);
+        expect(hits, 1);
+      });
+    }
+
+    test(
+      'segment refusal returns only PULL and retains its precise cause',
+      () async {
+        reply = (response) {
+          if (hits == 1) {
+            response.write(
+              '#EXTM3U\n#EXTINF:1,private-marker\npart.ts\n#EXT-X-ENDLIST\n',
+            );
+          } else {
+            response.statusCode = HttpStatus.tooManyRequests;
+          }
+          unawaited(response.close());
+        };
+        await tune(StreamFormat.hls);
+        final reader = player.readerFor(current);
+        await reader.start();
+        expect(await pull([reader.grantId, 0, 1]), 'PULL');
+        expect(reader.failure?.failure, PlayerFailure.providerLimit);
+        expect(reader.failure?.inputProblem, (
+          operation: InputOperation.segment,
+          stage: InputStage.response,
+          cause: InputCause.rateLimit,
+        ));
+        expect(await pull([reader.grantId, 0, 1]), 'CLOSED');
+        expect(hits, 2);
+      },
+    );
+
+    test('typed transport failure stays in Dart after a refusal', () async {
+      reply = (response) {
+        response.statusCode = HttpStatus.found;
+        unawaited(response.close());
+      };
+      await tune();
+      final reader = player.readerFor(current);
+      await expectLater(reader.start(), throwsA(PlayerFailure.redirectBlocked));
+      expect(reader.failure?.inputProblem, (
+        operation: InputOperation.open,
+        stage: InputStage.response,
+        cause: InputCause.missingRedirect,
+      ));
+      expect(await pull([reader.grantId, 0, 1]), 'CLOSED');
+      expect(hits, 1);
+    });
+  });
+
   group('Synthetic Android video output', () {
     final commands = <String>[];
     Future<void> videoEvent(String method, Object value) =>

@@ -153,10 +153,25 @@ Native exception text, raw error numbers and addresses stay out of the event.
 The JVM fixture injects callbacks for both phases and simulates stale and
 reentrant errors, source refusal, cancellation and cleanup failures.
 
-There is no Flutter entry point to this preparation path yet. Keep the
-setup player disabled until a protected source, origin consent, transport
-pinning, revocation, PlayerEngine binding and user-facing recovery messages
-are integrated. The separate debug probe below exercises the existing
+The optional AndroidPlayback media policy gives the driver one
+AndroidMediaReader after access checks and a successful focus grant. Its
+start method opens the shared ProtectedMedia transport and reports the
+validated length. Supported HLS manifests and redirects stay in Dart.
+Use the progressive TS input for both clear HLS and direct TS, and the
+MP4 or MKV input for files. The focus channel's read operation accepts
+only the grant ID, position and requested count. It returns up to 64 KiB,
+EOF or a fixed refusal. A failed transport pull returns PULL and retains
+the typed cause on the reader for the Dart driver.
+
+Media3Session.protectedInput restricts that path to one reader. A seek
+closes the earlier reader before reopening the same source. Revocation
+wakes the loader without waiting for the platform thread and discards
+late replies. The Flutter loopback and JVM channel tests exercise the
+two sides separately. There is no native start command or setup host
+activation yet. Keep the setup player disabled until the PlayerEngine
+binding, integrated runtime checks and user-facing recovery are ready.
+
+The separate debug probe below exercises the existing
 surface and lifecycle tests. It does not establish Media3 playback,
 hardware rendering, speaker output or sync.
 

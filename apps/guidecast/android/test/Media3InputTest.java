@@ -8,6 +8,8 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.function.Consumer;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -225,7 +227,86 @@ public final class Media3InputTest {
         }
     }
 
+    private static void grantedPull(boolean dispatch) throws Exception {
+        PlaybackFocus focus = new PlaybackFocus(new ControlledMediaTest.Platform(), id -> {});
+        focus.setForeground(true);
+        check(focus.acquire(7) == PlaybackFocus.Result.GRANTED);
+        PlaybackFocus.Grant grant = focus.grant(7);
+        LinkedBlockingQueue<Runnable> platform = new LinkedBlockingQueue<>();
+        LinkedBlockingQueue<Consumer<Object>> replies = new LinkedBlockingQueue<>();
+        ControlledMedia scope = ControlledMedia.forGrant(grant, KEY, -1, platform::add,
+                (id, position, limit, reply) -> {
+                    check(id == 7 && position == 0 && limit == 1);
+                    replies.add(reply);
+                });
+        check(grant.bind(scope::close));
+        Media3Input input = new Media3Input(scope);
+        DataSpec spec = new DataSpec(LIVE, 0, -1);
+        check(input.open(spec) == -1);
+        refused(BUSY, () -> new Media3Input(scope).open(spec));
+        byte[] out = {8};
+        FutureTask<Void> blocked = new FutureTask<>(() -> {
+            refused(CLOSED, () -> input.read(out, 0, 1));
+            return null;
+        });
+        new Thread(blocked).start();
+        Runnable posted = platform.poll(2, TimeUnit.SECONDS);
+        check(posted != null);
+        if (dispatch) posted.run();
+        check(focus.acquire(7) == PlaybackFocus.Result.GRANTED);
+        check(grant.activeId() == -1 && focus.grant(7).activeId() == 7);
+        blocked.get(2, TimeUnit.SECONDS);
+        if (dispatch) {
+            byte[] late = {4};
+            replies.remove().accept(late);
+            check(late[0] == 0);
+        } else posted.run();
+        check(replies.isEmpty() && out[0] == 8 && input.transferred == 0);
+        refused(CLOSED, () -> ControlledMedia.forGrant(grant, KEY, -1, platform::add, null));
+        input.close();
+        focus.detach();
+    }
+
+    private static void grantedBytes() throws Exception {
+        PlaybackFocus focus = new PlaybackFocus(new ControlledMediaTest.Platform(), id -> {});
+        focus.setForeground(true);
+        check(focus.acquire(12) == PlaybackFocus.Result.GRANTED);
+        PlaybackFocus.Grant grant = focus.grant(12);
+        byte[] bytes = {4, 5};
+        long offset = 1L << 34;
+        ControlledMedia scope = ControlledMedia.forGrant(grant, KEY, offset + 4,
+                command -> { command.run(); return true; },
+                (id, position, limit, reply) -> {
+                    check(id == 12);
+                    if (position == offset) {
+                        check(limit == 4);
+                        reply.accept(bytes);
+                    } else if (position == offset + 2) reply.accept("PULL");
+                    else if (position == 1) reply.accept(new byte[5]);
+                    else if (position == 2) reply.accept("private-marker");
+                    else throw new IllegalStateException("private-marker");
+                });
+        check(grant.bind(scope::close));
+        Media3Input input = new Media3Input(scope);
+        byte[] out = new byte[4];
+        check(input.open(new DataSpec(LIVE, offset, -1)) == 4);
+        check(input.read(out, 0, 4) == 2 && Arrays.equals(out, new byte[] {4, 5, 0, 0}));
+        check(Arrays.equals(bytes, new byte[2]));
+        refused(PULL, () -> input.read(out, 0, 4));
+        input.close();
+        for (int i = 1; i <= 3; i++) {
+            input.open(new DataSpec(LIVE, i, 4));
+            refused(i == 1 ? COUNT : PULL, () -> input.read(out, 0, 4));
+            input.close();
+        }
+        focus.setForeground(false);
+        refused(CLOSED, () -> input.open(new DataSpec(LIVE, 0, -1)));
+    }
+
     public static void main(String[] args) throws Exception {
+        grantedPull(false);
+        grantedPull(true);
+        grantedBytes();
         Pull eof = (p, b, n, s) -> -1;
         refused(INPUT, () -> ControlledMedia.streaming(Map.of("../bad.ts", new Resource(Role.PROGRESSIVE, 1, eof))));
         refused(INPUT, () -> ControlledMedia.streaming(Map.of(KEY, new Resource(Role.PROGRESSIVE, -2, eof))));

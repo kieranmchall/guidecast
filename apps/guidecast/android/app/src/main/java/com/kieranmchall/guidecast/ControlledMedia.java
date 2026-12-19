@@ -8,9 +8,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
-/** One attempt's exact synthetic handles, including all nested HLS requests. */
+/** One attempt's exact private handles, including all nested HLS requests. */
 final class ControlledMedia implements AutoCloseable {
     static final String ROOT = "guidecast://fixture/";
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-]{1,64}\\.[a-z0-9]{1,8}");
@@ -48,6 +50,10 @@ final class ControlledMedia implements AutoCloseable {
 
     static final class Cancellation {
         private final CountDownLatch stopped = new CountDownLatch(1);
+        synchronized void cancel() {
+            stopped.countDown();
+            notifyAll();
+        }
         boolean cancelled() { return stopped.getCount() == 0; }
         boolean await(long millis) throws InterruptedException {
             return stopped.await(millis, TimeUnit.MILLISECONDS);
@@ -82,6 +88,7 @@ final class ControlledMedia implements AutoCloseable {
     private final Map<String, Resource> content = new HashMap<>();
     private final Set<Reader> readers = new HashSet<>();
     private final Set<byte[]> snapshots = new HashSet<>();
+    private int maxReaders = MAX_READERS;
     private boolean closed;
 
     private ControlledMedia() {}
@@ -93,6 +100,73 @@ final class ControlledMedia implements AutoCloseable {
             scope.register(entry.getKey(), entry.getValue());
         }
         return scope;
+    }
+
+    interface Channel {
+        void read(long grant, long position, int limit, Consumer<Object> reply);
+    }
+
+    // Only the loader waits. A release on the platform thread must be able
+    // to wake it even if the channel callback is queued behind player.release.
+    static ControlledMedia forGrant(PlaybackFocus.Grant grant, String name, long size,
+                                    Predicate<Runnable> post, Channel channel) throws Refused {
+        if (grant == null || grant.activeId() <= 0) throw new Refused(Cause.CLOSED);
+        ControlledMedia scope = new ControlledMedia();
+        scope.maxReaders = 1;
+        scope.register(name, new Resource(Role.PROGRESSIVE, size, (position, buffer, limit, stop) -> {
+            Delivery delivery = new Delivery(stop);
+            if (!post.test(() -> {
+                try {
+                    long id = grant.activeId();
+                    if (id <= 0 || stop.cancelled()) delivery.accept("CLOSED");
+                    else channel.read(id, position, limit, delivery);
+                } catch (RuntimeException failure) {
+                    delivery.accept("PULL");
+                }
+            })) throw new Refused(Cause.PULL);
+            return delivery.receive(buffer, limit);
+        }));
+        return scope;
+    }
+
+    private static final class Delivery implements Consumer<Object> {
+        private final Cancellation stop;
+        private boolean complete;
+        private Object value;
+
+        Delivery(Cancellation stop) { this.stop = stop; }
+
+        @Override public void accept(Object response) {
+            synchronized (stop) {
+                if (complete || stop.cancelled()) {
+                    if (response instanceof byte[] late) Arrays.fill(late, (byte) 0);
+                    return;
+                }
+                complete = true;
+                value = response;
+                stop.notifyAll();
+            }
+        }
+
+        int receive(byte[] buffer, int limit) throws Refused, InterruptedException {
+            synchronized (stop) {
+                try {
+                    while (!complete && !stop.cancelled()) stop.wait();
+                    if (stop.cancelled() || "CLOSED".equals(value)) throw new Refused(Cause.CLOSED);
+                    if ("BUSY".equals(value)) throw new Refused(Cause.BUSY);
+                    if ("INPUT".equals(value)) throw new Refused(Cause.INPUT);
+                    if ("EOF".equals(value)) return -1;
+                    if (!(value instanceof byte[] bytes)) throw new Refused(Cause.PULL);
+                    if (bytes.length == 0 || bytes.length > limit) throw new Refused(Cause.COUNT);
+                    System.arraycopy(bytes, 0, buffer, 0, bytes.length);
+                    return bytes.length;
+                } finally {
+                    complete = true;
+                    if (value instanceof byte[] bytes) Arrays.fill(bytes, (byte) 0);
+                    value = null;
+                }
+            }
+        }
     }
 
     private static void checkTable(Map<String, ?> resources) throws Refused {
@@ -151,7 +225,7 @@ final class ControlledMedia implements AutoCloseable {
                 || length > resource.size - position) {
             throw new Refused(Cause.RANGE);
         }
-        if (readers.size() >= MAX_READERS) throw new Refused(Cause.BUSY);
+        if (readers.size() >= maxReaders) throw new Refused(Cause.BUSY);
         Reader reader = new Reader(resource.pull, position, length < 0 ? resource.size : position + length);
         readers.add(reader);
         return reader;
@@ -239,7 +313,7 @@ final class ControlledMedia implements AutoCloseable {
 
         @Override public void close() {
             synchronized (ControlledMedia.this) {
-                stop.stopped.countDown();
+                stop.cancel();
                 pull = null;
                 // A slow cancelled pull still occupies its bounded slot.
                 if (!reading) readers.remove(this);
