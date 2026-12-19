@@ -5,9 +5,13 @@ import 'package:player_core/player_core.dart';
 
 import 'src/engine.dart';
 
-final class _Feed implements GcVideoComposer {
+final class _Feed implements GcVideoComposer, GcSoftwareVideoFeed {
   _Feed(this.player);
   final PlayerEngine player;
+  @override
+  void Function(Uint8List, {required bool failed}) get complete =>
+      (pixels, {required failed}) =>
+          completeFor(player, pixels, failed: failed);
   @override
   void compose(GcPictureShape shape) => composeFor(player, shape.ratio);
   @override
@@ -15,7 +19,7 @@ final class _Feed implements GcVideoComposer {
       (bottom) => positionCaptionsFor(player, bottom);
   @override
   Stream<({Uint8List? rgba, int? textureId, int columns, int rows})?>
-  get frames => framesFor(player).map(
+  get frames => framesFor(player, display: true).map(
     (frame) => frame == null
         ? null
         : (

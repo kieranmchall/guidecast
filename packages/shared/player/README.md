@@ -22,6 +22,8 @@ The adapter passes only bytes through a bounded ring buffer. The decoder is rest
 
 Run `./tool/check.sh`. The shared suite covers the scripted fake and real adapter. Local synthetic video, two audio tracks and subtitles exercise seek, selection and cancellation. Renderer tests use a silent audio sink and verify a single active track, advancing position, changing image data, focus and one open across both layout transitions. To inspect the six synthetic captures, set `GUIDECAST_EVIDENCE` to an existing private directory when running the surface test. The raw RGBA dimensions are 1024×768 for desktop and 1280×720 for TV.
 
+During software playback, a mounted picture acknowledges its exact RGBA buffer after conversion or cancellation. While a conversion is pending the adapter leaves ordinary frame updates with mpv for up to 125 ms, avoiding redundant draws and full-frame copies. Pauses, forced redraws and recovery bypass this wait. Seek, stop and the last display detaching clear it. A current conversion failure reports the existing `VIDEO-DRAW` display failure without retaining decoder text or reopening the source. Passive frame observers do not participate.
+
 The Linux and Apple silicon macOS jobs use Flutter's test renderer. Neither verifies speaker output, actual hardware acceleration, packaged dynamic libraries, Intel macOS 12, Windows or 32-bit Android TV. Verify native dependencies and distribution licences before packaging. Android and Windows need their own native builds and device validation.
 
 ## Mac video output
