@@ -5,12 +5,15 @@ $null = [scriptblock]::Create((Get-Content -LiteralPath "$PSScriptRoot/package.p
 & "$PSScriptRoot/test/packaging.ps1"
 
 if ($env:GITHUB_ACTIONS -eq 'true') {
-    # Exercise the production C wrapper on its own newly generated item.
+    # Test synthetic Win32 power events and the production credential wrapper
+    # on its own newly generated item. Neither test suspends the runner.
     $testBuild = "$AppRoot/build/windows/envelope-test"
     cmake -S "$PSScriptRoot/test" -B $testBuild -G 'Visual Studio 17 2022' -A x64
-    if ($LASTEXITCODE -ne 0) { throw 'Credential test configuration failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Windows native test configuration failed.' }
     cmake --build $testBuild --config Release
-    if ($LASTEXITCODE -ne 0) { throw 'Credential test compilation failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Windows native test compilation failed.' }
+    & "$testBuild/Release/windows_power.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'Windows power lifecycle contract failed.' }
     & "$testBuild/Release/windows_envelope.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Synthetic DPAPI isolation or cleanup failed.' }
 }
@@ -31,7 +34,7 @@ foreach ($suite in @(
 
 Push-Location -LiteralPath $AppRoot
 try {
-    flutter test --no-pub --reporter expanded test/windows_setup_test.dart test/windows_viewing_test.dart test/sign_in_test.dart test/catalogue_test.dart test/protection_test.dart
+    flutter test --no-pub --reporter expanded test/windows_setup_test.dart test/windows_viewing_test.dart test/windows_sleep_test.dart test/sign_in_test.dart test/catalogue_test.dart test/protection_test.dart
     if ($LASTEXITCODE -ne 0) { throw 'Windows setup or synthetic viewing checks failed.' }
 } finally {
     Pop-Location
