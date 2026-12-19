@@ -45,7 +45,14 @@ enum Outcome {
   stale,
   routing,
   configuration,
-  busy,
+  localLockBusy,
+  localLockUnavailable,
+  initialActivityMissing,
+  initialActivityInvalid,
+  initialActivityActive,
+  preTuneActivityMissing,
+  preTuneActivityInvalid,
+  preTuneActivityActive,
   invalidConfiguration,
   initialLoginRejected,
   initialLoginExpired,
@@ -68,6 +75,13 @@ enum Outcome {
   preTuneLoginDifferentAccount,
   preTuneLoginCancelled,
   playerAuthentication,
+  videoRegistry,
+  videoContext,
+  videoTexture,
+  videoRenderer,
+  videoSurface,
+  videoDraw,
+  videoOutput,
   catalogueSetup,
   catalogueStorage,
   catalogueUnexpectedEmpty,
@@ -338,12 +352,23 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
       throw Outcome.routing;
     }
     // Exact same process lock as the restricted probe. Never unlink it.
-    lock = File('$home/.guidecast-playback.lock')
-        .openSync(mode: FileMode.append);
+    try {
+      lock = File('$home/.guidecast-playback.lock')
+          .openSync(mode: FileMode.append);
+    } on FileSystemException {
+      throw Outcome.localLockUnavailable;
+    }
     try {
       lock.lockSync(FileLock.exclusive);
-    } on FileSystemException {
-      throw Outcome.busy;
+    } on FileSystemException catch (error) {
+      // Nonblocking POSIX record locks report EACCES or EAGAIN on conflict.
+      // Never expose the OS message or infer contention from other I/O errors.
+      final code = error.osError?.errorCode;
+      if ((Platform.isLinux && (code == 11 || code == 13)) ||
+          (Platform.isMacOS && (code == 35 || code == 13))) {
+        throw Outcome.localLockBusy;
+      }
+      throw Outcome.localLockUnavailable;
     }
     for (final signal in [ProcessSignal.sigint, ProcessSignal.sigterm]) {
       signals.add(signal.watch().listen((_) => check.abort(Outcome.cancelled)));
@@ -375,7 +400,14 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
       Outcome.passed => 0,
       Outcome.refused || Outcome.stale => 64,
       Outcome.routing ||
-      Outcome.busy ||
+      Outcome.localLockBusy ||
+      Outcome.localLockUnavailable ||
+      Outcome.initialActivityMissing ||
+      Outcome.initialActivityInvalid ||
+      Outcome.initialActivityActive ||
+      Outcome.preTuneActivityMissing ||
+      Outcome.preTuneActivityInvalid ||
+      Outcome.preTuneActivityActive ||
       Outcome.configuration ||
       Outcome.invalidConfiguration ||
       Outcome.missingMedia => 77,
@@ -397,6 +429,8 @@ Future<void> verifyPlayback(List<String> args, String revision) async {
                 delegatedResponse: check.diagnostics.delegatedResponse,
                 detail: check.diagnostics.redirectDetail,
               )
+            : outcome == Outcome.unsupported
+            ? check.diagnostics.unsupportedResult ?? outcome.name
             : outcome.name,
       }),
     );
@@ -456,8 +490,22 @@ final class _Check {
     try {
       await account.authenticate(login, approvedOrigin: login.insecureOrigin);
       _active();
-      if (!account.reportedConnections || account.connectionInUse != false) {
-        throw Outcome.busy;
+      if (!account.reportedConnections) {
+        throw preTune
+            ? Outcome.preTuneActivityMissing
+            : Outcome.initialActivityMissing;
+      }
+      switch (account.connectionInUse) {
+        case null:
+          throw preTune
+              ? Outcome.preTuneActivityInvalid
+              : Outcome.initialActivityInvalid;
+        case true:
+          throw preTune
+              ? Outcome.preTuneActivityActive
+              : Outcome.initialActivityActive;
+        case false:
+          break;
       }
       return account.activePolicy;
     } on SignInFailure catch (failure) {
@@ -647,20 +695,13 @@ final class _Check {
         if (_done.isCompleted) return;
         switch (event) {
           case PlaybackFailed(:final failure):
-            _complete(switch (failure) {
-              PlayerFailure.decode when diagnostics.seekAccepted == false =>
-                Outcome.seekCommand,
-              PlayerFailure.authentication => Outcome.playerAuthentication,
-              // #101 adds a distinct refusal that is absent on standalone main.
-              _ when failure.name == 'serverRejected' => Outcome.refused,
-              PlayerFailure.redirectBlocked => Outcome.blockedRedirect,
-              PlayerFailure.providerLimit => Outcome.backoff,
-              PlayerFailure.refused => Outcome.refused,
-              PlayerFailure.transport => Outcome.transport,
-              PlayerFailure.unsupported => Outcome.unsupported,
-              PlayerFailure.cancelled => Outcome.cancelled,
-              _ => Outcome.failed,
-            });
+            _complete(
+              playbackFailure(
+                failure,
+                diagnostics.seekAccepted,
+                hasLimit: diagnostics.unsupportedResult != null,
+              ),
+            );
           case PhaseChanged(:final phase):
             playing = phase == PlaybackPhase.playing;
             if (phase == PlaybackPhase.stopped ||
@@ -772,3 +813,29 @@ final class _Check {
     if (!clean) throw Outcome.cleanup;
   }
 }
+
+Outcome playbackFailure(
+  PlayerFailure failure,
+  bool? seekAccepted, {
+  bool hasLimit = false,
+}) => switch (failure) {
+  PlayerFailure.decode when seekAccepted == false => Outcome.seekCommand,
+  PlayerFailure.decode when hasLimit => Outcome.unsupported,
+  PlayerFailure.videoRegistry => Outcome.videoRegistry,
+  PlayerFailure.videoContext => Outcome.videoContext,
+  PlayerFailure.videoTexture => Outcome.videoTexture,
+  PlayerFailure.videoRenderer => Outcome.videoRenderer,
+  PlayerFailure.videoSurface => Outcome.videoSurface,
+  PlayerFailure.videoDraw => Outcome.videoDraw,
+  PlayerFailure.videoOutput => Outcome.videoOutput,
+  PlayerFailure.authentication => Outcome.playerAuthentication,
+  // #101 adds a distinct refusal that is absent on standalone main.
+  _ when failure.name == 'serverRejected' => Outcome.refused,
+  PlayerFailure.redirectBlocked => Outcome.blockedRedirect,
+  PlayerFailure.providerLimit => Outcome.backoff,
+  PlayerFailure.refused => Outcome.refused,
+  PlayerFailure.transport => Outcome.transport,
+  PlayerFailure.unsupported => Outcome.unsupported,
+  PlayerFailure.cancelled => Outcome.cancelled,
+  _ => Outcome.failed,
+};

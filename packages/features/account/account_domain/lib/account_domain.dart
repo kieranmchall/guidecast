@@ -85,3 +85,81 @@ abstract interface class AccountRepository {
   Future<void> authenticate(ProviderLogin login, {String? approvedOrigin});
   void cancel();
 }
+
+/// Editing is separate from first sign-in. A successful check never permits
+/// the setup path to silently allocate a second library.
+enum AccountChange { rotated, replaced, signedOut }
+
+abstract interface class EditError implements Exception {
+  String get code;
+  EditIssue get reason;
+}
+
+enum EditIssue implements EditError {
+  invalidAddress('AC101'),
+  missingFields('AC102'),
+  rejected('AC103'),
+  expired('AC104'),
+  unreachable('AC105'),
+  certificate('AC106'),
+  redirect('AC107'),
+  malformed('AC108'),
+  cancelled('AC109'),
+  changed('AC110'),
+  offline('AC111'),
+  timeout('AC112'),
+  interrupted('AC113'),
+  invalidResponse('AC114'),
+  clientClosed('AC115'),
+  pinRequired('AC201'),
+  wrongPin('AC202'),
+  throttled('AC203'),
+  pinUnavailable('AC204'),
+  pinRecord('AC205'),
+  pinBusy('AC206'),
+  pinStorage('AC207'),
+  readDenied('AC301'),
+  readFailed('AC302'),
+  writeDenied('AC303'),
+  writeFailed('AC304'),
+  missing('AC305'),
+  invalidRecord('AC306'),
+  cleanup('AC307'),
+  closed('AC308'),
+  readInaccessible('AC309'),
+  writeInaccessible('AC310'),
+  writeMissing('AC311'),
+  writeInvalid('AC312'),
+  writeCleanup('AC313'),
+  writeClosed('AC314'),
+  readUnknown('AC315'),
+  writeUnknown('AC316'),
+  verification('AC399'),
+  unknown('AC999');
+
+  const EditIssue(this.code);
+  @override
+  final String code;
+  @override
+  EditIssue get reason => this;
+}
+
+/// Only this operation may cross the boundary into a destructive change.
+/// The host invalidates old producers and clears local and secure data.
+typedef ClearAccount = Future<void> Function();
+
+abstract interface class AccountChanges {
+  Future<void> signOut({
+    required void Function() committing,
+    required ClearAccount clear,
+  });
+  Future<AccountChange> change(
+    ProviderLogin login, {
+    required String? approvedOrigin,
+    required Future<bool> Function() confirmReplacement,
+    required bool Function() current,
+    required void Function() committing,
+    required ClearAccount clear,
+  });
+  void cancel();
+}

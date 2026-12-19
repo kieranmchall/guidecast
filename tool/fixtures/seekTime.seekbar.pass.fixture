@@ -1,0 +1,3 @@
+class GcSeekBar {
+  GcSeekBar(Duration position, Duration total, Duration step, void Function(Duration) onSeek);
+}

@@ -13,6 +13,35 @@ budget, including fallback. A buffering event gets five seconds to recover.
 A refusal or authentication error ends the attempt immediately. Account
 settings displays the local account status. Credential changes belong to #23.
 
+## Audio and subtitles
+
+Open the full-screen controls and select **Audio and subtitles**. The
+chooser lists embedded tracks by number and adds a recognised language
+when available. A check marks the current selection. Choose a track or
+**Subtitles off** to return focus to the picture. Back cancels and
+restores the control. A new tune discards previous choices, including
+IDs that also occur in the new stream.
+
+A failed selection keeps the current track and position. The chooser
+shows recovery guidance and a stable code. TRACK-101–TRACK-103 identify a stale
+choice, loss of access or inactive playback. TRACK-104–TRACK-122 distinguish
+player failures. TRACK-199 covers an unknown command failure. The player
+confirms successful changes through track events.
+
+For an installed check, play a generated movie with two audio tones
+and embedded captions. Switch from the lower tone to the higher one,
+turn subtitles on and off, and confirm the picture keeps advancing from
+the same position. Then switch to a single-track item and verify that
+no old choices remain.
+
+From `packages/shared/player/player_mpv`, run
+`flutter test --no-pub test/track_output_test.dart test/aspect_test.dart`
+for the generated output checks. A test-only libmpv filter measures decoded
+tones at 330 Hz, 660 Hz and back at 330 Hz before silent output. The adapter
+test checks for moving frames as captions change from off to a short cue,
+then to a wider cue on a second subtitle track and back to off. It requires
+one advancing timeline. These checks use no audio device.
+
 ## Verification
 
 Run `./tool/check.sh` with the pinned SDK and the [native playback test

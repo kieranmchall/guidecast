@@ -3,8 +3,51 @@ import 'dart:async';
 import 'package:database_core/database_core.dart';
 import 'package:test/test.dart';
 
+part 'home.dart';
+part 'channel_switching.dart';
+part 'search.dart';
+
 final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
+  final _firstSeen = <LibraryKey, int>{};
+  @override
+  List<ListingRow> recentTitles(LibraryKind kind, int limit) =>
+      _recent(this, kind, limit);
+  @override
+  List<UnfinishedRow> unfinishedTitles(
+    int limit, {
+    bool Function(UnfinishedRow)? supported,
+  }) => _unfinished(this, limit, supported);
+
+  final _progress = <ProgressKey, WatchProgress>{};
+  bool _progressAllowed(ProgressKey key) {
+    if (!containsListing(key.listing)) return false;
+    if (key.episodeId == null) return true;
+    final row = _rows[LibraryKind.series]!.singleWhere(
+      (r) => r.id == key.listing.id,
+    );
+    return _episodes[(row.id, row.title)]?.rows.any(
+          (episode) => episode.id == key.episodeId,
+        ) ??
+        false;
+  }
+
+  @override
+  late final progress = ProgressStore(
+    read: (key) => _progressAllowed(key) ? _progress[key] : null,
+    allowed: _progressAllowed,
+    persist: (key, value) {
+      if (!_progressAllowed(key)) return false;
+      if (value == null) {
+        if (_progress.remove(key) == null) return true;
+      } else {
+        _progress[key] = value;
+      }
+      _events.add(DatabaseChange.progress);
+      return true;
+    },
+  );
+
   final _protected = <LibraryKey>{};
   final _unlocked = <LibraryKey>{};
   PinAttempts _attempts = (failures: 0, retryAfter: null);
@@ -19,6 +62,8 @@ final class MemoryDatabase implements LocalDatabase {
   void markResetPending() {
     _check();
     _resetPending = true;
+    _events.add(DatabaseChange.reset);
+    progress.invalidate();
   }
 
   @override
@@ -55,6 +100,7 @@ final class MemoryDatabase implements LocalDatabase {
     } else {
       _protected.remove(key);
     }
+    progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
 
@@ -62,6 +108,7 @@ final class MemoryDatabase implements LocalDatabase {
   void unlockGroup(LibraryKey key) {
     _check();
     if (!_protected.contains(key)) throw DatabaseFailure.invalid;
+    progress.recheckAccess();
     if (_unlocked.add(key)) _events.add(DatabaseChange.groups);
   }
 
@@ -75,6 +122,7 @@ final class MemoryDatabase implements LocalDatabase {
     } else {
       _unlocked.remove(only);
     }
+    progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
 
@@ -117,6 +165,8 @@ final class MemoryDatabase implements LocalDatabase {
       rows: List<EpisodeRow>.unmodifiable(rows),
       extras: extras,
     );
+    progress.recheckAccess();
+    _events.add(DatabaseChange.progress);
   }
 
   final _extras = <(String, String), TitleExtras>{};
@@ -304,6 +354,29 @@ final class MemoryDatabase implements LocalDatabase {
         .any((item) => item.id == key.id);
   }
 
+  final _video = <String, ChannelVideo>{};
+  @override
+  Map<String, ChannelVideo> channelVideos(Set<String> ids) {
+    _check();
+    if (ids.length > ChannelPage.maximum) throw DatabaseFailure.invalid;
+    return {
+      for (final id in ids)
+        if (_video.containsKey(id) &&
+            containsListing(LibraryKey(LibraryKind.live, id)))
+          id: _video[id]!,
+    };
+  }
+
+  @override
+  void observeChannel(String id, ChannelVideo video) {
+    validateChannelVideo(video);
+    if (!containsListing(LibraryKey(LibraryKind.live, id)) ||
+        _video[id] == video)
+      return;
+    _video[id] = video;
+    _events.add(DatabaseChange.guide);
+  }
+
   @override
   bool isSaved(LibraryKey key) {
     _check();
@@ -380,6 +453,7 @@ final class MemoryDatabase implements LocalDatabase {
         order[j] = key.id;
       case GroupChange.hide:
         _hidden.add(key);
+        progress.recheckAccess();
       case GroupChange.restore:
         _hidden.remove(key);
     }
@@ -415,6 +489,13 @@ final class MemoryDatabase implements LocalDatabase {
   int? visibleCount(LibraryKind kind, {String? group}) => count(kind) == null
       ? null
       : _visible(LibraryPage(kind, group: group)).length;
+
+  @override
+  late final LibrarySearchIndex search = _MemorySearch(this);
+
+  @override
+  ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group}) =>
+      _liveChannel(this, id, lookup, group);
 
   @override
   List<ListingRow> listings(LibraryPage page) =>
@@ -488,6 +569,12 @@ final class MemoryDatabase implements LocalDatabase {
       },
       publish: (success) {
         _published[kind] = success;
+        if (kind != LibraryKind.live) {
+          for (final id in listings.keys) {
+            _firstSeen[LibraryKey(kind, id)] ??=
+                success?.millisecondsSinceEpoch ?? 0;
+          }
+        }
         _rows[kind] = listings.values.toList();
         if (kind == LibraryKind.series)
           _episodes.removeWhere((key, _) => listings[key.$1]?.title != key.$2);
@@ -496,6 +583,7 @@ final class MemoryDatabase implements LocalDatabase {
         _groups[kind] = groups.values.toList();
         _append(kind);
         _pending = null;
+        progress.recheckAccess();
         _events.add(DatabaseChange.catalogue);
       },
       discard: () {
@@ -511,6 +599,7 @@ final class MemoryDatabase implements LocalDatabase {
   void save(LibraryKey id, {required bool enabled}) {
     _check();
     if (enabled ? _favourites.add(id) : _favourites.remove(id)) {
+      if (!enabled) progress.recheckAccess();
       _events.add(DatabaseChange.favourites);
     }
   }
@@ -532,9 +621,13 @@ final class MemoryDatabase implements LocalDatabase {
     _extras.clear();
     _episodes.clear();
     _published.clear();
+    _firstSeen.clear();
     _groups.clear();
     _order.clear();
     _hidden.clear();
+    progress.invalidate();
+    _progress.clear();
+    _video.clear();
     _favourites.clear();
     _events.add(DatabaseChange.reset);
   }
@@ -544,11 +637,268 @@ final class MemoryDatabase implements LocalDatabase {
     if (_events.isClosed) return;
     _guide?.rollback();
     _pending?.rollback();
+    progress.invalidate();
     _events.close();
   }
 }
 
 void databaseContract(LocalDatabase Function() open) {
+  _homeContract(open);
+  _searchContract(open);
+
+  _channelSwitchingContract(open);
+  group('on-demand progress', () {
+    final movie = ProgressKey.movie('1');
+    final episode = ProgressKey.episode('1', '1');
+    final now = DateTime.utc(2027);
+    final checkpoint = WatchProgress.resume(
+      const Duration(seconds: 12, microseconds: 345),
+      now,
+    );
+    void seed(LocalDatabase db) {
+      for (final kind in LibraryKind.values) {
+        db.beginSection(kind)
+          ..stage([
+            GroupRow('g', 'Group'),
+            ListingRow('1', 'Shared', groups: ['g']),
+            ListingRow('2', 'Shared'),
+          ])
+          ..commit();
+      }
+      for (final id in ['1', '2']) {
+        db.cacheEpisodes(id, 'Shared', [
+          EpisodeRow('1', 'Shared'),
+          EpisodeRow('2', 'Shared'),
+        ]);
+      }
+    }
+
+    test(
+      'live IDs cannot satisfy movie access and saved items never bypass locks',
+      () {
+        final db = open();
+        db.beginSection(LibraryKind.live)
+          ..stage([ListingRow('1', 'Shared')])
+          ..commit();
+        final store = db.progress;
+        expect(() => store.begin(movie), throwsA(DatabaseFailure.invalid));
+        expect(store.markWatched(movie, now), isFalse);
+        seed(db);
+        final group = LibraryKey(LibraryKind.movies, 'g');
+        store.begin(movie).save(checkpoint);
+        db.changeGroup(group, GroupChange.hide);
+        expect(store.read(movie), isNull);
+        db.save(movie.listing, enabled: true);
+        expect(store.read(movie)!.position, checkpoint.position);
+        db.setProtected(group, enabled: true);
+        expect(store.read(movie), isNull);
+        expect(store.markWatched(movie, null), isFalse);
+      },
+    );
+
+    for (final background in [false, true]) {
+      test(
+        'refresh into a locked group revokes the old writer, background=$background',
+        () async {
+          final db = open();
+          seed(db);
+          final store = db.progress;
+          const kind = LibraryKind.movies;
+          final group = LibraryKey(kind, 'g');
+          db.setProtected(group, enabled: true);
+          final key = ProgressKey.movie('2');
+          final writer = store.begin(key);
+          expect(writer.save(checkpoint), isTrue);
+          final tx = background ? db.beginLoad(kind) : db.beginSection(kind);
+          await tx.add([
+            GroupRow('g', 'Group'),
+            ListingRow('2', 'Shared', groups: ['g']),
+          ]);
+          await tx.finish();
+          expect(store.read(key), isNull);
+          db.unlockGroup(group);
+          expect(writer.save(WatchProgress.watched(now)), isFalse);
+          expect(store.read(key)!.position, checkpoint.position);
+          expect(store.begin(key).save(WatchProgress.watched(now)), isTrue);
+        },
+      );
+    }
+
+    test('a later refresh cannot resurrect the writer after an omission', () {
+      final db = open();
+      seed(db);
+      final writer = db.progress.begin(movie);
+      db.beginSection(LibraryKind.movies).commit();
+      seed(db);
+      expect(writer.save(checkpoint), isFalse);
+    });
+
+    test('movie and series-scoped episodes use typed IDs, never titles', () {
+      final db = open();
+      seed(db);
+      final store = db.progress;
+      final first = store.begin(movie);
+      expect(first.save(checkpoint), isTrue);
+      final next = store.begin(episode);
+      expect(first.save(WatchProgress.watched(now)), isFalse);
+      expect(next.save(WatchProgress.watched(now)), isTrue);
+      expect(next.save(checkpoint), isFalse);
+      expect(store.read(ProgressKey.movie('1'))!.position, checkpoint.position);
+      expect(store.read(ProgressKey.movie('2')), isNull);
+      expect(store.read(ProgressKey.episode('1', '1'))!.watched, isTrue);
+      expect(store.read(ProgressKey.episode('1', '2')), isNull);
+      expect(store.read(ProgressKey.episode('2', '1')), isNull);
+      expect(
+        () => store.begin(ProgressKey.episode('1', '3')),
+        throwsA(DatabaseFailure.invalid),
+      );
+      expect(
+        () => ProgressKey.episode('1', ''),
+        throwsA(DatabaseFailure.invalid),
+      );
+      expect(
+        () => ProgressKey.movie('bad/id'),
+        throwsA(DatabaseFailure.invalid),
+      );
+      expect(
+        () => WatchProgress.resume(Duration.zero, now),
+        throwsA(DatabaseFailure.invalid),
+      );
+    });
+
+    test(
+      'restart and manual marks revoke old writes and notify after commits',
+      () async {
+        final db = open();
+        seed(db);
+        final store = db.progress;
+        final events = <DatabaseChange>[];
+        final sub = db.changes.listen(events.add);
+        addTearDown(sub.cancel);
+        final prior = store.begin(movie);
+        prior.save(checkpoint);
+        final current = store.begin(movie, restart: true);
+        expect(store.read(movie), isNull);
+        expect(prior.save(checkpoint), isFalse);
+        expect(store.markWatched(episode, now), isTrue);
+        expect(current.save(checkpoint), isTrue);
+        expect(store.markWatched(movie, now), isTrue);
+        expect(current.save(checkpoint), isFalse);
+        expect(store.read(movie)!.position, isNull);
+        expect(store.markWatched(movie, null), isTrue);
+        expect(store.read(movie), isNull);
+        expect(store.markWatched(movie, null), isTrue);
+        final stopped = store.begin(movie)..close();
+        expect(stopped.save(checkpoint), isFalse);
+        await Future<void>.delayed(Duration.zero);
+        expect(events, List.filled(6, DatabaseChange.progress));
+      },
+    );
+
+    test(
+      'locked, missing and uncached records stay dormant until accessible',
+      () {
+        final db = open();
+        seed(db);
+        final store = db.progress;
+        const kind = LibraryKind.series;
+        final group = LibraryKey(kind, 'g');
+        final writer = store.begin(episode);
+        writer.save(checkpoint);
+        db.setProtected(group, enabled: true);
+        expect(store.read(episode), isNull);
+        expect(store.markWatched(episode, null), isFalse);
+        expect(
+          () => store.begin(episode, restart: true),
+          throwsA(DatabaseFailure.invalid),
+        );
+        db.unlockGroup(group);
+        expect(writer.save(WatchProgress.watched(now)), isFalse);
+        final unlocked = store.begin(episode);
+        db.relockGroups();
+        db.unlockGroup(group);
+        expect(unlocked.save(WatchProgress.watched(now)), isFalse);
+        expect(store.read(episode)!.position, checkpoint.position);
+        db.beginSection(kind).commit();
+        expect(store.read(episode), isNull);
+        db.beginSection(kind)
+          ..stage([ListingRow('1', 'Renamed')])
+          ..commit();
+        expect(store.read(episode), isNull);
+        db.cacheEpisodes('1', 'Renamed', [EpisodeRow('1', 'Updated')]);
+        expect(store.read(episode)!.position, checkpoint.position);
+      },
+    );
+
+    test(
+      'reset and close revoke all outstanding writes across account changes',
+      () {
+        final db = open();
+        seed(db);
+        final store = db.progress;
+        final prior = store.begin(movie);
+        prior.save(checkpoint);
+        db.markResetPending();
+        expect(store.read(movie), isNull);
+        expect(prior.save(checkpoint), isFalse);
+        db.reset();
+        seed(db);
+        expect(store.read(movie), isNull);
+        expect(prior.save(checkpoint), isFalse);
+        final active = store.begin(movie);
+        db.close();
+        expect(active.save(checkpoint), isFalse);
+        expect(() => store.read(movie), throwsA(DatabaseFailure.closed));
+      },
+    );
+  });
+  test(
+    'channel video follows accessible stable IDs and clears on reset',
+    () async {
+      final db = open();
+      const live = LibraryKind.live;
+      final group = LibraryKey(live, '9');
+      void publish(String title) {
+        db.beginSection(live)
+          ..stage([
+            GroupRow('9', 'Group'),
+            ListingRow('1', title, groups: ['9']),
+            ListingRow('2', title),
+          ])
+          ..commit();
+      }
+
+      publish('Same');
+      const format = (
+        codec: ChannelCodec.hevc,
+        width: 3840,
+        height: 2160,
+        fps: 59.94,
+      );
+      final events = <DatabaseChange>[];
+      final sub = db.changes.listen(events.add);
+      db.observeChannel('1', format);
+      db.observeChannel('1', format);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, [DatabaseChange.guide]);
+      await sub.cancel();
+      publish('Changed');
+      db.save(LibraryKey(live, '1'), enabled: true);
+      expect(db.channelVideos({'1', '2'}), {'1': format});
+      db.setProtected(group, enabled: true);
+      expect(db.channelVideos({'1'}), isEmpty);
+      const partial = (codec: null, width: 1280, height: 720, fps: null);
+      db.observeChannel('1', partial);
+      db.unlockGroup(group);
+      expect(db.channelVideos({'1'})['1'], format);
+      db.observeChannel('1', partial);
+      expect(db.channelVideos({'1'})['1'], partial);
+      db.reset();
+      publish('Same');
+      expect(db.channelVideos({'1'}), isEmpty);
+    },
+  );
+
   test('mapping, paging, protection, source offsets and account reset', () {
     final db = open();
     const live = LibraryKind.live, feed = GuideSource.extra;

@@ -25,6 +25,8 @@ Serialise all provider work across jobs. Keep the usual private home and its sha
 
 The command imports only the selected section in memory, checks catalogue visibility and group access and uses the application's production session, resolver and libmpv with silent audio. An explicitly configured HTTP provider grants consent for that origin alone. TLS, destination validation, DNS pinning and isolation stay in the player. The check accepts only new native video frames, at least two seconds of advancing playback and a selected audio track. An on-demand case also requires a seek to 90 seconds, another successful range response, fresh video and renewed advancement. A short or fully cached item cannot establish this evidence. Hardware picture, speakers and A/V sync require separate verification.
 
+Terminal video output failures use the existing `result` field. The fixed categories are `videoRegistry`, `videoContext`, `videoTexture`, `videoRenderer`, `videoSurface`, `videoDraw` and `videoOutput` for an unknown cause. No renderer text is recorded. The headless software check cannot verify Flutter texture presentation.
+
 ### Authentication and account activity
 
 The fixed `result` identifies where verification stopped. A failed sign-in ends the run immediately. The second idle check occurs only after successful initial authentication and catalogue selection. Never retry a rejection to diagnose it.
@@ -34,10 +36,24 @@ The fixed `result` identifies where verification stopped. A failed sign-in ends 
 | `configuration` or `invalidConfiguration` | A required local setting is missing or the login failed local validation. No authentication request was made. |
 | `initialLoginRejected`, `initialLoginMalformed` and other `initialLogin` results | The first sign-in failed before import. |
 | `preTuneLoginRejected`, `preTuneLoginMalformed` and other `preTuneLogin` results | The second sign-in failed before the player opened a stream. |
-| `busy` | The lock was unavailable or the account did not confirm zero active connections. |
+| `localLockBusy` | Another process holds the exclusive lock. No login request was sent. |
+| `localLockUnavailable` | The lock could not be opened or acquired for an unclassified reason. Check access to the private home and lock file. |
+| `initialActivityMissing` or `preTuneActivityMissing` | The sign-in response omitted the activity field. |
+| `initialActivityInvalid` or `preTuneActivityInvalid` | A value was present but could not establish a reliable whole count. |
+| `initialActivityActive` or `preTuneActivityActive` | The account reported active connections. Their owner and freshness are unknown. |
 | `playerAuthentication` | The player reported an authentication failure after both idle checks. This alone cannot establish why playback was denied. |
 
 Both login stages use only the fixed suffixes `Rejected`, `Expired`, `Unreachable`, `Certificate`, `Redirect`, `Malformed`, `Storage`, `AccessDenied`, `DifferentAccount` and `Cancelled`. Keep all response data, exception text and account details out of the record.
+
+### Activity and channel switching
+
+All lock and activity stops exit 77 with no tune. The initial check precedes catalogue import and the pre-tune check follows it. Only a reported integer zero or an unsigned decimal string representing zero with no nonzero fractional digits establishes idle. A JSON floating-point zero can also result from underflow, so the verifier treats it as unknown. Normal app sign-in remains independent of this optional field. Earlier `busy` records cannot distinguish these causes.
+
+The signed-in app keeps a catalogue network client and one player for the library session. Selecting another channel immediately releases the previous tune and starts a fresh one. The private command holds the shared lock for one case, creates and closes a client per sign-in, uses a separate client for catalogue work and disposes its player before releasing the lock. Both paths use a per-tune HTTP client for media, request identity encoding and disable automatic redirects. Neither relies on cookies, forwarded authorization or a referrer. Delegated media requires the same destination checks and an isolated client. No address or user agent can establish ownership.
+
+The [synthetic switch test](../test/live_switch_test.dart) keeps generated media in flight across each selection and checks reader cancellation, generation order and playback progress. It also switches from live into a movie or episode and back, checking that the live socket closes before the first on-demand request and the pending seek closes before the returning playlist request. The simulated account count remains stale throughout. The separate [navigation tests](../test/switch_navigation_test.dart) use a scripted player on desktop and TV to check live browser disposal, stale events and library shutdown.
+
+The [verifier fixtures](private_playback_test.dart) separately model a delayed count after cleanup and an active client. Both observations must stop verification. A successful cleanup records local teardown only. Neither the time until the provider updates its count nor the reason for an earlier busy result can be inferred from a fixed wait. Keep the batch stopped. Distinguishing those causes needs separately authorised provider evidence.
 
 ### Catalogue and episode selection
 
@@ -68,6 +84,12 @@ A blocked redirect fails the check. Stop immediately, even when audio was select
 The operation is captured at request start. `open` covers initial loading, `read` covers continued reads, `reposition` covers native repositioning before an explicit seek and `seekRead` covers repositioning started after the command. The last category does not prove the command succeeded. The verifier clears decoded and advancement evidence when it seeks. A selected audio track can remain set across that reset.
 
 The response stage identifies the responding side as `provider` or `delegated`. Fixed refusal reasons are `missingRedirect`, `emptyRedirect`, `invalidRedirect`, `crossOrigin`, `sameOriginPolicy` and `redirectLimit`. A local policy refusal during connection or header processing ends in `connection.localPolicy` or `headers.localPolicy`. Missing or inconsistent diagnostics retain `blockedRedirect`. Never infer a specific stage from an older generic result.
+
+### Isolated live incompatibility
+
+For a known incompatibility, `result` contains `unsupported.<format>.<operation>.<stage>.<cause>`. The player supplies only [fixed categories](../../../packages/shared/player/README.md#live-incompatibility-diagnostics). For example, `unsupported.hls.open.response.http415` identifies the initial response. A master playlist produces `unsupported.hls.open.manifest.masterPlaylist`. Track and frame limits use the player operation. An unknown cause without a fixed mapping retains `unsupported`. Never include a tag, address or exception in the result.
+
+An isolated HLS failure ends that check. A successful isolated TS check cannot explain the HLS failure or demonstrate that the guide switched formats automatically. Keep the two records separate and verify transitions with the controlled guide tests.
 
 ### Seek checks
 

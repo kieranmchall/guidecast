@@ -1,0 +1,257 @@
+part of 'database_sqlite.dart';
+
+final class _SqlSearch implements LibrarySearchIndex {
+  _SqlSearch(this.store);
+  final _SqliteStore store;
+
+  @override
+  Future<LibraryMatches> read(
+    String query, {
+    required int offset,
+    required int limit,
+    Map<SearchSection, int>? offsets,
+  }) async {
+    store._check();
+    // Read-only work stays off the UI isolate. Grants live in an in-memory
+    // temp table for this one read, never in the file or in another session.
+    final grants = _storage(
+      () => [
+        for (final row in store._db.select(
+          'SELECT kind,id FROM session_unlocks',
+        ))
+          (row['kind'] as String, row['id'] as String),
+      ],
+    );
+    var stale = false;
+    final changes = store.changes.listen((event) {
+      if (event != DatabaseChange.progress &&
+          event != DatabaseChange.favourites)
+        stale = true;
+    });
+    try {
+      final result = await _snapshot(
+        store._path,
+        grants,
+        query,
+        limit,
+        offsets ??
+            {for (final section in SearchSection.values) section: offset},
+      );
+      store._check();
+      if (stale) throw DatabaseFailure.finished;
+      return result;
+    } finally {
+      unawaited(changes.cancel());
+    }
+  }
+
+  @override
+  ListingRow? listing(LibraryKey key) {
+    store._check();
+    return _storage(() {
+      final rows = store._db.select(
+        '''
+        SELECT c.*,m.group_id FROM channels c LEFT JOIN memberships m
+        ON c.kind=m.kind AND c.id=m.id WHERE c.kind=? AND c.id=?
+        AND ${_SqliteStore._allowed} ORDER BY m.position
+      ''',
+        [key.kind.name, key.id],
+      );
+      if (rows.isEmpty) return null;
+      final row = rows.first;
+      return ListingRow(
+        key.id,
+        row['title'] as String,
+        groups: [
+          for (final r in rows)
+            if (r['group_id'] case final String id) id,
+        ],
+        artwork: row['artwork'] as String?,
+        summary: row['summary'] as String?,
+        rating: row['rating'] as String?,
+        year: row['year'] as String?,
+        added: row['added'] as String?,
+        format: row['format'] as String?,
+        guideId: row['guide_id'] as String?,
+      );
+    });
+  }
+
+  @override
+  bool contains(String live, String title, DateTime start, LibrarySlot slot) {
+    if (!matchesSearchStation(store, live, start, slot)) return false;
+    return _storage(
+      () => store._db
+          .select(
+            '''
+       SELECT 1 FROM (
+         SELECT stop,title FROM guide_entries WHERE source=? AND channel=? AND start=?
+         ORDER BY rowid LIMIT 1
+       ) WHERE stop=? AND title=?
+    ''',
+            [
+              slot.source,
+              slot.station,
+              slot.from.microsecondsSinceEpoch,
+              slot.until.microsecondsSinceEpoch,
+              title,
+            ],
+          )
+          .isNotEmpty,
+    );
+  }
+}
+
+// A top-level entry point prevents the store and live SQLite handles from
+// being captured with the immutable search request.
+Future<LibraryMatches> _snapshot(
+  String path,
+  List<(String, String)> grants,
+  String query,
+  int limit,
+  Map<SearchSection, int> offsets,
+) => Isolate.run(
+  () => _storage(() {
+    final db = sqlite3.open(path, mode: OpenMode.readOnly);
+    try {
+      db.execute('PRAGMA temp_store=MEMORY');
+      db.execute(
+        'CREATE TEMP TABLE session_unlocks(kind TEXT,id TEXT,PRIMARY KEY(kind,id))',
+      );
+      for (final (kind, id) in grants) {
+        db.execute('INSERT INTO session_unlocks VALUES(?,?)', [kind, id]);
+      }
+      db.execute('PRAGMA query_only=ON');
+      db.execute('BEGIN');
+      db.createFunction(
+        functionName: 'fold_title',
+        deterministic: true,
+        function: (args) => (args.single as String).toLowerCase(),
+      );
+      final visible = db
+          .select(
+            'SELECT 1 FROM channels c WHERE ${_SqliteStore._allowed} LIMIT 1',
+          )
+          .isNotEmpty;
+      if (!visible || query.isEmpty)
+        return (
+          visible: visible,
+          titles: const <LibraryKind, List<LibraryMatch>>{},
+          programmes: const <LibraryMatch>[],
+        );
+      LibraryPage page(SearchSection section) => LibraryPage(
+        section.family ?? LibraryKind.live,
+        limit: limit,
+        offset: offsets[section]!,
+      );
+      return (
+        visible: true,
+        titles: {
+          for (final section in offsets.keys)
+            if (section.family case final family?)
+              family: _titles(db, page(section), query),
+        },
+        programmes: offsets.containsKey(SearchSection.programmes)
+            ? _titles(
+                db,
+                page(SearchSection.programmes),
+                query,
+                programmes: true,
+              )
+            : const <LibraryMatch>[],
+      );
+    } finally {
+      db.close();
+    }
+  }),
+);
+
+DateTime _instant(Object? value) =>
+    DateTime.fromMicrosecondsSinceEpoch(value as int, isUtc: true);
+
+List<LibraryMatch> _titles(
+  Database db,
+  LibraryPage page,
+  String query, {
+  bool programmes = false,
+}) {
+  if (page.group != null ||
+      query.length > 1024 ||
+      (programmes && page.kind != LibraryKind.live))
+    throw DatabaseFailure.invalid;
+  return _storage(() {
+    final term = query.toLowerCase();
+    if (!programmes) {
+      final rows = db.select(titleSearchSql, [
+        page.kind.name,
+        term,
+        page.limit,
+        page.offset,
+      ]);
+      return List<LibraryMatch>.unmodifiable(
+        rows.map(
+          (row) => (
+            id: row['id'] as String,
+            title: row['title'] as String,
+            channel: null,
+            start: null,
+            slot: null,
+          ),
+        ),
+      );
+    }
+    final rows = db.select(programmeSearchSql, [term, page.limit, page.offset]);
+    return List<LibraryMatch>.unmodifiable(
+      rows.map(
+        (row) => (
+          id: row['id'] as String,
+          title: row['title'] as String,
+          channel: row['channel'] as String,
+          slot: (
+            source: row['source'] as String,
+            station: row['station'] as String,
+            from: _instant(row['start']),
+            until: _instant(row['stop']),
+          ),
+          start: _instant(row['start'])
+              .add(Duration(minutes: row['correction'] as int)),
+        ),
+      ),
+    );
+  });
+}
+
+/// Keep a bounded substring filter per station in the same transaction as
+/// the schedule. A station can span any number of blocks. A match only
+/// admits candidates, including possible matches across a separator.
+/// The original title, access and slot predicates still decide every hit.
+void _indexProgrammes(Database db, String source) {
+  db.execute('DELETE FROM guide_search WHERE source=?', [source]);
+  final rows = db.prepare('''
+    SELECT channel,title FROM guide_entries WHERE source=?
+    ORDER BY channel,start,stop
+  ''');
+  final insert = db.prepare('INSERT INTO guide_search VALUES(?,?,?,?)');
+  try {
+    final titles = <String>[];
+    String? channel;
+    var block = 0;
+    void flush() {
+      if (titles.isEmpty) return;
+      insert.execute([source, channel, block++, titles.join('\n')]);
+      titles.clear();
+    }
+
+    final cursor = rows.selectCursor([source]);
+    while (cursor.moveNext()) {
+      final row = cursor.current;
+      if (channel != row['channel'] || titles.length == 128) flush();
+      channel = row['channel'] as String;
+      titles.add((row['title'] as String).toLowerCase());
+    }
+    flush();
+  } finally {
+    rows.close();
+    insert.close();
+  }
+}

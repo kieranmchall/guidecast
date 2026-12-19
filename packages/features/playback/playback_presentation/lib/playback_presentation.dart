@@ -3,39 +3,92 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, FocusNode, State, StatefulWidget, Widget;
+    show BuildContext, FocusNode, State, StatefulWidget, ValueKey, Widget;
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder, BlocConsumer;
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 
 part 'overlay.dart';
+part 'next_episode.dart';
 
-enum _Control { play, toggle, rewind, forward }
+String _displayError(VideoProblem problem) =>
+    'Video output failed (${problem.code}). Retry playback or exit.';
+
+sealed class _PlayerCommand {}
+
+enum _Control implements _PlayerCommand {
+  play,
+  advance,
+  startOver,
+  toggle,
+  rewind,
+  forward,
+}
+
+final class _Seek implements _PlayerCommand {
+  _Seek(this.target, this.generation);
+  final Duration target;
+  final int? generation;
+}
 
 const _opening = (
   phase: OnDemandPhase.loading,
+  resumeFailure: null,
   position: Duration.zero,
+  duration: null,
   seek: false,
   information: null,
 );
 
 final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
-  _OnDemandPlayer(this.watch, this.item, this.allowed) : super(_opening) {
+  _OnDemandPlayer(this.watch, this.item, this.allowed, this._restart)
+    : _session = watch.episodes.session,
+      super(_opening) {
     on<OnDemandProgress>((progress, emit) {
-      emit(progress);
+      // A host stop can precede the database notification, or the relock
+      // write may fail. Never paint a late frame from that session.
+      if (!currentSession &&
+          !_revoked &&
+          progress.phase != OnDemandPhase.cancelled)
+        return;
+      if (!_revoked || progress.phase == OnDemandPhase.denied) emit(progress);
     });
-    on<_Control>((event, emit) {
+    on<_PlayerCommand>((event, emit) {
+      if (!_validate()) return;
       final current = state;
       try {
         switch (event) {
+          case _Control.advance:
+          case _Control.startOver:
           case _Control.play:
+            if (event == _Control.advance) {
+              final next = _pending;
+              _pending = null;
+              if (next == null || !currentSession) return;
+              item = next;
+            }
             _subscription?.cancel();
             emit(_opening);
-            _subscription = watch.start(item, allowed).listen((value) {
+            final restart =
+                _restart ||
+                event == _Control.startOver ||
+                current.phase == OnDemandPhase.ended &&
+                    event != _Control.advance ||
+                current.resumeFailure?.step == ResumeStep.restart;
+            _restart = false;
+            final stream = watch.start(
+              restart ? item.fromStart() : item,
+              allowed,
+            );
+            _session = watch.episodes.session;
+            _subscription = stream.listen((value) {
               if (!isClosed) add(value);
             });
           case _Control.toggle:
             watch.toggle(current);
+          case _Seek(:final target, :final generation):
+            if (generation == current.information?.generation)
+              watch.seek(current, target);
           case _Control.rewind:
           case _Control.forward:
             watch.jump(current, event == _Control.forward);
@@ -44,33 +97,106 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
         watch.stop();
         emit((
           phase: OnDemandPhase.failed,
+          resumeFailure: null,
           position: Duration.zero,
+          duration: null,
           seek: false,
           information: null,
         ));
       }
     });
+    _access = watch.accessChanges.listen((_) => _validate());
   }
+
+  late final StreamSubscription<void> _access;
+  bool _revoked = false;
+
+  // A failed or completed stream can still offer Retry or Play now.
+  // Retire the route permanently, including any queued action, on relock.
+  bool _validate() {
+    if (_revoked || isClosed) return false;
+    try {
+      if (currentSession && allowed()) return true;
+    } catch (_) {
+      // An unreadable selection cannot grant access.
+    }
+    _revoked = true;
+    _pending = null;
+    if (currentSession) watch.stop();
+    add((
+      phase: OnDemandPhase.denied,
+      resumeFailure: null,
+      position: Duration.zero,
+      duration: null,
+      seek: false,
+      information: null,
+    ));
+    return false;
+  }
+
+  bool _restart;
   final WatchOnDemand watch;
-  final OnDemandTarget item;
+  int _session;
+  OnDemandTarget item;
+  OnDemandTarget? _pending;
+  bool get currentSession => !isClosed && _session == watch.episodes.session;
+  void advance(OnDemandTarget next) {
+    if (!currentSession || _pending != null) return;
+    _pending = next;
+    add(_Control.advance);
+  }
+
   final bool Function() allowed;
   StreamSubscription<OnDemandProgress>? _subscription;
   @override
   Future<void> close() async {
+    unawaited(_access.cancel());
     _subscription?.cancel();
-    watch.stop();
+    if (currentSession) watch.stop();
     await super.close();
   }
 }
+
+String _resumeMessage(ResumeFailure failure) {
+  final explanation = switch (failure.step) {
+    ResumeStep.read => 'Couldn’t read watch progress.',
+    ResumeStep.open => 'Couldn’t open watch progress.',
+    ResumeStep.restart => 'Couldn’t clear the saved position.',
+    ResumeStep.unavailable => 'Seeking is unavailable.',
+    ResumeStep.timeout => 'Timed out reaching the saved position.',
+    ResumeStep.rejected => 'The player rejected the saved position.',
+    ResumeStep.ended => 'Playback ended before the saved position.',
+    ResumeStep.interrupted => 'Playback stopped while resuming.',
+    ResumeStep.unknown => 'Couldn’t resume from the saved position.',
+  };
+  return '$explanation (${failure.code})';
+}
+
+Widget _stopped(void Function() close, String title, {String? message}) =>
+    GcBack(
+      onBack: close,
+      child: GcPage(
+        title: title,
+        body: GcForm(
+          children: [
+            if (message != null) GcStatus(message: message),
+            GcButton(label: 'Exit playback', autofocus: true, onPressed: close),
+          ],
+        ),
+      ),
+    );
 
 Future<void> showOnDemand(
   BuildContext context,
   WatchOnDemand watch,
   OnDemandTarget item,
   GcVideoSurface surface,
-  bool Function() allowed,
-) async {
-  final player = _OnDemandPlayer(watch, item, allowed);
+  bool Function() allowed, {
+  bool restart = false,
+  EpisodeSequence? episodes,
+}) async {
+  final player = _OnDemandPlayer(watch, item, allowed, restart);
+  final aspect = PlaybackAspect();
   try {
     player.add(_Control.play);
     await GcTheatre.open(
@@ -78,44 +204,89 @@ Future<void> showOnDemand(
       (close) => BlocBuilder<_OnDemandPlayer, OnDemandProgress>(
         bloc: player,
         builder: (_, progress) {
+          if (player._revoked) {
+            scheduleMicrotask(close);
+            return const GcStatus(message: 'Playback stopped.');
+          }
+          if (!player.currentSession)
+            return _stopped(close, 'Playback stopped.');
           final phase = progress.phase;
+          if (phase == OnDemandPhase.ended &&
+              player.item.episode != null &&
+              episodes != null) {
+            return _EpisodeEnd(
+              key: ValueKey(player.item.selectionToken),
+              player: player,
+              episodes: episodes,
+              exit: close,
+            );
+          }
+          final problem = progress.resumeFailure;
           final kind = item.episode == null ? 'movie' : 'episode';
-          final message = switch (phase) {
-            OnDemandPhase.loading => 'Opening $kind…',
-            OnDemandPhase.buffering => 'Buffering…',
-            OnDemandPhase.failed => 'Couldn’t play this $kind.',
-            OnDemandPhase.denied => 'Access to this $kind is restricted.',
-            OnDemandPhase.redirectBlocked =>
-              'Playback blocked by security policy.',
-            OnDemandPhase.rejected => 'Provider login rejected.',
-            OnDemandPhase.refused => 'Server refused playback.',
-            OnDemandPhase.cancelled => 'Playback stopped.',
-            OnDemandPhase.unsupported => 'Unsupported video format.',
-            OnDemandPhase.ended =>
-              item.episode == null ? 'Movie ended.' : 'Episode ended.',
-            _ => null,
-          };
-          return PlaybackOverlay(
+          final videoProblem = phase.videoProblem;
+          final message = videoProblem != null
+              ? _displayError(videoProblem)
+              : switch (phase) {
+                  OnDemandPhase.loading => 'Opening $kind…',
+                  OnDemandPhase.buffering => 'Buffering…',
+                  OnDemandPhase.failed =>
+                    problem == null
+                        ? 'Couldn’t play this $kind.'
+                        : _resumeMessage(problem),
+                  OnDemandPhase.denied => 'Access to this $kind is restricted.',
+                  OnDemandPhase.redirectBlocked =>
+                    'Playback blocked by security policy.',
+                  OnDemandPhase.rejected => 'Provider login rejected.',
+                  OnDemandPhase.refused => 'Server refused playback.',
+                  OnDemandPhase.cancelled => 'Playback stopped.',
+                  OnDemandPhase.unsupported => 'Unsupported video format.',
+                  OnDemandPhase.ended =>
+                    item.episode == null ? 'Movie ended.' : 'Episode ended.',
+                  _ => null,
+                };
+          final limit = progress.seekLimit;
+          final generation = progress.information?.generation;
+          return AspectPlayback(
+            aspect: aspect,
+            timeline: limit == null
+                ? null
+                : GcSeekBar(
+                    key: ValueKey(generation),
+                    position: progress.position,
+                    total: limit,
+                    step: WatchOnDemand.skip,
+                    onSeek: (target) => player.add(_Seek(target, generation)),
+                  ),
             surface: surface,
             exit: close,
             message: message,
             information: progress.information,
+            selectTrack: watch.selectTrack,
             announceEveryTune: false,
             terminal: phase.terminal,
             controls: (primary) => [
-              if (phase == OnDemandPhase.failed || phase == OnDemandPhase.ended)
+              if (phase == OnDemandPhase.failed ||
+                  phase == OnDemandPhase.ended ||
+                  videoProblem != null ||
+                  problem != null)
                 GcButton(
-                  label: phase == OnDemandPhase.failed ? 'Retry' : 'Replay',
+                  label: phase == OnDemandPhase.ended ? 'Replay' : 'Retry',
                   focusNode: primary,
                   onPressed: () => player.add(_Control.play),
                 ),
+              if (problem != null && problem.step != ResumeStep.restart)
+                GcButton(
+                  label: 'Start over',
+                  onPressed: () => player.add(_Control.startOver),
+                ),
               if (message == null) ...[
                 GcButton(
+                  key: const ValueKey('pause-playback'),
                   label: phase == OnDemandPhase.paused ? 'Resume' : 'Pause',
                   focusNode: primary,
                   onPressed: () => player.add(_Control.toggle),
                 ),
-                if (progress.seek) ...[
+                if (limit != null) ...[
                   GcButton(
                     label: 'Back 10 seconds',
                     onPressed: () => player.add(_Control.rewind),
@@ -134,10 +305,56 @@ Future<void> showOnDemand(
   } finally {
     // Stop synchronously and restore the opener independently of Bloc cleanup.
     unawaited(player.close());
+    unawaited(aspect.close());
   }
 }
 
-typedef _LiveState = ({LiveStatus status, PlaybackInformation? information});
+typedef _LiveState = ({
+  Object selection,
+  Object generation,
+  LiveStatus status,
+  PlaybackInformation? information,
+});
+
+String _liveFailure(List<LiveIncompatibility> issues) {
+  if (issues.isEmpty)
+    return 'Unable to play this channel. Playback requires a connection to your provider.';
+  String explain(LiveIncompatibility issue) {
+    final format = issue.format == LiveFormat.hls ? 'HLS' : 'MPEG-TS';
+    final subject = issue.operation == LiveOperation.refresh
+        ? '$format refresh'
+        : format;
+    final reason = switch (issue.cause) {
+      LiveCause.unknown when issue.operation == LiveOperation.player =>
+        'stopped playing',
+      LiveCause.unknown => 'could not start',
+      LiveCause.missing => 'stream was not found',
+      LiveCause.mediaType => 'format is unsupported',
+      LiveCause.masterPlaylist => 'needs a simpler playlist',
+      LiveCause.oversized => 'playlist is too large',
+      LiveCause.invalidEncoding => 'playlist text is unreadable',
+      LiveCause.invalidHeader => 'playlist header is invalid',
+      LiveCause.invalidSequence => 'playlist order is invalid',
+      LiveCause.invalidTargetDuration => 'playlist timing is invalid',
+      LiveCause.targetLimit => 'segments are too long',
+      LiveCause.missingDuration => 'segment duration is missing',
+      LiveCause.missingSegment => 'segment is missing',
+      LiveCause.afterEnd => 'playlist continues after its end',
+      LiveCause.empty => 'playlist is empty',
+      LiveCause.alternateRendition => 'has unsupported alternate streams',
+      LiveCause.key => 'has unsupported key settings',
+      LiveCause.byteRange => 'needs unsupported byte ranges',
+      LiveCause.discontinuity => 'has unsupported stream breaks',
+      LiveCause.initMap => 'needs an unsupported initial segment',
+      LiveCause.unknownFeature => 'has an unsupported playlist feature',
+      LiveCause.trackLimit => 'has too many tracks',
+      LiveCause.frameLimit => 'picture is too large',
+    };
+    return '$subject $reason (${issue.code}).';
+  }
+
+  return "${issues.map(explain).join(' ')} Try another channel.";
+}
 
 bool _terminal(LiveStatus status) => switch (status) {
   LiveStatus.failed ||
@@ -150,16 +367,42 @@ bool _terminal(LiveStatus status) => switch (status) {
 
 final class _LiveBloc extends Cubit<_LiveState> {
   _LiveBloc(this.session)
-    : super((status: session.status, information: session.information)) {
+    : super((
+        selection: session.selection,
+        generation: session.generation,
+        status: session.status,
+        information: null,
+      )) {
     _states = session.states.listen((status) {
       if (status == session.status && !isClosed) {
-        emit((status: status, information: session.information));
+        if (status != LiveStatus.playing) _pictureGeneration = null;
+        emit((
+          selection: session.selection,
+          generation: session.generation,
+          status: status,
+          information: hasPicture ? session.information : null,
+        ));
       }
     });
   }
 
   final PlaybackSession session;
   late final StreamSubscription<LiveStatus> _states;
+  Object? _pictureGeneration;
+  bool get hasPicture => _pictureGeneration == session.generation;
+
+  // Starting the audio clock does not mean a picture has arrived. Do not
+  // announce information (which consumes Back) before that first picture.
+  void firstPicture(Object generation) {
+    if (isClosed || hasPicture || !session.confirmPicture(generation)) return;
+    _pictureGeneration = generation;
+    emit((
+      selection: session.selection,
+      generation: generation,
+      status: session.status,
+      information: session.information,
+    ));
+  }
 
   @override
   Future<void> close() async {
@@ -177,8 +420,14 @@ class LiveBrowser extends StatefulWidget {
     required this.surface,
     required this.channels,
     required this.openSettings,
+    this.directory,
+    this.searchAccess,
+    this.now = DateTime.now,
   });
   final PlaybackSession session;
+  final ChannelDirectory? directory;
+  final bool Function(String id, String label)? searchAccess;
+  final DateTime Function() now;
   final GcVideoSurface surface;
   final Widget Function(void Function(String, String), GcVideoSurface?)
   channels;
@@ -190,30 +439,96 @@ class LiveBrowser extends StatefulWidget {
 
 class _BrowserState extends State<LiveBrowser> {
   late final _bloc = _LiveBloc(widget.session);
+  PlaybackAspect _aspect = PlaybackAspect();
+  ChannelSwitching? _switching;
   bool _presenting = false;
+  bool _dismissedPending = false;
 
   @override
   void dispose() {
+    _switching?.dispose();
     unawaited(_bloc.close());
+    unawaited(_aspect.close());
     super.dispose();
   }
 
   void _select(String id, String label) {
     if (_presenting || !mounted) return;
+    _dismissedPending = false;
     final session = widget.session;
-    if (session.channelId == id && session.status != LiveStatus.idle) {
+    final access = widget.searchAccess;
+    if (access != null && !access(id, label)) return;
+    if (SelectProgramme.expands(session, id)) {
       unawaited(_expand());
     } else {
-      session.tune(LiveChannel(id, label: label));
+      // Reconnect and retry use the existing selection. Only an explicit
+      // new tune replaces its store, isolating queued choices from any prior item.
+      unawaited(_aspect.close());
+      _aspect = PlaybackAspect();
+      session.tune(
+        access == null
+            ? LiveChannel(id, label: label)
+            : LiveChannel.fromSearch(
+                id,
+                label: label,
+                current: () => mounted && access(id, label),
+              ),
+      );
     }
+  }
+
+  Widget _picture(BuildContext context) {
+    final session = widget.session;
+    final channel = session.channelLabel ?? 'Live TV';
+    if (session.status == LiveStatus.loading ||
+        session.status == LiveStatus.reconnecting) {
+      return GcVideoPicture.placeholder(channel);
+    }
+    final surface = widget.surface(context);
+    if (session.status != LiveStatus.playing || _bloc.hasPicture)
+      return surface;
+    final generation = session.generation;
+    void ready() {
+      if (!mounted ||
+          session.generation != generation ||
+          session.status != LiveStatus.playing)
+        return;
+      _dismissedPending = false;
+      _bloc.firstPicture(generation);
+    }
+
+    if (surface is GcVideoPicture) {
+      return GcVideoPicture(
+        key: surface.key,
+        feed: surface.feed,
+        waiting: 'Waiting for picture… $channel',
+        onFirstImage: ready,
+      );
+    }
+    // Fixed surfaces are available as soon as the host supplies them.
+    scheduleMicrotask(ready);
+    return surface;
   }
 
   Future<void> _expand() async {
     if (_presenting || !mounted || widget.session.status == LiveStatus.idle)
       return;
+    _dismissedPending = false;
     setState(() => _presenting = true);
     var settings = false;
     final session = widget.session;
+    final directory = widget.directory;
+    final switching = _switching = directory == null
+        ? null
+        : ChannelSwitching(
+            session,
+            directory,
+            now: widget.now,
+            onSwitch: () {
+              unawaited(_aspect.close());
+              _aspect = PlaybackAspect();
+            },
+          );
     try {
       await GcTheatre.open(
         context,
@@ -227,11 +542,41 @@ class _BrowserState extends State<LiveBrowser> {
               scheduleMicrotask(close);
               return const GcStatus(message: 'Playback stopped.');
             }
+            if (session.restriction case final reason?) {
+              final message = switch (reason) {
+                LiveAccessFailure.unavailable => 'Channel no longer available.',
+                LiveAccessFailure.invalid => 'Invalid channel record.',
+                LiveAccessFailure.busy => 'Library busy. Try again later.',
+                LiveAccessFailure.closed => 'Library closed. Reopen the app.',
+                LiveAccessFailure.finished => 'Channel check expired.',
+                LiveAccessFailure.storage => 'Couldn’t read library storage.',
+                LiveAccessFailure.migration => 'Library update failed.',
+                LiveAccessFailure.unknown => 'Couldn’t check channel access.',
+              };
+              return _stopped(
+                close,
+                'Stream refused',
+                message: '$message (${reason.code}) Return to the library.',
+              );
+            }
             final status = state.status;
-            return PlaybackOverlay(
+            final generation = session.generation;
+            // A pointer held across a tune must never activate the action
+            // that replaced it, including a retry or a different channel.
+            ValueKey<Object> action(String name) =>
+                ValueKey((name, generation));
+            return AspectPlayback(
+              aspect: _aspect,
               information: state.information,
-              surface: widget.surface,
-              exit: close,
+              switching: switching,
+              selectTrack: session.selectTrack,
+              surface: _picture,
+              exit: () {
+                switching?.dispose();
+                _dismissedPending =
+                    !_bloc.hasPicture && !_terminal(session.status);
+                close();
+              },
               message: switch (status) {
                 LiveStatus.loading => 'Connecting to channel…',
                 LiveStatus.playing || LiveStatus.idle => null,
@@ -244,18 +589,46 @@ class _BrowserState extends State<LiveBrowser> {
                   'The streaming server is limiting requests. Try again later.',
                 LiveStatus.blocked =>
                   'Stream refused. Check your server settings.',
-                LiveStatus.failed => 'Unable to play this channel. Playback requires a connection to your provider.',
+                LiveStatus.failed =>
+                  session.videoProblem != null
+                      ? _displayError(session.videoProblem!)
+                      : _liveFailure(session.incompatibilities),
               },
               terminal: _terminal(status),
               controls: (primary) => [
                 if (status == LiveStatus.failed)
                   GcButton(
+                    key: action('retry'),
                     label: 'Retry',
                     focusNode: primary,
-                    onPressed: session.retry,
+                    onPressed: () {
+                      switching?.cancel();
+                      session.retry();
+                    },
                   ),
+                if (switching != null &&
+                    (!_terminal(status) || status == LiveStatus.failed)) ...[
+                  GcButton(
+                    key: action('up'),
+                    label: 'Channel up',
+                    focusNode: status == LiveStatus.failed ? null : primary,
+                    onPressed: () => switching.step(forward: false),
+                  ),
+                  GcButton(
+                    key: action('down'),
+                    label: 'Channel down',
+                    onPressed: () => switching.step(forward: true),
+                  ),
+                  if (switching.canReturn)
+                    GcButton(
+                      key: action('previous'),
+                      label: 'Previous channel',
+                      onPressed: switching.previous,
+                    ),
+                ],
                 if (status == LiveStatus.rejected)
                   GcButton(
+                    key: action('account'),
                     label: 'Account settings',
                     focusNode: primary,
                     onPressed: () {
@@ -269,7 +642,9 @@ class _BrowserState extends State<LiveBrowser> {
         ),
       );
     } finally {
-      if (_terminal(session.status)) session.stop();
+      switching?.dispose();
+      _switching = null;
+      if (!_dismissedPending && _terminal(session.status)) session.stop();
       if (mounted) setState(() => _presenting = false);
     }
     if (settings && mounted) widget.openSettings();
@@ -279,20 +654,30 @@ class _BrowserState extends State<LiveBrowser> {
   Widget build(BuildContext context) => BlocConsumer<_LiveBloc, _LiveState>(
     bloc: _bloc,
     listener: (_, state) {
-      if (_terminal(state.status)) unawaited(_expand());
+      // A failure after Back belongs to the preview. Selecting the same
+      // channel again opens the usual recovery actions without retuning.
+      if (!_dismissedPending &&
+          state.status == widget.session.status &&
+          _terminal(state.status)) {
+        unawaited(_expand());
+      }
     },
     builder: (_, state) => widget.channels(
       _select,
       _presenting
           ? null
           : switch (state.status) {
-              LiveStatus.playing => widget.surface,
+              LiveStatus.playing => _aspect.state.preview(_picture),
               LiveStatus.loading => (_) => const GcStatus(
                 message: 'Connecting to channel…',
               ),
               LiveStatus.reconnecting => (_) => const GcStatus(
                 message: 'Reconnecting…',
               ),
+              _ when _dismissedPending && _terminal(state.status) =>
+                (_) => const GcStatus(
+                  message: 'Playback stopped. Select the channel for options.',
+                ),
               _ => null,
             },
     ),

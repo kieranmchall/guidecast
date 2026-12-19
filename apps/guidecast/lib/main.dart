@@ -4,7 +4,14 @@ import 'package:account_application/account_application.dart';
 import 'package:account_presentation/account_presentation.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, State, StatefulWidget, Widget, VoidCallback, runApp;
+    show
+        BuildContext,
+        State,
+        StatefulWidget,
+        Widget,
+        UniqueKey,
+        VoidCallback,
+        runApp;
 import 'package:navigation_presentation/navigation_presentation.dart';
 
 import 'account.dart';
@@ -23,6 +30,7 @@ void main() {
       GcApp(
         home: GuidecastRoot(
           signIn: host.signIn,
+          editor: host.editor,
           onClose: host.close,
           openSession: () => GuidecastSession(
             host.activePolicy,
@@ -53,10 +61,12 @@ class GuidecastRoot extends StatefulWidget {
     required this.signIn,
     required this.onClose,
     this.openSession,
+    this.editor,
     this.now = DateTime.now,
   });
   final GuidecastSession Function()? openSession;
   final SignIn signIn;
+  final EditAccount? editor;
   final DateTime Function() now;
   final VoidCallback onClose;
   @override
@@ -65,6 +75,7 @@ class GuidecastRoot extends StatefulWidget {
 
 class _SetupState extends State<GuidecastRoot> {
   late final AccountBloc _bloc;
+  UniqueKey _generation = UniqueKey();
   @override
   void initState() {
     super.initState();
@@ -84,6 +95,9 @@ class _SetupState extends State<GuidecastRoot> {
     signedIn: widget.openSession == null
         ? const GuidecastNavigation()
         : SignedInLibrary(
+            key: _generation,
+            editor: widget.editor,
+            onReplaced: () => setState(() => _generation = UniqueKey()),
             openSession: widget.openSession!,
             now: widget.now,
             onReset: () => _bloc.add(LocalResetCompleted()),

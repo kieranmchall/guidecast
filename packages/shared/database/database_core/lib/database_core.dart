@@ -1,6 +1,11 @@
 import 'guide.dart';
+import 'search.dart';
 
 export 'guide.dart';
+export 'search.dart';
+
+part 'home.dart';
+part 'progress.dart';
 
 enum DatabaseFailure implements Exception {
   invalid,
@@ -11,11 +16,18 @@ enum DatabaseFailure implements Exception {
   migration,
 }
 
+/// Neighbours use the same filtered provider order as the guide. An anchor
+/// outside the active group starts at the nearest edge (first or last).
+/// History alone may resolve an accessible row outside that group.
+enum LiveLookup { previous, next, inGroup, accessible }
+
+typedef ChannelLabel = ({String id, String title});
+
 enum GroupAccess { normal, locked, unlocked }
 
 typedef PinAttempts = ({int failures, DateTime? retryAfter});
 
-enum DatabaseChange { catalogue, groups, favourites, guide, reset }
+enum DatabaseChange { catalogue, groups, favourites, guide, progress, reset }
 
 final class ChannelId {
   ChannelId(this.value) {
@@ -135,6 +147,15 @@ final class CatalogueTransaction {
 /// One app-private database for the current installation. Changes are
 /// non-replaying invalidations. Re-read a bounded page after each commit.
 abstract interface class LocalDatabase {
+  ProgressStore get progress;
+
+  /// Filter access and availability before applying the limit.
+  List<UnfinishedRow> unfinishedTitles(
+    int limit, {
+    bool Function(UnfinishedRow)? supported,
+  });
+  List<ListingRow> recentTitles(LibraryKind kind, int limit);
+
   /// Protection is independent of group order and hidden status. Grants
   /// expire with this handle and must never be persisted or shared.
   GroupAccess groupAccess(LibraryKey key);
@@ -172,9 +193,19 @@ abstract interface class LocalDatabase {
   int? count(LibraryKind kind);
   DateTime? lastSuccess(LibraryKind kind);
   bool containsListing(LibraryKey key);
+
+  /// The enclosing database is scoped to one account and playlist.
+  /// Only accessible live rows in the requested page may be returned.
+  Map<String, ChannelVideo> channelVideos(Set<String> ids);
+  void observeChannel(String id, ChannelVideo video);
   bool isSaved(LibraryKey key);
   void save(LibraryKey key, {required bool enabled});
   List<ListingRow> listings(LibraryPage page);
+
+  /// Search includes hidden groups. Any locked membership still excludes the
+  /// entire listing and its associated programmes before paging.
+  LibrarySearchIndex get search;
+  ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group});
   bool visibleMovie(String id, String title);
   bool visibleSeries(String id, String title);
   SeriesCache? seriesDetails(String id, String title);
@@ -196,6 +227,55 @@ abstract interface class LocalDatabase {
   /// Keep the recovery barrier until the vault has also been cleared.
   void reset({bool keepPending = false});
   void close();
+}
+
+enum ChannelCodec {
+  h264('H.264'),
+  hevc('HEVC'),
+  av1('AV1'),
+  vp9('VP9'),
+  vp8('VP8'),
+  mpeg2('MPEG-2'),
+  mpeg4('MPEG-4'),
+  mpeg1('MPEG-1'),
+  vc1('VC-1'),
+  theora('Theora');
+
+  const ChannelCodec(this.label);
+  final String label;
+}
+
+/// Source properties only. An unavailable field replaces the prior value.
+typedef ChannelVideo = ({
+  ChannelCodec? codec,
+  int? width,
+  int? height,
+  double? fps,
+});
+
+/// Only known codec names and complete dimension pairs may be persisted.
+ChannelVideo watchedVideo({
+  required String? codec,
+  required int? width,
+  required int? height,
+  required double? fps,
+}) {
+  return (
+    codec: ChannelCodec.values.where((c) => c.label == codec).firstOrNull,
+    width: height == null ? null : width,
+    height: width == null ? null : height,
+    fps: fps,
+  );
+}
+
+void validateChannelVideo(ChannelVideo value) {
+  if ((value.width == null) != (value.height == null) ||
+      (value.width ?? 1) <= 0 ||
+      (value.height ?? 1) <= 0 ||
+      !(value.fps ?? 1).isFinite ||
+      (value.fps ?? 1) <= 0) {
+    throw DatabaseFailure.invalid;
+  }
 }
 
 enum GroupChange { up, down, hide, restore }

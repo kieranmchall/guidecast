@@ -26,18 +26,28 @@ final class Fixtures {
         'srt',
         '-i',
         'captions.srt',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=660:duration=12',
         '-map',
         '0:v',
         '-map',
         '1:a',
         '-map',
-        '1:a',
+        '3:a',
         '-map',
         '2:s',
         '-c:v',
         'mpeg4',
         '-c:a',
         'aac',
+        '-metadata:s:a:0',
+        'language=eng',
+        '-metadata:s:a:1',
+        'language=fra',
+        '-metadata:s:s:0',
+        'language=spa',
         '-c:s',
         mkv ? 'srt' : 'mov_text',
         if (!mkv) ...['-movflags', '+faststart'],
@@ -120,7 +130,7 @@ final class Fixtures {
       } else if (manifests[path] case final content?) {
         response.write(content);
       } else if (RegExp(
-        r'^/(index\.m3u8|part\d+\.ts|classic\.mp4|movie\.(mp4|mkv))$',
+        r'^/(index\.m3u8|part\d+\.ts|classic\.mp4|movie\.(mp4|mkv)|card-(square|wide)\.mkv)$',
       ).hasMatch(path)) {
         final file = File('${directory.path}$path');
         final length = await file.length();

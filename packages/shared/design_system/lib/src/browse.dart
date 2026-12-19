@@ -479,7 +479,7 @@ class _Choice extends StatefulWidget {
     required this.builder,
   });
   final bool leadingPoster;
-  final _Anchor identity;
+  final _Anchor? identity;
   final Widget Function(bool) builder;
   final FocusNode? focus;
   final VoidCallback press;
@@ -494,7 +494,7 @@ class _ChoiceState extends State<_Choice> {
   GcBrowseMemory? memory;
   bool focused = false;
   void attach() {
-    memory?._nodes[widget.identity] = node;
+    if (widget.identity case final anchor?) memory?._nodes[anchor] = node;
     if (widget.focus != null) memory?._groups = node;
   }
 
@@ -509,7 +509,7 @@ class _ChoiceState extends State<_Choice> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     detach(widget);
-    memory = _Scope.of(context);
+    memory = widget.identity == null ? null : _Scope.of(context);
     attach();
   }
 
@@ -589,6 +589,124 @@ KeyEventResult _posterAction(FocusNode pair, KeyEvent event) {
   return KeyEventResult.ignored;
 }
 
+/// An access-checked catalogue projection. The image owner can cancel work
+/// when its consumer is replaced without exposing a network address.
+abstract interface class GcPosterLoader {
+  String? get detail;
+  Future<Uint8List?> Function(Future<void> released) get load;
+}
+
+int _posterColumns(double available, Roles roles) =>
+    (available / (browse.posterWidth + roles.cardGap)).round().clamp(
+      browse.minPosters,
+      browse.maxPosters,
+    );
+
+double _posterWidth(double available, Roles roles, int columns) =>
+    (available - (columns - browse.step) * roles.cardGap) / columns;
+
+double _posterHeight(BuildContext context, double width) =>
+    width / browse.posterRatio +
+    MediaQuery.textScalerOf(context).scale(browse.posterCaption);
+
+/// The same poster surface, caption and focus treatment as [GcCollection].
+/// Keep the control stable across refreshes but change [artworkKey] when
+/// another listing or snapshot takes its place.
+class GcPosterCard extends StatelessWidget {
+  const GcPosterCard({
+    super.key,
+    required this.label,
+    required this.artworkKey,
+    required this.poster,
+    required this.onPressed,
+    this.focusNode,
+  });
+  final String label;
+  final Key artworkKey;
+  final GcPosterLoader poster;
+  final VoidCallback onPressed;
+  final FocusNode? focusNode;
+
+  static double height(BuildContext context) =>
+      _posterHeight(context, browse.posterWidth);
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final width = constraints.constrainWidth(browse.posterWidth);
+      return SizedBox(
+        width: width,
+        height: _posterHeight(context, width),
+        child: _Choice(
+          identity: null,
+          focus: focusNode,
+          selected: false,
+          press: onPressed,
+          builder: (focused) => _posterPanel(
+            context,
+            focused: focused,
+            label: label,
+            detail: poster.detail,
+            artworkKey: artworkKey,
+            load: poster.load,
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Widget _posterPanel(
+  BuildContext context, {
+  required bool focused,
+  required String label,
+  required String? detail,
+  required Key artworkKey,
+  required Future<Uint8List?> Function(Future<void>) load,
+}) {
+  final roles = Roles.of(context);
+  return Container(
+    clipBehavior: Clip.antiAlias,
+    decoration: BoxDecoration(
+      color: focused ? cinema.active : cinema.groups,
+      border: Border.all(
+        color: focused ? cinema.highlight : cinema.groups,
+        width: roles.outline,
+      ),
+      borderRadius: BorderRadius.all(roles.corner),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: _Poster(key: artworkKey, load: load),
+        ),
+        Padding(
+          padding: EdgeInsets.all(roles.controlGap),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: Theme.of(context).textTheme.titleMedium,
+                maxLines: browse.labelLines,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (detail case final subtitle?)
+                Text(
+                  subtitle,
+                  style: Theme.of(context).textTheme.bodySmall,
+                  maxLines: browse.step,
+                  overflow: TextOverflow.ellipsis,
+                ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 class GcCollection extends StatelessWidget {
   const GcCollection({
     super.key,
@@ -620,24 +738,15 @@ class GcCollection extends StatelessWidget {
           if (header != null) SliverToBoxAdapter(child: header),
           SliverLayoutBuilder(
             builder: (context, box) {
-              final columns =
-                  (box.crossAxisExtent / (browse.posterWidth + roles.cardGap))
-                      .round()
-                      .clamp(browse.minPosters, browse.maxPosters);
-              final width =
-                  (box.crossAxisExtent -
-                      (columns - browse.step) * roles.cardGap) /
-                  columns;
+              final columns = _posterColumns(box.crossAxisExtent, roles);
+              final width = _posterWidth(box.crossAxisExtent, roles, columns);
               return SliverGrid.builder(
                 itemCount: posters.count,
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: columns,
                   mainAxisSpacing: roles.cardGap,
                   crossAxisSpacing: roles.cardGap,
-                  mainAxisExtent:
-                      width / browse.posterRatio +
-                      MediaQuery.textScalerOf(context)
-                          .scale(browse.posterCaption),
+                  mainAxisExtent: _posterHeight(context, width),
                 ),
                 itemBuilder: (context, index) {
                   final entry = posters.itemAt(index);
@@ -647,53 +756,13 @@ class GcCollection extends StatelessWidget {
                     identity: (group: false, id: entry.id),
                     selected: false,
                     press: entry.activate,
-                    builder: (focused) => Container(
-                      clipBehavior: Clip.antiAlias,
-                      decoration: BoxDecoration(
-                        color: focused ? cinema.active : cinema.groups,
-                        border: Border.all(
-                          color: focused ? cinema.highlight : cinema.groups,
-                          width: roles.outline,
-                        ),
-                        borderRadius: BorderRadius.all(roles.corner),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(
-                            child: _Poster(
-                              key: ValueKey((posters, entry.id)),
-                              load: (released) =>
-                                  posters.poster(index, released),
-                            ),
-                          ),
-                          Padding(
-                            padding: EdgeInsets.all(roles.controlGap),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  entry.label,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .titleMedium,
-                                  maxLines: browse.labelLines,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                if (entry.detail case final detail?)
-                                  Text(
-                                    detail,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall,
-                                    maxLines: browse.step,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+                    builder: (focused) => _posterPanel(
+                      context,
+                      focused: focused,
+                      label: entry.label,
+                      detail: entry.detail,
+                      artworkKey: ValueKey((posters, entry.id)),
+                      load: (released) => posters.poster(index, released),
                     ),
                   );
                   // Use the full feed count, not the mounted window. Every

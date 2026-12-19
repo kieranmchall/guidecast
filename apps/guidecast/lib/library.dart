@@ -1,7 +1,11 @@
+import 'package:account_application/account_application.dart';
+import 'package:account_domain/account_domain.dart';
+import 'package:account_presentation/account_presentation.dart';
 import 'package:catalogue_application/catalogue_application.dart';
 import 'package:catalogue_data/catalogue_data.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:catalogue_presentation/catalogue_presentation.dart';
+import 'package:database_core/database_core.dart' show DatabaseFailure;
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
     show
@@ -17,10 +21,15 @@ import 'package:flutter/widgets.dart'
 import 'package:guide_application/guide_application.dart';
 import 'package:guide_data/guide_data.dart';
 import 'package:guide_presentation/guide_presentation.dart';
+import 'package:library_application/home.dart';
 import 'package:library_application/library_application.dart';
 import 'package:library_data/library_data.dart';
+import 'package:library_data/search.dart';
 import 'package:library_domain/library_domain.dart';
+import 'package:library_domain/search.dart';
+import 'package:library_presentation/home.dart';
 import 'package:library_presentation/library_presentation.dart';
+import 'package:library_presentation/search.dart';
 import 'package:navigation_presentation/navigation_presentation.dart';
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_data/playback_data.dart';
@@ -30,9 +39,83 @@ import 'package:protection_application/protection_application.dart';
 import 'package:protection_data/protection_data.dart';
 import 'package:protection_domain/protection_domain.dart';
 import 'package:protection_presentation/protection_presentation.dart';
+import 'package:vault_core/vault_core.dart' show VaultFailure;
 
+import 'channel_directory.dart';
 import 'guidecast.dart';
+import 'home.dart';
+import 'search.dart';
 import 'video.dart';
+
+ProgressCause _progressCause(HistoryCause cause) => switch (cause) {
+  HistoryCause.invalid => ProgressCause.invalid,
+  HistoryCause.busy => ProgressCause.busy,
+  HistoryCause.closed => ProgressCause.closed,
+  HistoryCause.finished => ProgressCause.finished,
+  HistoryCause.storage => ProgressCause.storage,
+  HistoryCause.migration => ProgressCause.migration,
+  HistoryCause.inaccessible => ProgressCause.inaccessible,
+  HistoryCause.unknown => ProgressCause.unknown,
+};
+
+EpisodeCheckpoint episodeCheckpoint(ViewingSession recorder) {
+  final failure = recorder.checkpointFailure;
+  if (failure != null)
+    return EpisodeCheckpoint.failed(_progressCause(failure.cause));
+  return recorder.completionRecorded
+      ? const EpisodeCheckpoint.recorded()
+      : const EpisodeCheckpoint.stale();
+}
+
+final class _AccountPinFailure implements EditError {
+  const _AccountPinFailure(this.failure);
+  final PinFailure failure;
+  @override
+  String get code => failure.code;
+  @override
+  EditIssue get reason => switch (failure.cause) {
+    PinCause.denied => EditIssue.readDenied,
+    PinCause.inaccessible ||
+    PinCause.closed ||
+    PinCause.failed => EditIssue.readFailed,
+    PinCause.missing ||
+    PinCause.invalid ||
+    PinCause.cleanup => EditIssue.pinRecord,
+    PinCause.busy => EditIssue.pinBusy,
+    PinCause.storage ||
+    PinCause.migration ||
+    PinCause.invalidDatabase ||
+    PinCause.closedDatabase ||
+    PinCause.finished => EditIssue.pinStorage,
+    PinCause.unknown => EditIssue.pinUnavailable,
+  };
+}
+
+enum _ResetStep {
+  retire('AC40'),
+  mark('AC41'),
+  drain('AC42'),
+  erase('AC43'),
+  vault('AC44'),
+  finish('AC45');
+
+  const _ResetStep(this.prefix);
+  final String prefix;
+  String code(Object error) {
+    final cause = switch (error) {
+      DatabaseFailure.invalid || VaultFailure.invalid => '1',
+      DatabaseFailure.busy => '2',
+      DatabaseFailure.closed || VaultFailure.closed => '3',
+      DatabaseFailure.finished || VaultFailure.missing => '4',
+      DatabaseFailure.storage || VaultFailure.failed => '5',
+      DatabaseFailure.migration || VaultFailure.cleanupRequired => '6',
+      VaultFailure.denied => '7',
+      VaultFailure.inaccessible => '8',
+      _ => '9',
+    };
+    return '$prefix$cause';
+  }
+}
 
 class SignedInLibrary extends StatefulWidget {
   const SignedInLibrary({
@@ -40,6 +123,8 @@ class SignedInLibrary extends StatefulWidget {
     required this.openSession,
     this.now = DateTime.now,
     this.onReset,
+    this.onReplaced,
+    this.editor,
     this.onTune,
     this.livePreview,
     this.video,
@@ -49,7 +134,8 @@ class SignedInLibrary extends StatefulWidget {
 
   /// Supplied only while an active live session owns the preview.
   final GcVideoSurface? livePreview;
-  final void Function()? onReset;
+  final void Function()? onReset, onReplaced;
+  final EditAccount? editor;
   final void Function(String id, String label)? onTune;
   final GuidecastSession Function() openSession;
   @override
@@ -60,17 +146,34 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
   WatchOnDemand? _watch;
+  ({Object token, EpisodeCheckpoint result})? _completedEpisode;
   GcVideoSurface? _video;
   late Map<Shelf, OrganiseGroups> _groups;
   late ManageFavourites _favourites;
+  late ManageHistory _history;
+  late StoredSearch _search;
+  late XtreamCatalogue _catalogue;
+  late ObserveHome _home;
+  late ProviderGuide _providerGuide;
   GuideBloc? _guide;
   WatchGuideWindow? _window;
+  late GuideChannels _channels;
+  String? _liveGroup;
+
+  bool _available(String id) =>
+      mounted &&
+      !_resetting &&
+      !_lockedOut &&
+      _protection?.policy.mayOpen((family: Family.live, id: id), const []) ==
+          true;
+
   CorrectSchedule? _corrections;
   final _navigation = ScheduleNavigation();
   ExtraGuideBloc? _extra;
   ProtectionBloc? _protection;
   bool _resetting = false, _failed = false, _lockedOut = false;
   Future<void>? _resetJob;
+  String? _interrupted;
   Future<void>? _draining;
   @override
   void initState() {
@@ -87,12 +190,44 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _resetJob = _erase();
         return;
       }
+      _search = StoredSearch(session.database);
+      _history = ManageHistory(StoredHistory(session.database), widget.now);
       _watch = WatchOnDemand(
         XtreamOnDemandSession(
           session.player,
           session.database,
           session.vault,
           session.origins,
+          beginHistory: (item) {
+            _completedEpisode = null;
+            late final ViewingSession recorder;
+            try {
+              recorder = _history.begin((
+                listing: item.providerId,
+                episode: item.episode?.id,
+              ), restart: item.restart);
+            } on HistoryFailure catch (failure) {
+              throw ResumeFailure(switch (failure.operation) {
+                HistoryOperation.read => ResumeStep.read,
+                HistoryOperation.restart => ResumeStep.restart,
+                _ => ResumeStep.open,
+              }, _progressCause(failure.cause));
+            }
+            return (
+              resume: recorder.resume,
+              observe: recorder.observe,
+              flush: recorder.flush,
+              finish: (ended) {
+                recorder.finish(ended);
+                if (ended && item.episode != null) {
+                  _completedEpisode = (
+                    token: item.selectionToken,
+                    result: episodeCheckpoint(recorder),
+                  );
+                }
+              },
+            );
+          },
         ),
       );
       _video = widget.video ?? GuidecastVideo(session).surface;
@@ -106,16 +241,19 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           now: widget.now,
         ),
       );
+      bool allowed(FavouriteId item) =>
+          mounted &&
+          !_resetting &&
+          !_lockedOut &&
+          _protection!.policy.mayOpen((
+            family: Family.values.byName(item.family.name),
+            id: item.id,
+          ), const []);
       _favourites = ManageFavourites(
         StoredFavourites(session.database),
-        (item) =>
-            !_resetting &&
-            !_lockedOut &&
-            _protection!.policy.mayOpen((
-              family: Family.values.byName(item.family.name),
-              id: item.id,
-            ), const []),
+        allowed,
       );
+      _home = homeFeed(session.database, allowed);
       _groups = {
         for (final shelf in Shelf.values)
           shelf: OrganiseGroups(
@@ -133,7 +271,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         session.vault,
         session.origins,
       );
-      final repository = XtreamCatalogue(
+      _catalogue = XtreamCatalogue(
         session.database,
         session.network,
         session.vault,
@@ -141,10 +279,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         now: widget.now,
       );
       final catalogue = _bloc = CatalogueBloc(
-        RefreshCatalogue(ImportCatalogue(repository), now: widget.now),
+        RefreshCatalogue(ImportCatalogue(_catalogue), now: widget.now),
         titles: BrowseTitles(titles),
       );
-      final guide = ProviderGuide(
+      final guide = _providerGuide = ProviderGuide(
         session.database,
         session.network,
         session.vault,
@@ -164,8 +302,16 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         ),
         now: widget.now,
       );
+      final schedule = RefreshGuide(guide, now: widget.now);
+      _liveGroup = null;
+      _channels = GuideChannels(
+        session.database,
+        schedule,
+        () => _liveGroup,
+        _available,
+      );
       _guide = GuideBloc(
-        RefreshGuide(guide, now: widget.now),
+        schedule,
         catalogue.stream
             .map((state) => state[Shelf.live]?.page)
             .distinct()
@@ -225,16 +371,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   }
 
   Future<void> _erase() async {
-    final session = _session!;
     try {
-      // Invalidate all producers before the first await. Any interrupted
-      // wipe is resumed before publishing a catalogue on the next launch.
-      _shutdown();
-      session.database.markResetPending();
-      await _draining;
-      session.database.reset(keepPending: true);
-      await session.vault.clear();
-      session.database.reset();
+      await _clear();
       if (mounted) widget.onReset?.call();
     } catch (_) {
       if (mounted)
@@ -242,6 +380,86 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           _failed = true;
         });
     }
+  }
+
+  Future<void> _clear() async {
+    final session = _session!;
+    // Stop old producers synchronously. Keep the reset marker until the
+    // private stores are empty, including after a crash or failed wipe.
+    var step = _ResetStep.retire;
+    try {
+      _shutdown();
+      GcArtwork.evictAll();
+      step = _ResetStep.mark;
+      session.database.markResetPending();
+      step = _ResetStep.drain;
+      await _draining;
+      step = _ResetStep.erase;
+      session.database.reset(keepPending: true);
+      step = _ResetStep.vault;
+      await session.vault.clear();
+      step = _ResetStep.finish;
+      session.database.reset();
+    } catch (error) {
+      _interrupted = step.code(error);
+      throw EditIssue.cleanup;
+    }
+  }
+
+  Widget _settings(ProtectionBloc protection) {
+    final locks = ProtectionSettings(
+      bloc: protection,
+      reset: _reset,
+      relock: _relock,
+    );
+    final editor = widget.editor;
+    if (editor == null) return locks;
+    final policy = protection.policy;
+    return GcForm(
+      children: [
+        AccountSettings(
+          editor: editor,
+          guard: () {
+            final active = policy.accountGuard();
+            return () => mounted && !_resetting && !_lockedOut && active();
+          },
+          authorize: (pin) async {
+            try {
+              return switch (await policy.authorizeAccount(pin)) {
+                Decision.accepted => null,
+                Decision.invalid => EditIssue.pinRequired,
+                Decision.incorrect || Decision.mismatch => EditIssue.wrongPin,
+                Decision.throttled => EditIssue.throttled,
+                Decision.cancelled => EditIssue.cancelled,
+                Decision.unavailable => EditIssue.pinUnavailable,
+              };
+            } on PinFailure catch (failure) {
+              return _AccountPinFailure(failure);
+            }
+          },
+          clear: () {
+            setState(() => _resetting = true);
+            return _resetJob = _clear();
+          },
+          complete: (result) {
+            if (!mounted) return;
+            if (result == AccountChange.replaced) {
+              widget.onReplaced?.call();
+            } else {
+              widget.onReset?.call();
+            }
+          },
+          interrupted: (issue) {
+            if (!mounted) return;
+            setState(() {
+              _interrupted ??= issue.code;
+              _failed = true;
+            });
+          },
+        ),
+        locks,
+      ],
+    );
   }
 
   void _shutdown() {
@@ -303,7 +521,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _protection?.policy.pending == null) {
       session?.close();
     } else {
-      pending?.whenComplete(() => session?.close());
+      pending?.then<void>(
+        (_) => session?.close(),
+        onError: (Object _) => session?.close(),
+      );
     }
     super.dispose();
   }
@@ -316,9 +537,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         body: GcForm(
           children: [
             if (_failed) ...[
-              const GcStatus(
+              GcStatus(
                 kind: GcStatusKind.error,
-                message: 'Reset incomplete. Check local and secure storage. Your library is locked.',
+                message: _interrupted == null
+                    ? 'Reset incomplete. Check local and secure storage. Your library is locked.'
+                    : 'Reset interrupted. Check local and secure storage. Retry reset, then sign in again. ($_interrupted)',
               ),
               GcButton(
                 label: 'Retry reset',
@@ -391,13 +614,15 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       },
       back: back,
       select: (id) {
-        if (shelf == Shelf.live) _window?.selectGroup(id);
+        if (shelf == Shelf.live) {
+          _liveGroup = id;
+          _window?.selectGroup(id);
+        }
         bloc.add(SelectGroup(shelf, id));
       },
       child: child,
     );
-    bool available(String id) =>
-        protection.policy.mayOpen(key(Shelf.live, id), const []);
+    final selection = SelectProgramme(_session!.playback, _available);
     OnDemandTarget target(Listing item) =>
         OnDemandTarget(item.id.providerId, item.title, format: item.format);
     OnDemandTarget episodeTarget(Listing show, Episode episode) =>
@@ -433,51 +658,133 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         }
       },
     );
-    Widget Function(FocusNode) section(Shelf shelf) =>
-        (back) => groups(
-          shelf,
-          back,
-          CatalogueList(
-            bloc: bloc,
-            shelf: shelf,
-            back: back,
-            allowed: allowed,
-            favourite: (id, title, {required compact, afterRemoval}) =>
-                favourite(
-                  shelf,
-                  back,
-                  id,
-                  title,
-                  compact: compact,
-                  afterRemoval: afterRemoval,
-                ),
-            canPlayEpisode: (show, episode) =>
-                show.id.shelf == Shelf.series &&
-                episode.id.series == show.id &&
-                episodeTarget(show, episode).supported,
-            playEpisode: (context, show, episode, allowed) => showOnDemand(
-              context,
-              _watch!,
-              episodeTarget(show, episode),
-              _video!,
-              allowed,
+    CatalogueList catalogue(Shelf shelf, FocusNode back) => CatalogueList(
+      bloc: bloc,
+      shelf: shelf,
+      back: back,
+      allowed: allowed,
+      favourite: (id, title, {required compact, afterRemoval}) => favourite(
+        shelf,
+        back,
+        id,
+        title,
+        compact: compact,
+        afterRemoval: afterRemoval,
+      ),
+      viewingActions: (item, episode, focus, allowed, play) => ViewingActions(
+        history: _history,
+        id: (listing: item.id.providerId, episode: episode?.id.providerId),
+        focus: focus,
+        allowed: allowed,
+        play: play,
+      ),
+      canPlayEpisode: (show, episode) =>
+          show.id.shelf == Shelf.series &&
+          episode.id.series == show.id &&
+          episodeTarget(show, episode).supported,
+      playEpisode:
+          (
+            context,
+            show,
+            episode,
+            allowed,
+            restart,
+            following,
+            advanced,
+          ) => showOnDemand(
+            context,
+            _watch!,
+            episodeTarget(show, episode),
+            _video!,
+            allowed,
+            restart: restart,
+            episodes: (
+              recorded: (finished) {
+                final saved = _completedEpisode;
+                return saved != null && saved.token == finished.selectionToken
+                    ? saved.result
+                    : const EpisodeCheckpoint.stale();
+              },
+              following: (finished) {
+                final window = following(finished.streamId);
+                if (window == null || window.current.id.series != show.id)
+                  return null;
+                final current = episodeTarget(show, window.current);
+                if (current.episode != finished.episode ||
+                    current.format != finished.format)
+                  return null;
+                final next = window.next;
+                if (next != null && next.id.series != show.id) return null;
+                return (next: next == null ? null : episodeTarget(show, next));
+              },
+              advanced: advanced,
             ),
-            canPlay: (item) =>
-                item.id.shelf == Shelf.movies && target(item).supported,
-            playMovie: (context, item, allowed) =>
-                showOnDemand(context, _watch!, target(item), _video!, allowed),
           ),
-        );
+      canPlay: (item) =>
+          item.id.shelf == Shelf.movies && target(item).supported,
+      playMovie: (context, item, allowed, restart) => showOnDemand(
+        context,
+        _watch!,
+        target(item),
+        _video!,
+        allowed,
+        restart: restart,
+      ),
+    );
+    Widget Function(FocusNode) section(Shelf shelf) =>
+        (back) => groups(shelf, back, catalogue(shelf, back));
+    bool current() => mounted && !_resetting && !_lockedOut;
+    GcPosterLoader loadPoster(SearchHit hit) {
+      bool active() => current() && identical(bloc, _bloc);
+      final shelf = switch (hit.kind) {
+        SearchKind.movie => Shelf.movies,
+        SearchKind.series => Shelf.series,
+        _ => null,
+      };
+      final item = shelf == null || !active()
+          ? null
+          : _catalogue.resolvePoster((
+              shelf: shelf,
+              providerId: hit.id,
+            ), hit.title);
+      if (item == null || !allowed(item))
+        return LocalPoster(null, (_) async => null);
+      return LocalPoster(item.subtitle, (released) async {
+        if (!active() || !allowed(item)) return null;
+        final bytes = await bloc.titles?.poster(item, released: released);
+        return active() && allowed(item) ? bytes : null;
+      });
+    }
+
+    Future<void> openLocal(
+      BuildContext context,
+      SearchHit hit,
+      FocusNode field, {
+      bool fromHome = false,
+      String? resumeEpisode,
+    }) => openLocalResult(
+      context,
+      hit,
+      source: _search,
+      fromHome: fromHome,
+      resumeEpisode: resumeEpisode,
+      current: current,
+      session: _session!,
+      guide: _providerGuide,
+      surface: _video!,
+      now: widget.now,
+      catalogue: (shelf) => catalogue(shelf, field),
+      selection: selection,
+      available: _available,
+      onTune: widget.onTune,
+      preview: widget.livePreview,
+    );
     return ProtectionGate(
       bloc: protection,
       reset: _reset,
       builder: (challenge) => GuidecastNavigation(
         challenge: challenge,
-        protection: ProtectionSettings(
-          bloc: protection,
-          reset: _reset,
-          relock: _relock,
-        ),
+        protection: _settings(protection),
         status: LibraryProgress(bloc: bloc),
         extraGuide: ExtraGuideSettings(bloc: _extra!),
         leaveGuide: () {
@@ -489,6 +796,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         },
         live: (back, settings) => LiveBrowser(
           session: _session!.playback,
+          directory: _channels,
+          now: widget.now,
           surface: _video!,
           openSettings: settings,
           channels: (play, preview) => groups(
@@ -506,25 +815,41 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 ),
                 child: ScheduleBrowser(
                   preview: widget.livePreview ?? preview,
+                  openPreview: widget.livePreview == null && preview != null
+                      ? selection.preview(play)
+                      : null,
                   navigation: _navigation,
                   window: _window!,
                   corrections: _corrections,
                   favourite: (id, title, {required compact}) =>
                       favourite(Shelf.live, back, id, title, compact: compact),
-                  onTune: (id, label) {
-                    if (!available(id)) return;
-                    final onTune = widget.onTune;
-                    if (onTune != null) {
-                      onTune(id, label);
-                    } else {
-                      play(id, label);
-                    }
-                  },
-                  allowed: available,
+                  onTune: (id, label) =>
+                      selection.activate(id, label, widget.onTune ?? play),
+                  allowed: _available,
                   notice: notice,
                 ),
               ),
             ),
+          ),
+        ),
+        search: (field, back) => LibrarySearch(
+          source: _search,
+          loadPoster: loadPoster,
+          field: field,
+          back: back,
+          open: (context, hit) => openLocal(context, hit, field),
+        ),
+        home: (fallback, shortcuts) => HomeShelves(
+          feed: _home,
+          poster: (card) => loadPoster(homeDestination(card)),
+          fallback: fallback,
+          shortcuts: shortcuts,
+          open: (context, card) => openLocal(
+            context,
+            homeDestination(card),
+            fallback,
+            fromHome: true,
+            resumeEpisode: card.episode,
           ),
         ),
         movies: section(Shelf.movies),

@@ -16,6 +16,12 @@ final class _ChooseEpisode extends _Browse {
 
 final class _Up extends _Browse {}
 
+final class _ReturnToList extends _Browse {
+  _ReturnToList(this.season, this.id);
+  final Season season;
+  final String id;
+}
+
 String _seasonLabel(Season season) => switch (season.number) {
   null => 'Other episodes',
   specialSeason => 'Specials',
@@ -34,6 +40,8 @@ final class _SeriesBloc extends Bloc<_Browse, _Selection> {
         case _ChooseEpisode(:final episode):
           if (state.season?.episodes.contains(episode) == true)
             emit((season: state.season, episode: episode, restore: null));
+        case _ReturnToList(:final season, :final id):
+          emit((season: season, episode: null, restore: id));
         case _Up():
           final current = state;
           if (current.episode case final episode?) {
@@ -57,13 +65,24 @@ class _SeriesView extends StatefulWidget {
     required this.favourite,
     required this.supports,
     required this.play,
+    required this.viewingActions,
+    required this.allowed,
     required this.info,
     required this.refresh,
   });
   final Listing item;
   final Widget? favourite;
   final bool Function(Episode) supports;
-  final Future<void> Function(Episode) play;
+  final Future<void> Function(Episode, bool, void Function(String)) play;
+  final Widget Function(
+    Listing,
+    Episode?,
+    FocusNode?,
+    bool Function(),
+    void Function(bool),
+  )?
+  viewingActions;
+  final bool Function() allowed;
   final _Info info;
   final void Function() refresh;
   @override
@@ -75,12 +94,20 @@ class _SeriesViewState extends State<_SeriesView> {
   final _return = FocusNode();
   final _play = FocusNode();
   bool _playing = false;
-  Future<void> _open(Episode episode) async {
+  Future<void> _open(Episode episode, [bool restart = false]) async {
     if (_playing || _bloc.state.episode != episode) return;
     _playing = true;
     try {
-      await widget.play(episode);
-      if (mounted && _bloc.state.episode == episode) _back();
+      var latest = episode.id.providerId;
+      await widget.play(episode, restart, (id) => latest = id);
+      if (!mounted || _bloc.state.episode != episode) return;
+      for (final season in widget.info.details?.seasons ?? const <Season>[]) {
+        if (season.episodes.any((e) => e.id.providerId == latest)) {
+          _bloc.add(_ReturnToList(season, latest));
+          return;
+        }
+      }
+      _back();
     } finally {
       _playing = false;
     }
@@ -179,11 +206,18 @@ class _SeriesViewState extends State<_SeriesView> {
                   GcStatus(message: _episodeLabel(episode)),
                   GcStatus(message: episode.summary ?? 'No summary available.'),
                   if (widget.supports(episode))
-                    GcButton(
-                      label: 'Play episode',
-                      focusNode: _play,
-                      onPressed: () => _open(episode),
-                    ),
+                    widget.viewingActions?.call(
+                          widget.item,
+                          episode,
+                          _play,
+                          widget.allowed,
+                          (restart) => _open(episode, restart),
+                        ) ??
+                        GcButton(
+                          label: 'Play episode',
+                          focusNode: _play,
+                          onPressed: () => _open(episode),
+                        ),
                 ],
                 GcButton(
                   label: episode == null

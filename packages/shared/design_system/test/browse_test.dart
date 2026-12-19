@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:design_system/design_system.dart';
@@ -50,7 +51,92 @@ class _Posters extends _Feed implements GcPosterFeed {
   };
 }
 
+final class _ShelfPoster implements GcPosterLoader {
+  _ShelfPoster(this.load);
+  @override
+  String? get detail => null;
+  @override
+  final Future<Uint8List?> Function(Future<void>) load;
+}
+
 void main() {
+  for (final tv in [false, true]) {
+    testWidgets(
+      'shelf poster matches a catalogue card and releases obsolete art tv=$tv',
+      (tester) async {
+        final feed = _Posters();
+        final node = FocusNode();
+        addTearDown(node.dispose);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: Scaffold(
+              body: GcCollection(section: GcSymbol.movies, feed: feed),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final size = tester.getSize(find.byType(Image));
+        final caption = tester.widget<Text>(find.text('Item 0'));
+        final pending = Completer<Uint8List?>();
+        var cancelled = false;
+        var opened = false;
+        Future<void> render(Key key, GcPosterLoader poster) async {
+          await tester.pumpWidget(
+            GcApp(
+              tv: tv,
+              home: Scaffold(
+                body: GcShelf(
+                  title: 'Recent',
+                  fallback: node,
+                  children: [
+                    GcPosterCard(
+                      key: const ValueKey('focus'),
+                      label: 'Item 0',
+                      focusNode: node,
+                      artworkKey: key,
+                      poster: poster,
+                      onPressed: () => opened = true,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        await render(
+          const ValueKey('first'),
+          _ShelfPoster((released) {
+            released.then((_) => cancelled = true);
+            return pending.future;
+          }),
+        );
+        node.requestFocus();
+        await tester.pumpAndSettle();
+        expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
+        await render(
+          const ValueKey('second'),
+          _ShelfPoster((released) => feed.poster(0, released)),
+        );
+        expect(cancelled, isTrue);
+        pending.complete(null);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(find.byType(Image)), size);
+        final recent = tester.widget<Text>(find.text('Item 0'));
+        expect(recent.style, caption.style);
+        expect(recent.maxLines, caption.maxLines);
+        expect(node.hasPrimaryFocus, isTrue);
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
+        await tester.pumpAndSettle();
+        expect(opened, isTrue);
+      },
+    );
+  }
+
   testWidgets('Down leaves the old boundary when more posters arrive', (
     tester,
   ) async {
@@ -310,6 +396,16 @@ void main() {
       await mouse.removePointer();
       expect(feed.loads, 1);
       expect(feed.activations, 0);
+      final cache = tester.binding.imageCache;
+      expect(cache.currentSize, greaterThan(0));
+      expect(cache.liveImageCount, greaterThan(0));
+      final held = OneFrameImageStreamCompleter(Completer<ImageInfo>().future);
+      cache.putIfAbsent(Object(), () => held);
+      expect(cache.pendingImageCount, greaterThan(0));
+      GcArtwork.evictAll();
+      expect(cache.currentSize, 0);
+      expect(cache.pendingImageCount, 0);
+      expect(cache.liveImageCount, 0);
     },
   );
 

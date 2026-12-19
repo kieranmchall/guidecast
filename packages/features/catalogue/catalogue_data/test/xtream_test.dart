@@ -19,6 +19,65 @@ void main() {
     'synthetic-password',
   );
   test(
+    'off-page posters require the current family, title and all grants',
+    () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(login);
+      final policy = OriginPolicy();
+      NetworkRequest? sent;
+      final transport = FakeNetworkTransport((request, _) async {
+        sent = request;
+        return NetworkResponse(200, NetworkHeaders({}), Stream.value([7]));
+      });
+      final client = ScopedNetworkClient(transport, policy, NetworkLimits());
+      addTearDown(client.close);
+      final titles = XtreamTitles(db, client, vault, policy);
+      addTearDown(titles.dispose);
+      final repo = XtreamCatalogue(db, client, vault, titles: titles);
+      db.beginSection(LibraryKind.series)
+        ..stage([
+          GroupRow('a', 'Visible'),
+          GroupRow('b', 'Protected'),
+          ListingRow(
+            '1',
+            'Show',
+            groups: ['a', 'b'],
+            artwork: 'https://static.example.org/art.png',
+          ),
+        ])
+        ..commit();
+      final group = LibraryKey(LibraryKind.series, 'b');
+      Listing? lookup(Shelf shelf, String title) =>
+          repo.resolvePoster((shelf: shelf, providerId: '1'), title);
+      expect(lookup(Shelf.movies, 'Show'), isNull);
+      expect(lookup(Shelf.live, 'Show'), isNull);
+      expect(lookup(Shelf.series, 'Other'), isNull);
+      final projection = lookup(Shelf.series, 'Show')!;
+      expect(projection.groups, ['a', 'b']);
+      db.setProtected(group, enabled: true);
+      expect(lookup(Shelf.series, 'Show'), isNull);
+      expect(await titles.poster(projection), isNull);
+      expect(transport.requests, 0);
+      db.unlockGroup(group);
+      // Deliver both revocation and unlock to the independent title cache.
+      await Future<void>.delayed(Duration.zero);
+      final shortcut = lookup(Shelf.series, 'Show')!;
+      expect(titles.visible(shortcut), isTrue);
+      final bytes = await titles.poster(shortcut);
+      expect(transport.requests, 1);
+      expect(bytes, [7]);
+      final grid = repo.read(Shelf.series, 0, 1).items.single;
+      expect(await titles.poster(grid), [7]);
+      expect(transport.requests, 1);
+      expect(sent!.publicArtwork, isTrue);
+      expect(sent!.allowRedirects, isFalse);
+      expect(sent!.headers.isNotEmpty, isFalse);
+    },
+  );
+  test(
     'a burst larger than the poster cache keeps every requested card',
     () async {
       final db = MemoryDatabase();
@@ -143,8 +202,14 @@ void main() {
     db.beginSection(kind)
       ..stage([
         GroupRow('g', 'Group'),
+        GroupRow('public', 'Public'),
         for (var i = 1; i <= 140; i++)
-          ListingRow('$i', 'Card $i', groups: ['g'], artwork: '$art$i.png'),
+          ListingRow(
+            '$i',
+            'Card $i',
+            groups: ['g', 'public'],
+            artwork: '$art$i.png',
+          ),
       ])
       ..commit();
     final arrived = Completer<void>(), blocked = Completer<void>();
@@ -198,7 +263,9 @@ void main() {
     expect(await titles.poster(items[3]), [12]);
     expect(await titles.poster(items[3]), [12]);
     final lock = LibraryKey(kind, 'g');
+    final cached = titles.poster(items[3]);
     db.setProtected(lock, enabled: true);
+    expect(await cached, isNull);
     await Future<void>.delayed(Duration.zero);
     expect(await titles.poster(items[3]), isNull);
     db.unlockGroup(lock);
@@ -587,6 +654,15 @@ void main() {
     );
     final group = XtreamMapper(Shelf.movies, true, login);
     expect(group.parse('{"category_id":0}').title, 'Group 0');
+  });
+  test('metadata-only changes never become addition dates', () {
+    for (final shelf in [Shelf.movies, Shelf.series]) {
+      final mapper = XtreamMapper(shelf, false, login);
+      final item = mapper.parse(
+        '{"name":"Returning","series_id":1,"stream_id":1,"last_modified":"2027-01-01"}',
+      ) as ListingRow;
+      expect(item.added, isNull);
+    }
   });
   test('normalise spaced separators only in display titles', () {
     final item = live.parse(

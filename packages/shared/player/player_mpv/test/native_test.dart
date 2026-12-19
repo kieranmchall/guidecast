@@ -6,6 +6,7 @@ import 'package:network_core/network_core.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
 import 'package:player_mpv/src/destination.dart';
+import 'package:player_mpv/src/unsupported.dart';
 import 'package:player_testing/player_testing.dart';
 import 'package:test/test.dart';
 
@@ -47,6 +48,74 @@ void main() {
   PlayerEngine create() => createMpvPlayer(fixtures.policy, silent: true);
   final movie = fixtures.source('/movie.mp4', StreamFormat.mp4);
   final live = fixtures.source('/index.m3u8', StreamFormat.hls);
+  test(
+    'embedded languages, active streams and IDs belong to one tune',
+    () async {
+      final sample = Fixtures();
+      await sample.start();
+      addTearDown(sample.close);
+      final player = createMpvPlayer(sample.policy, silent: true);
+      addTearDown(player.dispose);
+      final events = <PlayerEvent>[];
+      final sub = player.events.listen(events.add);
+      addTearDown(sub.cancel);
+      final tracks = player.events
+          .where((e) => e is TracksChanged)
+          .cast<TracksChanged>();
+      final pending = tracks.first;
+      final first = await player.open(
+        MediaKind.onDemand,
+        sample.source('/movie.mp4', StreamFormat.mp4),
+      );
+      final start = await pending;
+      expect(start.audioLanguages, {
+        1: TrackLanguage.english,
+        2: TrackLanguage.french,
+      });
+      expect(start.subtitleLanguages, {1: TrackLanguage.spanish});
+      Future<TracksChanged> change(
+        TrackKind kind,
+        int? id,
+        TracksChanged snapshot,
+      ) async {
+        final changed = tracks.firstWhere(
+          (e) =>
+              e.generation == first &&
+              (kind == TrackKind.audio ? e.audio : e.subtitle) == id,
+        );
+        player.select(kind, id, expected: snapshot);
+        return changed.timeout(const Duration(seconds: 4));
+      }
+
+      final audio = start.audio == 2
+          ? start
+          : await change(TrackKind.audio, 2, start);
+      final captions = audio.subtitle == 1
+          ? audio
+          : await change(TrackKind.subtitle, 1, audio);
+      final off = await change(TrackKind.subtitle, null, captions);
+      expect(off.audio, 2);
+      expect(
+        events.whereType<PhaseChanged>().where(
+          (e) => e.phase == PlaybackPhase.opening,
+        ),
+        hasLength(1),
+      );
+      final nextTracks = tracks.first;
+      final next = await player.open(
+        MediaKind.onDemand,
+        sample.source('/classic.mp4', StreamFormat.mp4),
+      );
+      final single = await nextTracks;
+      expect(single.generation, next);
+      expect(single.capabilities.audio, [1]);
+      expect(single.capabilities.subtitles, isEmpty);
+      expect(
+        () => player.select(TrackKind.audio, 1, expected: off),
+        throwsA(PlayerFailure.cancelled),
+      );
+    },
+  );
   test('source pixels and fractional rates survive a switch from HLS to a 4:3 film', () async {
     final player = create();
     addTearDown(player.dispose);
@@ -74,6 +143,36 @@ void main() {
     expect(next.video.fps, closeTo(30000 / 1001, 0.001));
     expect(fixtures.requests.where((p) => p == '/classic.mp4'), hasLength(1));
   });
+  for (final format in [StreamFormat.mp4, StreamFormat.mkv]) {
+    test(
+      'on-demand ${format.name} reports media duration and seeks near a saved checkpoint',
+      () async {
+        final player = create();
+        addTearDown(player.dispose);
+        final samples = player.events
+            .where((event) => event is PositionChanged)
+            .cast<PositionChanged>();
+        final first = samples.firstWhere((event) => event.duration != null);
+        final generation = await player.open(
+          MediaKind.onDemand,
+          fixtures.source('/movie.${format.name}', format),
+        );
+        final opened = await first.timeout(const Duration(seconds: 5));
+        expect(opened.duration!.inMilliseconds, closeTo(12000, 500));
+        const resume = Duration(seconds: 8);
+        final sought = samples.firstWhere(
+          (event) => event.position >= resume - const Duration(seconds: 1),
+        );
+        player.seek(resume);
+        final observed = await sought.timeout(const Duration(seconds: 5));
+        expect(observed.generation, generation);
+        expect(
+          (observed.position - resume).abs(),
+          lessThan(const Duration(seconds: 1)),
+        );
+      },
+    );
+  }
   group('libmpv MP4', () => playerContract(create, movie, live));
   group(
     'libmpv MKV',
@@ -652,6 +751,200 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     await player.open(MediaKind.onDemand, movie);
     await cancelled;
+  });
+
+  group('incompatible live input', () {
+    late HttpServer server;
+    late Uri address;
+    late PlayerEngine player;
+    late MpvDiagnostics diagnostics;
+    late List<String> requests;
+    late Object reply;
+    late bool refresh;
+    late String segment;
+
+    setUp(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      address = Uri.http('127.0.0.1:${server.port}', '/marker');
+      diagnostics = MpvDiagnostics();
+      player = createMpvPlayer(
+        OriginPolicy(consentedHttp: [address]),
+        silent: true,
+        diagnostics: diagnostics,
+      );
+      addTearDown(player.dispose);
+      requests = [];
+      refresh = false;
+      segment = 'part0.ts';
+      server.listen((request) async {
+        requests.add(request.uri.path);
+        final response = request.response;
+        try {
+          if (request.uri.path == '/part.ts') {
+            await response.addStream(
+              File('${fixtures.directory.path}/$segment').openRead(),
+            );
+          } else if (refresh && requests.length == 1) {
+            response.write(
+              '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:2,\npart.ts\n',
+            );
+          } else if (reply case final int status) {
+            response.statusCode = status;
+          } else if (reply case final List<int> bytes) {
+            response.add(bytes);
+          } else {
+            response.write(reply);
+          }
+          await response.close();
+        } on IOException {
+          // The player closes rejected and oversized responses.
+        }
+      });
+    });
+
+    Future<void> check(
+      String code, {
+      StreamFormat format = StreamFormat.hls,
+      PlayerFailure expected = PlayerFailure.unsupported,
+    }) async {
+      final failure = player.events
+          .where((event) => event is PlaybackFailed)
+          .cast<PlaybackFailed>()
+          .first;
+      late Tune opening;
+      try {
+        await player.open(MediaKind.live, (tune) async {
+          opening = tune;
+          return MediaSource(address, format);
+        });
+      } on PlayerFailure catch (error) {
+        // A refresh may fail after playback started, when only the event fires.
+        expect(error, expected);
+        expect(opening.unsupported?.result, 'unsupported.$code');
+      }
+      final event = await failure.timeout(const Duration(seconds: 5));
+      expect(event.failure, expected);
+      expect(event.unsupported, same(opening.unsupported));
+      expect(event.unsupported?.result, 'unsupported.$code');
+      expect(diagnostics.unsupportedResult, 'unsupported.$code');
+      expect(diagnostics.unsupportedResult, isNot(contains('marker')));
+      expect(diagnostics.refusal, isNull);
+      expect(requests, [
+        '/marker',
+        if (refresh || expected == PlayerFailure.decode) '/part.ts',
+        if (refresh) '/marker',
+      ]);
+    }
+
+    for (final status in [404, 415]) {
+      test('initial HLS HTTP $status', () async {
+        reply = status;
+        await check('hls.open.response.http$status');
+        await expectLater(
+          player.open(MediaKind.live, (_) async => throw PlayerFailure.refused),
+          throwsA(PlayerFailure.refused),
+        );
+        expect(diagnostics.unsupportedResult, isNull);
+        expect(requests, ['/marker']);
+      });
+      test('initial TS HTTP $status', () async {
+        reply = status;
+        await check(
+          'ts.open.response.http$status',
+          format: StreamFormat.transportStream,
+        );
+      });
+      test('refreshed HLS HTTP $status', () async {
+        reply = status;
+        refresh = true;
+        await check('hls.refresh.response.http$status');
+      });
+    }
+
+    test('native frame limit preserves the existing decode event', () async {
+      segment = 'wide.ts';
+      final generated = await Process.run('ffmpeg', [
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=8256x32:rate=24:duration=1',
+        '-c:v',
+        'mpeg2video',
+        '-f',
+        'mpegts',
+        segment,
+      ], workingDirectory: fixtures.directory.path);
+      expect(generated.exitCode, 0);
+      reply = '#EXTM3U\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST\n';
+      await check(
+        'hls.player.render.frameLimit',
+        expected: PlayerFailure.decode,
+      );
+    });
+    test('non-UTF8 manifest', () async {
+      reply = [255, 254];
+      await check('hls.open.manifest.invalidEncoding');
+    });
+    test('oversized manifest', () async {
+      reply = Uint8List(1024 * 1024 + 1);
+      await check('hls.open.manifest.oversized');
+    });
+    test('new unrecognised feature during refresh', () async {
+      reply = '#EXTM3U\n#EXT-X-marker:marker\n';
+      refresh = true;
+      await check('hls.refresh.manifest.unknownFeature');
+    });
+    for (final (index, (body, code)) in [
+      ('marker', 'invalidHeader'),
+      ('#EXTM3U\n', 'empty'),
+      ('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:marker', 'invalidSequence'),
+      ('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:-1', 'invalidSequence'),
+      ('#EXTM3U\n#EXT-X-TARGETDURATION:marker', 'invalidTargetDuration'),
+      ('#EXTM3U\n#EXT-X-TARGETDURATION:0', 'invalidTargetDuration'),
+      ('#EXTM3U\n#EXT-X-TARGETDURATION:121', 'targetLimit'),
+      ('#EXTM3U\npart.ts', 'missingDuration'),
+      ('#EXTM3U\n#EXTINF:1,', 'missingSegment'),
+      ('#EXTM3U\n#EXTINF:1,\n#EXTINF:1,', 'missingSegment'),
+      ('#EXTM3U\n#EXT-X-ENDLIST\npart.ts', 'afterEnd'),
+      ('#EXTM3U\n#EXT-X-STREAM-INF:marker', 'masterPlaylist'),
+      ('#EXTM3U\n#EXT-X-MEDIA:marker', 'alternateRendition'),
+      ('#EXTM3U\n#EXT-X-KEY:URI="marker"', 'key'),
+      ('#EXTM3U\n#EXT-X-BYTERANGE:marker', 'byteRange'),
+      ('#EXTM3U\n#EXT-X-DISCONTINUITY', 'discontinuity'),
+      ('#EXTM3U\n#EXT-X-MAP:marker', 'initMap'),
+      ('#EXTM3U\n#EXTINF:2,\npart.ts\n#EXT-X-marker', 'unknownFeature'),
+    ].indexed) {
+      test('manifest $index $code', () async {
+        reply = body;
+        await check('hls.open.manifest.$code');
+      });
+    }
+  });
+
+  test('player limits report only fixed causes at unchanged boundaries', () {
+    String? result(UnsupportedCause? cause) => cause == null
+        ? null
+        : UnsupportedMedia(
+            StreamFormat.hls,
+            UnsupportedOperation.player,
+            cause,
+          ).result;
+    expect(result(UnsupportedChecks.tracks(256)), isNull);
+    expect(
+      result(UnsupportedChecks.tracks(257)),
+      'unsupported.hls.player.tracks.trackLimit',
+    );
+    expect(result(UnsupportedChecks.frame(4096, 2160)), isNull);
+    expect(result(UnsupportedChecks.frame(8192, 32)), isNull);
+    for (final (width, height) in [(4096, 2161), (8193, 32), (32, 8193)]) {
+      expect(
+        result(UnsupportedChecks.frame(width, height)),
+        'unsupported.hls.player.render.frameLimit',
+      );
+    }
   });
 
   test('direct TS decodes after a same-origin redirect', () async {

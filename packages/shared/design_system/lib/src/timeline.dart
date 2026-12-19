@@ -49,17 +49,30 @@ final class GcTimeCell {
     required this.selected,
     required this.choose,
     required this.unscheduled,
+    this.description,
+    this.synopsis,
   });
   final Key? key;
   final DateTime from, until;
   final String title;
+  final String? description, synopsis;
   final bool selected, unscheduled;
   final VoidCallback choose;
 }
 
 final class GcTimeRow {
-  const GcTimeRow({required this.label, required this.cells, this.logo});
+  const GcTimeRow({
+    this.key,
+    required this.label,
+    required this.cells,
+    this.logo,
+    this.quality,
+  });
+
+  /// Channel identity within one publication and access generation.
+  final Key? key;
   final String label;
+  final String? quality;
   final Uint8List? logo;
   final List<GcTimeCell> cells;
 }
@@ -81,6 +94,7 @@ class GcTimeline extends StatefulWidget {
     required this.description,
     this.synopsis,
     this.preview,
+    this.openPreview,
     this.favourite,
     this.returnToNow,
     this.returnToGroups,
@@ -98,6 +112,7 @@ class GcTimeline extends StatefulWidget {
   final String description;
   final String? synopsis;
   final GcVideoSurface? preview;
+  final ({Key key, VoidCallback open})? openPreview;
   final Widget? favourite;
   final VoidCallback? returnToNow, returnToGroups, details;
   final String? notice;
@@ -108,6 +123,7 @@ class GcTimeline extends StatefulWidget {
 
 class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
   bool _focused = false;
+  GcTimeCell? _hovered;
   final _selected = GlobalKey();
   final _favourite = FocusNode();
 
@@ -184,6 +200,17 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(GcTimeline oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Resolve the pointer against the latest visible data. Logo or clock
+    // updates can rebuild a cell without a pointer exit. A relock or group
+    // change invalidates the cell key and must drop the old details.
+    if (_hovered case final previous?) {
+      _hovered = previous.key == null
+          ? null
+          : widget.rows
+                .expand((row) => row.cells)
+                .where((cell) => cell.key == previous.key && !cell.selected)
+                .firstOrNull;
+    }
     if (widget.focusNode != oldWidget.focusNode || widget.detailsPanel != null)
       _cancelBack();
     if (_focused) _reveal();
@@ -191,6 +218,7 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     final key = event.logicalKey;
+    if (_hovered != null) setState(() => _hovered = null);
     if (node.hasPrimaryFocus &&
         widget.returnToGroups != null &&
         (key == LogicalKeyboardKey.arrowLeft ||
@@ -330,9 +358,28 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                             borderRadius: BorderRadius.all(roles.corner),
                             clipBehavior: Clip.antiAlias,
                             child: widget.preview != null
-                                ? ExcludeFocus(
-                                    child: IgnorePointer(
-                                      child: Builder(builder: widget.preview!),
+                                ? Semantics(
+                                    label: widget.openPreview == null
+                                        ? null
+                                        : 'Expand live preview',
+                                    button: widget.openPreview != null,
+                                    child: GestureDetector(
+                                      // A replacement tune must discard any
+                                      // pointer still held on its predecessor.
+                                      key: widget.openPreview?.key,
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: widget.openPreview?.open,
+                                      child: ExcludeFocus(
+                                        child: IgnorePointer(
+                                          // The preview changes every video frame.
+                                          // Keep its paints local to the surface.
+                                          child: RepaintBoundary(
+                                            child: Builder(
+                                              builder: widget.preview!,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                   )
                                 : FittedBox(
@@ -372,7 +419,8 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                     children: [
                                       Flexible(
                                         child: Text(
-                                          widget.description,
+                                          _hovered?.description ??
+                                              widget.description,
                                           style: font.titleMedium,
                                           maxLines: roles.summaryLines,
                                           overflow: TextOverflow.ellipsis,
@@ -392,7 +440,10 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                             ),
                                           ),
                                         ),
-                                      if (widget.synopsis case final synopsis?)
+                                      if ((_hovered == null
+                                              ? widget.synopsis
+                                              : _hovered?.synopsis)
+                                          case final synopsis?)
                                         Flexible(
                                           child: Text(
                                             synopsis,
@@ -444,25 +495,46 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                 padding: EdgeInsetsDirectional.only(
                                   end: roles.iconGap,
                                 ),
-                                child: Row(
-                                  spacing: roles.iconGap,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    SizedBox.square(
-                                      dimension: roles.symbolExtent,
-                                      child: logo(row),
-                                    ),
-                                    Expanded(
-                                      child: Text(
-                                        row.label,
-                                        style: font.titleSmall?.copyWith(
-                                          color: active
-                                              ? roles.focus
-                                              : scheme.onSurface,
+                                    Row(
+                                      spacing: roles.iconGap,
+                                      children: [
+                                        SizedBox.square(
+                                          dimension: roles.symbolExtent,
+                                          child: logo(row),
                                         ),
-                                        overflow: TextOverflow.ellipsis,
-                                        maxLines: roles.timelineLines,
-                                      ),
+                                        Expanded(
+                                          child: Text(
+                                            row.label,
+                                            style: font.titleSmall?.copyWith(
+                                              color: active
+                                                  ? roles.focus
+                                                  : scheme.onSurface,
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                            maxLines: row.quality == null
+                                                ? roles.timelineLines
+                                                : roles.timelineSingleLine,
+                                          ),
+                                        ),
+                                      ],
                                     ),
+                                    // Share the full channel lane with the logo and title.
+                                    // Paging never moves the time axis.
+                                    if (row.quality case final quality?)
+                                      Text(
+                                        quality,
+                                        style:
+                                            (roles.tv
+                                                    ? font.bodyMedium
+                                                    : font.bodySmall)
+                                                ?.copyWith(color: roles.muted),
+                                        maxLines: roles.timelineSingleLine,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                   ],
                                 ),
                               ),
@@ -509,6 +581,18 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                             // The selection highlight can move while a pointer is down.
                                             // Never carry that gesture onto the replacement cell.
                                             key: cell.key,
+                                            onHover: (inside) {
+                                              if (cell.description == null ||
+                                                  cell.selected)
+                                                return;
+                                              if (inside || _hovered == cell) {
+                                                setState(
+                                                  () => _hovered = inside
+                                                      ? cell
+                                                      : null,
+                                                );
+                                              }
+                                            },
                                             onLongPress: cell.selected
                                                 ? widget.details
                                                 : null,
@@ -592,7 +676,13 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                 ],
                               ),
                             ),
-                            for (final channel in widget.rows) row(channel),
+                            // A scroll can move a retained row without
+                            // repainting its unchanged labels and cells.
+                            for (final channel in widget.rows)
+                              RepaintBoundary(
+                                key: channel.key,
+                                child: row(channel),
+                              ),
                           ],
                         ),
                         if (nowVisible)

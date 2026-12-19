@@ -4,7 +4,13 @@ import 'dart:isolate';
 import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'src/guide_queries.dart';
+
+part 'src/home.dart';
+part 'channel_switching.dart';
+
 part 'src/load.dart';
+part 'search.dart';
 
 /// The host supplies one file in application-private storage.
 LocalDatabase openLocalDatabase(String path) {
@@ -31,6 +37,11 @@ _SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
     );
     if (!writer) {
       _migrate(db);
+      db.createFunction(
+        functionName: 'fold_title',
+        deterministic: true,
+        function: (args) => (args.single as String).toLowerCase(),
+      );
       db.execute(
         'CREATE TEMP TABLE session_unlocks(kind TEXT,id TEXT,PRIMARY KEY(kind,id))',
       );
@@ -57,9 +68,9 @@ const _columns = '''
 
 const _schemas = {
   'channels': (
-    columns: 'id TEXT NOT NULL, title TEXT NOT NULL, artwork TEXT, summary TEXT, rating TEXT, year TEXT, added TEXT, format TEXT, guide_id TEXT, numeric_id INTEGER',
+    columns: 'id TEXT NOT NULL, title TEXT NOT NULL, artwork TEXT, summary TEXT, rating TEXT, year TEXT, added TEXT, format TEXT, guide_id TEXT, numeric_id INTEGER, added_ms INTEGER',
     key: 'id',
-    placeholders: '?,?,?,?,?,?,?,?,?,?',
+    placeholders: '?,?,?,?,?,?,?,?,?,?,?',
   ),
   'provider_groups': (
     columns: 'id TEXT NOT NULL, title TEXT NOT NULL',
@@ -133,10 +144,22 @@ void _validateLegacyRows(Database db) {
   }
 }
 
+const _upsertProgress = '''
+  INSERT INTO watch_progress(kind,listing,episode,position_us,updated_us)
+  VALUES(?,?,?,?,?) ON CONFLICT(kind,listing,episode) DO UPDATE SET
+  position_us=excluded.position_us, updated_us=excluded.updated_us''';
+const _upsertChannelVideo = '''
+  INSERT INTO channel_video(id,codec,width,height,fps) VALUES(?,?,?,?,?)
+  ON CONFLICT(id) DO UPDATE SET codec=excluded.codec,width=excluded.width,
+  height=excluded.height,fps=excluded.fps
+  WHERE (codec,width,height,fps) IS NOT
+    (excluded.codec,excluded.width,excluded.height,excluded.fps)
+''';
+
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 11 || version < 0) throw DatabaseFailure.migration;
+    if (version > 14 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -243,6 +266,47 @@ void _migrate(Database db) {
       );
       db.userVersion = 11;
     }
+    // Channel observations can already have set v12 without this table.
+    // Like favourites, progress outlives a temporary catalogue omission.
+    // A movie uses the empty episode sentinel, never a valid episode ID.
+    db.execute('''CREATE TABLE IF NOT EXISTS watch_progress(
+      kind TEXT NOT NULL, listing TEXT NOT NULL, episode TEXT NOT NULL,
+      position_us INTEGER CHECK (position_us > 0), updated_us INTEGER NOT NULL,
+      CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
+      PRIMARY KEY(kind,listing,episode))''');
+    // Preparing the actual write validates both the columns and the unique
+    // conflict target before the upgrade commits, without touching user data.
+    db.prepare(_upsertProgress).close();
+    // The parallel watch-progress migration may already have advanced
+    // user_version. Never drop or recreate that branch's tables.
+    db.execute('''CREATE TABLE IF NOT EXISTS channel_video(
+      id TEXT PRIMARY KEY NOT NULL, codec TEXT, width INTEGER,
+      height INTEGER, fps REAL)''');
+    // Validate the unique conflict target and columns without writing a row.
+    db.prepare(_upsertChannelVideo).close();
+    // Both the guide and Search must reject a station shared with a locked
+    // channel. Look up bindings by station instead of scanning live channels
+    // for each visible row. These additive indexes also cover existing files.
+    db.execute(
+      'CREATE INDEX IF NOT EXISTS mapped_stations ON guide_mapping(source,station,live)',
+    );
+    db.execute(
+      'CREATE INDEX IF NOT EXISTS station_sources ON guide_stations(channel,source,occurrences)',
+    );
+    if (version < 13) _migrateDates(db);
+    if (version < 14) {
+      db.execute('''CREATE TABLE IF NOT EXISTS guide_search(
+        source TEXT NOT NULL, channel TEXT NOT NULL, block INTEGER NOT NULL,
+        folded TEXT NOT NULL, PRIMARY KEY(channel,source,block)
+      ) WITHOUT ROWID''');
+      for (final source in GuideSource.values) {
+        _indexProgrammes(db, source.name);
+      }
+      db.userVersion = 14;
+    }
+    db.select('SELECT source,channel,block,folded FROM guide_search LIMIT 0');
+    db.select('SELECT kind,id,first_ms FROM import_dates LIMIT 0');
+    db.select('SELECT added_ms FROM channels LIMIT 0');
     db.select(
       'SELECT g.kind,g.id,s.failures,s.retry_us,s.reset_pending FROM protected_groups g,pin_state s LIMIT 0',
     );
@@ -265,10 +329,95 @@ T _storage<T>(T Function() operation) {
 
 final class _SqliteStore implements LocalDatabase {
   _SqliteStore(this._db, this._path);
+  @override
+  List<UnfinishedRow> unfinishedTitles(
+    int limit, {
+    bool Function(UnfinishedRow)? supported,
+  }) {
+    _check();
+    return _storage(() => _unfinished(_db, limit, supported));
+  }
+
+  @override
+  List<ListingRow> recentTitles(LibraryKind kind, int limit) {
+    _check();
+    return _storage(() => _recent(_db, kind, limit));
+  }
+
   final String _path;
   final Database _db;
   final _events = StreamController<DatabaseChange>.broadcast();
   SectionLoad? _pending;
+
+  static const _progressListing =
+      '''
+    SELECT 1 FROM channels c WHERE c.kind=?1 AND c.id=?2 AND $_playable
+    AND (?3='' OR EXISTS (SELECT 1 FROM episodes e JOIN series_cache s ON s.id=e.series
+      WHERE e.series=c.id AND e.id=?3 AND s.title=c.title))
+  ''';
+
+  List<String> _progressIds(ProgressKey key) => [
+    key.listing.kind.name,
+    key.listing.id,
+    key.episodeId ?? '',
+  ];
+
+  bool _progressAllowed(ProgressKey key) {
+    _check();
+    return _storage(
+      () => _db.select(_progressListing, _progressIds(key)).isNotEmpty,
+    );
+  }
+
+  @override
+  late final progress = ProgressStore(
+    allowed: _progressAllowed,
+    read: (key) {
+      _check();
+      return _storage(() {
+        final row = _db.select(
+          '''SELECT position_us,updated_us FROM watch_progress
+          WHERE kind=?1 AND listing=?2 AND episode=?3 AND EXISTS ($_progressListing)''',
+          _progressIds(key),
+        ).firstOrNull;
+        if (row == null) return null;
+        final updated = _instant(row['updated_us']);
+        final offset = row['position_us'] as int?;
+        return offset == null
+            ? WatchProgress.watched(updated)
+            : WatchProgress.resume(Duration(microseconds: offset), updated);
+      });
+    },
+    persist: (key, value) {
+      _check();
+      var accepted = false, changed = false;
+      // A background publication cannot relock or remove this item between
+      // the permission check and the checkpoint.
+      _storage(
+        () => _atomic(_db, () {
+          if (!_progressAllowed(key)) return;
+          accepted = true;
+          final ids = _progressIds(key);
+          if (value == null) {
+            _db.execute(
+              'DELETE FROM watch_progress WHERE kind=? AND listing=? AND episode=?',
+              ids,
+            );
+          } else {
+            _db.execute(_upsertProgress, [
+              ...ids,
+              value.position?.inMicroseconds,
+              value.updated.microsecondsSinceEpoch,
+            ]);
+          }
+          changed = _db.updatedRows != 0;
+        }),
+      );
+      if (changed) _events.add(DatabaseChange.progress);
+      return accepted;
+    },
+  );
+
   BatchLoad<GuideEntry>? _guide;
   @override
   BatchLoad<GuideEntry> beginGuideLoad(GuideSource source) {
@@ -282,12 +431,7 @@ final class _SqliteStore implements LocalDatabase {
 
   // A single locked membership wins over a different visible or unlocked
   // group. Filter in each query before ordering, paging and projections.
-  static const _allowed = '''
-    NOT EXISTS (SELECT 1 FROM pin_state WHERE reset_pending=1)
-    AND NOT EXISTS (SELECT 1 FROM memberships mx JOIN protected_groups pg
-      ON pg.kind=mx.kind AND pg.id=mx.group_id
-      LEFT JOIN session_unlocks u ON u.kind=pg.kind AND u.id=pg.id
-      WHERE mx.kind=c.kind AND mx.id=c.id AND u.id IS NULL)''';
+  static const _allowed = allowedListing;
 
   @override
   bool get resetPending {
@@ -307,6 +451,8 @@ final class _SqliteStore implements LocalDatabase {
         'INSERT INTO pin_state(singleton,reset_pending) VALUES(1,1) ON CONFLICT(singleton) DO UPDATE SET reset_pending=1',
       ),
     );
+    progress.invalidate();
+    _events.add(DatabaseChange.reset);
   }
 
   @override
@@ -365,6 +511,7 @@ final class _SqliteStore implements LocalDatabase {
     final args = [key.kind.name, key.id];
     _storage(
       () => _atomic(_db, () {
+        if (!enabled) progress.recheckAccess();
         _db.execute('DELETE FROM session_unlocks WHERE kind=? AND id=?', args);
         _db.execute(
           enabled
@@ -374,6 +521,7 @@ final class _SqliteStore implements LocalDatabase {
         );
       }),
     );
+    progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
 
@@ -382,10 +530,15 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     if (groupAccess(key) == GroupAccess.normal) throw DatabaseFailure.invalid;
     _storage(
-      () => _db.execute('INSERT OR IGNORE INTO session_unlocks VALUES(?,?)', [
-        key.kind.name,
-        key.id,
-      ]),
+      () => _atomic(_db, () {
+        // A background publication can commit before its acknowledgement
+        // reaches this handle. Check the old grant state under the same lock.
+        progress.recheckAccess();
+        _db.execute('INSERT OR IGNORE INTO session_unlocks VALUES(?,?)', [
+          key.kind.name,
+          key.id,
+        ]);
+      }),
     );
     _events.add(DatabaseChange.groups);
   }
@@ -403,14 +556,22 @@ final class _SqliteStore implements LocalDatabase {
         ]);
       }
     });
+    progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
+
+  // Five fixed statements, scoped to this connection. Reuse the compiled
+  // query only. Always read the current memberships, grants and programme
+  // intervals, even before asynchronous change notifications arrive.
+  final _guideReads = <String, PreparedStatement>{};
+  ResultSet _guideRows(String sql, List<Object> arguments) =>
+      _guideReads.putIfAbsent(sql, () => _db.prepare(sql)).select(arguments);
 
   @override
   bool canAccessListing(LibraryKey key) {
     _check();
     return _storage(
-      () => _db.select(
+      () => _guideRows(
         'SELECT 1 FROM channels c WHERE c.kind=? AND c.id=? AND $_allowed',
         [key.kind.name, key.id],
       ).isNotEmpty,
@@ -471,11 +632,13 @@ final class _SqliteStore implements LocalDatabase {
     List<EpisodeRow> rows, {
     TitleExtras? extras,
   }) {
-    if (!visibleSeries(id, title) ||
-        rows.map((row) => row.id).toSet().length != rows.length)
+    _check();
+    if (rows.map((row) => row.id).toSet().length != rows.length)
       throw DatabaseFailure.invalid;
     _storage(
       () => _atomic(_db, () {
+        // The catalogue writer can replace this ID on another connection.
+        if (!visibleSeries(id, title)) throw DatabaseFailure.invalid;
         _db.execute(
           'INSERT OR REPLACE INTO series_cache(id,title,summary,year,rating) VALUES (?,?,?,?,?)',
           [id, title, extras?.summary, extras?.year, extras?.rating],
@@ -501,6 +664,8 @@ final class _SqliteStore implements LocalDatabase {
         }
       }),
     );
+    progress.recheckAccess();
+    _events.add(DatabaseChange.progress);
   }
 
   @override
@@ -552,25 +717,30 @@ final class _SqliteStore implements LocalDatabase {
 
   @override
   GuideSettings? guideSettings(String liveId) {
-    if (!canAccessListing(LibraryKey(LibraryKind.live, liveId))) return null;
+    final key = LibraryKey(LibraryKind.live, liveId);
+    _check();
     return _storage(() {
-      final row = _db.select('SELECT * FROM guide_mapping WHERE live=?', [
-        liveId,
-      ]).firstOrNull;
-      final offsets = {
-        for (final o in _db.select('SELECT * FROM guide_offsets'))
-          o['source']: o['minutes'] as int,
-      };
+      final row = _guideRows(
+        '''
+        SELECT m.source,m.station,m.minutes,
+          (SELECT minutes FROM guide_offsets WHERE source='provider') AS provider,
+          (SELECT minutes FROM guide_offsets WHERE source='extra') AS extra
+        FROM channels c LEFT JOIN guide_mapping m ON m.live=c.id
+        WHERE c.kind='live' AND c.id=? AND $_allowed
+      ''',
+        [key.id],
+      ).firstOrNull;
+      if (row == null) return null;
       return GuideSettings(
-        manual: row?['source'] == null
+        manual: row['source'] == null
             ? null
             : (
-                source: GuideSource.values.byName(row!['source'] as String),
+                source: GuideSource.values.byName(row['source'] as String),
                 id: row['station'] as String,
               ),
-        channel: row?['minutes'] as int? ?? 0,
-        provider: offsets['provider'] ?? 0,
-        extra: offsets['extra'] ?? 0,
+        channel: row['minutes'] as int? ?? 0,
+        provider: row['provider'] as int? ?? 0,
+        extra: row['extra'] as int? ?? 0,
       );
     });
   }
@@ -599,12 +769,7 @@ final class _SqliteStore implements LocalDatabase {
     _events.add(DatabaseChange.guide);
   }
 
-  static const _visibleStation =
-      '''
-    NOT EXISTS (SELECT 1 FROM pin_state WHERE reset_pending=1)
-    AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.kind='live' AND c.guide_id=s.channel AND NOT ($_allowed))
-    AND NOT EXISTS (SELECT 1 FROM guide_mapping m JOIN channels c ON c.kind='live' AND c.id=m.live
-      WHERE m.station=s.channel AND m.source=s.source AND NOT ($_allowed))''';
+  static const _visibleStation = visibleStation;
 
   @override
   List<StationMatch> findStations(String query, int offset) {
@@ -639,15 +804,13 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     return _storage(
       () =>
-          _db
-                  .select(
-                    '''
+          _guideRows(
+                '''
       SELECT guide_id FROM channels c WHERE c.kind='live' AND c.id=? AND c.guide_id IS NOT NULL AND $_allowed
       AND NOT EXISTS (SELECT 1 FROM channels x WHERE x.kind='live' AND x.guide_id=c.guide_id AND x.id<>c.id)
     ''',
-                    [liveId],
-                  )
-                  .firstOrNull?['guide_id']
+                [liveId],
+              ).firstOrNull?['guide_id']
               as String?,
     );
   }
@@ -712,6 +875,7 @@ final class _SqliteStore implements LocalDatabase {
               'INSERT INTO guide_entries SELECT ?,* FROM staging_entries',
               [key],
             );
+            _indexProgrammes(_db, key);
             _db.execute('INSERT OR REPLACE INTO guide_sources VALUES(?,?)', [
               key,
               time.microsecondsSinceEpoch,
@@ -750,7 +914,7 @@ final class _SqliteStore implements LocalDatabase {
   bool hasStation(GuideSource source, String channel) {
     _check();
     return _storage(
-      () => _db.select(
+      () => _guideRows(
         'SELECT 1 FROM guide_stations s WHERE source=? AND channel=? AND occurrences=1 AND $_visibleStation',
         [source.name, channel],
       ).isNotEmpty,
@@ -764,6 +928,7 @@ final class _SqliteStore implements LocalDatabase {
     final args = [GuideSource.extra.name];
     _storage(
       () => _atomic(_db, () {
+        _db.execute('DELETE FROM guide_search WHERE source=?', args);
         _db.execute('DELETE FROM guide_entries WHERE source=?', args);
         _db.execute('DELETE FROM guide_stations WHERE source=?', args);
         _db.execute('DELETE FROM guide_sources WHERE source=?', args);
@@ -783,32 +948,21 @@ final class _SqliteStore implements LocalDatabase {
     _check();
     return _storage(
       () => List.unmodifiable(
-        _db
-            .select(
-              '''
-      SELECT p.start,p.stop,p.title,p.description FROM guide_entries p
-      JOIN guide_stations s ON s.source=p.source AND s.channel=p.channel
-      WHERE p.source=? AND p.channel=? AND s.occurrences=1
-      AND $_visibleStation
-      AND p.start<? AND p.stop>? ORDER BY p.start,p.rowid LIMIT ?
-    ''',
-              [
-                window.source.name,
-                window.channel,
-                window.end.microsecondsSinceEpoch,
-                window.start.microsecondsSinceEpoch,
-                window.limit,
-              ],
-            )
-            .map(
-              (row) => GuideInterval(
-                window.channel,
-                _instant(row['start']),
-                _instant(row['stop']),
-                row['title'] as String,
-                description: row['description'] as String?,
-              ),
-            ),
+        _guideRows(guideWindowSql, [
+          window.source.name,
+          window.channel,
+          window.end.microsecondsSinceEpoch,
+          window.start.microsecondsSinceEpoch,
+          window.limit,
+        ]).map(
+          (row) => GuideInterval(
+            window.channel,
+            _instant(row['start']),
+            _instant(row['stop']),
+            row['title'] as String,
+            description: row['description'] as String?,
+          ),
+        ),
       ),
     );
   }
@@ -875,7 +1029,7 @@ final class _SqliteStore implements LocalDatabase {
     if (_pending != null) throw DatabaseFailure.busy;
     return _pending = _BackgroundLoad<LibraryRow>(_path, kind, (published) {
       _pending = null;
-      if (published && !_events.isClosed) _events.add(DatabaseChange.catalogue);
+      if (published && !_events.isClosed) _cataloguePublished();
     });
   }
 
@@ -925,6 +1079,7 @@ final class _SqliteStore implements LocalDatabase {
                 row.format,
                 row.guideId,
                 row.numericId,
+                additionMillis(row.added),
               ]);
               for (final group in row.groups) {
                 insert['memberships']!.execute([row.id, group]);
@@ -947,6 +1102,18 @@ final class _SqliteStore implements LocalDatabase {
   void _publish(LibraryKind kind, DateTime? success) {
     _storage(
       () => _atomic(_db, () {
+        if (kind != LibraryKind.live) {
+          _db.execute(_rememberPublication, [
+            kind.name,
+            success?.millisecondsSinceEpoch ?? 0,
+          ]);
+          _db.execute(
+            '''UPDATE incoming_channels SET added_ms=(
+            SELECT first_ms FROM import_dates WHERE kind=? AND id=incoming_channels.id
+          ) WHERE added_ms IS NULL''',
+            [kind.name],
+          );
+        }
         // Temporarily move positions out of the incoming range so swaps
         // never collide. Upserts retain the identities of returning rows.
         for (final entry in _schemas.entries) {
@@ -957,7 +1124,7 @@ final class _SqliteStore implements LocalDatabase {
               .map((column) => 'src.$column=$table.$column')
               .join(' AND ');
           final update = switch (table) {
-            'channels' => ', title=excluded.title,artwork=excluded.artwork,summary=excluded.summary,rating=excluded.rating,year=excluded.year,added=excluded.added,format=excluded.format,guide_id=excluded.guide_id,numeric_id=excluded.numeric_id',
+            'channels' => ', title=excluded.title,artwork=excluded.artwork,summary=excluded.summary,rating=excluded.rating,year=excluded.year,added=excluded.added,format=excluded.format,guide_id=excluded.guide_id,numeric_id=excluded.numeric_id,added_ms=excluded.added_ms',
             'provider_groups' => ', title=excluded.title',
             _ => '',
           };
@@ -996,6 +1163,11 @@ final class _SqliteStore implements LocalDatabase {
       }),
     );
     _pending = null;
+    _cataloguePublished();
+  }
+
+  void _cataloguePublished() {
+    progress.recheckAccess();
     _events.add(DatabaseChange.catalogue);
   }
 
@@ -1115,6 +1287,7 @@ final class _SqliteStore implements LocalDatabase {
         }
       }),
     );
+    if (change == GroupChange.hide) progress.recheckAccess();
     _events.add(DatabaseChange.groups);
   }
 
@@ -1161,26 +1334,53 @@ final class _SqliteStore implements LocalDatabase {
     final total = count(kind);
     if (total == null) return null;
     return _storage(() {
-      final where = _filter(LibraryPage(kind, group: group));
-      if (where == '1') return total;
-      return _db.select(
-            'SELECT COUNT(*) n FROM channels c WHERE c.kind=? AND $where',
-            [
-              kind.name,
-              if (group != null && group != LibraryPage.favourites) group,
-            ],
-          ).single['n']
+      final page = LibraryPage(kind, group: group);
+      final grouped = group != null && group != LibraryPage.favourites;
+      final source = grouped
+          ? groupedSource(
+              includeHidden: false,
+              restricted: hasProtection || resetPending,
+            )
+          : _filter(page);
+      if (!grouped && source == '1') return total;
+      final from = grouped ? source : 'channels c WHERE c.kind=? AND $source';
+      return _db.select('SELECT COUNT(*) n FROM $from', [
+            kind.name,
+            if (grouped) group,
+          ]).single['n']
           as int;
     });
   }
 
   @override
+  late final LibrarySearchIndex search = _SqlSearch(this);
+
+  @override
+  ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group}) =>
+      _liveChannel(this, id, lookup, group);
+
+  @override
   List<ListingRow> listings(LibraryPage page) {
     _check();
     return _storage(() {
+      // Start with the saved keys. An empty or sparse favourites shelf
+      // must not walk the entire catalogue on every local invalidation.
+      final grouped =
+          page.group != null && page.group != LibraryPage.favourites;
+      final source = grouped
+          ? groupedSource(
+              includeHidden: page.includeHidden,
+              restricted: hasProtection || resetPending,
+            )
+          : page.group == LibraryPage.favourites
+          ? '''favourites f CROSS JOIN channels c ON c.kind=f.kind AND c.id=f.id
+             WHERE f.kind=? AND $_allowed'''
+          : 'channels c WHERE c.kind=? AND ${_filter(page)}';
       final rows = _db.select(
-        '''
-        WITH slice AS (SELECT * FROM channels c WHERE c.kind=? AND ${_filter(page)} ORDER BY position LIMIT ? OFFSET ?)
+        grouped
+            ? groupedPageSql(source)
+            : '''
+        WITH slice AS (SELECT c.* FROM $source ORDER BY c.position LIMIT ? OFFSET ?)
         SELECT s.*,m.group_id FROM slice s LEFT JOIN memberships m
         ON s.kind=m.kind AND s.id=m.id ORDER BY s.position,m.position
       ''',
@@ -1247,6 +1447,47 @@ final class _SqliteStore implements LocalDatabase {
   }
 
   @override
+  Map<String, ChannelVideo> channelVideos(Set<String> ids) {
+    _check();
+    if (ids.isEmpty) return const {};
+    if (ids.length > ChannelPage.maximum) throw DatabaseFailure.invalid;
+    return _storage(() {
+      final parameters = List.filled(ids.length, '?').join(',');
+      final rows = _db.select('''
+        SELECT v.* FROM channel_video v JOIN channels c ON c.id=v.id
+        WHERE c.kind='live' AND v.id IN ($parameters) AND $_playable
+      ''', ids.toList());
+      return {
+        for (final row in rows)
+          row['id'] as String: (
+            codec: row['codec'] == null
+                ? null
+                : ChannelCodec.values.byName(row['codec'] as String),
+            width: row['width'] as int?,
+            height: row['height'] as int?,
+            fps: row['fps'] as double?,
+          ),
+      };
+    });
+  }
+
+  @override
+  void observeChannel(String id, ChannelVideo video) {
+    validateChannelVideo(video);
+    if (!containsListing(LibraryKey(LibraryKind.live, id))) return;
+    _storage(() {
+      _db.execute(_upsertChannelVideo, [
+        id,
+        video.codec?.name,
+        video.width,
+        video.height,
+        video.fps,
+      ]);
+      if (_db.updatedRows != 0) _events.add(DatabaseChange.guide);
+    });
+  }
+
+  @override
   bool isSaved(LibraryKey key) {
     _check();
     return _storage(
@@ -1270,7 +1511,10 @@ final class _SqliteStore implements LocalDatabase {
             : 'DELETE FROM favourites WHERE kind = ? AND id = ?',
         [key.kind.name, key.id],
       );
-      if (_db.updatedRows != 0) _events.add(DatabaseChange.favourites);
+      if (_db.updatedRows != 0) {
+        if (!enabled) progress.recheckAccess();
+        _events.add(DatabaseChange.favourites);
+      }
     });
   }
 
@@ -1292,14 +1536,18 @@ final class _SqliteStore implements LocalDatabase {
           'guide_mapping',
           'guide_offsets',
           'guide_stations',
+          'guide_search',
           'guide_entries',
           'guide_sources',
           'movie_extras',
           'episodes',
           'series_cache',
+          'watch_progress',
+          'import_dates',
         ]) {
           _db.execute('DELETE FROM $table');
         }
+        _db.execute('DELETE FROM channel_video');
         _db.execute('DELETE FROM favourites');
         if (keepPending)
           _db.execute(
@@ -1307,6 +1555,7 @@ final class _SqliteStore implements LocalDatabase {
           );
       }),
     );
+    progress.invalidate();
     _events.add(DatabaseChange.reset);
   }
 
@@ -1317,8 +1566,18 @@ final class _SqliteStore implements LocalDatabase {
       _guide?.rollback();
       _pending?.rollback();
     } finally {
+      progress.invalidate();
       _events.close();
-      _storage(_db.close);
+      _storage(() {
+        try {
+          for (final query in _guideReads.values) {
+            query.close();
+          }
+        } finally {
+          _guideReads.clear();
+          _db.close();
+        }
+      });
     }
   }
 }

@@ -44,10 +44,10 @@ void main() {
       final vault = fake.open(VaultAccount.generate());
       final store = SecureProtection(db, vault);
       fake.failure = VaultFailure.denied;
-      await expectLater(store.configured(), throwsA(VaultFailure.denied));
+      await expectLater(store.configured(), throwsA(PinCause.denied));
       fake.failure = null;
       store.protect((family: Family.series, id: 'abc'), enabled: true);
-      await expectLater(store.configured(), throwsA(VaultFailure.missing));
+      await expectLater(store.configured(), throwsA(PinCause.missing));
       db.close();
       vault.close();
     },

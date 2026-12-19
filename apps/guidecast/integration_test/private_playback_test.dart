@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:catalogue_data/catalogue_data.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
+import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
 import 'package:test/test.dart';
 
@@ -13,6 +14,17 @@ import 'private_playback_fixture.dart' show alternateHost, simulatedHost;
 const _head = '0000000000000000000000000000000000000000';
 
 void main() {
+  test('output failure categories remain distinct and contain no raw text', () {
+    final causes = PlayerFailure.values.where(
+      (cause) => cause.name.startsWith('video'),
+    );
+    expect(causes, hasLength(7));
+    for (final cause in causes) {
+      expect(playbackFailure(cause, false).name, cause.name);
+      expect(playbackFailure(cause, null).name, cause.name);
+    }
+    expect(playbackFailure(PlayerFailure.decode, false), Outcome.seekCommand);
+  });
   final executable = File(
     '../../build/private-fixture/bundle/bin/private_playback_fixture',
   ).absolute.path;
@@ -83,6 +95,7 @@ void main() {
   final seriesLookups = <String?>[];
   (String, String)? metadataError;
   late int auth, hits, streams, ranges, initialRanges;
+  late Map<String, Object?> Function(int attempt) activity;
   late Completer<void> opened;
 
   setUp(() async {
@@ -107,6 +120,7 @@ void main() {
     metadataError = null;
     auth = hits = streams = ranges = initialRanges = 0;
     opened = Completer<void>();
+    activity = (_) => {'active_cons': 0};
     server.listen((request) async {
       hits++;
       final reply = request.response;
@@ -178,6 +192,10 @@ void main() {
                 when mode == 'malformed' ||
                     mode == 'preTuneMalformed' && auth == 2 =>
               'fixture-invalid-body',
+            null
+                when mode == 'underflow' ||
+                    mode == 'preTuneUnderflow' && auth == 2 =>
+              '{"user_info":{"auth":1,"status":"Active","active_cons":1e-500}}',
             null => jsonEncode({
               'message': 'fixture-auth-message',
               'user_info': {
@@ -185,11 +203,7 @@ void main() {
                     ? 0
                     : 1,
                 'status': mode == 'expired' ? 'Expired' : 'Active',
-                if (mode != 'unknown')
-                  'active_cons':
-                      (mode == 'busy' || mode == 'becameBusy' && auth == 2)
-                      ? 1
-                      : 0,
+                ...activity(auth),
               },
             }),
             'get_live_streams' =>
@@ -222,6 +236,13 @@ void main() {
         } else {
           expect(auth, 2);
           streams++;
+          expect(request.headers.value('cookie') == null, isTrue);
+          expect(request.headers.value('authorization') == null, isTrue);
+          expect(request.headers.value('referer') == null, isTrue);
+          expect(
+            request.headers.value('accept-encoding') == 'identity',
+            isTrue,
+          );
           if (!opened.isCompleted) opened.complete();
           if (mode == 'hold') return;
           final rangeRedirect =
@@ -302,6 +323,20 @@ void main() {
                 ? 403
                 : 503;
             reply.write('fixture-body');
+          } else if (mode == 'live404' || mode == 'live415') {
+            reply.statusCode = mode == 'live404' ? 404 : 415;
+            reply.write('fixture-private');
+          } else if (mode == 'badHeader') {
+            reply.write('fixture-private');
+          } else if (mode == 'tooLarge') {
+            reply.write('x' * (1024 * 1024 + 1));
+          } else if (mode == 'master' || mode == 'feature') {
+            reply.write('#EXTM3U\n');
+            reply.write(
+              mode == 'master'
+                  ? '#EXT-X-STREAM-INF:fixture-private\n'
+                  : '#fixture-private\n',
+            );
           } else if (path.endsWith('7.m3u8')) {
             reply.write(
               '#EXTM3U\n#EXT-X-TARGETDURATION:8\n#EXTINF:8,\n/part.ts\n#EXT-X-ENDLIST\n',
@@ -399,6 +434,7 @@ void main() {
     int status,
     Outcome expected, {
     String? redirect,
+    String? unsupported,
   }) async {
     final raw = process.stdout.transform(utf8.decoder).join();
     final errors = process.stderr.transform(utf8.decoder).join();
@@ -446,7 +482,8 @@ void main() {
     expect(data['revision'], _head);
     expect(data['case'], env['GUIDECAST_PLAYBACK_CASE']);
     if (redirect != null) expect(expected, Outcome.blockedRedirect);
-    expect(data['result'], redirect ?? expected.name);
+    if (unsupported != null) expect(expected, Outcome.unsupported);
+    expect(data['result'], unsupported ?? redirect ?? expected.name);
     expect(data['cleanup'], isTrue);
     for (final key in ['decoded', 'advanced', 'audio']) {
       expect(data[key], isA<bool>());
@@ -694,16 +731,62 @@ void main() {
     });
   }
 
-  for (final scenario in ['unknown', 'busy', 'becameBusy', 'empty']) {
-    test('no stream on $scenario', () async {
-      mode = scenario;
-      await verify(await start(), 77, switch (mode) {
-        'empty' => Outcome.missingMedia,
-        _ => Outcome.busy,
-      });
+  test('no stream on empty catalogue', () async {
+    mode = 'empty';
+    await verify(await start(), 77, Outcome.missingMedia);
+    expect(streams, 0);
+    expect(auth, 1);
+  });
+
+  test('unavailable lock fails before sign-in', () async {
+    await Directory('${home.path}/.guidecast-playback.lock').create();
+    await verify(await start(), 77, Outcome.localLockUnavailable);
+    expect(hits, 0);
+  });
+
+  for (final preTune in [false, true]) {
+    final stage = preTune ? 'preTune' : 'initial';
+    final attempt = preTune ? 2 : 1;
+    final invalid = preTune
+        ? Outcome.preTuneActivityInvalid
+        : Outcome.initialActivityInvalid;
+    test('$stage rejects JSON numeric underflow before streaming', () async {
+      mode = preTune ? 'preTuneUnderflow' : 'underflow';
+      await verify(await start(), 77, invalid);
+      expect(auth, attempt);
       expect(streams, 0);
-      expect(auth, mode == 'becameBusy' ? 2 : 1);
     });
+    for (final (label, value, expected) in <(String, Object?, Outcome)>[
+      (
+        'absent',
+        null,
+        preTune
+            ? Outcome.preTuneActivityMissing
+            : Outcome.initialActivityMissing,
+      ),
+      ('null', null, invalid),
+      ('negative', -1, invalid),
+      ('fraction', 0.25, invalid),
+      ('nonnumeric', 'fixture-private', invalid),
+      ('underflow', '1e-500', invalid),
+      ('hex', '0x0', invalid),
+      ('wrong type', false, invalid),
+      (
+        'another active client',
+        '1.0',
+        preTune ? Outcome.preTuneActivityActive : Outcome.initialActivityActive,
+      ),
+    ]) {
+      test('$stage activity stops without retry on $label', () async {
+        activity = (number) => number < attempt
+            ? {'active_cons': '0.0'}
+            : {if (label != 'absent') 'active_cons': value};
+        await verify(await start(), 77, expected);
+        expect(streams, 0);
+        expect(auth, attempt);
+        if (!preTune) expect(hits, 1);
+      });
+    }
   }
   test('redirect diagnostics require consistent fixed categories', () {
     for (final (stage, reason) in [
@@ -783,6 +866,27 @@ void main() {
       expect(streams, count);
     });
   }
+  for (final (scenario, code) in [
+    ('live404', 'response.http404'),
+    ('live415', 'response.http415'),
+    ('badHeader', 'manifest.invalidHeader'),
+    ('tooLarge', 'manifest.oversized'),
+    ('master', 'manifest.masterPlaylist'),
+    ('feature', 'manifest.unknownFeature'),
+  ]) {
+    test('isolated HLS single request and fixed result $scenario', () async {
+      mode = scenario;
+      env['GUIDECAST_PLAYBACK_CASE'] = 'liveHls';
+      await verify(
+        await start(),
+        1,
+        Outcome.unsupported,
+        unsupported: 'unsupported.hls.open.$code',
+      );
+      expect(auth, 2);
+      expect(streams, 1);
+    });
+  }
   for (final scenario in ['limit', 'denied', 'failure']) {
     test('one attempt on $scenario', () async {
       mode = scenario;
@@ -800,7 +904,9 @@ void main() {
     final first = await start();
     addTearDown(() => first.kill());
     await opened.future.timeout(const Duration(seconds: 8));
-    await verify(await start(), 77, Outcome.busy);
+    final before = hits;
+    await verify(await start(), 77, Outcome.localLockBusy);
+    expect(hits, before);
     expect(streams, 1);
     first.kill(ProcessSignal.sigterm);
     await verify(first, 1, Outcome.cancelled);
@@ -925,6 +1031,7 @@ void main() {
   final cases = <(String, String)>[
     for (final which in ['liveHls', 'liveTs', 'movie', 'episode'])
       (which, 'normal'),
+    ('liveTs', 'delayedCounter'),
     ('episodeMkv', 'selectSecond'),
     for (final which in ['movieHandoff', 'episodeHandoff'])
       (which, 'directOnly'),
@@ -1010,6 +1117,19 @@ void main() {
           _ => null,
         },
       );
+      if (scenario == 'delayedCounter') {
+        // The first process passed and released the lock. Model a count
+        // update that has yet to reach the next process at sign-in.
+        expect(auth, 2);
+        expect(streams, 1);
+        final propagated = Completer<void>();
+        activity = (_) => {'active_cons': propagated.isCompleted ? 0 : 1};
+        await verify(await start(), 77, Outcome.initialActivityActive);
+        expect(auth, 3);
+        expect(streams, 1);
+        propagated.complete();
+        return;
+      }
       if (expected == Outcome.blockedRedirect) {
         expect(auth, 2);
         expect(streams, switch (scenario) {

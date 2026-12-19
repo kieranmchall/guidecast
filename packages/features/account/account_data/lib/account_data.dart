@@ -7,7 +7,7 @@ import 'package:vault_core/vault_core.dart';
 
 /// Validation owns a temporary policy-scoped client. Only a validated login
 /// may establish the active policy. Restoring it never contacts a provider.
-final class XtreamAccounts implements AccountRepository {
+final class XtreamAccounts implements AccountRepository, AccountChanges {
   XtreamAccounts(this._vault, this._connect, {required DateTime Function() now})
     : _now = now;
   final CredentialVault _vault;
@@ -46,6 +46,7 @@ final class XtreamAccounts implements AccountRepository {
       _recovering = false;
       return true;
     } on VaultFailure catch (error) {
+      _retire();
       if (error == VaultFailure.denied || error == VaultFailure.inaccessible) {
         _recovering = true;
         throw SignInFailure.accessDenied;
@@ -116,30 +117,7 @@ final class XtreamAccounts implements AccountRepository {
     try {
       final saved = _recovering ? await _savedLogin(login) : null;
       if (_pending != client) throw SignInFailure.cancelled;
-      final target = login.server.replace(
-        path: '${login.server.path}/player_api.php',
-        queryParameters: {
-          'username': login.username,
-          'password': login.password,
-        },
-      );
-      final (bool?, bool) activity;
-      final call = client.send(NetworkRequest(target));
-      try {
-        final reply = await call.response;
-        if (reply.status == 401 || reply.status == 403)
-          throw SignInFailure.rejected;
-        if (reply.status != 200) throw SignInFailure.unreachable;
-        final body = BytesBuilder(copy: false);
-        await for (final bytes in reply.bytes) {
-          if (body.length + bytes.length > _accountLimit)
-            throw SignInFailure.malformed;
-          body.add(bytes);
-        }
-        activity = _validate(body.takeBytes());
-      } finally {
-        call.cancel();
-      }
+      final activity = await _check(client, login);
       if (_pending != client) throw SignInFailure.cancelled;
       if (saved != null) {
         final current = await _savedLogin(login);
@@ -188,6 +166,188 @@ final class XtreamAccounts implements AccountRepository {
     }
   }
 
+  Future<(bool?, bool)> _check(
+    NetworkClient client,
+    ProviderLogin login,
+  ) async {
+    final target = login.server.replace(
+      path: '${login.server.path}/player_api.php',
+      queryParameters: {'username': login.username, 'password': login.password},
+    );
+    final (bool?, bool) activity;
+    final call = client.send(NetworkRequest(target));
+    try {
+      final reply = await call.response;
+      if (reply.status == 401 || reply.status == 403)
+        throw SignInFailure.rejected;
+      if (reply.status != 200) throw SignInFailure.unreachable;
+      final body = BytesBuilder(copy: false);
+      await for (final bytes in reply.bytes) {
+        if (body.length + bytes.length > _accountLimit)
+          throw SignInFailure.malformed;
+        body.add(bytes);
+      }
+      activity = _validate(body.takeBytes());
+    } finally {
+      call.cancel();
+    }
+    return activity;
+  }
+
+  EditIssue _vaultIssue(VaultFailure error, {bool writing = false}) =>
+      switch (error) {
+        VaultFailure.inaccessible =>
+          writing ? EditIssue.writeInaccessible : EditIssue.readInaccessible,
+        VaultFailure.denied =>
+          writing ? EditIssue.writeDenied : EditIssue.readDenied,
+        VaultFailure.missing =>
+          writing ? EditIssue.writeMissing : EditIssue.missing,
+        VaultFailure.invalid =>
+          writing ? EditIssue.writeInvalid : EditIssue.invalidRecord,
+        VaultFailure.cleanupRequired =>
+          writing ? EditIssue.writeCleanup : EditIssue.cleanup,
+        VaultFailure.closed =>
+          writing ? EditIssue.writeClosed : EditIssue.closed,
+        VaultFailure.failed =>
+          writing ? EditIssue.writeFailed : EditIssue.readFailed,
+      };
+
+  Future<ProviderCredentials> _currentLogin() async {
+    try {
+      return await _vault.read(VaultKey.login);
+    } on VaultFailure catch (failure) {
+      throw _vaultIssue(failure);
+    } catch (_) {
+      throw EditIssue.readUnknown;
+    }
+  }
+
+  void _retire() {
+    _active = null;
+    _library = null;
+    _reportedConnections = false;
+    _connectionInUse = null;
+  }
+
+  @override
+  Future<void> signOut({
+    required void Function() committing,
+    required ClearAccount clear,
+  }) async {
+    if (_writing || _recovering || _active == null) throw EditIssue.cancelled;
+    final saved = await _currentLogin();
+    if (_writing || saved.library?.id != _library?.id) throw EditIssue.changed;
+    committing();
+    _writing = true;
+    try {
+      cancel();
+      _retire();
+      await clear();
+    } finally {
+      _writing = false;
+    }
+  }
+
+  @override
+  Future<AccountChange> change(
+    ProviderLogin login, {
+    required String? approvedOrigin,
+    required Future<bool> Function() confirmReplacement,
+    required bool Function() current,
+    required void Function() committing,
+    required ClearAccount clear,
+  }) async {
+    if (_writing || _recovering || _active == null || !current()) {
+      throw EditIssue.cancelled;
+    }
+    if (login.insecureOrigin != approvedOrigin) throw EditIssue.redirect;
+    cancel();
+    final policy = _policy(login);
+    final client = _pending = _connect(policy);
+    void guard() {
+      if (_pending != client || !current()) throw EditIssue.cancelled;
+    }
+
+    try {
+      final saved = await _currentLogin();
+      guard();
+      if (saved.library?.id != _library?.id) throw EditIssue.changed;
+      final ProviderLogin former;
+      try {
+        former = Login(saved.server, saved.username, saved.password).validate();
+      } on SignInFailure {
+        throw EditIssue.invalidRecord;
+      }
+      final replace =
+          former.server != login.server || former.username != login.username;
+      final activity = await _check(client, login);
+      guard();
+      if (replace && !await confirmReplacement()) throw EditIssue.cancelled;
+      guard();
+      final original = await _currentLogin();
+      guard();
+      if (original.server != saved.server ||
+          original.username != saved.username ||
+          original.password != saved.password ||
+          original.library?.id != saved.library?.id)
+        throw EditIssue.changed;
+
+      final library = replace ? VaultAccount.generate() : saved.library;
+      final candidate = ProviderCredentials(
+        login.server.toString(),
+        login.username,
+        login.password,
+        library: library,
+      );
+      committing();
+      _writing = true;
+      try {
+        if (replace) {
+          _retire();
+          await clear();
+        }
+        if (replace || saved.password != login.password) {
+          try {
+            await _vault.replace(candidate);
+          } on VaultFailure catch (failure) {
+            throw _vaultIssue(failure, writing: true);
+          } catch (_) {
+            throw EditIssue.writeUnknown;
+          }
+        }
+        _active = policy;
+        _library = library;
+        _connectionInUse = activity.$1;
+        _reportedConnections = activity.$2;
+        return replace ? AccountChange.replaced : AccountChange.rotated;
+      } finally {
+        _writing = false;
+      }
+    } on NetworkFailure catch (error) {
+      // Closing the attempt also closes its client. Explicit cancellation
+      // supersedes a transport error arriving after its scope was retired.
+      guard();
+      throw switch (error) {
+        NetworkFailure.tls => EditIssue.certificate,
+        NetworkFailure.refused => EditIssue.redirect,
+        NetworkFailure.cancelled => EditIssue.cancelled,
+        NetworkFailure.closed => EditIssue.clientClosed,
+        NetworkFailure.offline => EditIssue.offline,
+        NetworkFailure.timeout => EditIssue.timeout,
+        NetworkFailure.interrupted => EditIssue.interrupted,
+        NetworkFailure.invalidResponse => EditIssue.invalidResponse,
+      };
+    } on EditIssue {
+      rethrow;
+    } on SignInFailure {
+      rethrow;
+    } catch (_) {
+      throw EditIssue.verification;
+    } finally {
+      if (_pending == client) cancel();
+    }
+  }
+
   @override
   void cancel() {
     _pending?.close();
@@ -224,7 +384,16 @@ final class XtreamAccounts implements AccountRepository {
         }
       }
       if (!info.containsKey('active_cons')) return (false, false);
-      final count = num.tryParse(info['active_cons'].toString());
+      // Never let a malformed string (including an exponent that rounds
+      // down to zero) provide evidence of an idle account.
+      final value = info['active_cons'];
+      if (value is String && !RegExp(r'^[0-9]+(?:\.0+)?$').hasMatch(value)) {
+        return (null, true);
+      }
+      // JSON decoding loses the original spelling of a floating-point
+      // zero. It may have been a nonzero count below double precision.
+      if (value is double && value == 0) return (null, true);
+      final count = num.tryParse(value.toString());
       if (count == null || !count.isFinite || count < 0 || count % 1 != 0) {
         return (null, true);
       }

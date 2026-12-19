@@ -10,10 +10,11 @@ final class _Move extends _Intent {
 }
 
 final class _Point extends _Intent {
-  _Point(this.epoch, this.id, this.at);
+  _Point(this.epoch, this.id, this.at, this.liveSlot);
   final Object epoch;
   final String id;
   final DateTime at;
+  final GuideSlot? liveSlot;
 }
 
 final class _Activate extends _Intent {
@@ -54,6 +55,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
   bool _closed = false;
   Object _epoch = Object();
   final _pending = <String, Object>{};
+  final _missingLogos = <String>{};
   void _send(_Intent event) {
     if (!_closed) add(event);
   }
@@ -61,6 +63,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
   void _reload() {
     _epoch = Object();
     _pending.clear();
+    _missingLogos.clear();
     _send(_Refresh());
   }
 
@@ -86,6 +89,12 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
       if (previous == null ||
           !previous.channels.any((row) => row.id == event.id))
         return;
+      // A row starts with a fallback. An absent logo needs no new
+      // projection or access checks for every other visible channel.
+      if (event.bytes == null) {
+        _missingLogos.add(event.id);
+        return;
+      }
       emit((
         view: previous,
         logos: Map.unmodifiable({...state.logos, event.id: event.bytes}),
@@ -104,12 +113,14 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
       };
       final visible = view.channels.map((channel) => channel.id).toSet();
       _pending.removeWhere((id, _) => !visible.contains(id));
+      if (event is _Refresh) _missingLogos.clear();
+      _missingLogos.removeWhere((id) => !visible.contains(id));
       final logos = <String, Uint8List?>{};
       for (final channel in view.channels) {
         final id = channel.id;
         if (event is! _Refresh && state.logos.containsKey(id)) {
           logos[id] = state.logos[id];
-        } else if (!_pending.containsKey(id)) {
+        } else if (!_pending.containsKey(id) && !_missingLogos.contains(id)) {
           // Returning to a recently evicted channel must not accept its
           // original, cancelled image request.
           final request = _pending[id] = Object();
@@ -117,6 +128,17 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
         }
       }
       emit((view: view, logos: Map.unmodifiable(logos), failed: false));
+      // Clicking an unfocused current cell is already a tune request.
+      // Revalidate the displayed interval after reading the new selection.
+      if (event case _Point(:final id, liveSlot: final slot?)) {
+        if (view.channel == id &&
+            view.live &&
+            view.selected?.from == slot.from &&
+            view.selected?.until == slot.until &&
+            view.selected?.show?.title == slot.show?.title) {
+          _activate(view, true);
+        }
+      }
       // Handle activation after queued movement. A refresh that replaced
       // the channel or show must never activate a different item.
       if (event is _Activate &&
@@ -158,7 +180,11 @@ class ScheduleBrowser extends StatefulWidget {
   const ScheduleBrowser({
     super.key,
     required this.window,
+    this.initialSlot,
+    this.exitToLibrary,
+    this.startInPreview = false,
     this.preview,
+    this.openPreview,
     this.corrections,
     required this.navigation,
     this.notice,
@@ -167,7 +193,11 @@ class ScheduleBrowser extends StatefulWidget {
     this.favourite,
   });
   final WatchGuideWindow window;
+  final void Function()? exitToLibrary;
+  final bool startInPreview;
+  final ({String id, DateTime at})? initialSlot;
   final GcVideoSurface? preview;
+  final ({Object generation, void Function() open})? openPreview;
   final CorrectSchedule? corrections;
   final bool Function(String id) allowed;
   final Widget Function(String id, String title, {required bool compact})?
@@ -181,6 +211,7 @@ class ScheduleBrowser extends StatefulWidget {
 
 class _BrowserState extends State<ScheduleBrowser> {
   final _grid = FocusNode();
+  bool _entered = false, _available = false;
   late final _ScheduleBloc _bloc;
   final _closeDetails = FocusNode();
 
@@ -211,7 +242,12 @@ class _BrowserState extends State<ScheduleBrowser> {
   @override
   void initState() {
     super.initState();
-    widget.window.returnToNow();
+    final slot = widget.initialSlot;
+    if (slot == null) {
+      widget.window.returnToNow();
+    } else {
+      widget.window.startAt(slot.id, slot.at);
+    }
     widget.navigation._back = _back;
     _bloc = _ScheduleBloc(widget.window, _activate);
   }
@@ -267,6 +303,19 @@ class _BrowserState extends State<ScheduleBrowser> {
     return BlocConsumer<_ScheduleBloc, _GridState>(
       bloc: bloc,
       listener: (_, state) {
+        if (widget.exitToLibrary != null) {
+          final view = state.view;
+          final row = view?.current;
+          final visible = row != null && widget.allowed(row.id);
+          // Restore keyboard Back when the unavailable-state button leaves.
+          if (visible && !_available) GcFocus.afterLayout(_grid);
+          _available = visible;
+          // Consume the explicit Home preview request exactly once. A
+          // failed first read, later refresh or relock must not retune.
+          if (!_entered && widget.startInPreview && visible)
+            _activate(view!, true);
+          _entered = true;
+        }
         if (_editing != state.view?.channel) _editing = null;
         if (_detailChannel != state.view?.channel) _detailChannel = null;
       },
@@ -278,6 +327,23 @@ class _BrowserState extends State<ScheduleBrowser> {
         }
 
         final current = view?.current;
+        final exit = widget.exitToLibrary;
+        if (exit != null &&
+            view != null &&
+            (current == null || !widget.allowed(current.id))) {
+          return GcForm(
+            children: [
+              const GcStatus(message: 'This listing is no longer available.'),
+              GcButton(
+                label: widget.startInPreview
+                    ? 'Back to Home'
+                    : 'Back to Search',
+                autofocus: true,
+                onPressed: exit,
+              ),
+            ],
+          );
+        }
         if (view != null &&
             view.channels.any((row) => !widget.allowed(row.id))) {
           return const GcStatus(message: 'Updating visible channels…');
@@ -349,6 +415,7 @@ class _BrowserState extends State<ScheduleBrowser> {
         } catch (_) {
           return const GcStatus(message: 'Updating visible channels…');
         }
+        final previewAction = widget.openPreview;
         return GcTimeline(
           focusNode: _grid,
           start: data.from,
@@ -358,6 +425,12 @@ class _BrowserState extends State<ScheduleBrowser> {
           synopsis: data.selected?.show?.description,
           notice: widget.notice,
           preview: widget.preview,
+          openPreview: previewAction == null
+              ? null
+              : (
+                  key: ValueKey(previewAction.generation),
+                  open: previewAction.open,
+                ),
           favourite: widget.favourite?.call(
             current.id,
             current.label,
@@ -365,7 +438,7 @@ class _BrowserState extends State<ScheduleBrowser> {
           ),
           detailsPanel: details,
           returnToNow: () => move(GuideDirection.now),
-          returnToGroups: _back,
+          returnToGroups: widget.exitToLibrary ?? _back,
           details: () => bloc._send(_Activate(epoch, watch: false)),
           up: previous ? () => move(GuideDirection.up) : null,
           down: next ? () => move(GuideDirection.down) : null,
@@ -380,7 +453,9 @@ class _BrowserState extends State<ScheduleBrowser> {
           rows: [
             for (final row in data.channels)
               GcTimeRow(
+                key: ValueKey((epoch, row.id)),
                 label: row.label,
+                quality: row.quality,
                 logo: state.logos[row.id],
                 cells: [
                   for (final slot in row.slots)
@@ -399,11 +474,16 @@ class _BrowserState extends State<ScheduleBrowser> {
                       selected:
                           row.id == data.channel && slot.contains(data.anchor),
                       unscheduled: slot.show == null,
+                      description: slot.show == null
+                          ? '${row.label} · No listings'
+                          : '${row.label} · ${slot.show!.title} · ${slot.show!.datedTime}',
+                      synopsis: slot.show?.description,
                       choose: () => bloc._send(
                         _Point(
                           epoch,
                           row.id,
                           slot.contains(data.now) ? data.now : slot.from,
+                          slot.contains(data.now) ? slot : null,
                         ),
                       ),
                     ),

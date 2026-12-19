@@ -280,7 +280,7 @@ typedef _Info = ({TitleDetails? details, bool busy, bool failed});
 enum _TitleAction { refresh, revoke }
 
 final class _TitleBloc extends Bloc<_TitleAction, _Info?> {
-  _TitleBloc(BrowseTitles titles, Listing movie)
+  _TitleBloc(BrowseTitles titles, Listing movie, {bool loadMissing = true})
     : super((details: titles.cached(movie), busy: false, failed: false)) {
     on<_TitleAction>((event, emit) async {
       if (event == _TitleAction.revoke) {
@@ -303,12 +303,13 @@ final class _TitleBloc extends Bloc<_TitleAction, _Info?> {
           emit((details: previous.details, busy: false, failed: true));
       }
     });
-    if (state?.details == null) add(_TitleAction.refresh);
+    if (loadMissing && state?.details == null) add(_TitleAction.refresh);
   }
 
   // Invalidate immediately even when the database cannot publish a relock.
   bool revoked = false;
   void revoke() {
+    if (revoked) return;
     revoked = true;
     if (!isClosed) add(_TitleAction.revoke);
   }
@@ -324,6 +325,7 @@ class CatalogueList extends StatelessWidget {
     this.details = const {},
     this.localDetail,
     this.playMovie,
+    this.viewingActions,
     this.canPlayEpisode,
     this.playEpisode,
     this.canPlay,
@@ -336,11 +338,32 @@ class CatalogueList extends StatelessWidget {
   final FocusNode back;
   final bool Function(Listing)? allowed;
   final Map<String, String> details;
-  final Future<void> Function(BuildContext, Listing, bool Function())?
+  final Widget Function(
+    Listing,
+    Episode?,
+    FocusNode?,
+    bool Function(),
+    void Function(bool),
+  )?
+  viewingActions;
+  final Future<void> Function(
+    BuildContext,
+    Listing,
+    bool Function(),
+    bool restart,
+  )?
   playMovie;
   final bool Function(Listing)? canPlay;
   final bool Function(Listing, Episode)? canPlayEpisode;
-  final Future<void> Function(BuildContext, Listing, Episode, bool Function())?
+  final Future<void> Function(
+    BuildContext,
+    Listing,
+    Episode,
+    bool Function(),
+    bool restart,
+    EpisodeWindow? Function(String currentId) following,
+    void Function(String selectedId) advanced,
+  )?
   playEpisode;
   final String? Function(String)? localDetail;
   final Widget Function(
@@ -421,137 +444,13 @@ class CatalogueList extends StatelessWidget {
               !accessible(item) ||
               !titles.visible(item))
             return;
-          if (bloc._openDetails != null) return;
-          var requested = false;
-          var removed = false;
-          final save = favourite?.call(
-            item.id.providerId,
-            item.title,
-            compact: false,
-            afterRemoval: () => removed = true,
+          await _showDetails(
+            context,
+            item,
+            titles,
+            accessible,
+            loadMissing: true,
           );
-          final play = playMovie;
-          final info = bloc._openDetails = _TitleBloc(titles, item);
-          try {
-            await GcDetails.open(
-              context,
-              BlocBuilder<CatalogueBloc, LibraryState>(
-                bloc: bloc,
-                builder: (_, library) => BlocBuilder<_TitleBloc, _Info?>(
-                  bloc: info,
-                  builder: (dialog, state) {
-                    if (state == null ||
-                        info.revoked ||
-                        bloc.isClosed ||
-                        !titles.visible(item) ||
-                        !accessible(item))
-                      return GcStatus(
-                        message: shelf == Shelf.series
-                            ? 'This series is no longer available.'
-                            : 'This movie is no longer available.',
-                      );
-                    if (shelf == Shelf.series) {
-                      return _SeriesView(
-                        key: ValueKey(state.details?.seasons),
-                        item: item,
-                        favourite: save,
-                        supports: (episode) =>
-                            canPlayEpisode?.call(item, episode) == true,
-                        play: (episode) async {
-                          bool allowed() =>
-                              !info.revoked &&
-                              !bloc.isClosed &&
-                              accessible(item) &&
-                              titles.visible(item);
-                          if (allowed() && episode.id.series == item.id) {
-                            await playEpisode?.call(
-                              dialog,
-                              item,
-                              episode,
-                              allowed,
-                            );
-                          }
-                        },
-                        info: state,
-                        refresh: () => info.add(_TitleAction.refresh),
-                      );
-                    }
-                    final playable =
-                        play != null && canPlay?.call(item) == true;
-                    final d = state.details;
-                    final rating = d?.rating ?? item.rating;
-                    final facts = [
-                      d?.year ?? item.year,
-                      d?.duration,
-                      if (rating != null) 'Rating $rating',
-                    ].whereType<String>().join(' · ');
-                    return GcPanel(
-                      title: item.title,
-                      child: GcForm(
-                        children: [
-                          if (facts.isNotEmpty) GcStatus(message: facts),
-                          GcStatus(
-                            message:
-                                d?.summary ??
-                                item.summary ??
-                                'No synopsis available.',
-                          ),
-                          if (save != null) save,
-                          if (playable)
-                            GcButton(
-                              label: 'Play',
-                              autofocus: true,
-                              onPressed: () {
-                                if (requested ||
-                                    info.revoked ||
-                                    !accessible(item) ||
-                                    !titles.visible(item))
-                                  return;
-                                requested = true;
-                                GcTheatre.dismissDetails(dialog);
-                              },
-                            ),
-                          if (state.busy)
-                            const GcStatus(
-                              message: 'Loading movie details…',
-                              kind: GcStatusKind.loading,
-                            )
-                          else if (state.failed) ...[
-                            const GcStatus(
-                              message: 'Couldn’t update details. Showing saved information.',
-                            ),
-                            GcButton(
-                              label: 'Retry details',
-                              autofocus: !playable,
-                              kind: GcButtonKind.secondary,
-                              onPressed: () => info.add(_TitleAction.refresh),
-                            ),
-                          ],
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-            );
-          } finally {
-            bloc._openDetails = null;
-            unawaited(info.close());
-          }
-          if (removed && context.mounted) GcFocus.afterLayout(back);
-          if (requested &&
-              context.mounted &&
-              play != null &&
-              !info.revoked &&
-              !bloc.isClosed &&
-              accessible(item) &&
-              titles.visible(item)) {
-            await play(
-              context,
-              item,
-              () => !bloc.isClosed && accessible(item) && titles.visible(item),
-            );
-          }
         }
 
         return GcCollection(
@@ -619,4 +518,281 @@ class CatalogueList extends StatelessWidget {
       );
     },
   );
+
+  /// A local result can sit outside the current catalogue page. Its caller
+  /// must revalidate the exact hit. Stay local unless the user has selected
+  /// a shortcut that should fetch missing details as in the library.
+  Future<void> openSaved(
+    BuildContext context,
+    Listing item,
+    bool Function() current, {
+    bool loadMissing = false,
+    String? resumeEpisode,
+  }) async {
+    final titles = bloc.titles;
+    bool accessible(Listing item) {
+      try {
+        return current() && (allowed?.call(item) ?? false);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (titles == null ||
+        shelf == Shelf.live ||
+        item.id.shelf != shelf ||
+        !accessible(item))
+      return;
+    await _showDetails(
+      context,
+      item,
+      titles,
+      accessible,
+      loadMissing: loadMissing,
+      resumeEpisode: resumeEpisode,
+    );
+  }
+
+  Future<void> _showDetails(
+    BuildContext context,
+    Listing item,
+    BrowseTitles titles,
+    bool Function(Listing) accessible, {
+    required bool loadMissing,
+    String? resumeEpisode,
+  }) async {
+    if (bloc._openDetails != null) return;
+    var requested = false, restart = false;
+    var removed = false;
+    final save = favourite?.call(
+      item.id.providerId,
+      item.title,
+      compact: false,
+      afterRemoval: () => removed = true,
+    );
+    final play = playMovie;
+    final info = bloc._openDetails = _TitleBloc(
+      titles,
+      item,
+      loadMissing: loadMissing,
+    );
+    try {
+      await GcDetails.open(
+        context,
+        BlocBuilder<CatalogueBloc, LibraryState>(
+          bloc: bloc,
+          builder: (_, library) => BlocBuilder<_TitleBloc, _Info?>(
+            bloc: info,
+            builder: (dialog, state) {
+              if (state == null ||
+                  info.revoked ||
+                  bloc.isClosed ||
+                  (loadMissing && !titles.visible(item)) ||
+                  !accessible(item)) {
+                info.revoke();
+                return GcForm(
+                  children: [
+                    GcStatus(
+                      message: shelf == Shelf.series
+                          ? 'This series is no longer available.'
+                          : 'This movie is no longer available.',
+                    ),
+                    GcButton(
+                      label: 'Back',
+                      autofocus: true,
+                      onPressed: () => GcTheatre.dismissDetails(dialog),
+                    ),
+                  ],
+                );
+              }
+              bool allowed() =>
+                  !info.revoked &&
+                  !bloc.isClosed &&
+                  accessible(item) &&
+                  titles.visible(item);
+              void request(bool fromStart) {
+                if (requested || !allowed()) return;
+                requested = true;
+                restart = fromStart;
+                GcTheatre.dismissDetails(dialog);
+              }
+
+              if (shelf == Shelf.series) {
+                Future<void> playSelected(
+                  Episode episode,
+                  bool fromStart,
+                  void Function(String) advanced, {
+                  bool Function()? recheck,
+                }) async {
+                  final permitted = recheck ?? allowed;
+                  if (permitted() && episode.id.series == item.id) {
+                    await playEpisode?.call(
+                      dialog,
+                      item,
+                      episode,
+                      permitted,
+                      fromStart,
+                      (id) {
+                        if (!dialog.mounted || !allowed()) return null;
+                        final seasons = titles.cached(item)?.seasons;
+                        if (seasons == null) return null;
+                        return nextRegularEpisode(seasons, (
+                          series: item.id,
+                          providerId: id,
+                        ));
+                      },
+                      advanced,
+                    );
+                  }
+                }
+
+                // A direct resume has no season pages to pop through. Use
+                // the same history actions and playback path as the browser.
+                if (resumeEpisode != null) {
+                  Episode? find(TitleDetails? details) => details?.seasons
+                      ?.expand((season) => season.episodes)
+                      .where(
+                        (e) =>
+                            e.id.series == item.id &&
+                            e.id.providerId == resumeEpisode,
+                      )
+                      .firstOrNull;
+                  final episode = find(state.details);
+                  final actions = viewingActions;
+                  // Revalidate the exact episode on rebuild and immediately
+                  // before dispatch. The same ID may now have another title.
+                  bool valid() =>
+                      dialog.mounted &&
+                      allowed() &&
+                      episode == find(titles.cached(item));
+                  if (episode == null ||
+                      actions == null ||
+                      !valid() ||
+                      canPlayEpisode?.call(item, episode) != true) {
+                    return GcForm(
+                      children: [
+                        const GcStatus(
+                          message: 'This episode is no longer available.',
+                        ),
+                        GcButton(
+                          label: 'Back to Home',
+                          autofocus: true,
+                          onPressed: () => GcTheatre.dismissDetails(dialog),
+                        ),
+                      ],
+                    );
+                  }
+                  return GcPanel(
+                    title: item.title,
+                    child: GcForm(
+                      children: [
+                        GcStatus(message: _episodeLabel(episode)),
+                        actions(item, episode, null, valid, (restart) async {
+                          if (requested || !valid()) return;
+                          requested = true;
+                          await playSelected(
+                            episode,
+                            restart,
+                            (_) {},
+                            recheck: valid,
+                          );
+                          if (dialog.mounted) GcTheatre.dismissDetails(dialog);
+                        }),
+                      ],
+                    ),
+                  );
+                }
+                return _SeriesView(
+                  key: ValueKey(state.details?.seasons),
+                  item: item,
+                  favourite: save,
+                  supports: (episode) =>
+                      canPlayEpisode?.call(item, episode) == true,
+                  viewingActions: viewingActions,
+                  allowed: allowed,
+                  play: playSelected,
+                  info: state,
+                  refresh: () => info.add(_TitleAction.refresh),
+                );
+              }
+              final playable =
+                  play != null &&
+                  canPlay?.call(item) == true &&
+                  titles.visible(item);
+              final d = state.details;
+              final rating = d?.rating ?? item.rating;
+              final facts = [
+                d?.year ?? item.year,
+                d?.duration,
+                if (rating != null) 'Rating $rating',
+              ].whereType<String>().join(' · ');
+              return GcPanel(
+                title: item.title,
+                child: GcForm(
+                  children: [
+                    if (facts.isNotEmpty) GcStatus(message: facts),
+                    GcStatus(
+                      message:
+                          d?.summary ??
+                          item.summary ??
+                          'No synopsis available.',
+                    ),
+                    if (save != null) save,
+                    if (playable)
+                      viewingActions?.call(
+                            item,
+                            null,
+                            null,
+                            allowed,
+                            request,
+                          ) ??
+                          GcButton(
+                            label: 'Play',
+                            autofocus: true,
+                            onPressed: () => request(false),
+                          ),
+                    if (state.busy)
+                      const GcStatus(
+                        message: 'Loading movie details…',
+                        kind: GcStatusKind.loading,
+                      )
+                    else if (state.failed) ...[
+                      const GcStatus(
+                        message: 'Couldn’t update details. Showing saved information.',
+                      ),
+                      GcButton(
+                        label: 'Retry details',
+                        autofocus: !playable,
+                        kind: GcButtonKind.secondary,
+                        onPressed: () => info.add(_TitleAction.refresh),
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      );
+    } finally {
+      bloc._openDetails = null;
+      unawaited(info.close());
+    }
+    if (removed && context.mounted) GcFocus.afterLayout(back);
+    if (requested &&
+        shelf == Shelf.movies &&
+        context.mounted &&
+        play != null &&
+        !info.revoked &&
+        !bloc.isClosed &&
+        accessible(item) &&
+        titles.visible(item)) {
+      await play(
+        context,
+        item,
+        () => !bloc.isClosed && accessible(item) && titles.visible(item),
+        restart,
+      );
+    }
+  }
 }

@@ -38,6 +38,77 @@ final class ManageProtection {
     }
   }
 
+  /// Permission to edit the account never grants access to a group.
+  /// A background transition or relock retires even a completed PIN check.
+  bool Function() accountGuard() {
+    final generation = _generation;
+    return () => !_closed && _away == null && generation == _generation;
+  }
+
+  Future<Decision> authorizeAccount(String current) {
+    final valid = accountGuard();
+    if (_pending != null || !valid()) return Future.value(Decision.cancelled);
+    var step = PinStep.inspect;
+    PinFailure? failure;
+    Future<Decision> authorize() async {
+      try {
+        final required = await configured();
+        if (!valid()) return Decision.cancelled;
+        if (!required) return Decision.accepted;
+        final result = await _verify(
+          current,
+          () => !valid(),
+          checking: (value) => step = value,
+        );
+        if (!valid()) return Decision.cancelled;
+        if (result == Decision.accepted) {
+          step = PinStep.resetAttempts;
+          _store.record((failures: 0, retryAfter: null));
+        }
+        return result;
+      } catch (error) {
+        failure = PinFailure(
+          step,
+          error is PinCause ? error : PinCause.unknown,
+        );
+        return Decision.unavailable;
+      }
+    }
+
+    // Shutdown awaits the non-throwing drain. Only the account operation
+    // receives the redacted failure after the shared challenge is released.
+    final drain = _pending = authorize().whenComplete(() {
+      _pending = null;
+    });
+    return drain.then((result) {
+      if (failure case final issue?) throw issue;
+      return result;
+    });
+  }
+
+  Future<Decision> _verify(
+    String current,
+    bool Function() expired, {
+    void Function(PinStep)? checking,
+  }) async {
+    if (!validPin(current)) return Decision.invalid;
+    checking?.call(PinStep.attempts);
+    final attempts = _store.attempts;
+    if (attempts.retryAfter?.isAfter(now()) ?? false) return Decision.throttled;
+    checking?.call(PinStep.verify);
+    final valid = await _store.matches(current);
+    if (expired()) return Decision.cancelled;
+    if (!valid) {
+      final updated = failedAttempt(attempts.failures, now());
+      checking?.call(PinStep.recordFailure);
+      _store.record(updated);
+      return updated.retryAfter == null
+          ? Decision.incorrect
+          : Decision.throttled;
+    }
+    return Decision.accepted;
+  }
+
   Future<Decision> submit(
     Challenge request, {
     String current = '',
@@ -71,19 +142,8 @@ final class ManageProtection {
       if (action == Action.setPin) {
         if (await configured()) return Decision.unavailable;
       } else {
-        if (!validPin(current)) return Decision.invalid;
-        final attempts = _store.attempts;
-        if (attempts.retryAfter?.isAfter(now()) ?? false)
-          return Decision.throttled;
-        final valid = await _store.matches(current);
-        if (expired()) return Decision.cancelled;
-        if (!valid) {
-          final updated = failedAttempt(attempts.failures, now());
-          _store.record(updated);
-          return updated.retryAfter == null
-              ? Decision.incorrect
-              : Decision.throttled;
-        }
+        final result = await _verify(current, expired);
+        if (result != Decision.accepted) return result;
       }
       if (expired()) return Decision.cancelled;
       _store.record((failures: 0, retryAfter: null));

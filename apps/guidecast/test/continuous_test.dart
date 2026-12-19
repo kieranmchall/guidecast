@@ -8,7 +8,7 @@ import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart'
-    show Size, Scrollable, FocusManager, AppLifecycleState;
+    show Size, Offset, ValueKey, Scrollable, FocusManager, AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -417,6 +417,12 @@ void main() {
             expect(find.textContaining('1 h 38 min'), findsOneWidget);
             expect(find.text('Retry details'), findsNothing);
             await capture('movie_details');
+            await tester.tap(find.text('Mark watched'));
+            await tester.pumpAndSettle();
+            expect(db.progress.read(ProgressKey.movie('440'))!.watched, isTrue);
+            await tester.tap(find.text('Mark unwatched'));
+            await tester.pumpAndSettle();
+            expect(db.progress.read(ProgressKey.movie('440')), isNull);
             if (tv) {
               await tester.binding.handlePopRoute();
             } else {
@@ -481,6 +487,10 @@ void main() {
             expect(player.commands, ['open']);
             await tester.sendKeyEvent(choose);
             await tester.pump();
+            player.advance(
+              Duration.zero,
+              duration: const Duration(minutes: 48),
+            );
             await captureControls('episode_controls');
             await press(choose);
             expect(find.text('Resume'), findsOneWidget);
@@ -495,6 +505,23 @@ void main() {
             expect(tester.getCenter(selected), prior);
             await press(choose);
             expect(find.text('A day beside the sea.'), findsOneWidget);
+            expect(focused('Resume from 00:10'), isTrue);
+            expect(find.text('Start over'), findsOneWidget);
+            await press(choose);
+            expect(player.seeks.last, const Duration(seconds: 10));
+            await press(back);
+            await press(back);
+            expect(focused('Episode 10 · Journey'), isTrue);
+            await press(choose);
+            await tester.tap(find.text('Start over'));
+            await tester.pumpAndSettle();
+            expect(player.seeks, hasLength(2));
+            expect(player.commands.last, 'open');
+            await press(back);
+            await press(back);
+            player.commands.clear();
+            await press(choose);
+            expect(focused('Play episode'), isTrue);
             await press(back);
             await press(back);
             await press(choose);
@@ -657,13 +684,24 @@ void main() {
             : LogicalKeyboardKey.enter;
         await tester.sendKeyEvent(choose);
         await tester.pump();
+        player.advance(
+          const Duration(minutes: 37, seconds: 18),
+          duration: const Duration(hours: 2),
+        );
         await captureControls('movie_controls');
         expect(find.text('Resume'), findsNothing);
         await tester.sendKeyEvent(choose);
         await tester.pumpAndSettle();
         expect(find.text('Resume'), findsOneWidget);
-        await tester.tap(find.text('Forward 10 seconds'));
+        final track = tester.getRect(find.byKey(const ValueKey('seek-track')));
+        await tester.tapAt(track.centerLeft + Offset(track.width * .75, 0));
         await tester.pumpAndSettle();
+        const scene = Duration(hours: 1, minutes: 30);
+        expect(player.seeks.last, scene);
+        expect(player.commands, ['open']);
+        player.advance(scene, duration: const Duration(hours: 2));
+        await tester.pumpAndSettle();
+        expect(find.text('1:30:00'), findsOneWidget);
         await tester.tap(find.text('Resume'));
         await tester.pumpAndSettle();
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -686,12 +724,15 @@ void main() {
         await tester.tap(find.byType(GcVideoSlot));
         await tester.pumpAndSettle();
         expect(find.text('Pause'), findsOneWidget);
+        final beforeRetry = player.seeks.length;
         player.interrupt(PlayerFailure.decode);
         await tester.pumpAndSettle();
         expect(focused('Retry'), isTrue);
         await tester.sendKeyEvent(choose);
         await tester.pumpAndSettle();
         expect(player.commands, ['open', 'stop', 'open']);
+        expect(player.seeks, hasLength(beforeRetry + 1));
+        expect(player.seeks.last, scene);
         await tester.sendKeyEvent(choose);
         await tester.pumpAndSettle();
         expect(focused('Pause'), isTrue);
@@ -702,11 +743,17 @@ void main() {
         await tester.pumpAndSettle();
         expect(player.commands, ['open', 'stop', 'open', 'stop', 'open']);
         if (tv) {
+          player.advance(const Duration(seconds: 12));
+          await tester.pumpAndSettle();
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.hidden,
           );
           await tester.pump();
           expect(player.commands.last, 'stop');
+          expect(
+            db.progress.read(ProgressKey.movie('438'))!.position,
+            const Duration(seconds: 12),
+          );
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.resumed,
           );
