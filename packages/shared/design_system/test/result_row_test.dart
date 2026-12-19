@@ -24,6 +24,48 @@ final class _Programmes implements GcResultFeed {
 
 void main() {
   for (final tv in [false, true]) {
+    testWidgets('a complete shelf scrolls only on overflow, TV=$tv', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1440, 880);
+      addTearDown(tester.view.reset);
+      final memory = GcResultMemory();
+      final feed = _Programmes();
+      final fallback = FocusNode();
+      addTearDown(fallback.dispose);
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: GcPage(
+            title: 'Home',
+            body: GcShelf.paged(
+              key: const ValueKey('channels'),
+              title: 'Favourite channels',
+              fallback: fallback,
+              memory: memory,
+              posters: false,
+              complete: true,
+              count: 2,
+              card: feed.card,
+              reveal: feed.reveal,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(GcShelf), findsOneWidget);
+      expect(feed.ranges, isEmpty);
+      tester.view.physicalSize = const Size(420, 880);
+      await tester.pumpAndSettle();
+      expect(find.byType(GcResultRow), findsOneWidget);
+      expect(feed.ranges.last.$1, 0);
+      expect(feed.ranges.last.$2, lessThan(2));
+      tester.view.physicalSize = const Size(1440, 880);
+      await tester.pumpAndSettle();
+      expect(find.byType(GcShelf), findsOneWidget);
+      expect(find.byType(GcTile), findsNWidgets(2));
+    });
     testWidgets(
       'long programme row reports absolute ranges after scrolling and resize, TV=$tv',
       (tester) async {

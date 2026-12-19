@@ -175,6 +175,46 @@ class GcShelf extends StatefulWidget {
   final List<Widget> children;
   final FocusNode fallback;
 
+  /// Preserve the natural height and focus restoration of a complete shelf
+  /// that fits. Longer shelves share Search's lazily built, horizontal list.
+  static Widget paged({
+    required Key key,
+    required String title,
+    required FocusNode fallback,
+    required GcResultMemory memory,
+    required bool posters,
+    required bool complete,
+    required int count,
+    required Widget? Function(int index) card,
+    required void Function(int first, int last) reveal,
+  }) => LayoutBuilder(
+    key: key,
+    builder: (context, constraints) {
+      final roles = Roles.of(context);
+      final width = constraints.maxWidth;
+      final columns = posters
+          ? _posterColumns(width, roles)
+          : ((width + roles.cardGap) /
+                    (roles.shelfWidth(context, width) + roles.cardGap))
+                .round();
+      if (complete && count <= columns) {
+        memory._offset = browse.first.toDouble();
+        return GcShelf(
+          title: title,
+          fallback: fallback,
+          children: [for (var i = browse.first; i < count; i++) card(i)!],
+        );
+      }
+      return GcResultRow(
+        title: title,
+        memory: memory,
+        posters: posters,
+        programmes: !posters,
+        feed: _ShelfResults(count, card, reveal),
+      );
+    },
+  );
+
   /// A paged collection may choose a new selection outside the old page.
   /// Follow that choice only when the focused selection was removed.
   final Key? selectedKey;

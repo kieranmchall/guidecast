@@ -8,6 +8,16 @@ abstract interface class GcResultFeed {
   void Function(int first, int last) get reveal;
 }
 
+final class _ShelfResults implements GcResultFeed {
+  _ShelfResults(this.count, this.card, this.reveal);
+  @override
+  final int count;
+  @override
+  final Widget? Function(int index) card;
+  @override
+  final void Function(int first, int last) reveal;
+}
+
 /// One per result type and search edit. Keep only position across a
 /// catalogue refresh, never a widget, listing, query or image.
 final class GcResultMemory {
@@ -123,7 +133,7 @@ class _ResultRowState extends State<GcResultRow> {
                       if (card == null) return const SizedBox.shrink();
                       return Padding(
                         padding: EdgeInsetsDirectional.only(end: roles.cardGap),
-                        child: widget.programmes
+                        child: widget.programmes || widget.feed is _ShelfResults
                             ? Align(
                                 alignment: AlignmentDirectional.topStart,
                                 child: card,
