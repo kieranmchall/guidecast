@@ -901,6 +901,8 @@ void main() {
               'Audio focus denied. Stop other audio and retry. (FOCUS-DENIED)',
           OnDemandPhase.focusService: 'Audio service unavailable. Restart the TV and try again. (FOCUS-SERVICE)',
           OnDemandPhase.focusNative: 'The TV could not request audio focus. Restart Guidecast and retry. (FOCUS-NATIVE)',
+          OnDemandPhase.focusCleanupPending: 'Previous audio is stopping. Wait a moment and retry. (FOCUS-CLOSING)',
+          OnDemandPhase.focusCleanupFailed: 'Previous audio could not stop. Restart Guidecast. (FOCUS-RELEASE)',
           OnDemandPhase.focusChannel: 'Guidecast could not reach the audio service. Reopen the app and retry. (FOCUS-CHANNEL)',
           OnDemandPhase.focusReply: 'Audio focus could not be confirmed. Reopen the app and retry. (FOCUS-REPLY)',
           OnDemandPhase.focusTimeout:
@@ -938,8 +940,13 @@ void main() {
           if (entry.key.audioFocusProblem == AudioFocusProblem.channel) {
             await _capture(tester, '${platform}-focus-channel');
           }
+          if (entry.key == OnDemandPhase.focusCleanupPending ||
+              entry.key == OnDemandPhase.focusCleanupFailed) {
+            await _capture(tester, '$platform-${entry.key.name}');
+          }
           final recoverable =
-              entry.key.audioFocusProblem != null ||
+              entry.key.audioFocusProblem != null &&
+                  entry.key != OnDemandPhase.focusCleanupFailed ||
               entry.key == OnDemandPhase.videoDraw ||
               entry.key == OnDemandPhase.videoConversion;
           expect(

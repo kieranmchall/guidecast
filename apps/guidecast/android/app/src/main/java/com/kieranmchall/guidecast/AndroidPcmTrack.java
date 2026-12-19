@@ -14,7 +14,14 @@ final class AndroidPcmTrack implements PcmOutput.Track {
     }
 
     public int minimumBytes(int rate, int channels) {
-        return AudioTrack.getMinBufferSize(rate, mask(channels), AudioFormat.ENCODING_PCM_16BIT);
+        int minimum = AudioTrack.getMinBufferSize(rate, mask(channels), AudioFormat.ENCODING_PCM_16BIT);
+        if (minimum == AudioTrack.ERROR_BAD_VALUE) {
+            throw new PcmOutput.TrackFailure(PcmOutput.Failure.PCM_MINIMUM_UNSUPPORTED);
+        }
+        if (minimum == AudioTrack.ERROR) {
+            throw new PcmOutput.TrackFailure(PcmOutput.Failure.PCM_MINIMUM_QUERY);
+        }
+        return minimum;
     }
 
     public boolean open(int rate, int channels, int bytes) {
@@ -38,11 +45,11 @@ final class AndroidPcmTrack implements PcmOutput.Track {
         int count = track.write(pcm, pcm.remaining(), AudioTrack.WRITE_NON_BLOCKING);
         switch (count) {
             case AudioTrack.ERROR_BAD_VALUE:
-                throw new PcmOutput.WriteFailure(PcmOutput.Failure.PCM_BAD_VALUE);
+                throw new PcmOutput.TrackFailure(PcmOutput.Failure.PCM_BAD_VALUE);
             case AudioTrack.ERROR_INVALID_OPERATION:
-                throw new PcmOutput.WriteFailure(PcmOutput.Failure.PCM_INVALID_OPERATION);
+                throw new PcmOutput.TrackFailure(PcmOutput.Failure.PCM_INVALID_OPERATION);
             case AudioTrack.ERROR_DEAD_OBJECT:
-                throw new PcmOutput.WriteFailure(PcmOutput.Failure.PCM_DEVICE_LOST);
+                throw new PcmOutput.TrackFailure(PcmOutput.Failure.PCM_DEVICE_LOST);
             default:
                 return count;
         }

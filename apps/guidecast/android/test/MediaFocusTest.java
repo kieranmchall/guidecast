@@ -9,9 +9,10 @@ public final class MediaFocusTest {
         MediaFocus.Result grant = MediaFocus.Result.GRANTED;
         boolean throwOnAcquire;
         boolean throwOnAbandon;
-        int releases;
+        int requests, releases;
 
         public MediaFocus.Result acquire(Runnable lost) {
+            requests++;
             loss = lost;
             if (throwOnAcquire) throw new SecurityException("private marker");
             return grant;
@@ -48,7 +49,7 @@ public final class MediaFocusTest {
         audio.loss.run();
         audio.throwOnAcquire = true;
         check(focus.acquire(4) == MediaFocus.Result.NATIVE_FAILURE);
-        check(lost.size() == 1 && audio.releases == 4);
+        check(lost.size() == 1 && audio.requests == 4 && audio.releases == 4);
         audio.throwOnAcquire = false;
         audio.grant = MediaFocus.Result.GRANTED;
         check(focus.acquire(5) == MediaFocus.Result.GRANTED);

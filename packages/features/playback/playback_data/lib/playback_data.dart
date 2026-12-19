@@ -66,6 +66,8 @@ final class _TrackBinding {
         PlayerFailure.focusChannel => TrackResult.focusChannel,
         PlayerFailure.focusReply => TrackResult.focusReply,
         PlayerFailure.focusTimeout => TrackResult.focusTimeout,
+        PlayerFailure.focusCleanupPending => TrackResult.focusCleanupPending,
+        PlayerFailure.focusCleanupFailed => TrackResult.focusCleanupFailed,
         PlayerFailure.unsupported => TrackResult.unsupported,
         PlayerFailure.refused => TrackResult.refused,
         PlayerFailure.redirectBlocked => TrackResult.redirectBlocked,
@@ -219,6 +221,8 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
         PlayerFailure.focusChannel => OnDemandPhase.focusChannel,
         PlayerFailure.focusReply => OnDemandPhase.focusReply,
         PlayerFailure.focusTimeout => OnDemandPhase.focusTimeout,
+        PlayerFailure.focusCleanupPending => OnDemandPhase.focusCleanupPending,
+        PlayerFailure.focusCleanupFailed => OnDemandPhase.focusCleanupFailed,
         PlayerFailure.authentication => OnDemandPhase.rejected,
         PlayerFailure.refused ||
         PlayerFailure.redirectBlocked => OnDemandPhase.redirectBlocked,
@@ -742,6 +746,8 @@ final class XtreamLive
       PlayerFailure.focusChannel => AudioFocusProblem.channel,
       PlayerFailure.focusReply => AudioFocusProblem.reply,
       PlayerFailure.focusTimeout => AudioFocusProblem.timeout,
+      PlayerFailure.focusCleanupPending => AudioFocusProblem.cleanupPending,
+      PlayerFailure.focusCleanupFailed => AudioFocusProblem.cleanupFailed,
       _ => null,
     };
     _videoProblem = switch (error) {

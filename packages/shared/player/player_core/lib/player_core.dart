@@ -18,6 +18,8 @@ enum PlayerFailure {
   focusChannel,
   focusReply,
   focusTimeout,
+  focusCleanupPending,
+  focusCleanupFailed,
   unsupported,
   refused,
   redirectBlocked,

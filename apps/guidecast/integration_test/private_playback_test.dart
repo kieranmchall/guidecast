@@ -18,7 +18,7 @@ void main() {
     final causes = PlayerFailure.values.where(
       (cause) => cause.name.startsWith('focus'),
     );
-    expect(causes, hasLength(6));
+    expect(causes, hasLength(8));
     for (final cause in causes) {
       expect(playbackFailure(cause, false), Outcome.failed);
       expect(playbackFailure(cause, null), Outcome.failed);

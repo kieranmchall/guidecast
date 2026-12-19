@@ -79,7 +79,9 @@ enum AudioFocusProblem {
   native('FOCUS-NATIVE'),
   channel('FOCUS-CHANNEL'),
   reply('FOCUS-REPLY'),
-  timeout('FOCUS-TIMEOUT');
+  timeout('FOCUS-TIMEOUT'),
+  cleanupPending('FOCUS-CLOSING'),
+  cleanupFailed('FOCUS-RELEASE');
 
   const AudioFocusProblem(this.code);
   final String code;
@@ -102,6 +104,8 @@ enum OnDemandPhase {
   focusChannel.focus(AudioFocusProblem.channel),
   focusReply.focus(AudioFocusProblem.reply),
   focusTimeout.focus(AudioFocusProblem.timeout),
+  focusCleanupPending.focus(AudioFocusProblem.cleanupPending),
+  focusCleanupFailed.focus(AudioFocusProblem.cleanupFailed),
   redirectBlocked,
   unsupported,
   rejected,
@@ -156,6 +160,8 @@ enum TrackResult {
   focusChannel('TRACK-133'),
   focusReply('TRACK-134'),
   focusTimeout('TRACK-135'),
+  focusCleanupPending('TRACK-136'),
+  focusCleanupFailed('TRACK-137'),
   unsupported('TRACK-107'),
   refused('TRACK-108'),
   redirectBlocked('TRACK-109'),

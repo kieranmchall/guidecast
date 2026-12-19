@@ -5,7 +5,7 @@ import java.util.function.Supplier;
 
 /** One active media request. All calls, including Android callbacks, run on the main thread. */
 final class MediaFocus {
-    enum Result { GRANTED, DENIED, UNAVAILABLE, NATIVE_FAILURE }
+    enum Result { GRANTED, DENIED, UNAVAILABLE, NATIVE_FAILURE, CLEANUP_PENDING, CLEANUP_FAILED }
 
     interface Platform {
         Result acquire(Runnable lost);
@@ -40,7 +40,10 @@ final class MediaFocus {
         if (id <= 0) return Result.NATIVE_FAILURE;
         if (!foreground) return Result.DENIED;
         abandon(active);
-        if (output != null && !output.released()) return Result.NATIVE_FAILURE;
+        if (output != null && !output.released()) {
+            return output.failures().contains(PcmOutput.Failure.PCM_RELEASE)
+                    ? Result.CLEANUP_FAILED : Result.CLEANUP_PENDING;
+        }
         PcmOutput request = new PcmOutput(tracks.get(), System::nanoTime);
         output = request;
         active = id;

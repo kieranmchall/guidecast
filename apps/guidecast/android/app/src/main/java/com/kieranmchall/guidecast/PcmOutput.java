@@ -9,16 +9,17 @@ import java.util.function.LongSupplier;
  */
 final class PcmOutput {
     enum Failure {
-        PCM_FORMAT, PCM_MINIMUM, PCM_CAPACITY, PCM_OPEN, PCM_UNINITIALIZED,
+        PCM_FORMAT, PCM_MINIMUM, PCM_MINIMUM_UNSUPPORTED, PCM_MINIMUM_QUERY,
+        PCM_CAPACITY, PCM_OPEN, PCM_UNINITIALIZED,
         PCM_ALIGNMENT, PCM_WRITE, PCM_BAD_VALUE, PCM_INVALID_OPERATION, PCM_DEVICE_LOST,
         PCM_WRITE_TIMEOUT, PCM_PLAY, PCM_END, PCM_HEAD, PCM_DRAIN_TIMEOUT,
         PCM_PAUSE, PCM_FLUSH, PCM_RELEASE
     }
 
-    static final class WriteFailure extends RuntimeException {
+    static final class TrackFailure extends RuntimeException {
         final Failure code;
 
-        WriteFailure(Failure code) {
+        TrackFailure(Failure code) {
             this.code = code;
         }
     }
@@ -73,6 +74,8 @@ final class PcmOutput {
                 stage = track.open(rate, channels, frames * frameBytes)
                         ? null : Failure.PCM_UNINITIALIZED;
             }
+        } catch (TrackFailure rejected) {
+            stage = rejected.code;
         } catch (RuntimeException ignored) {
             // Retain only the fixed operation code.
         }
@@ -121,7 +124,7 @@ final class PcmOutput {
             }
             pending = pcm.hasRemaining();
             return !pending;
-        } catch (WriteFailure rejected) {
+        } catch (TrackFailure rejected) {
             return fail(rejected.code);
         } catch (RuntimeException ignored) {
             return fail(stage);

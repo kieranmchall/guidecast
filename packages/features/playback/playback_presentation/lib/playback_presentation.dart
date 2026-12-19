@@ -32,6 +32,10 @@ String _focusGuidance(AudioFocusProblem problem) => switch (problem) {
     'Audio service unavailable. Restart the TV and try again.',
   AudioFocusProblem.native =>
     'The TV could not request audio focus. Restart Guidecast and retry.',
+  AudioFocusProblem.cleanupPending =>
+    'Previous audio is stopping. Wait a moment and retry.',
+  AudioFocusProblem.cleanupFailed =>
+    'Previous audio could not stop. Restart Guidecast.',
   AudioFocusProblem.channel =>
     'Guidecast could not reach the audio service. Reopen the app and retry.',
   AudioFocusProblem.reply =>
@@ -398,7 +402,8 @@ Future<void> showOnDemand(
             controls: (primary) => [
               if (phase == OnDemandPhase.failed ||
                   phase == OnDemandPhase.ended ||
-                  focusProblem != null ||
+                  focusProblem != null &&
+                      focusProblem != AudioFocusProblem.cleanupFailed ||
                   videoProblem != null ||
                   problem != null)
                 GcButton(
@@ -696,6 +701,9 @@ class _BrowserState extends State<LiveBrowser> {
               );
             }
             final status = state.status;
+            final canRetry =
+                status == LiveStatus.failed &&
+                session.audioFocusProblem != AudioFocusProblem.cleanupFailed;
             final generation = session.generation;
             // A pointer held across a tune must never activate the action
             // that replaced it, including a retry or a different channel.
@@ -734,7 +742,7 @@ class _BrowserState extends State<LiveBrowser> {
               },
               terminal: _terminal(status),
               controls: (primary) => [
-                if (status == LiveStatus.failed)
+                if (canRetry)
                   GcButton(
                     key: action('retry'),
                     label: 'Retry',
@@ -744,8 +752,7 @@ class _BrowserState extends State<LiveBrowser> {
                       session.retry();
                     },
                   ),
-                if (switching != null &&
-                    (!_terminal(status) || status == LiveStatus.failed)) ...[
+                if (switching != null && (!_terminal(status) || canRetry)) ...[
                   GcButton(
                     key: action('up'),
                     label: 'Channel up',

@@ -836,6 +836,8 @@ Outcome playbackFailure(
   PlayerFailure.focusDenied ||
   PlayerFailure.focusService ||
   PlayerFailure.focusNative ||
+  PlayerFailure.focusCleanupPending ||
+  PlayerFailure.focusCleanupFailed ||
   PlayerFailure.focusChannel ||
   PlayerFailure.focusReply ||
   PlayerFailure.focusTimeout => Outcome.failed,

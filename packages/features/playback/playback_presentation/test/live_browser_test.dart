@@ -199,18 +199,21 @@ void main() {
         }
         await tester.pump(GcVideoSlot.inactivity);
         expect(find.text('Subtitles off'), findsOneWidget);
-        final evidence = Platform.environment['GUIDECAST_EVIDENCE'];
-        if (evidence != null) {
+        Future<void> captureSelector(String suffix) async {
+          final evidence = Platform.environment['GUIDECAST_EVIDENCE'];
+          if (evidence == null) return;
           final shot = captureImage(tester.element(find.byType(GcApp)));
           await tester.runAsync(() async {
             final image = await shot;
             final data = await image.toByteData();
             image.dispose();
             final name = tv ? 'tv' : 'desktop';
-            await File('$evidence/$name-selector.rgba')
+            await File('$evidence/$name-selector$suffix.rgba')
                 .writeAsBytes(data!.buffer.asUint8List());
           });
         }
+
+        await captureSelector('');
         await key(LogicalKeyboardKey.arrowRight);
         expect(focused(tracks[1].label), isTrue);
         await key(select);
@@ -241,6 +244,18 @@ void main() {
             'Track unavailable. Choose another track. (TRACK-107)',
           ),
           (
+            TrackResult.focusNative,
+            'The TV could not request audio focus. Restart Guidecast and retry. (TRACK-132)',
+          ),
+          (
+            TrackResult.focusCleanupPending,
+            'Previous audio is stopping. Wait a moment and retry. (TRACK-136)',
+          ),
+          (
+            TrackResult.focusCleanupFailed,
+            'Previous audio could not stop. Restart Guidecast. (TRACK-137)',
+          ),
+          (
             TrackResult.unknown,
             'Cannot change track. Keep the current selection or choose another. (TRACK-199)',
           ),
@@ -249,6 +264,10 @@ void main() {
           await tester.tap(find.text('Subtitle 1'));
           await tester.pumpAndSettle();
           expect(find.text(message), findsOneWidget);
+          if (error == TrackResult.focusCleanupPending ||
+              error == TrackResult.focusCleanupFailed) {
+            await captureSelector('-${error.code}');
+          }
           expect(focused(tracks.first.label), isTrue);
           expect(selections, [tracks[1]]);
           expect(tester.element(find.text('Picture')), same(picture));
@@ -538,6 +557,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(feed.calls, ['41', '41']);
       expect(find.textContaining('FOCUS-'), findsNothing);
+      feed.audioFocusProblem = AudioFocusProblem.cleanupPending;
+      feed.current.add(LiveEvent.failed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('FOCUS-CLOSING'), findsOneWidget);
+      await tester.sendKeyEvent(
+        tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+      );
+      await tester.pumpAndSettle();
+      expect(feed.calls, ['41', '41', '41']);
+      feed.audioFocusProblem = AudioFocusProblem.cleanupFailed;
+      feed.current.add(LiveEvent.failed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('FOCUS-RELEASE'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      await tester.sendKeyEvent(
+        tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Channel'), findsOneWidget);
+      expect(feed.calls, ['41', '41', '41']);
     });
     testWidgets(
       '$platform stop before the first full-screen frame restores the guide',

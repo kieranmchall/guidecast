@@ -59,6 +59,8 @@ final class AndroidPlayback
               'DENIED' => AudioFocusDecision.denied,
               'UNAVAILABLE' => AudioFocusDecision.unavailable,
               'NATIVE_FAILURE' => AudioFocusDecision.nativeFailure,
+              'CLEANUP_PENDING' => AudioFocusDecision.cleanupPending,
+              'CLEANUP_FAILED' => AudioFocusDecision.cleanupFailed,
               _ => AudioFocusDecision.invalidReply,
             },
         abandon: (id) => unawaited(_abandon(id)),

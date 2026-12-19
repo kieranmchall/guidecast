@@ -88,6 +88,8 @@ void main() {
       PlayerFailure.focusChannel: 'TRACK-133',
       PlayerFailure.focusReply: 'TRACK-134',
       PlayerFailure.focusTimeout: 'TRACK-135',
+      PlayerFailure.focusCleanupPending: 'TRACK-136',
+      PlayerFailure.focusCleanupFailed: 'TRACK-137',
       PlayerFailure.unsupported: 'TRACK-107',
       PlayerFailure.refused: 'TRACK-108',
       PlayerFailure.redirectBlocked: 'TRACK-109',

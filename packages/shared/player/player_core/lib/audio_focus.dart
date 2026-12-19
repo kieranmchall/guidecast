@@ -10,6 +10,8 @@ enum AudioFocusDecision {
   channelFailure(PlayerFailure.focusChannel),
   invalidReply(PlayerFailure.focusReply),
   timeout(PlayerFailure.focusTimeout),
+  cleanupPending(PlayerFailure.focusCleanupPending),
+  cleanupFailed(PlayerFailure.focusCleanupFailed),
   cancelled(PlayerFailure.cancelled);
 
   const AudioFocusDecision(this.failure);

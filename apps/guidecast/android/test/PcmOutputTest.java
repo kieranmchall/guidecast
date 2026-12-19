@@ -28,6 +28,9 @@ public final class PcmOutputTest {
 
         public int minimumBytes(int rate, int channels) {
             call("minimum", PCM_MINIMUM);
+            for (var code : List.of(PCM_MINIMUM_UNSUPPORTED, PCM_MINIMUM_QUERY)) {
+                if (faults.contains(code)) throw new PcmOutput.TrackFailure(code);
+            }
             return minimum;
         }
 
@@ -41,7 +44,7 @@ public final class PcmOutputTest {
         public int write(ByteBuffer pcm) {
             call("write", PCM_WRITE);
             for (var code : List.of(PCM_BAD_VALUE, PCM_INVALID_OPERATION, PCM_DEVICE_LOST)) {
-                if (faults.contains(code)) throw new PcmOutput.WriteFailure(code);
+                if (faults.contains(code)) throw new PcmOutput.TrackFailure(code);
             }
             check(pcm.isDirect() && pcm.remaining() <= 320);
             if (accepted < 0) return accepted;
@@ -120,6 +123,14 @@ public final class PcmOutputTest {
     }
 
     private static void errors() {
+        for (var stage : List.of(PCM_MINIMUM_UNSUPPORTED, PCM_MINIMUM_QUERY, PCM_MINIMUM)) {
+            Device d = new Device();
+            if (stage == PCM_MINIMUM) d.minimum = -99;
+            else d.faults.add(stage);
+            check(!d.output.open(48000, 2));
+            check(d.output.failures().equals(EnumSet.of(stage)) && d.output.released());
+            check(d.calls.equals(List.of("minimum")));
+        }
         for (var stage : List.of(PCM_MINIMUM, PCM_OPEN, PCM_UNINITIALIZED, PCM_WRITE,
                 PCM_BAD_VALUE, PCM_INVALID_OPERATION, PCM_DEVICE_LOST, PCM_PLAY, PCM_HEAD,
                 PCM_PAUSE, PCM_FLUSH, PCM_RELEASE)) {
@@ -168,9 +179,10 @@ public final class PcmOutputTest {
             if (id == 4) focus.detach();
             if (id == 5) {
                 device.faults.addAll(EnumSet.of(PCM_PAUSE, PCM_FLUSH, PCM_RELEASE));
-                check(focus.acquire(6) == MediaFocus.Result.NATIVE_FAILURE);
+                check(focus.acquire(6) == MediaFocus.Result.CLEANUP_FAILED);
                 check(out.failures().equals(device.faults));
-                check(focus.acquire(7) == MediaFocus.Result.NATIVE_FAILURE);
+                check(focus.acquire(7) == MediaFocus.Result.CLEANUP_FAILED);
+                check(audio.requests == 5);
             }
             focus.setForeground(true);
             check(focus.output(id) == null && !out.write(pcm(8)) && !out.finish());
@@ -227,7 +239,8 @@ public final class PcmOutputTest {
         worker.start();
         opening.await();
         audio.loss.run();
-        check(!out.released() && focus.acquire(2) == MediaFocus.Result.NATIVE_FAILURE);
+        check(!out.released() && focus.acquire(2) == MediaFocus.Result.CLEANUP_PENDING);
+        check(audio.requests == 1);
         resume.countDown();
         worker.join();
         check(out.released() && !out.write(pcm(4)));

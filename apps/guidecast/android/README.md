@@ -89,13 +89,17 @@ has yet to send its own stop. Returning only permits a new request.
 Loss, replacement and explicit abandonment pause the track, discard queued
 sound and release before relinquishing focus. A pending open cannot start
 playing after cancellation. An unfinished or failed release blocks a
-replacement.
+replacement. While allocation is finishing, `FOCUS-CLOSING` asks the
+viewer to wait and retry. A failed release requires restarting Guidecast
+(`FOCUS-RELEASE`). Neither case reaches the system focus request.
 
 The Android AudioTrack adapter requests 100 to 250 ms of streaming buffer
 for mono or stereo PCM16 at 8 to 48 kHz. A decoder can offer up to 20 ms
 per nonblocking write and keeps the remaining bytes until accepted.
 Natural completion waits for the playback head to reach the submitted
-frame count. A stalled write or drain fails after two seconds of polling.
+frame count. Unsupported buffer parameters and a failed minimum-size
+query have separate codes. Both stop before opening a track.
+A stalled write or drain fails after two seconds of polling.
 JVM checks use a fake device for backpressure, cancellation, cleanup
 ordering and fixed failure codes. Neither the silent probe nor the setup
 player opens AudioTrack. Connecting the production decoder and surfacing

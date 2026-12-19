@@ -638,6 +638,8 @@ void main() {
       PlayerFailure.focusDenied: () async => 'DENIED',
       PlayerFailure.focusService: () async => 'UNAVAILABLE',
       PlayerFailure.focusNative: () async => 'NATIVE_FAILURE',
+      PlayerFailure.focusCleanupPending: () async => 'CLEANUP_PENDING',
+      PlayerFailure.focusCleanupFailed: () async => 'CLEANUP_FAILED',
       PlayerFailure.focusChannel: () async =>
           throw StateError('private marker'),
       PlayerFailure.focusReply: () async => 'private marker',
@@ -696,6 +698,8 @@ void main() {
         'FOCUS-DENIED': () async => 'DENIED',
         'FOCUS-SERVICE': () async => 'UNAVAILABLE',
         'FOCUS-NATIVE': () async => 'NATIVE_FAILURE',
+        'FOCUS-CLOSING': () async => 'CLEANUP_PENDING',
+        'FOCUS-RELEASE': () async => 'CLEANUP_FAILED',
         'FOCUS-CHANNEL': () async => throw StateError('private marker'),
         'FOCUS-REPLY': () async => null,
         'FOCUS-TIMEOUT': () => Completer<String>().future,
