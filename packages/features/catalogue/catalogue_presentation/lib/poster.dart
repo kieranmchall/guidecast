@@ -12,7 +12,11 @@ PosterCause _decodeCause(GcPosterFailure? failure) => switch (failure) {
 Future<PosterCause?> posterSizeFailure(PosterResult poster) async {
   final failure = poster.displayFailure;
   if (failure != null) return failure;
-  final GcPosterArtwork artwork = (bytes: poster.bytes, explainFailure: null);
+  final GcPosterArtwork artwork = (
+    bytes: poster.bytes,
+    explainFailure: null,
+    localAddress: null,
+  );
   final size = await artwork.inspectSize();
   return size == null ? null : _decodeCause(size);
 }
@@ -25,6 +29,7 @@ GcPosterArtwork? posterArtwork(PosterResult? result) {
   final priorFailure = result.displayFailure;
   return (
     bytes: priorFailure == null ? result.bytes : null,
+    localAddress: result.localAddress,
     explainFailure: ([failure]) {
       final cause = priorFailure ?? _decodeCause(failure);
       final subject = stage == PosterStage.thumbnail ? 'Thumbnail' : 'Poster';

@@ -26,7 +26,17 @@ class _PosterGalleryState extends State<PosterGallery> implements GcPosterFeed {
 
   @override
   get poster =>
-      (int index, Future<void> released) async => null;
+      (int index, Future<void> released) async => _titles[index] == 'Dawn'
+      ? (
+          bytes: null,
+          explainFailure: ([GcPosterFailure? failure]) =>
+              'Poster uses a blocked web port. Contact your provider.\n(AR131)',
+          localAddress: (
+            reveal: () => 'https://images.example.org:9443/art/Dawn.jpg',
+            revoked: const Stream<void>.empty(),
+          ),
+        )
+      : null;
 
   @override
   get itemAt => (int index) {

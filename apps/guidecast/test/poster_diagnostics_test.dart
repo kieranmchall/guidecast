@@ -61,6 +61,102 @@ void main() {
       });
     }
 
+    testWidgets(
+      '$platform blocked URL requires local action and disappears on relock',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(960, 540)
+            : const Size(1024, 640);
+        addTearDown(tester.view.reset);
+        final db = MemoryDatabase();
+        db.beginSection(LibraryKind.live).commit(success: homeDate);
+        db.beginSection(LibraryKind.series).commit(success: homeDate);
+        final group = LibraryKey(LibraryKind.movies, 'g');
+        db.beginSection(LibraryKind.movies)
+          ..stage([
+            GroupRow('g', 'Highlights'),
+            ListingRow(
+              '1',
+              'Coast',
+              groups: ['g'],
+              artwork:
+                  'https://static.example.org:9443/art/${"images/" * 135}Coast.png',
+            ),
+          ])
+          ..commit(success: homeDate);
+        db.setProtected(group, enabled: true);
+        db.unlockGroup(group);
+        var requests = 0;
+        final player = await mountHome(
+          tester,
+          tv,
+          db,
+          FakeNetworkTransport((_, _) {
+            requests++;
+            throw StateError('Unexpected poster request');
+          }),
+        );
+        final card = find.widgetWithText(GcPosterCard, 'Coast');
+        final node = tester.widget<GcPosterCard>(card).focusNode!;
+        node.requestFocus();
+        await tester.pumpAndSettle();
+        final title = tester.getRect(find.text('Coast'));
+        final shown = find.bySemanticsLabel(
+          'Blocked poster URL shown on screen',
+        );
+        expect(find.textContaining('(AR131)'), findsOneWidget);
+        expect(shown, findsNothing);
+        await capture(tester, 'local-focus');
+        final select = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        await tester.sendKeyDownEvent(select);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.sendKeyUpEvent(select);
+        await tester.pumpAndSettle();
+        expect(find.text('Show URL'), findsOneWidget);
+        expect(shown, findsNothing);
+        await tester.sendKeyEvent(select);
+        await tester.pumpAndSettle();
+        expect(shown, findsOneWidget);
+        expect(find.textContaining('static.example.org'), findsNothing);
+        expect(
+          find.bySemanticsLabel(RegExp('static.example.org')),
+          findsNothing,
+        );
+        await capture(tester, 'local-shown');
+        final initial = tester.getTopLeft(shown);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(shown).dy, lessThan(initial.dy));
+        if (tv) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        }
+        await tester.pumpAndSettle();
+        expect(shown, findsNothing);
+        expect(node.hasPrimaryFocus, isTrue);
+        expect(tester.getRect(find.text('Coast')), title);
+        await tester.tap(find.textContaining('Details · Hold'));
+        await tester.pumpAndSettle();
+        expect(shown, findsNothing);
+        await tester.tap(find.text('Show URL'));
+        await tester.pumpAndSettle();
+        expect(shown, findsOneWidget);
+        db.relockGroups();
+        await tester.pumpAndSettle();
+        expect(shown, findsNothing);
+        expect(find.text('Coast'), findsNothing);
+        expect(find.text('Poster details'), findsNothing);
+        expect(requests, isZero);
+        expect(player.commands, isEmpty);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+        await tester.pumpAndSettle();
+      },
+    );
+
     testWidgets('$platform poster failures offer specific recovery', (
       tester,
     ) async {

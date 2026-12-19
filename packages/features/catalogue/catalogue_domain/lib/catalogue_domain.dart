@@ -256,13 +256,22 @@ enum PosterCause implements Exception {
 
 /// Keep the stage on successful transfers too. Decoding can still fail.
 final class PosterResult {
-  const PosterResult.loaded(this.stage, Uint8List this.bytes) : failure = null;
-  const PosterResult.failed(this.stage, PosterCause this.failure)
-    : bytes = null;
+  const PosterResult.loaded(this.stage, Uint8List this.bytes)
+    : failure = null,
+      localAddress = null;
+  const PosterResult.failed(
+    this.stage,
+    PosterCause this.failure, {
+    this.localAddress,
+  }) : bytes = null;
 
   final PosterStage stage;
   final Uint8List? bytes;
   final PosterCause? failure;
+
+  /// Only a direct, locally refused source can grant this viewer action.
+  /// Neither the reference nor its display text is a diagnostic field.
+  final ({String? Function() reveal, Stream<void> revoked})? localAddress;
 
   /// Validate the bounded transfer before exposing bytes to an image codec.
   PosterCause? get displayFailure =>
