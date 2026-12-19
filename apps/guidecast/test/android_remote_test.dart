@@ -5,10 +5,11 @@ import 'package:database_sqlite/database_sqlite.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart'
-    show AppLifecycleState, FocusManager, Size;
+    show AppLifecycleState, FocusManager, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/account.dart';
 import 'package:guidecast/main_android.dart';
+import 'package:library_domain/home.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
 import 'package:protection_application/protection_application.dart';
@@ -45,9 +46,22 @@ Future<void> _seed(Directory home, AndroidTestStore store, DateTime now) async {
           GroupRow('b', 'Last ${kind.name}'),
           ListingRow('1', 'Restricted ${kind.name}', groups: ['a']),
           ListingRow('2', 'Public ${kind.name}', groups: ['b']),
+          if (kind == LibraryKind.movies)
+            ListingRow('3', 'Night train', groups: ['b'], format: 'mp4'),
+          if (kind == LibraryKind.series)
+            ListingRow('3', 'Island walks', groups: ['b']),
         ])
         ..commit(success: now);
     }
+    db.cacheMovie(
+      '3',
+      'Night train',
+      TitleExtras(summary: 'A winter crossing.'),
+    );
+    db.cacheEpisodes('3', 'Island walks', [
+      for (var i = 1; i <= 12; i++)
+        EpisodeRow('$i', 'Coast $i', season: i, number: 1, format: 'mp4'),
+    ]);
     db.beginGuide(GuideSource.provider)
       ..stage([
         GuideStation('1'),
@@ -78,7 +92,7 @@ void main() {
   });
 
   testWidgets(
-    'TV remote opens each editor and relocks a movie group after sleep',
+    'TV remote manages favourites and groups and relocks movies after sleep',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1280, 720);
@@ -109,6 +123,7 @@ void main() {
       const ok = LogicalKeyboardKey.select;
       const right = LogicalKeyboardKey.arrowRight;
       const down = LogicalKeyboardKey.arrowDown;
+      const up = LogicalKeyboardKey.arrowUp;
       Future<void> key(LogicalKeyboardKey key) async {
         await tester.sendKeyEvent(key, platform: 'android');
         await tester.pumpAndSettle();
@@ -194,7 +209,7 @@ void main() {
       await tester.pumpAndSettle();
       focused('Last movies');
       expect(find.text('Current PIN'), findsNothing);
-      await key(LogicalKeyboardKey.arrowUp);
+      await key(up);
       focused('First movies');
       await capture('locked');
       await key(ok);
@@ -253,6 +268,88 @@ void main() {
       await key(ok);
       expect(find.text('Public movies'), findsOneWidget);
       expect(find.text('Restricted movies'), findsNothing);
+      await back();
+
+      for (final series in [false, true]) {
+        final section = series ? 'Series' : 'Movies';
+        final title = series ? 'Island walks' : 'Night train';
+        focused('Home');
+        await key(right);
+        await key(right);
+        if (series) await key(right);
+        focused(section);
+        await key(ok);
+        focused('All visible');
+        await key(down);
+        await key(down);
+        focused('Last ${section.toLowerCase()}');
+        await key(ok);
+        await key(right);
+        focused('Public ${section.toLowerCase()}');
+        await key(right);
+        focused(title);
+        await capture('$section-poster');
+
+        Future<void> openDetails() async {
+          await key(ok);
+          if (series) {
+            for (var i = 1; i <= 12; i++) {
+              focused('Season $i');
+              if (i < 12) await key(down);
+            }
+            await key(ok);
+            focused('Episode 1 · Coast 12');
+            await back();
+            focused('Season 12');
+            await key(down);
+          } else {
+            focused('Play');
+            expect(find.text('A winter crossing.'), findsOneWidget);
+            await key(up);
+          }
+        }
+
+        await openDetails();
+        focused('Add to favourites');
+        await key(ok);
+        focused('Remove from favourites');
+        await capture('$section-saved');
+        await back();
+        focused(title);
+        expect(find.bySemanticsLabel('$title\nIn favourites'), findsOneWidget);
+        await capture('$section-restored');
+        await back();
+        focused('All visible');
+        await back();
+        focused('Home');
+        final shelf = 'Favourite ${section.toLowerCase()}';
+        expect(find.text(shelf).hitTestable(), findsOneWidget);
+        await capture('$section-shelf');
+        // Down aligns with the second recent poster. Move to the first
+        // column, then up to the single saved card above it.
+        await key(down);
+        await key(LogicalKeyboardKey.arrowLeft);
+        await key(up);
+        final saved = find.descendant(
+          of: find.byKey(
+            ValueKey(series ? HomeShelf.series : HomeShelf.movies),
+          ),
+          matching: find.widgetWithText(GcPosterCard, title),
+        );
+        expect(
+          tester.widget<GcPosterCard>(saved).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
+        focused(title);
+        await capture('$section-home');
+        await openDetails();
+        focused('Remove from favourites');
+        await key(ok);
+        focused('Add to favourites');
+        await back();
+        expect(find.text(shelf), findsNothing);
+        focused('Home');
+      }
       expect(requests, 0);
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       await tester.pumpAndSettle();
