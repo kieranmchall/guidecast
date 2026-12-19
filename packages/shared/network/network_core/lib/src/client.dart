@@ -151,9 +151,9 @@ class _Call implements NetworkCall {
         return _expose(reply);
       }
       if (const {301, 302, 303, 307, 308}.contains(reply.status)) {
-        _stopHop();
         final locations = reply.headers['location'];
         if (poster != null) {
+          _stopHop();
           if (locations.length != 1 || locations.single.contains(',')) {
             throw NetworkRefusal.redirectAmbiguous;
           }
@@ -177,11 +177,19 @@ class _Call implements NetworkCall {
           throw NetworkFailure.refused;
         }
         final target = client._policy.redirect(request.uri, locations.single);
+        // Validate every hop before offering a deferred retry. A blocked
+        // redirect must never become a retryable response.
+        if (request.callerRetryClock case final clock?) {
+          final now = clock().toUtc();
+          if (reply.headers.retryAfter(now)?.isAfter(now) == true)
+            return _expose(reply);
+        }
+        _stopHop();
         return await _attempt(
           NetworkRequest(
             target,
             method: request.method,
-            allowRetries: request.allowRetries,
+            callerRetryClock: request.callerRetryClock,
             headers: request.headers,
           ),
         );

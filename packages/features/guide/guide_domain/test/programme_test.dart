@@ -41,6 +41,8 @@ void main() {
       GuideFailure.stageClosed: 'GD135',
       GuideFailure.commitClosed: 'GD136',
       GuideFailure.serviceClosed: 'GD137',
+      GuideFailure.loginClosed: 'GD138',
+      GuideFailure.redirectWait: 'GD139',
     };
     expect({
       for (final failure in GuideFailure.values) failure: failure.code,

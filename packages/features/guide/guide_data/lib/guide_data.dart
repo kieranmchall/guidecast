@@ -61,6 +61,16 @@ final class ProviderGuide implements GuideRepository, CorrectionRepository {
 
   @override
   ScheduleCorrection settings(String live) {
+    try {
+      return _settings(live);
+    } on GuideFailure {
+      rethrow;
+    } catch (error) {
+      throw _readError(error);
+    }
+  }
+
+  ScheduleCorrection _settings(String live) {
     final value = _db.guideSettings(live);
     if (value == null) throw GuideFailure.denied;
     final manual = value.manual;
@@ -165,7 +175,7 @@ final class ProviderGuide implements GuideRepository, CorrectionRepository {
   @override
   List<Programme> read(String channel, DateTime from, DateTime until) {
     try {
-      final rule = settings(channel);
+      final rule = _settings(channel);
       final key = rule.selected;
       if (rule.missing || key == null) return const [];
       return _list(rule, key, from, until);
@@ -200,7 +210,7 @@ final class ProviderGuide implements GuideRepository, CorrectionRepository {
           VaultFailure.invalid => GuideFailure.loginInvalid,
           VaultFailure.cleanupRequired => GuideFailure.loginCleanup,
           VaultFailure.inaccessible => GuideFailure.loginUnavailable,
-          VaultFailure.closed => GuideFailure.serviceClosed,
+          VaultFailure.closed => GuideFailure.loginClosed,
           _ => GuideFailure.credentials,
         };
       }
@@ -315,12 +325,13 @@ final class GuideTransfer {
     var parsing = false;
     try {
       final call = _call = _network.send(
-        NetworkRequest(uri, allowRetries: !provider),
+        NetworkRequest(uri, callerRetryClock: provider ? _now : null),
       );
       final response = await call.response;
       _check();
       if (response.status != 200) {
         final failure = switch (response.status) {
+          301 || 302 || 303 || 307 || 308 => GuideFailure.redirectWait,
           401 || 403 => GuideFailure.denied,
           408 || 504 => GuideFailure.timeout,
           429 => GuideFailure.limited,

@@ -38,7 +38,9 @@ enum GuideFailure implements Exception {
   readClosed('GD134'),
   stageClosed('GD135'),
   commitClosed('GD136'),
-  serviceClosed('GD137');
+  serviceClosed('GD137'),
+  loginClosed('GD138'),
+  redirectWait('GD139', transient: true);
 
   const GuideFailure(this.code, {this.transient = false});
   final String code;
@@ -50,6 +52,7 @@ enum GuideFailure implements Exception {
     tls ||
     cancelled ||
     serviceClosed ||
+    loginClosed ||
     loginDenied ||
     loginMissing ||
     loginInvalid ||

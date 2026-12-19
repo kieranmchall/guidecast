@@ -192,6 +192,7 @@ void main() {
     (NetworkFailure.refused, GuideFailure.refused),
     (NetworkFailure.tls, GuideFailure.tls),
     (NetworkFailure.cancelled, GuideFailure.cancelled),
+    (NetworkFailure.closed, GuideFailure.serviceClosed),
     (NetworkFailure.interrupted, GuideFailure.interrupted),
     (NetworkFailure.invalidResponse, GuideFailure.response),
   ]) {
@@ -200,6 +201,71 @@ void main() {
       await expectLater(failing(transport).refresh(), throwsA(expected));
       expect(transport.requests, 1);
     });
+  }
+
+  test(
+    'closed login vault is distinct from a closed guide connection',
+    () async {
+      vault.close();
+      final transport = FakeNetworkTransport(
+        (_, _) => throw StateError('unexpected request'),
+      );
+      await expectLater(
+        failing(transport).refresh(),
+        throwsA(GuideFailure.loginClosed),
+      );
+      expect(transport.requests, 0);
+    },
+  );
+
+  test('a busy settings read keeps its cause in the correction and current channels', () {
+    final transport = FakeNetworkTransport(
+      (_, _) => throw StateError('unexpected request'),
+    );
+    final guide = failing(
+      transport,
+      database: _BrokenWriter(DatabaseFailure.busy, commit: false),
+    );
+    expect(() => guide.settings('1'), throwsA(GuideFailure.readBusy));
+    expect(() => guide.read('1', start, end), throwsA(GuideFailure.readBusy));
+    expect(transport.requests, 0);
+  });
+
+  for (final allowed in [true, false]) {
+    test(
+      'redirect delay never dispatches early or overrides refusal, allowed=$allowed',
+      () async {
+        final transport = FakeNetworkTransport(
+          (_, _) => NetworkResponse(
+            302,
+            NetworkHeaders({
+              'Location': [allowed ? '/next' : 'https://other.invalid/next'],
+              'Retry-After': ['120'],
+            }),
+            const Stream.empty(),
+          ),
+        );
+        await expectLater(
+          failing(transport).refresh(),
+          throwsA(
+            allowed
+                ? isA<GuideRetryAfter>()
+                      .having(
+                        (v) => v.failure,
+                        'cause',
+                        GuideFailure.redirectWait,
+                      )
+                      .having(
+                        (v) => v.until,
+                        'deadline',
+                        start.add(const Duration(minutes: 2)),
+                      )
+                : GuideFailure.refused,
+          ),
+        );
+        expect(transport.requests, 1);
+      },
+    );
   }
 
   for (final value in ['3600', HttpDate.format(end)]) {

@@ -419,7 +419,7 @@ class _BrowserState extends State<ScheduleBrowser> {
             view.channels.any((row) => !widget.allowed(row.id))) {
           return const GcStatus(message: 'Updating visible channels…');
         }
-        final notice =
+        var notice =
             widget.notice ??
             (state.failure == null
                 ? null
@@ -537,8 +537,15 @@ class _BrowserState extends State<ScheduleBrowser> {
           if (corrections?.read(current.id).missing == true)
             description =
                 '${current.label} · Mapped station missing. Choose Correct guide.';
-        } catch (_) {
-          return const GcStatus(message: 'Updating visible channels…');
+        } catch (error) {
+          // A missing access grant invalidates this projection. A failure to
+          // read an optional mapping must leave authorised channels tunable.
+          if (error == GuideFailure.denied || !widget.allowed(current.id))
+            return const GcStatus(message: 'Updating visible channels…');
+          notice ??= (
+            text: _explain(_readFailure(error)),
+            retry: () => bloc._send(_Refresh()),
+          );
         }
         final previewAction = widget.openPreview;
         return GcTimeline(

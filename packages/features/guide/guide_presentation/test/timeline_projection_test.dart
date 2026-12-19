@@ -88,7 +88,74 @@ class _Guide implements GuideRepository {
   }
 }
 
+class _Corrections implements CorrectionRepository {
+  GuideFailure? failure;
+  @override
+  ScheduleCorrection settings(String live) {
+    if (failure case final error?) throw error;
+    return const ScheduleCorrection(
+      manual: null,
+      automatic: null,
+      missing: false,
+      provider: 0,
+      extra: 0,
+      channel: 0,
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      fail('unexpected correction operation');
+}
+
 void main() {
+  testWidgets(
+    'a busy correction keeps authorised rows and preview until a local retry succeeds',
+    (tester) async {
+      final schedule = _Schedule();
+      final corrections = _Corrections()..failure = GuideFailure.readBusy;
+      final window = WatchGuideWindow(schedule, now: () => DateTime.utc(2027));
+      addTearDown(schedule.updates.close);
+      addTearDown(window.dispose);
+      var tunes = 0;
+      await tester.pumpWidget(
+        GcApp(
+          home: GcGuideViewport(
+            child: ScheduleBrowser(
+              window: window,
+              corrections: CorrectSchedule(corrections, () {}),
+              navigation: ScheduleNavigation(),
+              allowed: (_) => true,
+              preview: (_) => const GcStatus(message: 'Preview'),
+              onTune: (_, _) => tunes++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('GD125'), findsOneWidget);
+      expect(find.text('Preview'), findsOneWidget);
+      final grid = tester.widget<GcTimeline>(find.byType(GcTimeline)).focusNode;
+      grid.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(tunes, 1);
+      corrections.failure = null;
+      await tester.tap(find.text('Retry guide'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('GD125'), findsNothing);
+      expect(find.text('Preview'), findsOneWidget);
+      expect(tunes, 1);
+      corrections.failure = GuideFailure.denied;
+      schedule.updates.add(null);
+      await tester.pumpAndSettle();
+      expect(find.byType(GcTimeline), findsNothing);
+      expect(find.text('Preview'), findsNothing);
+      expect(find.textContaining('First programme'), findsNothing);
+    },
+  );
+
   testWidgets('guide recovery advice is based only on the typed cause', (
     tester,
   ) async {

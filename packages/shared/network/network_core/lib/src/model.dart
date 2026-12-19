@@ -129,7 +129,7 @@ final class NetworkRequest {
     this.uri, {
     this.method = NetworkMethod.get,
     this.allowRedirects = true,
-    this.allowRetries = true,
+    this.callerRetryClock,
     Map<String, String> headers = const {},
     List<int>? body,
   }) : publicArtwork = false,
@@ -160,7 +160,7 @@ final class NetworkRequest {
     : publicArtwork = true,
       method = NetworkMethod.get,
       allowRedirects = false,
-      allowRetries = true,
+      callerRetryClock = null,
       headers = RequestHeaders(const {}),
       body = null;
 
@@ -172,7 +172,8 @@ final class NetworkRequest {
 
   /// A streaming importer can own the entire retry budget, including
   /// Retry-After, across header and body failures.
-  final bool allowRetries;
+  final DateTime Function()? callerRetryClock;
+  bool get allowRetries => callerRetryClock == null;
   final RequestHeaders headers;
   final List<int>? body;
 

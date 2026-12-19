@@ -184,7 +184,9 @@ String _explain(GuideFailure failure) {
     GuideFailure.readClosed => 'Listings database closed. Reopen app.',
     GuideFailure.stageClosed => 'Guide staging closed. Reopen app.',
     GuideFailure.commitClosed => 'Guide save closed. Reopen app.',
-    GuideFailure.serviceClosed => 'Guide service closed. Reopen app.',
+    GuideFailure.serviceClosed => 'Guide connection closed. Reopen app.',
+    GuideFailure.loginClosed => 'Guide login store closed. Reopen app.',
+    GuideFailure.redirectWait => 'Guide provider requested a delay.',
   };
   return '${failure.code} · $message';
 }
