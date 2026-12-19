@@ -90,7 +90,7 @@ cover ownership and stale callbacks. The setup build refuses playback before
 resolving a source, so it never requests audio focus. Actual Android focus
 delivery and audible output remain unverified until engine integration.
 
-## Media3 preparation (not enabled in the setup host)
+## Media3 session (disabled in the setup host)
 
 Android TV and Fire TV use the same AndroidX Media3 1.6.1 ExoPlayer and HLS
 dependencies. Their published manifests require API 21. Keep Guidecast at
@@ -101,8 +101,32 @@ loss revoke the grant before closing its input and releasing the player.
 A delayed callback cannot revoke a replacement with the same numeric ID.
 A failed release blocks another grant until restart.
 
-Media3Session prepares a muted, paused ExoPlayer. Switching the video
-surface keeps the player and media source. Both progressive and HLS
+Media3Session binds the grant and input together before startup. It attaches
+a valid surface, prepares one ExoPlayer and requests play. An accepted
+command indicates dispatch only. The status snapshot separates buffering,
+play intent, actual playback, seek capability and position in milliseconds.
+An unknown duration is -1. Only bounded, seekable on-demand files accept
+seeks. A missing duration never overrides the Media3 capability check.
+Changing surfaces keeps the player and media source. Detaching pauses
+audio too. Reattaching after a detach requires an explicit play request.
+
+Stop and failed commands report cleanup independently of the operation.
+Natural end and player error revoke the input immediately, defer release
+until listener dispatch completes and deliver just one terminal event.
+An earlier stop, replacement or grant loss suppresses later events. A
+session cannot control a new grant even if the numeric ID is reused.
+
+TVM-FACTORY, TVM-ENGINE, TVM-SURFACE and TVM-PREPARE identify the
+startup stage. TVM-PLAY, TVM-PAUSE, TVM-SEEK and TVM-STATUS identify
+failed operations. These failures end the session. Resolve cleanup failures
+before retrying. TVM-STARTED rejects duplicate starts and TVM-NOTSTARTED
+rejects premature controls. TVM-NOSURFACE requires reattachment before
+play. TVM-INVALIDSURFACE ends an attempt with an invalid target.
+TVM-SEQUENTIAL and TVM-UNSEEKABLE disable seeking for sequential inputs
+and unsupported player timelines respectively. TVM-POSITION rejects an
+invalid time without changing playback.
+
+Both progressive and HLS
 factories receive only Media3Input. Every open, including child playlists,
 segments and byte ranges, must match an exact registered synthetic resource.
 ControlledMedia registers at most 64 handles per attempt. Each handle
@@ -178,7 +202,9 @@ posting threw. TVM-SEND identifies a failed channel invocation, TVM-CHANNEL
 an error reply, TVM-HANDLER an absent handler and TVM-REPLY an unexpected
 reply. These codes never include platform exception text or reply contents.
 The Flutter loopback and JVM channel tests exercise the
-two sides separately. There is no native start command or setup host
+two sides separately. The JVM session suite uses scripted Media3,
+Android and Flutter interfaces to check native commands and lifecycle.
+There is no start command on the Flutter channel or setup host
 activation yet. Keep the setup player disabled until the PlayerEngine
 binding, integrated runtime checks and user-facing recovery are ready.
 

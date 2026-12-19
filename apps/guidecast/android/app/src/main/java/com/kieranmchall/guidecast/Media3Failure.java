@@ -126,13 +126,15 @@ final class Media3Failure {
     static final class Listener implements Player.Listener {
         private final PlaybackFocus.Grant grant;
         private final Consumer<Media3Failure> report;
+        private final Consumer<PlaybackFocus.Cleanup> ended;
         private Stage stage = Stage.PREPARING;
         private final Runnable cancel;
         private final Predicate<Runnable> post;
         private boolean terminal, releasing, timeout;
 
         Listener(PlaybackFocus.Grant grant, Runnable cancel, Predicate<Runnable> post,
-                 Consumer<Media3Failure> report) {
+                 Consumer<Media3Failure> report, Consumer<PlaybackFocus.Cleanup> ended) {
+            this.ended = ended;
             this.cancel = cancel;
             this.post = post;
             this.grant = grant;
@@ -140,7 +142,12 @@ final class Media3Failure {
         }
 
         @Override public void onPlaybackStateChanged(int state) {
-            if (!terminal && state == Player.STATE_READY) stage = Stage.AFTER_READY;
+            if (terminal) return;
+            if (state == Player.STATE_READY) stage = Stage.AFTER_READY;
+            if (state == Player.STATE_ENDED) {
+                terminal = true;
+                grant.finishLater(cancel, post, ended);
+            }
         }
 
         void release(Runnable action) {

@@ -5,6 +5,7 @@ import android.os.Handler;
 import android.view.Surface;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
@@ -18,7 +19,7 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * Preparation only. No start command registered by the setup host.
+ * One platform-thread session. The setup host registers no start command.
  * The caller owns the texture, the foreground grant owns this session.
  */
 @UnstableApi
@@ -36,29 +37,58 @@ final class Media3Session {
                 FallbackOptions options, LoadErrorInfo error) { return null; }
     }
 
-    enum Start {
-        PREPARING, BUSY, CLOSED, NO_GRANT, SOURCE_FAILED, ENGINE_FAILED,
-        SURFACE_FAILED, PREPARE_FAILED, RELEASE_FAILED
+    enum Result {
+        ACCEPTED(null), CLOSED("TVM-CLOSED"), ALREADY_STARTED("TVM-STARTED"),
+        SOURCE_FAILED("TVM-FACTORY"), ENGINE_FAILED("TVM-ENGINE"),
+        SURFACE_FAILED("TVM-SURFACE"), PREPARE_FAILED("TVM-PREPARE"),
+        PLAY_FAILED("TVM-PLAY"), PAUSE_FAILED("TVM-PAUSE"), SEEK_FAILED("TVM-SEEK"),
+        INVALID_POSITION("TVM-POSITION"), NOT_SEEKABLE("TVM-UNSEEKABLE"),
+        SEQUENTIAL("TVM-SEQUENTIAL"), NOT_STARTED("TVM-NOTSTARTED"),
+        NO_SURFACE("TVM-NOSURFACE"), INVALID_SURFACE("TVM-INVALIDSURFACE"),
+        STATUS_FAILED("TVM-STATUS");
+
+        final String code;
+        Result(String code) { this.code = code; }
     }
 
+    // A successful command only means accepted. The driver must check
+    // actual playback and presentation separately before completing open.
+    record Reply(Result result, PlaybackFocus.Cleanup cleanup, Status status) {}
+    record Status(boolean buffering, boolean playing, boolean paused, boolean seekable,
+                  long positionMs, long durationMs) {}
+
     private final ControlledMedia scope;
-    private PlaybackFocus.Grant inputOwner;
+    private final PlaybackFocus.Grant grant;
+    private final Format format;
+    private final boolean bounded;
+    private final Consumer<Media3Failure> failure;
+    private final Consumer<PlaybackFocus.Cleanup> ended;
     private ExoPlayer player;
     private Media3Failure.Listener listener;
-    private boolean closed, releaseFailed;
+    private boolean closed, attached;
 
-    private final Consumer<Media3Failure> failure;
-
-    Media3Session(ControlledMedia scope, Consumer<Media3Failure> failure) {
+    Media3Session(ControlledMedia scope, PlaybackFocus.Grant grant, Format format, long length,
+                  Consumer<Media3Failure> failure, Consumer<PlaybackFocus.Cleanup> ended)
+            throws ControlledMedia.Refused {
         this.scope = Objects.requireNonNull(scope);
+        this.grant = grant;
+        this.format = Objects.requireNonNull(format);
+        this.bounded = length > 0;
         this.failure = Objects.requireNonNull(failure);
+        this.ended = Objects.requireNonNull(ended);
+        boolean missing = grant == null || grant.activeId() <= 0;
+        if (missing || !grant.bind(this::release)) {
+            scope.close();
+            throw new ControlledMedia.Refused(missing ? ControlledMedia.Cause.CLOSED : ControlledMedia.Cause.BUSY);
+        }
     }
 
     // The Dart reader consumes supported HLS manifests and emits TS bytes.
     // Keep synthetic HLS and probe handles outside this progressive path.
     static Media3Session protectedInput(PlaybackFocus.Grant grant, Format format, long length,
                                         Handler main, MethodChannel focus,
-                                        Consumer<Media3Failure> failure) throws ControlledMedia.Refused {
+                                        Consumer<Media3Failure> failure,
+                                        Consumer<PlaybackFocus.Cleanup> ended) throws ControlledMedia.Refused {
         if (format != Format.TS && format != Format.MOVIE && format != Format.MKV) {
             throw new ControlledMedia.Refused(ControlledMedia.Cause.INPUT);
         }
@@ -71,56 +101,135 @@ final class Media3Session {
                             }
                             @Override public void notImplemented() { reply.accept(ControlledMedia.Cause.NO_HANDLER); }
                         }));
-        Media3Session session = new Media3Session(input, failure);
-        session.inputOwner = grant;
-        return session;
+        return new Media3Session(input, grant, format, length, failure, ended);
     }
 
-    // Platform thread. The session never accepts a URL, caller-created
-    // MediaItem, sidecar, DRM configuration or alternate player factory.
-    Start prepare(Context context, PlaybackFocus.Grant grant, Format format, Surface surface) {
-        if (closed) return Start.CLOSED;
-        if (player != null) return Start.BUSY;
-        if (grant == null || (inputOwner != null && inputOwner != grant) || !grant.bind(this::release)) {
-            release();
-            return Start.NO_GRANT;
-        }
-        Start stage = Start.SOURCE_FAILED;
+    private boolean active() { return !closed && grant.activeId() > 0; }
+
+    private Reply reply(Result result) {
+        return new Reply(active() ? result : Result.CLOSED, null, null);
+    }
+
+    private Reply finish(Result result) {
+        PlaybackFocus.Cleanup cleanup = grant.finish();
+        return new Reply(cleanup == null ? Result.CLOSED : result, cleanup, null);
+    }
+
+    // Never accept a URL, caller-created MediaItem, sidecar, DRM configuration
+    // or alternate player factory. Set play intent only after binding video.
+    Reply start(Context context, Surface surface) {
+        if (!active()) return reply(Result.CLOSED);
+        if (player != null) return reply(Result.ALREADY_STARTED);
+        Result stage = Result.SURFACE_FAILED;
         try {
+            if (surface == null || !surface.isValid()) return finish(Result.INVALID_SURFACE);
+            stage = Result.SOURCE_FAILED;
             MediaSource.Factory source = format == Format.HLS
                     ? new HlsMediaSource.Factory(type -> new Media3Input(scope, type))
                     : new ProgressiveMediaSource.Factory(() -> new Media3Input(scope));
             source.setDrmSessionManagerProvider(item -> DrmSessionManager.DRM_UNSUPPORTED);
             source.setLoadErrorHandlingPolicy(new NoRetry());
-            stage = Start.ENGINE_FAILED;
+            stage = Result.ENGINE_FAILED;
             Handler handler = new Handler(context.getMainLooper());
-            listener = new Media3Failure.Listener(grant, scope::close, handler::post, failure);
+            listener = new Media3Failure.Listener(grant, scope::close, handler::post, failure, ended);
             player = new ExoPlayer.Builder(context, source).setLooper(handler.getLooper()).build();
             player.addListener(listener);
-            player.setVolume(0f);
             player.setPlayWhenReady(false);
-            stage = Start.SURFACE_FAILED;
+            if (!active()) return reply(Result.CLOSED);
+            stage = Result.SURFACE_FAILED;
             player.setVideoSurface(surface);
-            stage = Start.PREPARE_FAILED;
+            if (!active()) return reply(Result.CLOSED);
+            attached = true;
+            stage = Result.PREPARE_FAILED;
             player.setMediaItem(MediaItem.fromUri(ControlledMedia.ROOT + format.key));
+            if (!active()) return reply(Result.CLOSED);
             player.prepare();
-            return Start.PREPARING;
+            return play();
         } catch (RuntimeException failure) {
-            PlaybackFocus.Cleanup cleanup = grant.finish();
-            if (cleanup == null) return Start.CLOSED;
-            return cleanup == PlaybackFocus.Cleanup.CLEAN ? stage : Start.RELEASE_FAILED;
+            return finish(stage);
         }
     }
 
-    // A texture replacement must not rebuild or reopen the media source.
-    void surface(Surface surface) {
-        if (player != null) player.setVideoSurface(surface);
+    Reply play() {
+        if (!active() || player == null) return reply(Result.NOT_STARTED);
+        if (!attached) return reply(Result.NO_SURFACE);
+        try {
+            player.play();
+            return reply(Result.ACCEPTED);
+        } catch (RuntimeException failure) {
+            return finish(Result.PLAY_FAILED);
+        }
     }
 
+    Reply pause() {
+        if (!active() || player == null) return reply(Result.NOT_STARTED);
+        try {
+            player.pause();
+            return reply(Result.ACCEPTED);
+        } catch (RuntimeException failure) {
+            return finish(Result.PAUSE_FAILED);
+        }
+    }
+
+    private boolean sequential() {
+        return !bounded || format == Format.TS || format == Format.HLS;
+    }
+
+    private boolean seekable() {
+        return !sequential() && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                && player.isCurrentMediaItemSeekable();
+    }
+
+    Reply seek(long positionMs) {
+        if (!active() || player == null) return reply(Result.NOT_STARTED);
+        if (positionMs < 0 || positionMs > Long.MAX_VALUE / 1000) return reply(Result.INVALID_POSITION);
+        try {
+            if (sequential()) return reply(Result.SEQUENTIAL);
+            if (!seekable()) return reply(Result.NOT_SEEKABLE);
+            long duration = player.getDuration();
+            if (duration >= 0 && positionMs > duration) return reply(Result.INVALID_POSITION);
+            player.seekTo(positionMs);
+            return reply(Result.ACCEPTED);
+        } catch (RuntimeException failure) {
+            return finish(Result.SEEK_FAILED);
+        }
+    }
+
+    Reply status() {
+        if (!active() || player == null) return reply(Result.NOT_STARTED);
+        Status status;
+        try {
+            long duration = player.getDuration();
+            status = new Status(player.getPlaybackState() == Player.STATE_BUFFERING,
+                    player.isPlaying(), !player.getPlayWhenReady(), seekable(),
+                    player.getCurrentPosition(), duration < 0 ? -1 : duration);
+        } catch (RuntimeException failure) {
+            return finish(Result.STATUS_FAILED);
+        }
+        return active() ? new Reply(Result.ACCEPTED, null, status) : reply(Result.CLOSED);
+    }
+
+    // A temporary loss of the texture pauses audio too. Reattaching never
+    // overrides a user's pause or implicitly resumes a background session.
+    Reply surface(Surface surface) {
+        if (!active() || player == null) return reply(Result.NOT_STARTED);
+        try {
+            if (surface != null && !surface.isValid()) return finish(Result.INVALID_SURFACE);
+            if (surface == null) {
+                Reply paused = pause();
+                if (paused.result() != Result.ACCEPTED) return paused;
+            }
+            player.setVideoSurface(surface);
+            attached = surface != null;
+            return reply(Result.ACCEPTED);
+        } catch (RuntimeException failure) {
+            return finish(Result.SURFACE_FAILED);
+        }
+    }
+
+    Reply stop() { return finish(Result.ACCEPTED); }
+
     private void release() {
-        // Keep a failed release visible to the focus owner, even if
-        // preparation already tried to release this session.
-        if (releaseFailed) throw new IllegalStateException("TVM-RELEASE");
         if (closed) return;
         closed = true;
         scope.close();
@@ -130,7 +239,6 @@ final class Media3Session {
             try {
                 listener.release(previous::release);
             } catch (RuntimeException error) {
-                releaseFailed = true;
                 throw new IllegalStateException("TVM-RELEASE");
             }
         }

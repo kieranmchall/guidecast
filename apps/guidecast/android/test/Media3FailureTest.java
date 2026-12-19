@@ -54,7 +54,7 @@ public final class Media3FailureTest {
                     check(closed.cause == ControlledMedia.Cause.CLOSED);
                 }
                 reports.add(report);
-            });
+            }, cleanup -> { throw new AssertionError(); });
             check(grant.bind(this::release));
         }
 
