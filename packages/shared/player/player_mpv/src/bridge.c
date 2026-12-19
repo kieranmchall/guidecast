@@ -138,7 +138,7 @@ static void drain_output(Player *p) {
     int64_t start = mpv_get_time_us(p->mpv);
     while (mpv_get_time_us(p->mpv) - start < 50000) {
         if (p->render) gc_discard_update(p->render);
-        // Render API threads may only poll libmpv with a zero timeout.
+        // Render threads may only poll libmpv with a zero timeout.
         // Yield independently on an empty queue, without holding any lock.
         mpv_event *event = mpv_wait_event(p->mpv, 0);
         if (event->event_id == MPV_EVENT_NONE) {
