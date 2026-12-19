@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:account_application/account_application.dart';
 import 'package:account_domain/account_domain.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
@@ -52,6 +53,31 @@ class _SignInPageState extends State<SignInPage> {
     }
   }
 
+  bool _asking = false;
+
+  Future<void> _confirmReset(AccountState state) async {
+    if (_asking) return;
+    _asking = true;
+    try {
+      final erase = await GcConfirmation.ask(
+        context,
+        title: 'Sign out and erase all local data?',
+        message: 'This is a full reset, like Forgot PIN. It permanently removes your saved login, PIN, restrictions, settings, favourites, history, artwork, listings and TV guides from this device. You will need to sign in again.',
+        cancel: 'Cancel',
+        confirm: 'Erase and sign out',
+      );
+      if (!mounted || !identical(widget.bloc.state, state)) return;
+      if (erase) {
+        GcArtwork.evictAll();
+        widget.bloc.eraseAfterConfirmation(state);
+      } else {
+        GcFocus.afterLayout(_nodes[AccountFocus.submit]!);
+      }
+    } finally {
+      _asking = false;
+    }
+  }
+
   @override
   void dispose() {
     _effects.cancel();
@@ -66,7 +92,9 @@ class _SignInPageState extends State<SignInPage> {
     bloc: widget.bloc,
     listener: (_, state) {
       if (state.phase == AccountPhase.ready ||
-          state.phase == AccountPhase.recovery)
+          state.phase == AccountPhase.recovery ||
+          state.phase == AccountPhase.blocked ||
+          state.phase == AccountPhase.resetting)
         _address = _username = _password = '';
     },
     builder: (_, state) => switch (state.phase) {
@@ -75,6 +103,34 @@ class _SignInPageState extends State<SignInPage> {
         body: GcStatus(
           kind: GcStatusKind.loading,
           message: 'Opening your account…',
+        ),
+      ),
+      AccountPhase.resetting => const GcPage(
+        title: 'Sign out',
+        body: GcStatus(
+          kind: GcStatusKind.loading,
+          message: 'Clearing local data…',
+        ),
+      ),
+      AccountPhase.blocked => GcPage(
+        title: 'Sign-out incomplete',
+        body: GcForm(
+          children: [
+            GcStatus(
+              kind: GcStatusKind.error,
+              message: _resetMessage(state.blocked!),
+            ),
+            GcButton(
+              label: state.blocked!.stage == ResetStage.inspect
+                  ? 'Try again'
+                  : 'Resume sign-out',
+              autofocus: true,
+              focusNode: _nodes[AccountFocus.submit],
+              onPressed: state.blocked!.stage == ResetStage.inspect
+                  ? () => widget.bloc.add(Restore())
+                  : () => _confirmReset(state),
+            ),
+          ],
         ),
       ),
       AccountPhase.recovery => GcPage(
@@ -95,6 +151,12 @@ class _SignInPageState extends State<SignInPage> {
                 label: 'Sign in again',
                 onPressed: () => widget.bloc.add(SignInAgain()),
               ),
+            if (widget.bloc.canReset)
+              GcButton(
+                label: 'Sign out',
+                kind: GcButtonKind.secondary,
+                onPressed: () => _confirmReset(state),
+              ),
           ],
         ),
       ),
@@ -111,6 +173,38 @@ class _SignInPageState extends State<SignInPage> {
       _ => _form(state),
     },
   );
+
+  String _resetMessage(ResetBlocked failure) {
+    final stage = switch (failure.stage) {
+      ResetStage.interrupted => 'Sign-out was interrupted.',
+      ResetStage.inspect =>
+        'Guidecast could not check for an unfinished sign-out.',
+      ResetStage.mark => 'Guidecast could not save the reset request.',
+      ResetStage.library => 'Guidecast could not remove the local library.',
+      ResetStage.vault => 'Guidecast could not clear secure storage.',
+      ResetStage.verify =>
+        'Guidecast could not confirm that all data was cleared.',
+      ResetStage.finish => 'Guidecast could not finish the reset.',
+      ResetStage.unknown => 'Guidecast could not complete sign-out.',
+    };
+    final guidance = switch (failure.cause) {
+      ResetCause.changed =>
+        'The account changed. Reopen Guidecast before trying again.',
+      ResetCause.pending => 'Resume sign-out to finish the reset.',
+      ResetCause.denied => 'Allow storage access and try again.',
+      ResetCause.unavailable => 'Unlock secure storage and try again.',
+      ResetCause.closed => 'Reopen Guidecast and try again.',
+      ResetCause.files =>
+        'Check available space and storage access, then try again.',
+      ResetCause.incomplete => 'Check secure storage and resume sign-out.',
+      ResetCause.invalid ||
+      ResetCause.missing ||
+      ResetCause.failed ||
+      ResetCause.unknown =>
+        'Try again. If this continues, request help with this code.',
+    };
+    return '$stage Your library is locked. $guidance (${failure.code})';
+  }
 
   String _message(AccountState state) {
     final reason = state.failure ?? SignInFailure.storage;

@@ -19,6 +19,28 @@ failed validation leaves the library locked. A successful recovery retains
 the original library identifier, guide and PIN protections. No private
 keychain password is requested by the form.
 
+## Sign out before the library opens
+
+Use **Try again** to retry a saved-login read offline. **Sign out** uses
+the full local reset policy from **Forgot PIN**. It never unlocks a group
+or shows the old library. The confirmation lists what will be erased.
+**Cancel** has initial focus. Back and Cancel return to retry without changes.
+
+The installation has one local library at a time. An unreadable login may
+hide its random identifier. After confirmation, Guidecast marks sign-out
+pending for the installation, removes generated library files and SQLite
+sidecars in its private folder, clears the vault and verifies that the
+login, guide and PIN are absent. It preserves the installation handle.
+It never recurses into other folders. A failed check leaves setup locked.
+
+After interruption, **Resume sign-out** asks for confirmation again.
+Codes beginning with `SR` identify the stage and cause. The first digit
+indicates interruption (0), inspection (1), marking (2), local files (3),
+vault clear (4), verification (5), completion (6) or unknown (9). The
+remaining digits distinguish pending (0), denial (1), unavailable storage
+(2), invalid data (3), missing data (4), failed storage (5), closed
+storage (6), incomplete cleanup (7), filesystem error (8), unknown (9) or a stale request (10).
+
 ## Verification
 
 Run `./tool/check.sh`. The host uses a loopback simulator and synthetic input with the production Dio client. The macOS job also exercises the flow with an isolated Keychain account, checks the metadata, reopens the host offline and deletes the synthetic account. The vault suite separately checks process restart. The Linux job exercises the same flow with a memory vault and runs widget tests. Desktop and TV captures use simulated viewports with SDK fonts. They contain no credentials. Review intentional changes to the form and dialog by running `flutter test --update-goldens` in account_presentation on pinned Linux, then rerun normal checks.

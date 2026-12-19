@@ -20,6 +20,10 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
   final CredentialVault _vault;
 
   Never _storage(LoginStorageStep step, Object failure) {
+    // Any failed restore must keep a later missing record in recovery.
+    if (step == LoginStorageStep.restore || step == LoginStorageStep.cleanup) {
+      _recovering = true;
+    }
     final cause = switch (failure) {
       VaultFailure.denied => LoginStorageCause.denied,
       VaultFailure.inaccessible => LoginStorageCause.unavailable,
@@ -99,14 +103,9 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
       return true;
     } on LoginVaultIssue catch (error) {
       _retire();
-      _recovering = true;
       _storage(LoginStorageStep.restore, error);
     } on VaultFailure catch (error) {
       _retire();
-      if (error == VaultFailure.denied || error == VaultFailure.inaccessible) {
-        _recovering = true;
-        _storage(LoginStorageStep.restore, error);
-      }
       if (error == VaultFailure.missing) {
         if (_recovering) _storage(LoginStorageStep.restore, error);
         return false;
@@ -280,6 +279,28 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
     _library = null;
     _reportedConnections = false;
     _connectionInUse = null;
+  }
+
+  /// Startup-only full reset. A live account must use the Settings flow.
+  Future<void> resetRecovery(
+    Future<void> Function() clear, {
+    required bool resuming,
+  }) async {
+    if ((!_recovering && !resuming) ||
+        _active != null ||
+        _pending != null ||
+        _writing) {
+      throw SignInFailure.cancelled;
+    }
+    _writing = true;
+    _recovering = true;
+    try {
+      _retire();
+      await clear();
+      _recovering = false;
+    } finally {
+      _writing = false;
+    }
   }
 
   @override
