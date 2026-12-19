@@ -3,7 +3,9 @@ package com.kieranmchall.guidecast;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.ExoTimeoutException;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static androidx.media3.common.PlaybackException.*;
 
@@ -94,10 +96,11 @@ final class Media3Failure {
     final ControlledMedia.Cause refusal;
     final PlaybackFocus.Cleanup cleanup;
 
-    private Media3Failure(Stage stage, PlaybackException error, PlaybackFocus.Cleanup cleanup) {
+    private Media3Failure(Stage stage, Cause cause, ControlledMedia.Cause refusal,
+                          PlaybackFocus.Cleanup cleanup) {
         this.stage = stage;
-        this.cause = Cause.from(error.errorCode);
-        this.refusal = sourceCause(error);
+        this.cause = cause;
+        this.refusal = refusal;
         this.cleanup = cleanup;
     }
 
@@ -124,9 +127,14 @@ final class Media3Failure {
         private final PlaybackFocus.Grant grant;
         private final Consumer<Media3Failure> report;
         private Stage stage = Stage.PREPARING;
-        private boolean terminal;
+        private final Runnable cancel;
+        private final Predicate<Runnable> post;
+        private boolean terminal, releasing, timeout;
 
-        Listener(PlaybackFocus.Grant grant, Consumer<Media3Failure> report) {
+        Listener(PlaybackFocus.Grant grant, Runnable cancel, Predicate<Runnable> post,
+                 Consumer<Media3Failure> report) {
+            this.cancel = cancel;
+            this.post = post;
             this.grant = grant;
             this.report = report;
         }
@@ -135,13 +143,28 @@ final class Media3Failure {
             if (!terminal && state == Player.STATE_READY) stage = Stage.AFTER_READY;
         }
 
+        void release(Runnable action) {
+            terminal = releasing = true;
+            try {
+                action.run();
+                if (timeout) throw new IllegalStateException("TVM-RELEASE");
+            } finally {
+                releasing = false;
+            }
+        }
+
         @Override public void onPlayerError(PlaybackException error) {
+            if (releasing && error.errorCode == ERROR_CODE_TIMEOUT
+                    && error.getCause() instanceof ExoTimeoutException reason
+                    && reason.timeoutOperation == ExoTimeoutException.TIMEOUT_OPERATION_RELEASE) {
+                timeout = true;
+            }
             if (terminal) return;
             terminal = true;
-            // Revoke the input, release the player and return focus before
-            // notification. A prior stop, replacement or focus loss wins.
-            PlaybackFocus.Cleanup cleanup = grant.finish();
-            if (cleanup != null) report.accept(new Media3Failure(stage, error, cleanup));
+            Cause cause = Cause.from(error.errorCode);
+            ControlledMedia.Cause refusal = sourceCause(error);
+            grant.finishLater(cancel, post, cleanup ->
+                    report.accept(new Media3Failure(stage, cause, refusal, cleanup)));
         }
     }
 }

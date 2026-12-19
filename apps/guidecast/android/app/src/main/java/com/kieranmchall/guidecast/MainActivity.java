@@ -51,10 +51,12 @@ public final class MainActivity extends FlutterActivity {
                         .setWillPauseWhenDucked(true)
                         .setOnAudioFocusChangeListener(listener)
                         .build();
-                release = () -> manager.abandonAudioFocusRequest(request);
+                release = () -> PlaybackFocus.checkAbandon(
+                        manager.abandonAudioFocusRequest(request), AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
                 result = manager.requestAudioFocus(request);
             } else {
-                release = () -> manager.abandonAudioFocus(listener);
+                release = () -> PlaybackFocus.checkAbandon(
+                        manager.abandonAudioFocus(listener), AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
                 result = manager.requestAudioFocus(listener, AudioManager.STREAM_MUSIC,
                         AudioManager.AUDIOFOCUS_GAIN);
             }

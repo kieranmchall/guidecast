@@ -2,6 +2,7 @@ package com.kieranmchall.guidecast;
 
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.exoplayer.ExoTimeoutException;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -24,7 +25,9 @@ public final class Media3FailureTest {
         final ControlledMedia scope;
         final ControlledMedia.Reader input;
         final Media3Failure.Listener listener;
-        Runnable loss;
+        Runnable loss, queued;
+        int operation;
+        boolean reject, denied;
         int abandoned, revoked, lost;
         boolean failPlayer, failFocus, reenter;
 
@@ -34,7 +37,12 @@ public final class Media3FailureTest {
             focus.setForeground(true);
             check(focus.acquire(7) == GRANTED);
             PlaybackFocus.Grant grant = focus.grant(7);
-            listener = new Media3Failure.Listener(grant, report -> {
+            listener = new Media3Failure.Listener(grant, scope::close, task -> {
+                if (reject) return false;
+                check(queued == null);
+                queued = task;
+                return true;
+            }, report -> {
                 check(focus.grant(7) == null && revoked == 1 && abandoned == 1);
                 try {
                     input.read(new byte[1], 0, 1);
@@ -50,6 +58,11 @@ public final class Media3FailureTest {
         private void release() {
             revoked++;
             scope.close();
+            listener.release(() -> {
+                if (operation != 0) {
+                    listener.onPlayerError(new PlaybackException(1003, new ExoTimeoutException(operation)));
+                }
+            });
             if (reenter) {
                 check(focus.acquire(8) == CLEANUP_PENDING);
                 listener.onPlayerError(new PlaybackException(1001, null));
@@ -65,12 +78,24 @@ public final class Media3FailureTest {
 
         @Override public void abandon() {
             abandoned++;
+            PlaybackFocus.checkAbandon(denied ? 0 : 1, 1);
             if (failFocus) throw new SecurityException("private-marker");
         }
 
         Media3Failure fail(int code, Throwable cause) {
             listener.onPlayerError(new PlaybackException(code, cause));
             listener.onPlayerError(new PlaybackException(1002, null));
+            if (!reject) {
+                check(reports.isEmpty() && revoked == 0 && focus.grant(7) == null);
+                check(focus.acquire(7) == CLEANUP_PENDING);
+                try {
+                    input.read(new byte[1], 0, 1);
+                    throw new AssertionError("Pending read");
+                } catch (ControlledMedia.Refused closed) {
+                    check(closed.cause == ControlledMedia.Cause.CLOSED);
+                }
+                queued.run();
+            }
             check(reports.size() == 1 && lost == 0);
             return reports.get(0);
         }
@@ -175,6 +200,24 @@ public final class Media3FailureTest {
     }
 
     public static void main(String[] args) throws Exception {
+        Trial failed = new Trial();
+        failed.operation = ExoTimeoutException.TIMEOUT_OPERATION_RELEASE;
+        failed.denied = true;
+        Media3Failure result = failed.fail(4001, null);
+        check("TVM-RELEASE".equals(result.playerCleanupCode()));
+        check("TVM-ABANDON".equals(result.focusCleanupCode()));
+        check(failed.focus.acquire(7) == CLEANUP_FAILED);
+        Trial surface = new Trial();
+        surface.operation = ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE;
+        check(surface.fail(1003, null).cleanup == PlaybackFocus.Cleanup.CLEAN);
+        Trial stopped = new Trial();
+        stopped.operation = ExoTimeoutException.TIMEOUT_OPERATION_RELEASE;
+        stopped.focus.abandon(7);
+        check(stopped.reports.isEmpty() && stopped.focus.acquire(7) == CLEANUP_FAILED);
+        Trial rejected = new Trial();
+        rejected.reject = true;
+        check(rejected.fail(4001, null).cleanup == PlaybackFocus.Cleanup.PLAYER);
+        check(rejected.focus.acquire(8) == CLEANUP_FAILED);
         mappings();
         cleanup();
         cancellations();

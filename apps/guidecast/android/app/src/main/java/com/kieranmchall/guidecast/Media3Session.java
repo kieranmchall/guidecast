@@ -1,6 +1,7 @@
 package com.kieranmchall.guidecast;
 
 import android.content.Context;
+import android.os.Handler;
 import android.view.Surface;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -41,6 +42,7 @@ final class Media3Session {
 
     private final ControlledMedia scope;
     private ExoPlayer player;
+    private Media3Failure.Listener listener;
     private boolean closed, releaseFailed;
 
     private final Consumer<Media3Failure> failure;
@@ -68,8 +70,10 @@ final class Media3Session {
             source.setDrmSessionManagerProvider(item -> DrmSessionManager.DRM_UNSUPPORTED);
             source.setLoadErrorHandlingPolicy(new NoRetry());
             stage = Start.ENGINE_FAILED;
-            player = new ExoPlayer.Builder(context, source).build();
-            player.addListener(new Media3Failure.Listener(grant, failure));
+            Handler handler = new Handler(context.getMainLooper());
+            listener = new Media3Failure.Listener(grant, scope::close, handler::post, failure);
+            player = new ExoPlayer.Builder(context, source).setLooper(handler.getLooper()).build();
+            player.addListener(listener);
             player.setVolume(0f);
             player.setPlayWhenReady(false);
             stage = Start.SURFACE_FAILED;
@@ -101,7 +105,7 @@ final class Media3Session {
         player = null;
         if (previous != null) {
             try {
-                previous.release();
+                listener.release(previous::release);
             } catch (RuntimeException error) {
                 releaseFailed = true;
                 throw new IllegalStateException("TVM-RELEASE");

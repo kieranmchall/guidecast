@@ -1,6 +1,8 @@
 package com.kieranmchall.guidecast;
 
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import java.util.function.Predicate;
 
 /** Single owner on the platform thread. Losing focus invalidates input before release. */
 final class PlaybackFocus {
@@ -9,6 +11,10 @@ final class PlaybackFocus {
     interface Platform {
         Result acquire(Runnable lost);
         void abandon();
+    }
+
+    static void checkAbandon(int result, int granted) {
+        if (result != granted) throw new IllegalStateException("TVM-ABANDON");
     }
 
     enum Cleanup {
@@ -36,6 +42,20 @@ final class PlaybackFocus {
         Cleanup finish() {
             if (!active || current != this) return null;
             return releaseCurrent();
+        }
+
+        // Media3 queues nested listener events. Close the input immediately
+        // but wait until the event dispatch finishes to release the engine.
+        void finishLater(Runnable cancel, Predicate<Runnable> post, Consumer<Cleanup> done) {
+            if (!active || current != this) return;
+            current = null;
+            active = false;
+            releasing = true;
+            cancel.run();
+            if (!post.test(() -> done.accept(cleanup(this, false)))) {
+                // A stopped looper cannot prove successful player shutdown.
+                done.accept(cleanup(this, true));
+            }
         }
 
         private void revoke() {
@@ -93,7 +113,11 @@ final class PlaybackFocus {
         Grant old = current;
         current = null;
         releasing = true;
-        boolean player = false, audio = false;
+        return cleanup(old, false);
+    }
+
+    private Cleanup cleanup(Grant old, boolean player) {
+        boolean audio = false;
         try {
             old.revoke();
         } catch (RuntimeException error) {
