@@ -10,6 +10,7 @@ import 'package:network_core/network_core.dart';
 import 'package:player_core/player_core.dart';
 
 import 'destination.dart';
+import 'subtitle_identity.dart';
 import 'unsupported.dart';
 
 part 'native.dart';
@@ -239,7 +240,55 @@ const _chunk = 65536;
 const _switchedToSoftware = 2;
 const _poll = Duration(milliseconds: 8);
 
-final class _Engine extends SessionPlayer {
+bool matchesNativeSubtitle(TracksChanged expected, int status) =>
+    expected.subtitleKnown && status >= 0 && status == (expected.subtitle ?? 0);
+
+/// A property reply confirms processing only. The newly observed sid must
+/// identify the requested embedded track in the current track list.
+SubtitleSwitchFailure? embeddedSwitchFailure({
+  required int requested,
+  required bool rejected,
+  required int status,
+  required List<int> available,
+}) {
+  if (rejected) return SubtitleSwitchFailure.rejected;
+  if (status != requested || !available.contains(requested)) {
+    return SubtitleSwitchFailure.unconfirmed;
+  }
+  return null;
+}
+
+DeferredPauseFailure? deferredPauseFailure(bool paused, int result) =>
+    result >= 0
+    ? null
+    : paused
+    ? DeferredPauseFailure.pause
+    : DeferredPauseFailure.resume;
+
+PlayerFailure? subtitleRetirementFailure(int result) => switch (result) {
+  0 => null,
+  -1 => PlayerFailure.subtitleOff,
+  _ => PlayerFailure.subtitleOffUnconfirmed,
+};
+
+SubtitleLoadFailure attachmentFailure(int code) => switch (code) {
+  -1 => SubtitleLoadFailure.size,
+  -2 => SubtitleLoadFailure.unsupported,
+  -3 => SubtitleLoadFailure.track,
+  -4 => SubtitleLoadFailure.limit,
+  -5 => SubtitleLoadFailure.registration,
+  -6 => SubtitleLoadFailure.allocation,
+  -7 => SubtitleLoadFailure.reader,
+  -8 => SubtitleLoadFailure.restoreReader,
+  -9 => SubtitleLoadFailure.load,
+  _ => SubtitleLoadFailure.unknown,
+};
+
+final class _Engine extends SessionPlayer
+    implements SubtitleTiming, SubtitleAttachment, SubtitleIdentity {
+  @override
+  String subtitleFileDigest(SubtitleDocument file) => subtitleDigest(file);
+
   _Engine(
     this._policy,
     this._silent,
@@ -319,7 +368,18 @@ final class _Engine extends SessionPlayer {
   }
 
   @override
-  void setPaused(bool paused) => _send(0, paused ? 1 : 0);
+  void setPaused(bool paused) {
+    final playback = _currentPlayback!;
+    if (playback._switching != null) {
+      playback._pauseRequest = paused;
+      return;
+    }
+    _send(0, paused ? 1 : 0);
+    if (playback._tracks?.deferredPauseFailure != null) {
+      playback._lastTracks = null;
+    }
+  }
+
   @override
   void setPosition(Duration position) {
     _send(1, position.inMilliseconds);
@@ -333,8 +393,207 @@ final class _Engine extends SessionPlayer {
   }
 
   @override
-  void setTrack(TrackKind kind, int? id) =>
-      _send(kind == TrackKind.audio ? 2 : 3, id ?? 0);
+  void setTrack(TrackKind kind, int? id) {
+    final playback = _currentPlayback!;
+    // SessionPlayer may still hold the prior published capabilities between
+    // invalidating a representation and observing the next native snapshot.
+    if (playback._tracks == null) throw PlayerFailure.cancelled;
+    if (kind == TrackKind.audio) return _send(2, id ?? 0);
+    final previous = playback._tracks!;
+    final embedded =
+        id != null &&
+        playback.tune.kind == MediaKind.onDemand &&
+        !playback._attached.containsKey(id);
+    var sid = -1;
+    int read() {
+      // switchTrack's immediate readback cannot wait on a queued switch.
+      // Observe the new selection and restore its delay only on reply.
+      if (playback._switching != null) return -1;
+      return sid = _status(playback.handle, 3);
+    }
+
+    if (id != null &&
+        playback.tune.kind == MediaKind.onDemand &&
+        previous.subtitle == id) {
+      // A matching display alone cannot confirm a deliberate re-selection.
+      if (!playback._matchesSubtitle(previous)) throw PlayerFailure.cancelled;
+      if (previous.subtitleSwitchFailure != null) playback._invalidateTracks();
+      return;
+    }
+    playback.delays.selectSubtitle(
+      id,
+      read: read,
+      embedded: embedded,
+      command: (op, value) {
+        // Retire the snapshot before a change, even if Off is unconfirmed.
+        playback._invalidateTracks();
+        playback._resized = true;
+        if (!embedded) return _command(playback.handle, op, value);
+        final result = _command(playback.handle, 7, value);
+        playback._submissionFailed = result < 0;
+        if (result >= 0) {
+          playback._switching = value;
+          playback._externalPossible =
+              playback._attempted &&
+              sid != 0 &&
+              (playback._attached.containsKey(sid) ||
+                  !previous.capabilities.subtitles.contains(sid));
+          playback._switchDeadline = Timer(_timeout, () {
+            if (playback.tune.active && playback._switching != null) {
+              fail(playback.tune, PlayerFailure.subtitleTimeout);
+            }
+          });
+        }
+        return result;
+      },
+    );
+  }
+
+  @override
+  void attachSubtitle(
+    SubtitleDocument file, {
+    required TracksChanged expected,
+  }) {
+    final playback = _currentPlayback;
+    if (playback == null ||
+        !playback.tune.active ||
+        !playback._matchesSubtitle(expected)) {
+      throw SubtitleLoadFailure.stale;
+    }
+    if (playback.tune.kind != MediaKind.onDemand ||
+        (playback._phase != PlaybackPhase.playing &&
+            playback._phase != PlaybackPhase.paused) ||
+        (playback.input.source.format != StreamFormat.mp4 &&
+            playback.input.source.format != StreamFormat.mkv)) {
+      throw SubtitleLoadFailure.unsupported;
+    }
+    final track = playback._loadSubtitle(file);
+    try {
+      setTrack(TrackKind.subtitle, track);
+    } on SubtitleTimingFailure {
+      throw SubtitleLoadFailure.delay;
+    } on PlayerFailure {
+      throw SubtitleLoadFailure.selection;
+    }
+    playback._resized = true;
+  }
+
+  _Playback _checkTiming(TracksChanged expected) {
+    final playback = _currentPlayback;
+    if (playback == null || !playback._matchesSubtitle(expected)) {
+      throw PlayerFailure.cancelled;
+    }
+    if (playback.tune.kind != MediaKind.onDemand ||
+        expected.subtitle == null ||
+        !expected.capabilities.subtitles.contains(expected.subtitle)) {
+      throw PlayerFailure.unsupported;
+    }
+    return playback;
+  }
+
+  @override
+  Duration subtitleOffset({required TracksChanged expected}) =>
+      _checkTiming(expected).delays.offset;
+
+  @override
+  void setSubtitleOffset(Duration offset, {required TracksChanged expected}) {
+    final playback = _checkTiming(expected);
+    playback.delays.set(offset);
+  }
+}
+
+/// mpv exposes a single global delay. Bind it to the observed selection,
+/// which may lag a command or change independently of a command.
+final class TrackDelays {
+  TrackDelays(this._write);
+  final bool Function(Duration) _write;
+  final _saved = <int, Duration>{};
+  int? _active;
+  bool _failed = false;
+  Duration _applied = Duration.zero;
+
+  Duration get offset {
+    if (_failed) throw SubtitleTimingFailure.restore;
+    return _applied;
+  }
+
+  bool _apply(Duration value) {
+    if (value == _applied) return true;
+    if (!_write(value)) return false;
+    _applied = value;
+    return true;
+  }
+
+  void observe(int? id) {
+    // Keep a rejected restore visible until reset or a different selection.
+    // Polling the same sid must not resubmit a failed write.
+    if (_active == id) return;
+    _active = id;
+    final target = _saved[id] ?? Duration.zero;
+    _failed = !_apply(target);
+    if (_failed && target != Duration.zero) _apply(Duration.zero);
+  }
+
+  void forgetFile() {
+    _saved.clear();
+    _failed = !_apply(Duration.zero);
+  }
+
+  void selectSubtitle(
+    int? target, {
+    required int Function() read,
+    required int Function(int, int) command,
+    bool embedded = false,
+  }) {
+    if (target != null && target > 0 && read() == target) return;
+    switchTrack(
+      () {
+        if (target == null) {
+          final result = command(6, 0);
+          if (subtitleRetirementFailure(result) case final failure?)
+            throw failure;
+        } else if (command(3, target) < 0) {
+          if (embedded) throw SubtitleSwitchFailure.submission;
+          throw PlayerFailure.unsupported;
+        }
+      },
+      () {
+        // Only a positively observed track may restore a saved delay.
+        final sid = read();
+        return sid > 0 ? sid : null;
+      },
+    );
+  }
+
+  void switchTrack(void Function() select, int? Function() read) {
+    if (!_apply(Duration.zero)) throw SubtitleTimingFailure.rejected;
+    _active = null;
+    _failed = false;
+    try {
+      select();
+    } finally {
+      // A failed delay restore never turns a successful sid change into a
+      // failed selection. The timing reader reports the separate problem.
+      observe(read());
+    }
+  }
+
+  void set(Duration value) {
+    final active = _active;
+    if (active == null) throw PlayerFailure.cancelled;
+    if (value < -SubtitleTiming.limit ||
+        value > SubtitleTiming.limit ||
+        value.inMicroseconds % Duration.microsecondsPerMillisecond != 0) {
+      throw SubtitleTimingFailure.invalidOffset;
+    }
+    if (!_apply(value)) throw SubtitleTimingFailure.rejected;
+    _failed = false;
+    if (value == Duration.zero) {
+      _saved.remove(active);
+    } else {
+      _saved[active] = value;
+    }
+  }
 }
 
 /// A successful software draw can be a resize or caption redraw before
@@ -416,6 +675,11 @@ final class _Playback {
   int _captionPosition = _captionBottom;
   Timer? _clock, _deadline;
   bool _pumping = false, _started = false, _ready = false;
+  int? _switching;
+  bool _submissionFailed = false;
+  bool _externalPossible = false;
+  bool? _pauseRequest;
+  Timer? _switchDeadline;
   int _offset = 0, _consumed = 0;
   List<int> _pending = const [];
   int get id => tune.generation;
@@ -527,9 +791,39 @@ final class _Playback {
           operation = (seek ?? 0) > 0
               ? MediaOperation.seekRead
               : MediaOperation.reposition;
+          final file = input.subtitles;
           final delegated = await input.reposition(requested);
-          operation = MediaOperation.read;
           if (!tune.active) return;
+          if (!identical(file, input.subtitles)) {
+            // A queued embedded switch can itself be waiting on these
+            // bytes. Never synchronously query that core. If the previous
+            // selection might be external we cannot establish Off, so fail
+            // before feeding a single replacement byte.
+            final pending = _switching != null;
+            if (pending && _externalPossible) {
+              throw PlayerFailure.subtitleOffUnconfirmed;
+            }
+            final sid = pending ? null : _selected(3);
+            final embedded =
+                sid != null &&
+                !_attached.containsKey(sid) &&
+                _tracks?.capabilities.subtitles.contains(sid) == true;
+            _invalidateTracks();
+            if (!pending && _attempted && !embedded) {
+              // If the old file cannot be detached, stop before a single
+              // replacement byte enters the same decoder.
+              final result = _command(handle, 6, 0);
+              if (subtitleRetirementFailure(result) case final failure?) {
+                throw failure;
+              }
+              _resized = true;
+            }
+            _attached.clear();
+            // The switch cleared the global delay before submission.
+            // Pending switches only need to forget the prior track map.
+            delays.forgetFile();
+          }
+          operation = MediaOperation.read;
           if (diagnostics != null &&
               requested > 0 &&
               seek != 0 &&
@@ -583,6 +877,27 @@ final class _Playback {
             _ready = true;
             if (_observations.due(timer.tick)) _observe();
           }
+        } else if (event == 5 || event == -3) {
+          final requested = _switching;
+          if (requested == null) throw PlayerFailure.decode;
+          _switchDeadline?.cancel();
+          _switchDeadline = null;
+          _switching = null;
+          // A rejected deferred control is independent of the sid reply.
+          // Publish both outcomes with the actual native selection and phase.
+          final paused = _pauseRequest;
+          _pauseRequest = null;
+          final pauseFailure = paused == null
+              ? null
+              : deferredPauseFailure(
+                  paused,
+                  _command(handle, 0, paused ? 1 : 0),
+                );
+          _observe(
+            requested: requested,
+            rejected: event == -3,
+            pauseFailure: pauseFailure,
+          );
         } else if (_startup?.event(event) case final detail?) {
           return _startupFailed(detail);
         } else if (event == 3) {
@@ -594,7 +909,9 @@ final class _Playback {
           throw PlayerFailure.decode;
         }
       }
-      if (_ready) {
+      // Property reads and drawing can both synchronously wait on the
+      // player core. Only drain events and pump until it acknowledges sid.
+      if (_ready && _switching == null) {
         if (_observations.due(timer.tick)) _observe();
         _render();
       }
@@ -617,7 +934,63 @@ final class _Playback {
 
   PlaybackPhase? _phase;
   int? _lastPosition;
+  // A tune owns its files, independent of the embedded ordinal namespace.
+  // Re-select an identical document without retaining any more native state.
+  final _attached = <int, String>{};
+  bool _attempted = false;
+  int _loadSubtitle(SubtitleDocument file) {
+    final digest = subtitleDigest(file);
+    for (final entry in _attached.entries) {
+      if (entry.value == digest) return entry.key;
+    }
+    final count = _status(handle, 8);
+    if (count < 1) throw SubtitleLoadFailure.track;
+    if (UnsupportedChecks.tracks(count + 1) != null)
+      throw SubtitleLoadFailure.limit;
+    final bytes = file.bytes;
+    late final Pointer<Uint8> data;
+    try {
+      data = malloc<Uint8>(bytes.length);
+    } catch (_) {
+      throw SubtitleLoadFailure.allocation;
+    }
+    final int track;
+    try {
+      data.asTypedList(bytes.length).setAll(0, bytes);
+      _attempted = true;
+      track = _attach(handle, data, bytes.length);
+    } finally {
+      malloc.free(data);
+    }
+    if (track <= 0) throw attachmentFailure(track);
+    if (_tracks!.capabilities.subtitles.contains(track) ||
+        _attached.containsKey(track)) {
+      throw SubtitleLoadFailure.track;
+    }
+    _attached[track] = digest;
+    return track;
+  }
+
   String? _lastTracks;
+  TracksChanged? _tracks;
+  void _invalidateTracks() {
+    _tracks = null;
+    _lastTracks = null;
+  }
+
+  bool _matchesSubtitle(TracksChanged expected) {
+    if (!identical(expected, _tracks)) return false;
+    if (matchesNativeSubtitle(expected, _status(handle, 3))) return true;
+    _invalidateTracks();
+    return false;
+  }
+
+  late final delays = TrackDelays((value) {
+    if (_command(handle, 5, value.inMilliseconds) < 0) return false;
+    _resized = true;
+    return true;
+  });
+
   SourceVideo? _lastVideo;
   void _observeVideo() {
     final fps = _frameRate(handle);
@@ -656,7 +1029,11 @@ final class _Playback {
     throw PlayerFailure.unsupported;
   }
 
-  void _observe() {
+  void _observe({
+    int? requested,
+    bool rejected = false,
+    DeferredPauseFailure? pauseFailure,
+  }) {
     _observeVideo();
     final count = _status(handle, 8);
     if (UnsupportedChecks.tracks(count) case final limit?) _limit(limit);
@@ -688,7 +1065,15 @@ final class _Playback {
     for (var i = 0; i < count; i++) {
       final track = _track(handle, i);
       if (track == 0) continue;
-      if (tune.kind == MediaKind.onDemand) indices[track] = i;
+      if (track < 0 && _attempted) {
+        // Never turn an unrecognised external track into an embedded one.
+        final expectedOrigin = _attached.containsKey(-track) ? 1 : 0;
+        if (_external(handle, i) != expectedOrigin) continue;
+      }
+      if (tune.kind == MediaKind.onDemand &&
+          (track > 0 || !_attached.containsKey(-track))) {
+        indices[track] = i;
+      }
       final code = _language(handle, i);
       if (code > 0 && code <= languages.length) {
         final labels = track > 0 ? audioLanguages : subtitleLanguages;
@@ -706,9 +1091,11 @@ final class _Playback {
       audio: List.unmodifiable(audio),
       subtitles: List.unmodifiable(subtitles),
     );
-    final aid = _selected(2), sid = _selected(3);
-    final fingerprint = '$caps/$aid/$sid/$audioLanguages/$subtitleLanguages';
+    final aid = _selected(2), status = _status(handle, 3);
+    final sid = status > 0 ? status : null;
+    final fingerprint = '$caps/$aid/$status/$audioLanguages/$subtitleLanguages';
     if (fingerprint != _lastTracks) {
+      delays.observe(sid);
       _lastTracks = fingerprint;
       // Inspect metadata only on a changed snapshot, never on each tick.
       final audioKeys = <int, int>{}, subtitleKeys = <int, int>{};
@@ -717,17 +1104,38 @@ final class _Playback {
         keys[entry.key.abs()] = _trackIdentity(handle, entry.value);
       }
       engine.publish(
-        TracksChanged(
+        _tracks = TracksChanged(
           id,
           caps,
           aid,
           sid,
           audioLanguages: Map.unmodifiable(audioLanguages),
           subtitleLanguages: Map.unmodifiable(subtitleLanguages),
+          subtitleKnown: status >= 0,
+          deferredPauseFailure: pauseFailure,
+          subtitleSwitchFailure: _submissionFailed
+              ? SubtitleSwitchFailure.submission
+              : requested == null
+              ? null
+              : embeddedSwitchFailure(
+                  requested: requested,
+                  rejected: rejected,
+                  status: status,
+                  available: subtitles,
+                ),
+          videoFingerprint: tune.kind == MediaKind.onDemand
+              ? input.subtitles?.videoFingerprint
+              : null,
+          attachedSubtitles: Map.unmodifiable(_attached),
+          subtitleFingerprint:
+              tune.kind == MediaKind.onDemand && subtitles.contains(sid)
+              ? input.subtitles?.fingerprint(sid, external: _attached[sid])
+              : null,
           audioIdentities: Map.unmodifiable(audioKeys),
           subtitleIdentities: Map.unmodifiable(subtitleKeys),
         ),
       );
+      _submissionFailed = false;
     }
     final phase = switch (_status(handle, 1)) {
       1 => PlaybackPhase.paused,
@@ -739,10 +1147,18 @@ final class _Playback {
       _deadline?.cancel();
     }
     _recovery.pause(phase == PlaybackPhase.paused);
+    // The pause flag and the last displayed frame can both change in the
+    // same observation. Report that frame before acknowledging the pause.
+    // Continue sampling while paused so seeks and any drift remain visible.
+    if (phase == PlaybackPhase.paused) _publishPosition();
     if (_phase != phase) {
       _phase = phase;
       engine.publish(PhaseChanged(id, phase));
     }
+    if (phase != PlaybackPhase.paused) _publishPosition();
+  }
+
+  void _publishPosition() {
     final position = _status(handle, 0);
     if (position >= 0 && position != _lastPosition) {
       _lastPosition = position;
@@ -866,6 +1282,7 @@ final class _Playback {
 
   void close() {
     _recovery.cancel();
+    _switchDeadline?.cancel();
     _clock?.cancel();
     _deadline?.cancel();
     input.close();

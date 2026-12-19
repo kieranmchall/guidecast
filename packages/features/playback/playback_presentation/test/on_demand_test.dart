@@ -44,6 +44,62 @@ final class _Refusal implements OnDemandSession, StreamFailureSource {
   void stop() {}
 }
 
+final class _Timing extends _Refusal implements SubtitleAdjustment {
+  _Timing() : super(OnDemandPhase.playing);
+  final progress = StreamController<OnDemandProgress>();
+  Duration offset = Duration.zero;
+  Duration position = const Duration(seconds: 12);
+  final seeks = <Duration>[];
+
+  @override
+  void seek(Duration target) {
+    seeks.add(target);
+    position = target;
+    active(true);
+  }
+
+  TimingProblem? problem;
+  final writes = <Duration>[];
+
+  void active(bool enabled) => progress.add((
+    information: PlaybackInformation(
+      1,
+      'Fixture',
+      tracks: [
+        PlaybackTrack(
+          'Subtitle 1',
+          subtitle: true,
+          selected: true,
+          canTime: enabled,
+        ),
+      ],
+    ),
+    resumeFailure: null,
+    phase: phase,
+    position: position,
+    duration: const Duration(minutes: 2),
+    seek: true,
+  ));
+
+  @override
+  Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
+    attempts++;
+    active(true);
+    return progress.stream;
+  }
+
+  @override
+  TimingResult timing(PlaybackTrack track, Duration? value) {
+    expect(track.canTime, isTrue);
+    if (problem != null) return (offset: null, problem: problem);
+    if (value != null) {
+      writes.add(value);
+      offset = value;
+    }
+    return (offset: offset, problem: null);
+  }
+}
+
 /// Keep reported time independent of commands to simulate delayed samples.
 final class _Screening implements OnDemandSession, PlaybackAccess {
   bool allowed = true;
@@ -191,6 +247,135 @@ void main() {
   });
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets('$platform subtitle timing adjusts only the current track', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      final session = _Timing();
+      addTearDown(session.progress.close);
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: const GcPage(
+            title: 'Library',
+            body: GcStatus(message: 'Ready'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final closed = showOnDemand(
+        tester.element(find.text('Ready')),
+        WatchOnDemand(session),
+        OnDemandTarget(
+          '1',
+          'Fixture',
+          format: 'mp4',
+          episode: tv ? (id: '2', title: 'Part', number: 1, season: 1) : null,
+        ),
+        (_) => const GcStatus(message: 'Picture'),
+        () => true,
+      );
+      await tester.pumpAndSettle();
+      final picture = tester.element(find.text('Picture'));
+      final activate = tv
+          ? LogicalKeyboardKey.select
+          : LogicalKeyboardKey.enter;
+      Future<void> press(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> back() async {
+        if (tv) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await press(LogicalKeyboardKey.arrowDown);
+      expect(find.text('Subtitle timing').hitTestable(), findsOneWidget);
+      for (var i = 0; i < 3; i++) {
+        await press(LogicalKeyboardKey.arrowRight);
+      }
+      await press(activate);
+      expect(find.textContaining('0.0 s · Original'), findsOneWidget);
+      await press(activate);
+      expect(find.textContaining('-0.1 s · Earlier'), findsOneWidget);
+      await press(LogicalKeyboardKey.arrowRight);
+      await press(activate);
+      await press(activate);
+      expect(find.textContaining('+0.1 s · Later'), findsOneWidget);
+      await _capture(tester, '$platform-timing');
+      await back();
+      expect(find.text('Subtitle timing'), findsOneWidget);
+      expect(find.text('0:12'), findsOneWidget);
+      expect(find.text('2:00'), findsOneWidget);
+      expect(session.seeks, isEmpty);
+      if (tv) {
+        await press(LogicalKeyboardKey.arrowUp);
+        await press(LogicalKeyboardKey.arrowRight);
+      } else {
+        final track = tester.getRect(find.byKey(const ValueKey('seek-track')));
+        await tester.tapAt(track.centerLeft + Offset(track.width * .75, 0));
+        await tester.pumpAndSettle();
+      }
+      final target = tv
+          ? const Duration(seconds: 22)
+          : const Duration(seconds: 90);
+      expect(session.seeks, [target]);
+      expect(find.text(tv ? '0:22' : '1:30'), findsOneWidget);
+      expect(session.writes.map((d) => d.inMilliseconds), [-100, 0, 100]);
+      await _capture(tester, '$platform-seek-with-timing');
+      await press(LogicalKeyboardKey.arrowDown);
+      expect(
+        tester
+            .widget<GcButton>(find.widgetWithText(GcButton, 'Subtitle timing'))
+            .focusNode!
+            .hasFocus,
+        isTrue,
+      );
+      await press(activate);
+      expect(find.textContaining('+0.1 s · Later'), findsOneWidget);
+      expect(session.attempts, 1);
+      expect(tester.element(find.text('Picture')), same(picture));
+      await tester.pump(GcVideoSlot.inactivity + const Duration(seconds: 1));
+      await tester.tap(find.text('Reset'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('0.0 s · Original'), findsOneWidget);
+      expect(session.writes.map((d) => d.inMilliseconds), [-100, 0, 100, 0]);
+      await back();
+      expect(find.text('Subtitle timing'), findsOneWidget);
+      await press(activate);
+      for (final problem in TimingProblem.values) {
+        session.problem = problem;
+        await tester.tap(find.text('Later'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('(${problem.code})'), findsOneWidget);
+      }
+      session.problem = null;
+      final held = await tester.startGesture(
+        tester.getCenter(find.text('Earlier')),
+      );
+      session.active(false);
+      await tester.pumpAndSettle();
+      await held.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Earlier'), findsNothing);
+      expect(find.text('Subtitle timing'), findsNothing);
+      expect(session.writes, hasLength(4));
+      expect(session.seeks, [target]);
+      expect(session.attempts, 1);
+      expect(tester.element(find.text('Picture')), same(picture));
+      await back();
+      await back();
+      await closed;
+    });
     testWidgets(
       '$platform pointer hiding follows playing, pause, buffering and end',
       (tester) async {
@@ -246,6 +431,14 @@ void main() {
             'Track unavailable. Choose another track. (TRACK-107)',
           ),
           (
+            TrackResult.subtitleRejected,
+            'Subtitle switch rejected. Choose another track. (OS826)',
+          ),
+          (
+            TrackResult.subtitleUnconfirmed,
+            'Subtitle switch not confirmed. Check the current track. (OS827)',
+          ),
+          (
             TrackResult.unknown,
             'Cannot change track. Keep the current selection or choose another. (TRACK-199)',
           ),
@@ -256,10 +449,10 @@ void main() {
           );
           session.report();
           await tester.pumpAndSettle();
-          expect(find.textContaining('TRACK-'), findsNothing);
+          expect(find.textContaining(failure.code!), findsNothing);
           await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
           await tester.pumpAndSettle();
-          expect(find.textContaining('TRACK-'), findsNothing);
+          expect(find.textContaining(failure.code!), findsNothing);
           await tester.tap(find.byKey(const ValueKey('track-selector')));
           await tester.pumpAndSettle();
           expect(
@@ -284,12 +477,12 @@ void main() {
           session.information = session.information.withTracks(tracks);
           session.report();
           await tester.pumpAndSettle();
-          expect(find.textContaining('TRACK-'), findsNothing);
+          expect(find.textContaining(failure.code!), findsNothing);
           await tester.tap(find.text('Subtitle 1'));
           await tester.pumpAndSettle();
         }
         expect(session.opens, 1);
-        expect(session.picks, [tracks.last, tracks.last]);
+        expect(session.picks, List.filled(4, tracks.last));
         expect(session.pauses, isEmpty);
         expect(session.seeks, isEmpty);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -1168,6 +1361,10 @@ void main() {
               'Video output failed (VIDEO-CONVERSION). Retry playback or exit.',
           OnDemandPhase.videoDraw:
               'Video output failed (VIDEO-DRAW). Retry playback or exit.',
+          OnDemandPhase.subtitleTimeout:
+              'Subtitle switch timed out. Retry playback or exit. (OS828)',
+          OnDemandPhase.subtitleOff: 'Couldn’t turn off the previous subtitles. Retry playback or exit. (OS820)',
+          OnDemandPhase.subtitleOffUnconfirmed: 'Couldn’t confirm subtitles are off. Retry playback or exit. (OS821)',
           OnDemandPhase.cancelled: 'Playback stopped.',
         }.entries) {
           final session = _Refusal(entry.key);
@@ -1196,10 +1393,18 @@ void main() {
           expect(find.text(entry.value), findsOneWidget);
           if (entry.key == OnDemandPhase.refused) {
             await _capture(tester, '$platform-unavailable');
+          } else if (entry.key == OnDemandPhase.subtitleTimeout ||
+              entry.key == OnDemandPhase.subtitleOff ||
+              entry.key == OnDemandPhase.subtitleOffUnconfirmed) {
+            await _capture(tester, '$platform-${entry.key.name}');
           }
-          final recoverable =
-              entry.key == OnDemandPhase.videoDraw ||
-              entry.key == OnDemandPhase.videoConversion;
+          final recoverable = const {
+            OnDemandPhase.videoDraw,
+            OnDemandPhase.videoConversion,
+            OnDemandPhase.subtitleOff,
+            OnDemandPhase.subtitleOffUnconfirmed,
+            OnDemandPhase.subtitleTimeout,
+          }.contains(entry.key);
           expect(
             find.text('Retry'),
             recoverable ? findsOneWidget : findsNothing,

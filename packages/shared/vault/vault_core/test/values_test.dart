@@ -11,6 +11,37 @@ void main() {
     }
   });
 
+  test('subtitle sessions expire at the exact UTC boundary', () {
+    final expiry = DateTime.utc(2030, 1, 1, 0, 0, 0, 0, 42);
+    final session = OpenSubtitlesSession('synthetic', expiry.toLocal());
+    expect(session.expiresAt.isUtc, isTrue);
+    expect(session.expiresAt, expiry);
+    const tick = Duration(microseconds: 1);
+    expect(session.isValidAt(expiry.subtract(tick)), isTrue);
+    expect(session.isValidAt(expiry), isFalse);
+    expect(session.isValidAt(expiry.add(tick)), isFalse);
+  });
+
+  test('invalid subtitle session inputs fail without disclosing data', () {
+    for (final bad in [
+      '',
+      ' ',
+      'synthetic\n',
+      'a\x00b',
+      'a\u007f',
+      'a' * 16385,
+    ]) {
+      expect(
+        () => OpenSubtitlesSession(bad, DateTime.utc(2030)),
+        throwsA(VaultFailure.invalid),
+      );
+    }
+    expect(
+      () => OpenSubtitlesSession('synthetic', DateTime.utc(1970)),
+      throwsA(VaultFailure.invalid),
+    );
+  });
+
   test('conversion errors cannot disclose their input', () {
     for (final create in [
       () => ProviderCredentials('https://invalid:secret', 'user', 'password'),

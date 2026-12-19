@@ -10,6 +10,15 @@ class GcApp extends StatelessWidget {
 
   final Widget home;
 
+  /// Use the viewer's first system language even when the app's own UI
+  /// falls back to English. Keep script, territory and other locales private.
+  static String? deviceLanguage() => WidgetsBinding
+      .instance
+      .platformDispatcher
+      .locales
+      .firstOrNull
+      ?.languageCode;
+
   /// Android TV is the only Android target. Previews can choose either layout.
   final bool? tv;
 

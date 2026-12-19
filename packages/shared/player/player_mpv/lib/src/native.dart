@@ -1,5 +1,11 @@
 part of 'engine.dart';
 
+@Native<Int Function(Pointer<Void>, Pointer<Uint8>, Int)>(symbol: 'gc_attach')
+external int _attach(Pointer<Void> handle, Pointer<Uint8> bytes, int size);
+
+@Native<Int Function(Pointer<Void>, Int)>(symbol: 'gc_external')
+external int _external(Pointer<Void> handle, int index);
+
 @Native<Pointer<Void> Function(Int, Int64, Int, Int, Pointer<Int>)>(
   symbol: 'gc_create',
 )

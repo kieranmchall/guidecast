@@ -8,6 +8,8 @@ import 'package:ffi/ffi.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_platform/src/windows_storage.dart';
 
+import 'subtitle_record.dart';
+
 CredentialVault createCredentialVault(VaultAccount account) => _Vault(account);
 
 /// An in-process platform channel. The host supplies only the transport.
@@ -52,11 +54,16 @@ List<Object> _fields(VaultSecret value) => switch (value) {
     value.password,
     if (value.library case final id?) id.id,
   ],
+  OpenSubtitlesSession() => [
+    value.token,
+    value.expiresAt.microsecondsSinceEpoch,
+  ],
   GuideAddress() => [value.url],
   PinVerifier() => [value.salt, value.digest, value.iterations],
 };
 
 VaultSecret _decode(String slot, List<int> bytes) {
+  if (slot == VaultKey.openSubtitles.name) return decodeSubtitleRecord(bytes);
   try {
     return switch ((slot, jsonDecode(utf8.decode(bytes)))) {
       ('login', [String server, String user, String password]) =>

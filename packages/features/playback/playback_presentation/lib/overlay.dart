@@ -75,6 +75,7 @@ class PlaybackOverlay extends StatefulWidget {
     this.information,
     this.switching,
     this.selectTrack,
+    this.search,
     this.announceEveryTune = true,
     this.shape = GcPictureShape.automatic,
     this.terminal = false,
@@ -94,6 +95,7 @@ class PlaybackOverlay extends StatefulWidget {
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
+  final SubtitleLookup? Function()? search;
 
   /// Live switches announce each generation. A film or episode retry stays
   /// in the same full-screen presentation and does not consume an extra Back.
@@ -113,23 +115,67 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   final _primary = FocusNode();
   final _bloc = _OverlayBloc();
   final _launcher = FocusNode();
-  final _choice = FocusNode();
+  final _choice = FocusNode(), _lookupButton = FocusNode();
+  SubtitleLookup? _lookup;
+  bool get _searchFirst =>
+      widget.search != null &&
+      widget.information?.trackProblem == null &&
+      (widget.information?.savedSubtitleProblem != null ||
+          (widget.information?.tracks?.isEmpty ?? true));
+  FocusNode get _firstTrack => _searchFirst ? _lookupButton : _choice;
+
+  void _openSearch() {
+    if (!mounted || !_choosing || _lookup != null) return;
+    final lookup = widget.search?.call();
+    setState(() {
+      _lookup = lookup;
+      if (lookup == null) _result = TrackResult.stale;
+    });
+  }
+
+  void _leaveSearch() {
+    _lookup?.close();
+    setState(() => _lookup = null);
+    _focusAfterLayout(_lookupButton);
+  }
+
   bool _choosing = false;
   TrackResult _result = TrackResult.accepted;
 
-  String? get _trackMessage {
-    if (_result != TrackResult.accepted) return _guidance(_result);
+  String? get _pickerMessage {
+    final messages = <String>{
+      ?_trackIssue(_result),
+      ?_subtitleMessage,
+      ?_restoreMessage,
+    };
+    return messages.isEmpty ? null : messages.join('\n');
+  }
+
+  String? get _restoreMessage {
     final failures = widget.information?.restoreFailures;
     if (failures == null) return null;
     return [
       if (failures.audio case final failure?)
-        'Couldn’t restore audio. ${_guidance(failure)}',
+        'Couldn’t restore audio. ${_trackIssue(failure)}',
       if (failures.subtitle case final failure?)
-        'Couldn’t restore subtitles. ${_guidance(failure)}',
+        'Couldn’t restore subtitles. ${_trackIssue(failure)}',
     ].join('\n');
   }
 
-  String? _guidance(TrackResult result) {
+  String? get _subtitleMessage {
+    final track = widget.information?.trackProblem;
+    final pause = widget.information?.pauseProblem;
+    if (track != null || pause != null) {
+      return [
+        if (track != null) _trackIssue(track),
+        if (pause != null) _trackIssue(pause),
+      ].whereType<String>().join(' ');
+    }
+    final problem = widget.information?.savedSubtitleProblem;
+    return problem == null ? null : _searchIssue(problem);
+  }
+
+  String? _trackIssue(TrackResult result) {
     final guidance = switch (result) {
       TrackResult.accepted => null,
       TrackResult.stale => 'Tracks changed. Choose from the current list.',
@@ -164,6 +210,22 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       TrackResult.videoDraw ||
       TrackResult.videoConversion ||
       TrackResult.videoOutput => "Video output failed. Retry playback or exit.",
+      TrackResult.subtitleSubmission =>
+        'Couldn’t send subtitle switch. Choose the track again.',
+      TrackResult.pauseRejected => 'Couldn’t pause. Try Pause again.',
+      TrackResult.resumeRejected => 'Couldn’t resume. Try Resume again.',
+      TrackResult.subtitleRejected =>
+        'Subtitle switch rejected. Choose another track.',
+      TrackResult.subtitleUnconfirmed =>
+        'Subtitle switch not confirmed. Check the current track.',
+      TrackResult.subtitleTimeout =>
+        'Subtitle switch timed out. Retry playback or exit.',
+      TrackResult.subtitleOff =>
+        'Couldn’t turn off subtitles. Choose Subtitles off again.',
+      TrackResult.subtitleOffUnconfirmed =>
+        'Couldn’t confirm subtitles are off. Check the picture or try again.',
+      TrackResult.timing =>
+        'Cannot clear subtitle timing. Reset timing and try again.',
       TrackResult.unknown =>
         'Cannot change track. Keep the current selection or choose another.',
     };
@@ -179,10 +241,12 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       _result = TrackResult.accepted;
     });
     _bloc.menu(true);
-    _focusAfterLayout(_choice);
+    _focusAfterLayout(_firstTrack);
   }
 
   void _closeTracks({bool showPicture = false}) {
+    _lookup?.close();
+    _lookup = null;
     setState(() => _choosing = false);
     _bloc.menu(false);
     if (showPicture) {
@@ -198,7 +262,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
         tracks.firstOrNull;
     return GcTransportBar(
       key: ValueKey(tracks),
-      message: _trackMessage,
+      message: _pickerMessage,
       actions: [
         if (!tracks.any((track) => !track.subtitle))
           const GcStatus(message: 'No embedded audio'),
@@ -218,15 +282,22 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
                 _closeTracks(showPicture: true);
               } else {
                 setState(() => _result = result);
-                _focusAfterLayout(_choice);
+                _focusAfterLayout(_firstTrack);
               }
             },
           ),
         if (!tracks.any((track) => track.subtitle))
           const GcStatus(message: 'No embedded subtitles'),
+        if (widget.search != null)
+          GcButton(
+            label: 'Search OpenSubtitles',
+            focusNode: _lookupButton,
+            kind: GcButtonKind.secondary,
+            onPressed: _openSearch,
+          ),
         GcButton(
           label: 'Done',
-          focusNode: current == null ? _choice : null,
+          focusNode: current == null && !_searchFirst ? _choice : null,
           onPressed: _closeTracks,
         ),
       ],
@@ -279,6 +350,16 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
     _bloc.add(_OverlayIntent.enter);
   }
 
+  // Visiting the timeline from a submenu launcher should return there on
+  // Down. A direct seek from the picture still opens the primary action.
+  FocusNode? _timelineOrigin;
+  void _rememberOption() {
+    final focused = FocusManager.instance.primaryFocus;
+    if (focused != widget.timeline?.controller.focus) {
+      _timelineOrigin = focused == widget.returnFocus ? focused : null;
+    }
+  }
+
   bool _keysHeld = false, _seeking = false;
   void _activity() {
     if (!_bloc.isClosed) {
@@ -305,6 +386,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     widget.timeline?.controller.addListener(_timelineChanged);
+    FocusManager.instance.addListener(_rememberOption);
     WidgetsBinding.instance.addObserver(this);
     _announce();
     // A refusal can arrive before the modal's first frame.
@@ -316,6 +398,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   void didUpdateWidget(PlaybackOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.timeline?.controller != widget.timeline?.controller) {
+      _timelineOrigin = null;
       oldWidget.timeline?.controller.removeListener(_timelineChanged);
       widget.timeline?.controller.addListener(_timelineChanged);
       _timelineChanged();
@@ -324,14 +407,38 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       if (widget.submenu != null ||
           widget.message != null ||
           widget.selectTrack == null ||
-          widget.information?.tracks == null ||
+          (widget.information?.tracks == null && widget.search == null) ||
+          (_lookup != null && widget.search == null) ||
+          widget.information?.identity != oldWidget.information?.identity ||
           widget.information?.generation != oldWidget.information?.generation) {
+        _lookup?.close();
+        _lookup = null;
         _choosing = false;
         _bloc.menu(false);
-      } else if (widget.information?.tracks != oldWidget.information?.tracks) {
-        _result = TrackResult.accepted;
-        _focusAfterLayout(_choice);
+      } else if (_lookup == null &&
+          widget.information?.tracks != oldWidget.information?.tracks) {
+        // A refreshed track snapshot follows a rejected or uncertain Off.
+        // Keep the recovery visible until the viewer acts.
+        if (_result != TrackResult.subtitleOff &&
+            _result != TrackResult.subtitleOffUnconfirmed &&
+            _result != TrackResult.subtitleSubmission) {
+          _result = TrackResult.accepted;
+        }
+        _focusAfterLayout(_firstTrack);
       }
+    }
+    final newWarning =
+        (widget.information?.savedSubtitleProblem != null &&
+            widget.information?.savedSubtitleProblem !=
+                oldWidget.information?.savedSubtitleProblem) ||
+        ((widget.information?.trackProblem != null ||
+                widget.information?.pauseProblem != null) &&
+            widget.information?.tracks != oldWidget.information?.tracks);
+    if (newWarning &&
+        _bloc.state == _Layer.hidden &&
+        !_choosing &&
+        widget.submenu == null) {
+      _bloc.add(_OverlayIntent.enter);
     }
     if (widget.information?.generation != oldWidget.information?.generation) {
       if (widget.information == null) {
@@ -361,7 +468,10 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   @override
   void dispose() {
     widget.timeline?.controller.removeListener(_timelineChanged);
+    FocusManager.instance.removeListener(_rememberOption);
     WidgetsBinding.instance.removeObserver(this);
+    _lookup?.close();
+    _lookupButton.dispose();
     _bloc.close();
     _launcher.dispose();
     _choice.dispose();
@@ -398,7 +508,9 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
 
   void _back() {
     widget.timeline?.controller.cancel();
-    if (_choosing) {
+    if (_lookup != null) {
+      _leaveSearch();
+    } else if (_choosing) {
       _closeTracks();
     } else if (widget.submenu != null) {
       widget.closeSubmenu!();
@@ -423,9 +535,10 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
           ? null
           : widget.information;
       final actions = widget.controls(_primary);
-      final programme = info == null ? null : _programme();
+      final programme = info == null ? null : _subtitleMessage ?? _programme();
       final tracks = widget.message == null && widget.selectTrack != null
-          ? widget.information?.tracks
+          ? widget.information?.tracks ??
+                (widget.search != null ? const <PlaybackTrack>[] : null)
           : null;
       final switching = widget.switching;
       final allowStep =
@@ -436,7 +549,16 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       final playback = widget.playback;
       void options() {
         if (visible) {
-          _primary.requestFocus();
+          final origin = _timelineOrigin;
+          if (layer == _Layer.controls &&
+              origin != null &&
+              origin == widget.returnFocus &&
+              origin.context?.mounted == true &&
+              origin.canRequestFocus) {
+            origin.requestFocus();
+          } else {
+            _primary.requestFocus();
+          }
         } else {
           _bloc.add(_OverlayIntent.reveal);
         }
@@ -466,7 +588,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
           },
           child: GcVideoSlot(
             surface: widget.surface,
-            information: info == null
+            information: info == null || _lookup != null
                 ? null
                 : (title: info.identity, format: info.format),
             shape: widget.shape,
@@ -482,7 +604,16 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
             },
             controls:
                 widget.submenu ??
-                (_choosing && tracks != null ? _trackMenu(tracks) : null) ??
+                (_lookup != null
+                    ? _SubtitleSearch(
+                        key: ValueKey(_lookup),
+                        lookup: _lookup!,
+                        back: _leaveSearch,
+                        chosen: () => _closeTracks(showPicture: true),
+                      )
+                    : _choosing && tracks != null
+                    ? _trackMenu(tracks)
+                    : null) ??
                 (visible || widget.message != null
                     ? GcTransportBar(
                         key: const ValueKey('transport-controls'),
@@ -560,6 +691,8 @@ class AspectPlayback extends StatefulWidget {
     this.information,
     this.switching,
     this.selectTrack,
+    this.search,
+    this.timing,
     this.announceEveryTune = true,
     this.terminal = false,
   });
@@ -577,6 +710,8 @@ class AspectPlayback extends StatefulWidget {
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
+  final SubtitleLookup? Function()? search;
+  final TimingResult Function(PlaybackTrack, TimingAction)? timing;
   final bool announceEveryTune;
   final bool terminal;
   @override
@@ -586,25 +721,132 @@ class AspectPlayback extends StatefulWidget {
 class _AspectState extends State<AspectPlayback> {
   bool _choosing = false;
   final _launcher = FocusNode(), _chosen = FocusNode();
+  final _timingLauncher = FocusNode(), _earlier = FocusNode();
+  PlaybackTrack? _adjusting;
+  TimingResult? _result;
+
+  PlaybackTrack? get _active => widget.timing == null
+      ? null
+      : widget.information?.tracks
+            ?.where(
+              (track) => track.selected && track.subtitle && track.canTime,
+            )
+            .firstOrNull;
+
+  void _adjust(PlaybackTrack track, TimingAction action) {
+    if (!mounted ||
+        !identical(track, _active) ||
+        (action != TimingAction.read && !identical(track, _adjusting)))
+      return;
+    final result = widget.timing!(track, action);
+    setState(() {
+      _adjusting = track;
+      _result = result;
+    });
+    if (action == TimingAction.read) GcFocus.afterLayout(_earlier);
+  }
+
+  String get _timingMessage {
+    final result = _result!;
+    final error = result.problem;
+    if (error != null) {
+      final guidance = switch (error) {
+        TimingProblem.stale => 'Tracks changed. Reopen subtitle timing.',
+        TimingProblem.inactive => 'Wait for playback to resume.',
+        TimingProblem.denied => 'Access changed. Return to the library.',
+        TimingProblem.invalid =>
+          'Timing limit reached. Adjust toward zero or reset.',
+        TimingProblem.rejected => 'Cannot adjust captions. Try again or reset.',
+        TimingProblem.restore =>
+          'Could not restore timing. Reset to try again.',
+        TimingProblem.readInvalid => 'Saved timing is invalid. Reset timing.',
+        TimingProblem.readBusy => 'Library busy. Re-enable subtitles later.',
+        TimingProblem.readClosed =>
+          'Library closed. Reopen the app to restore timing.',
+        TimingProblem.readFinished =>
+          'Timing read expired. Re-enable subtitles.',
+        TimingProblem.readStorage => 'Cannot read timing. Check local storage.',
+        TimingProblem.readMigration =>
+          'Cannot restore timing. Check the library update.',
+        TimingProblem.readUnknown =>
+          'Cannot restore timing. Re-enable subtitles.',
+        TimingProblem.saveInvalid => 'Timing not saved. Reset timing.',
+        TimingProblem.saveBusy =>
+          'Library busy. Timing not saved. Adjust again later.',
+        TimingProblem.saveClosed =>
+          'Library closed. Timing not saved. Reopen the app.',
+        TimingProblem.saveFinished => 'Save expired. Adjust timing again.',
+        TimingProblem.saveStorage => 'Timing not saved. Check local storage.',
+        TimingProblem.saveMigration =>
+          'Timing not saved. Check the library update.',
+        TimingProblem.saveUnknown => 'Timing not saved. Adjust again later.',
+        TimingProblem.unknown =>
+          'Cannot change timing. Reopen subtitle timing.',
+      };
+      final offset = result.offset;
+      final applied = offset == null ? '' : '${signedSeconds(offset)} s · ';
+      return '$applied$guidance (${error.code})';
+    }
+    final offset = result.offset!;
+    final direction = offset == Duration.zero
+        ? 'Original'
+        : offset.isNegative
+        ? 'Earlier'
+        : 'Later';
+    return 'Subtitle timing · ${signedSeconds(offset)} s · $direction';
+  }
+
+  Widget _timingMenu(PlaybackTrack track) => GcTransportBar(
+    key: const ValueKey('timing-options'),
+    message: _timingMessage,
+    actions: [
+      for (final (action, label) in const [
+        (TimingAction.earlier, 'Earlier'),
+        (TimingAction.later, 'Later'),
+        (TimingAction.reset, 'Reset'),
+      ])
+        GcButton(
+          label: label,
+          focusNode: action == TimingAction.earlier ? _earlier : null,
+          kind: GcButtonKind.secondary,
+          onPressed: () => _adjust(track, action),
+        ),
+      GcButton(label: 'Done', onPressed: _close),
+    ],
+  );
 
   @override
   void dispose() {
+    _timingLauncher.dispose();
+    _earlier.dispose();
     _launcher.dispose();
     _chosen.dispose();
     super.dispose();
   }
 
   void _open() {
-    setState(() => _choosing = true);
+    setState(() {
+      _choosing = true;
+      _result = null;
+    });
     GcFocus.afterLayout(_chosen);
   }
 
-  void _close() => setState(() => _choosing = false);
+  void _close() => setState(() {
+    _choosing = false;
+    _adjusting = null;
+  });
   @override
   void didUpdateWidget(AspectPlayback oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.message != null || oldWidget.aspect != widget.aspect)
+    if (widget.message != null || oldWidget.aspect != widget.aspect) {
       _choosing = false;
+      _adjusting = null;
+    }
+    if (!identical(_adjusting, _active) ||
+        widget.information?.generation != oldWidget.information?.generation) {
+      _adjusting = null;
+    }
   }
 
   @override
@@ -624,13 +866,24 @@ class _AspectState extends State<AspectPlayback> {
           switching: widget.switching,
           showGroup: widget.showGroup,
           selectTrack: widget.selectTrack,
+          search: widget.search,
           announceEveryTune: widget.announceEveryTune,
           terminal: widget.terminal,
-          returnFocus: _launcher,
+          returnFocus: _result != null && _active != null
+              ? _timingLauncher
+              : _launcher,
           controls: (primary) {
             final controls = widget.controls(primary);
             return [
               ...controls,
+              if (widget.message == null)
+                if (_active case final track?)
+                  GcButton(
+                    label: 'Subtitle timing',
+                    kind: GcButtonKind.secondary,
+                    focusNode: _timingLauncher,
+                    onPressed: () => _adjust(track, TimingAction.read),
+                  ),
               if (widget.message == null)
                 GcButton(
                   key: const ValueKey('aspect-selector'),
@@ -643,7 +896,9 @@ class _AspectState extends State<AspectPlayback> {
               ?widget.favourite,
             ];
           },
-          submenu: _choosing
+          submenu: _adjusting != null
+              ? _timingMenu(_adjusting!)
+              : _choosing
               ? GcTransportBar(
                   key: const ValueKey('aspect-options'),
                   actions: [

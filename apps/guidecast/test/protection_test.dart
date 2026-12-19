@@ -254,7 +254,12 @@ void main() {
         expect(find.text('Public programme'), findsOneWidget);
         await tap('Settings');
         await tap('Forgot PIN');
-        expect(find.textContaining('permanently deletes'), findsOneWidget);
+        expect(
+          find.textContaining(
+            'permanently deletes your login, subtitle session',
+          ),
+          findsOneWidget,
+        );
         await capture('reset');
         await key(tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter);
         expect(db.count(movies), 2);

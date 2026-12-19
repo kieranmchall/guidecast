@@ -3,12 +3,15 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:account_application/account_application.dart';
+import 'package:account_application/subtitles.dart';
+import 'package:account_data/subtitles.dart';
 import 'package:account_domain/account_domain.dart';
+import 'package:account_domain/subtitles.dart';
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show FocusManager, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/account.dart';
 import 'package:guidecast/main.dart';
@@ -21,20 +24,41 @@ import 'package:vault_testing/vault_testing.dart';
 import 'home_fixture.dart' show loadHomeFonts;
 
 final class _InterceptClear implements CredentialVault {
-  _InterceptClear(this.inner, this.onClear);
+  _InterceptClear(this.inner, this.onClear, this.denySubtitleRead);
+  final bool denySubtitleRead;
   final CredentialVault inner;
   final Future<void> Function(CredentialVault) onClear;
 
   @override
   Future<void> clear() => onClear(inner);
   @override
-  Future<T> read<T extends VaultSecret>(VaultKey<T> key) => inner.read(key);
+  Future<T> read<T extends VaultSecret>(VaultKey<T> key) async {
+    if (denySubtitleRead && key == VaultKey.openSubtitles) {
+      throw VaultFailure.denied;
+    }
+    return inner.read(key);
+  }
+
   @override
   Future<void> delete(VaultKey<VaultSecret> key) => inner.delete(key);
   @override
   Future<void> replace(VaultSecret candidate) => inner.replace(candidate);
   @override
   void close() => inner.close();
+}
+
+final class _SubtitleAuth implements SubtitleAuthenticator {
+  final started = Completer<void>();
+  final grant = Completer<OpenSubtitlesSession>();
+
+  @override
+  Future<OpenSubtitlesSession> authenticate(SubtitleLogin login) {
+    if (!started.isCompleted) started.complete();
+    return grant.future;
+  }
+
+  @override
+  void cancel() {}
 }
 
 void main() {
@@ -45,13 +69,14 @@ void main() {
   late int requests;
   AccountHost open({
     Future<void> Function(CredentialVault)? onClear,
+    bool denySubtitleRead = false,
     Future<void> Function()? onValidate,
   }) {
     final host = AccountHost(
       home,
       openVault: (id) => onClear == null
           ? store.open(id)
-          : _InterceptClear(store.open(id), onClear),
+          : _InterceptClear(store.open(id), onClear, denySubtitleRead),
       connect: (policy) => ScopedNetworkClient(
         FakeNetworkTransport((_, _) async {
           requests++;
@@ -174,6 +199,57 @@ void main() {
       );
     },
   );
+
+  for (final (scenario, clear, denyRead, code)
+      in <(String, Future<void> Function(CredentialVault), bool, String)>[
+        (
+          'failed subtitle erase',
+          (_) async => throw VaultFailure.failed,
+          false,
+          'SR45',
+        ),
+        ('subtitle session left behind', (_) async {}, false, 'SR57'),
+        (
+          'denied subtitle verification',
+          (vault) => vault.clear(),
+          true,
+          'SR51',
+        ),
+      ]) {
+    test(
+      '$scenario blocks setup until cleanup succeeds after restart',
+      () async {
+        final host = open(onClear: clear, denySubtitleRead: denyRead);
+        final vault = store.open(host.account);
+        addTearDown(vault.close);
+        await vault.replace(
+          OpenSubtitlesSession('synthetic', DateTime.utc(2031)),
+        );
+        store.failure = VaultFailure.invalid;
+        expect(await host.signIn.restore(), isA<SignInFailed>());
+        store.failure = null;
+        expect(
+          (await host.signIn.eraseAfterConfirmation() as ResetBlocked).code,
+          code,
+        );
+        final next = open();
+        expect((await next.signIn.restore() as ResetBlocked).code, 'SR00');
+        expect(
+          await next.signIn(
+            const Login('example.invalid', 'viewer', 'test-only'),
+          ),
+          isA<ResetBlocked>(),
+        );
+        expect(requests, 0);
+        expect(await next.signIn.eraseAfterConfirmation(), isA<NeedsSetup>());
+        await expectLater(
+          vault.read(VaultKey.openSubtitles),
+          throwsA(VaultFailure.missing),
+        );
+        expect(await open().signIn.restore(), isA<NeedsSetup>());
+      },
+    );
+  }
 
   test(
     'an unexpected library directory is never traversed or silently skipped',
@@ -314,6 +390,257 @@ void main() {
       },
     );
   }
+
+  group('subtitle account ownership', () {
+    final original = OpenSubtitlesSession(
+      'synthetic-original',
+      DateTime.utc(2031),
+    );
+    final replacement = OpenSubtitlesSession(
+      'synthetic-new',
+      DateTime.utc(2032),
+    );
+    late AccountHost owner;
+    late CredentialVault vault;
+    late _SubtitleAuth auth;
+    late ManageSubtitleAccount manager;
+    late List<bool> changes;
+
+    setUp(() async {
+      owner = open();
+      vault = store.open(owner.account);
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials(
+          'https://example.invalid',
+          'fixture',
+          'test-only',
+          library: VaultAccount.generate(),
+        ),
+      );
+      await vault.replace(original);
+      expect(await owner.signIn.restore(), isA<SignedIn>());
+      auth = _SubtitleAuth();
+      changes = [];
+      DateTime now() => DateTime.utc(2030);
+      manager = ManageSubtitleAccount(
+        StoredSubtitleAccount(
+          vault,
+          now,
+          authenticator: auth,
+          commit: owner.editor.bindSubtitleChanges!(),
+        ),
+        now,
+        onCommit: changes.add,
+      );
+      addTearDown(manager.close);
+    });
+
+    Future<AccountHost> recovery({
+      Future<void> Function(CredentialVault)? onClear,
+    }) async {
+      final host = open(onClear: onClear);
+      store.failure = VaultFailure.failed;
+      expect(await host.signIn.restore(), isA<SignInFailed>());
+      store.failure = null;
+      return host;
+    }
+
+    Future<DateTime?> change(
+      bool remove, {
+      Future<EditError?> Function()? authorize,
+    }) => manager.change(
+      login: remove ? null : const SubtitleLogin('fixture', 'test-only'),
+      authorize: authorize ?? () async => null,
+      current: () => true,
+      committing: () {},
+    );
+
+    test(
+      'relock during sign-in leaves the grant and other host generation intact',
+      () async {
+        // Establish an existing generation before a second host observes it.
+        await change(true);
+        await vault.replace(original);
+        changes.clear();
+        final other = open();
+        expect(await other.signIn.restore(), isA<SignedIn>());
+        final generation = File(
+          '${home.path}/${owner.account.id}.signout.completed',
+        );
+        final before = generation.readAsStringSync();
+        var current = true;
+        final pending = manager.change(
+          login: const SubtitleLogin('fixture', 'test-only'),
+          authorize: () async => null,
+          current: () => current,
+          committing: () => fail('stale commit'),
+        );
+        await auth.started.future;
+        current = false;
+        auth.grant.complete(replacement);
+        await expectLater(
+          pending,
+          throwsA(
+            isA<SubtitleFailure>().having((e) => e.code, 'cancelled', 'OS203'),
+          ),
+        );
+        expect(changes, isEmpty);
+        expect(await vault.read(VaultKey.openSubtitles), same(original));
+        expect(generation.readAsStringSync() == before, isTrue);
+        expect(await other.signIn.restore(), isA<SignedIn>());
+        expect(requests, 0);
+      },
+    );
+
+    for (final remove in [false, true]) {
+      final action = remove ? 'disconnect' : 'connect';
+      final prefix = remove ? 'OS5' : 'OS4';
+
+      test(
+        '$action excludes reset through acknowledgement and retires stale prompts',
+        () async {
+          final stale = await recovery();
+          final started = Completer<void>(), release = Completer<void>();
+          store.afterMutation = () {
+            started.complete();
+            return release.future;
+          };
+          auth.grant.complete(replacement);
+          final writing = change(remove);
+          await started.future;
+          try {
+            expect(changes, [true]);
+            expect(
+              (await stale.signIn.eraseAfterConfirmation() as ResetBlocked)
+                  .code,
+              'SR111',
+            );
+            expect(
+              (await open().signIn.restore() as ResetBlocked).code,
+              'SR111',
+            );
+          } finally {
+            release.complete();
+          }
+          expect(await writing, remove ? null : replacement.expiresAt);
+          expect(changes, [true, false]);
+          expect(
+            (await stale.signIn.eraseAfterConfirmation() as ResetBlocked).code,
+            'SR110',
+          );
+          expect(
+            await manager.inspect(),
+            remove ? null : replacement.expiresAt,
+          );
+          expect(await open().signIn.restore(), isA<SignedIn>());
+          expect(requests, 0);
+        },
+      );
+
+      test(
+        '$action is blocked while reset clears the vault and while cleanup is pending',
+        () async {
+          final started = Completer<void>(), release = Completer<void>();
+          final other = await recovery(
+            onClear: (_) async {
+              started.complete();
+              await release.future;
+              throw VaultFailure.failed;
+            },
+          );
+          final reset = other.signIn.eraseAfterConfirmation();
+          await started.future;
+          auth.grant.complete(replacement);
+          try {
+            await expectLater(
+              change(remove),
+              throwsA(
+                isA<SubtitleFailure>().having(
+                  (e) => e.toString(),
+                  'busy',
+                  '${prefix}04',
+                ),
+              ),
+            );
+          } finally {
+            release.complete();
+          }
+          expect((await reset as ResetBlocked).code, 'SR45');
+          await expectLater(
+            change(remove),
+            throwsA(
+              isA<SubtitleFailure>().having(
+                (e) => e.toString(),
+                'pending',
+                '${prefix}25',
+              ),
+            ),
+          );
+          expect(changes, isEmpty);
+          expect(await vault.read(VaultKey.openSubtitles), same(original));
+          final retry = open();
+          expect((await retry.signIn.restore() as ResetBlocked).code, 'SR00');
+          expect(
+            await retry.signIn.eraseAfterConfirmation(),
+            isA<NeedsSetup>(),
+          );
+          await expectLater(
+            vault.read(VaultKey.openSubtitles),
+            throwsA(VaultFailure.missing),
+          );
+          expect(requests, 0);
+        },
+      );
+
+      test(
+        '$action stays bound to the original library after Settings replacement',
+        () async {
+          expect(
+            await owner.editor.run(
+              input: candidate,
+              authorize: () async => null,
+              current: () => true,
+              consent: (_) async => false,
+              confirm: (_) async => true,
+              committing: () {},
+              clear: vault.clear,
+            ),
+            AccountChange.replaced,
+          );
+          await vault.replace(replacement);
+          auth.grant.complete(original);
+          await expectLater(change(remove), throwsA(EditIssue.changed));
+          expect(changes, isEmpty);
+          expect(await vault.read(VaultKey.openSubtitles), same(replacement));
+        },
+      );
+
+      test('late $action cannot change a newly installed session', () async {
+        final other = await recovery();
+        final checking = Completer<void>(),
+            authorized = Completer<EditError?>();
+        final pending = change(
+          remove,
+          authorize: () {
+            checking.complete();
+            return remove ? authorized.future : Future.value(null);
+          },
+        );
+        await (remove ? checking.future : auth.started.future);
+        expect(await other.signIn.eraseAfterConfirmation(), isA<NeedsSetup>());
+        expect(await other.signIn(candidate), isA<SignedIn>());
+        await vault.replace(replacement);
+        auth.grant.complete(original);
+        authorized.complete(null);
+        await expectLater(pending, throwsA(EditIssue.changed));
+        expect(changes, isEmpty);
+        expect(await vault.read(VaultKey.openSubtitles), same(replacement));
+        expect(await open().signIn.restore(), isA<SignedIn>());
+        expect(requests, 1);
+      });
+    }
+  });
 
   test('a second host cannot erase a fresh account after another host completes reset', () async {
     final stale = open(), owner = open();
@@ -541,6 +868,9 @@ void main() {
         );
         await vault.replace(GuideAddress('https://example.invalid/guide'));
         await vault.replace(
+          OpenSubtitlesSession('synthetic', DateTime.utc(2031)),
+        );
+        await vault.replace(
           PinVerifier(
             base64Encode(List.filled(16, 1)),
             base64Encode(List.filled(32, 2)),
@@ -606,6 +936,22 @@ void main() {
           });
         }
 
+        void expectResetWarning() {
+          expect(
+            find.textContaining('saved login, subtitle session, PIN'),
+            findsOneWidget,
+          );
+          expect(find.text('Erase and sign out'), findsOneWidget);
+          final focus = FocusManager.instance.primaryFocus!.context!;
+          expect(
+            find.descendant(
+              of: find.byWidget(focus.widget),
+              matching: find.text('Cancel'),
+            ),
+            findsOneWidget,
+          );
+        }
+
         final activate = tv
             ? LogicalKeyboardKey.select
             : LogicalKeyboardKey.enter;
@@ -618,7 +964,7 @@ void main() {
         await press(next);
         await capture('recovery');
         await press(activate);
-        expect(find.text('Erase and sign out'), findsOneWidget);
+        expectResetWarning();
         await capture('confirm');
         // Select on the default action must cancel.
         await press(activate);
@@ -638,6 +984,7 @@ void main() {
         store.failure = null;
         expect((await vault.read(VaultKey.login)).library?.id == id.id, isTrue);
         await vault.read(VaultKey.verifier);
+        await vault.read(VaultKey.openSubtitles);
         store.failure = VaultFailure.inaccessible;
         await press(next);
         await press(activate);
@@ -660,6 +1007,7 @@ void main() {
         expect(find.byType(GcPasswordField), findsNothing);
         await capture('resume');
         await press(activate);
+        expectResetWarning();
         await press(activate);
         expect(find.textContaining('SR00'), findsOneWidget);
         await press(activate);
@@ -671,6 +1019,7 @@ void main() {
           VaultKey.login,
           VaultKey.verifier,
           VaultKey.guide,
+          VaultKey.openSubtitles,
         ]) {
           await expectLater(vault.read(slot), throwsA(VaultFailure.missing));
         }

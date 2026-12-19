@@ -9,6 +9,11 @@ final class Fixtures {
   late final Directory directory;
   late final HttpServer server;
   final requests = <String>[];
+  String rangeTag = '"initial"';
+  final observedRanges = <String>[];
+  Future<void> Function()? beforeExtendedRange;
+  final timedReads = <({int offset, int length, bool ranged})>[];
+  int _activeReads = 0, peakTimedReads = 0;
   final manifests = <String, String>{};
   final redirects = <String, String>{};
 
@@ -248,6 +253,8 @@ final class Fixtures {
     final path = request.uri.path;
     final response = request.response;
     requests.add(path);
+    final timed = path == '/timed.mp4';
+    if (timed && ++_activeReads > peakTimedReads) peakTimedReads = _activeReads;
     try {
       if (redirects[path] case final target?) {
         response.statusCode = 302;
@@ -255,7 +262,7 @@ final class Fixtures {
       } else if (manifests[path] case final content?) {
         response.write(content);
       } else if (RegExp(
-        r'^/(index\.m3u8|part\d+\.ts|classic\.mp4|motion-(1080|2160)\.ts|movie\.(mp4|mkv)|card-(square|wide)\.mkv)$',
+        r'^/(index\.m3u8|part\d+\.ts|classic\.mp4|extended\.mp4|timed\.mp4|motion-(1080|2160)\.ts|movie\.(mp4|mkv)|card-(square|wide)\.mkv)$',
       ).hasMatch(path)) {
         final file = File('${directory.path}$path');
         final length = await file.length();
@@ -269,14 +276,40 @@ final class Fixtures {
             'bytes $offset-${length - 1}/$length',
           );
         }
+        if (timed) {
+          response.headers.set(HttpHeaders.etagHeader, '"timed-version"');
+          timedReads.add((
+            offset: offset,
+            length: length,
+            ranged: response.statusCode == 206,
+          ));
+        }
         response.contentLength = length - offset;
-        await response.addStream(file.openRead(offset));
+        final bytes = file.openRead(offset);
+        if (path == '/extended.mp4') {
+          if (offset > 0) {
+            observedRanges.add(rangeTag);
+            await beforeExtendedRange?.call();
+          }
+          response.headers.set(HttpHeaders.etagHeader, rangeTag);
+          // Leave the end of the movie outside the initial read-ahead.
+          await response.addStream(
+            bytes.asyncMap((part) async {
+              await Future<void>.delayed(const Duration(milliseconds: 28));
+              return part;
+            }),
+          );
+        } else {
+          await response.addStream(bytes);
+        }
       } else {
         response.statusCode = 404;
       }
       await response.close();
     } on IOException {
       // Switching tunes can cancel a response in flight.
+    } finally {
+      if (timed) _activeReads--;
     }
   }
 

@@ -76,7 +76,11 @@ when available. A check marks the current selection. Choose a track or
 **Subtitles off** to return focus to the picture. Back cancels and
 restores the control. For a resumed movie or episode, the player restores
 confirmed choices from the same local checkpoint, including an explicit
-**Subtitles off**. A new item or Start over uses the player defaults.
+**Subtitles off**. A new item or Start over uses the player
+defaults for embedded tracks. A saved file or explicit Off for the exact
+video takes precedence on both resume and replay. A confirmed file replaces
+the checkpoint's subtitle choice without affecting audio. Choosing an
+embedded track retires that file preference.
 
 Embedded tracks are matched by an opaque fingerprint of language, title,
 codec and other stable metadata. For indistinguishable copies, the same
@@ -87,6 +91,162 @@ track type, recovery guidance and code until a selection is confirmed for
 that type or a new tune begins. Missing tracks need no action.
 Run the host tests in `resume_tracks_test.dart` and `resume_picker_test.dart`
 for generated multi-track media, SQLite relaunch and Continue Watching.
+
+Movies and episodes also offer **Search OpenSubtitles** when no tracks
+are present. The shipping build reports OS601 because it has no search
+adapter. Offline host tests inject both a subtitle authenticator and a
+search callback into `GuidecastSession`. Only an explicit search passes the
+current subtitle grant and editorial query to that callback. Playback checks
+access after the secure read and checks the saved grant again on reply.
+Replacing or removing a grant in Settings cancels pending work before the
+write begins. Expiry, editing and leaving playback also retire the request.
+
+OS608 means the grant expired, OS613 means no grant is saved and OS614
+means the session changed. OS621–OS626 and OS629 distinguish secure storage
+failures. OS630–OS636 identify local archive access checks that failed
+before a search. Search alone cannot attach a file. Without delivery a choice
+reports OS702.
+
+A trusted test host can also supply `GuidecastSession.subtitleDelivery`.
+Only an explicit choice passes it the exact original search result and a
+freshly read OpenSubtitles grant. To compare grants across vault reads
+without keeping the token between requests, playback data uses the existing
+`crypto` package for a private in-memory SHA-256 fingerprint, plus the
+expiry. A Settings write retires even identical grants. A second read
+checks the grant after transfer and before attachment. OS710 means the
+grant expired during selection or transfer.
+
+The directory rejects session tokens echoed in result metadata (OS615),
+downloaded captions (OS720) or restored captions (OS834). It checks plain
+cue text before the player receives the file. The current track and saved
+choice stay unchanged. Retry search later for OS615 or choose another file
+for OS720 and OS834.
+
+Where reuse is permitted, a trusted host can explicitly set
+`GuidecastSession(reuseSubtitleDownloads: true)` for its injected service.
+After native selection confirmation and a successful choice save, the
+library keeps up to four files (1 MiB total) in memory, plus one pending
+selection. Replay checks the item, video, digest, current access and a
+fresh secure read of the same unexpired grant without another download.
+By default these files disappear on shutdown.
+
+A trusted host that also has permission for reuse across launches can
+supply an isolated `SubtitleArchive` as `subtitleArchive`. Only the
+synthetic test host does so. It preloads at most four private files
+before playback and flushes the snapshot outside player callbacks. Each
+slot is opaque. No service token, filename, URL or raw catalogue ID is
+sent to the archive. The adapter owns storage protection and retention.
+
+The host uses `OrderedSubtitleArchive` to keep the same four newest
+confirmations as the database. Save each snapshot as a unit, with its
+ordinals, opaque slots and bytes. Reload by ordinal even if storage
+returns entries in another order. Reading a file leaves its position
+unchanged. Replacing a selection moves it to the newest position.
+An ordinal conveys no authority to load a file.
+
+On restart, playback verifies the current library and grant, rechecks
+the grant after lookup, parses the retrieved file and verifies its exact
+SHA-256 independently of the player's result. A valid restore uses the
+existing timing correction for that item and track. Off, replacement
+or an embedded track retires the previous file link. Settings changes,
+grant loss or rotation, expiry, relock and reset revoke access before
+a stale snapshot can restore anything. Even without access to private
+files, search and delivery check the anonymous library proof and retire
+it on expiry or loss of grant access. If the host still has an archive
+but delivery or reuse is disabled, it grants cleanup only. Revocation
+clears the old snapshot after retiring its links, without enabling file
+reads or new writes. Relock also revokes access when the current host
+has no subtitle service. After five minutes in the background, even a
+video that can continue playing loses pending subtitle requests,
+prepared files and archive grants. A failed archive write cannot mask
+the PIN relock result. If local revocation fails, the directory blocks
+reuse and retries revocation on relock, before a new search or at shutdown.
+An unsuccessful check prevents service dispatch (OS630–OS636). A healthy
+shutdown preserves approved restart files. Without a service, or after the
+directory closes, the host retains any pending revocation and retries before
+closing the library database. The host refuses a replacement
+directory during cleanup, account changes and shutdown.
+
+Before allowing archive reuse, the SQLite adapter records an opaque
+generation and marks cleanup pending. Only the current owner can mark
+the session clean after successful shutdown. After an interruption or
+an overlapping launch, the next host retires the old links before reuse.
+If the private snapshot cannot be cleared or its adapter is absent,
+cleanup stays pending for a later authorised host. Missing or damaged
+files leave the picture running and allow another explicit search.
+
+While a video is playing, the archive host can keep exact bytes for up
+to eight attached tracks in memory. Reselecting a listed file after Off
+or another choice requires a fresh grant check and native confirmation
+before saving a new link. Changing video or revoking access discards
+these copies.
+
+When opening a search the host uses the primary system
+language, without script or region, falling back to `en` if unavailable.
+An explicit subtitle language supplied to `WatchOnDemand` takes priority.
+Movie search starts with the year from saved details or, if unavailable,
+the library listing. Only a four-digit year or a valid YYYY-MM-DD release
+date supplies a year. A conflicting year discards stale identity hints.
+Episodes never inherit a series year. The viewer can edit or clear the year.
+The draft keeps edits until the viewer closes it. Reopening uses the
+current language. Edits retire previous results. Search
+requires an explicit action, and only **Choose file** hands off an exact
+result.
+
+For asynchronous delivery, inject `XtreamOnDemandSession.downloadedSubtitles`
+as `WatchOnDemand.downloadSubtitle`. The source streams only the chosen
+file and must honour cancellation. **Cancel download**, Back, editing the
+query or changing the video retires the request. The player discards
+partial downloads, stops waiting after 15 seconds and rejects files over
+256 KiB. It checks access and the original video and tracks again before
+attaching the file. A download failure leaves playback and the current
+track alone. Select **Search** to try again. OS710–OS719 distinguish
+sign-in, quota, connectivity, missing files, timeout, size, empty or
+invalid data, interruption and unknown download failures.
+
+For synchronous delivery, use `XtreamOnDemandSession.preparedSubtitles` to resolve the exact
+choice to locally prepared bytes. It rechecks access, item and tune before
+attaching plain SubRip cues, which then use the existing track, Off and
+timing controls. OS801–OS819 and OS899 distinguish file and attachment
+failures. If the video changes and the player cannot turn off old subtitles
+(OS820) or confirm removal (OS821), playback stops and offers Retry.
+A trusted host can pass a fresh `PreparedSubtitleSource` as
+`preparedSubtitles` when it opens a `GuidecastSession` for a signed-in
+library. The host binds its synchronous, in-memory lookup
+to `XtreamOnDemandSession.resolveSubtitle`. It receives only the requested
+digest. The source must invalidate prepared files and pending additions
+before a Settings grant change, disconnect or library shutdown. Failed
+invalidation retires that source for the session. OS818 means a file is
+missing and OS819 means the source could not be read. OS832 interrupts a
+lookup during an account change. Check Settings before searching again.
+OS833 means the prepared source has been retired. Reopen Guidecast and
+check the OpenSubtitles account in Settings. A reopened library needs a
+newly prepared source scoped to the same account.
+
+The shipping app has no archive, prepared source or download service.
+Without a resolver or explicit download reuse, choice storage stays disabled.
+
+A confirmed external file or explicit **Subtitles off** applies to one movie
+or individual episode and one strongly identified direct video. A new file
+replaces the old preference. Choosing an embedded track clears it. Starting
+with a default track or automatically turning captions off cannot overwrite
+a saved choice. Replay waits for resume and a known track selection, then
+checks the validated document’s exact SHA-256 before attachment.
+Missing, invalid or changed bytes leave playback running. Open **Audio and
+subtitles** to search again. OS822 identifies changed bytes, OS823 a missing
+selection confirmation, OS824–OS825 failures restoring Off. OS900–OS907
+distinguish preference read failures and OS910–OS917 save failures.
+OS920 means the choice was saved but archive cleanup failed. OS921
+means the choice was saved but the file could not be stored for replay.
+
+An embedded subtitle switch in a movie or episode can require more video
+packets while paused. The player keeps supplying bytes while it waits for
+the switch. Only an acknowledged change with matching track readback can
+replace a saved preference. OS826 identifies a rejected command and OS827
+an unconfirmed selection. A missing reply stops playback after 15 seconds
+with OS828. Retry starts a fresh tune. OS829 means the switch could not be
+submitted. Try choosing the track again. If a queued pause or resume also
+fails, OS830 or OS831 appears alongside the track result. Retry Pause or Resume.
 
 A failed selection keeps the current track and position. The chooser
 shows recovery guidance and a stable code. TRACK-101–TRACK-103 identify a stale

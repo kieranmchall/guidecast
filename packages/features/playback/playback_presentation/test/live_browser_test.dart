@@ -254,6 +254,45 @@ void main() {
           expect(selections, [tracks[1]]);
           expect(tester.element(find.text('Picture')), same(picture));
         }
+        for (final (error, message) in [
+          (
+            TrackResult.subtitleOff,
+            'Couldn’t turn off subtitles. Choose Subtitles off again. (OS820)',
+          ),
+          (
+            TrackResult.subtitleOffUnconfirmed,
+            'Couldn’t confirm subtitles are off. Check the picture or try again. (OS821)',
+          ),
+        ]) {
+          result = error;
+          await tester.tap(find.text('Subtitles off'));
+          await tester.pumpAndSettle();
+          await show(1, [
+            tracks[0],
+            tracks[1],
+            const PlaybackTrack(
+              'Subtitles off',
+              subtitle: true,
+              selected: false,
+            ),
+            tracks[3],
+          ]);
+          expect(find.text(message), findsOneWidget);
+          expect(focused(tracks.first.label), isTrue);
+          expect(selections, [tracks[1]]);
+          expect(tester.element(find.text('Picture')), same(picture));
+          if (evidence != null) {
+            final shot = captureImage(tester.element(find.byType(GcApp)));
+            await tester.runAsync(() async {
+              final image = await shot;
+              final data = await image.toByteData();
+              image.dispose();
+              final name = tv ? 'tv' : 'desktop';
+              await File('$evidence/$name-${error.code}.rgba')
+                  .writeAsBytes(data!.buffer.asUint8List());
+            });
+          }
+        }
         result = TrackResult.accepted;
         await key(LogicalKeyboardKey.escape);
         expect(focused('Audio and subtitles'), isTrue);

@@ -1,4 +1,6 @@
 import 'package:account_application/account_application.dart';
+import 'package:account_application/subtitles.dart';
+import 'package:account_data/subtitles.dart';
 import 'package:account_domain/account_domain.dart';
 import 'package:account_presentation/account_presentation.dart';
 import 'package:catalogue_application/catalogue_application.dart';
@@ -124,6 +126,7 @@ class SignedInLibrary extends StatefulWidget {
     super.key,
     required this.openSession,
     this.now = DateTime.now,
+    this.deviceLanguage = GcApp.deviceLanguage,
     this.onReset,
     this.onReplaced,
     this.editor,
@@ -133,6 +136,7 @@ class SignedInLibrary extends StatefulWidget {
     this.video,
   });
   final DateTime Function() now;
+  final String? Function() deviceLanguage;
 
   /// macOS can report a fully covered window as hidden even during an app switch.
   final bool keepPlayingWhenHidden;
@@ -274,6 +278,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   final _homeChannels = HomeChannelMemory();
   ExtraGuideBloc? _extra;
   ProtectionBloc? _protection;
+  ManageSubtitleAccount? _subtitles;
   bool _resetting = false, _failed = false;
   PinFailure? _lockFailure;
   bool get _lockedOut => _lockFailure != null;
@@ -300,70 +305,90 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       );
       _search = StoredSearch(session.database);
       _history = ManageHistory(StoredHistory(session.database), widget.now);
-      _watch = WatchOnDemand(
-        XtreamOnDemandSession(
-          session.player,
-          session.database,
+      final onDemand = XtreamOnDemandSession(
+        session.player,
+        session.database,
+        session.vault,
+        session.origins,
+        resolveSubtitle: session.resolveSubtitle,
+        beginHistory: (item) {
+          _completedEpisode = null;
+          late final ViewingSession recorder;
+          try {
+            recorder = _history.begin((
+              listing: item.providerId,
+              episode: item.episode?.id,
+            ), restart: item.restart);
+          } on HistoryFailure catch (failure) {
+            throw ResumeFailure(switch (failure.operation) {
+              HistoryOperation.read => ResumeStep.read,
+              HistoryOperation.restart => ResumeStep.restart,
+              _ => ResumeStep.open,
+            }, _progressCause(failure.cause));
+          }
+          _viewing = (
+            item: (
+              family: item.episode == null ? Family.movies : Family.series,
+              id: item.providerId,
+            ),
+            recorder: recorder,
+          );
+          return (
+            resume: recorder.resume,
+            tracks: recorder.tracks,
+            rememberTracks: recorder.rememberTracks,
+            observe: recorder.observe,
+            flush: recorder.flush,
+            finish: (ended) {
+              final current = identical(_viewing?.recorder, recorder);
+              if (current) _viewing = null;
+              recorder.finish(ended);
+              if (current &&
+                  recorder.playbackRecorded &&
+                  item.episode != null) {
+                _recordedEpisode = (
+                  listing: item.providerId,
+                  episode: item.episode?.id,
+                );
+              }
+              if (ended && item.episode != null) {
+                _completedEpisode = (
+                  token: item.selectionToken,
+                  result: episodeCheckpoint(recorder),
+                );
+              }
+            },
+          );
+        },
+      );
+      final directory = session.openSubtitleDirectory(onDemand, widget.now);
+      _subtitles = ManageSubtitleAccount(
+        StoredSubtitleAccount(
           session.vault,
-          session.origins,
-          beginHistory: (item) {
-            _completedEpisode = null;
-            late final ViewingSession recorder;
-            try {
-              recorder = _history.begin((
-                listing: item.providerId,
-                episode: item.episode?.id,
-              ), restart: item.restart);
-            } on HistoryFailure catch (failure) {
-              throw ResumeFailure(switch (failure.operation) {
-                HistoryOperation.read => ResumeStep.read,
-                HistoryOperation.restart => ResumeStep.restart,
-                _ => ResumeStep.open,
-              }, _progressCause(failure.cause));
-            }
-            _viewing = (
-              item: (
-                family: item.episode == null ? Family.movies : Family.series,
-                id: item.providerId,
-              ),
-              recorder: recorder,
-            );
-            return (
-              resume: recorder.resume,
-              tracks: recorder.tracks,
-              rememberTracks: recorder.rememberTracks,
-              observe: recorder.observe,
-              flush: recorder.flush,
-              finish: (ended) {
-                final current = identical(_viewing?.recorder, recorder);
-                if (current) _viewing = null;
-                recorder.finish(ended);
-                if (current &&
-                    recorder.playbackRecorded &&
-                    item.episode != null) {
-                  _recordedEpisode = (
-                    listing: item.providerId,
-                    episode: item.episode?.id,
-                  );
-                }
-                if (ended && item.episode != null) {
-                  _completedEpisode = (
-                    token: item.selectionToken,
-                    result: episodeCheckpoint(recorder),
-                  );
-                }
-              },
-            );
-          },
+          widget.now,
+          authenticator: session.subtitleAuthenticator,
+          commit: widget.editor?.bindSubtitleChanges?.call(),
         ),
+        widget.now,
+        onCommit: session.subtitleAccountChanging,
+      );
+      _watch = WatchOnDemand(
+        onDemand,
+        subtitles: directory,
+        downloadSubtitle: directory?.downloadSubtitle,
+        deviceLanguage: widget.deviceLanguage,
       );
       _video = widget.video ?? GuidecastVideo(session).surface;
       _protection = ProtectionBloc(
         ManageProtection(
           SecureProtection(session.database, session.vault),
           stop: () {
-            session.playback.stop();
-            session.player.stop();
+            try {
+              session.revokeSubtitleAccess(deferCleanupFailure: true);
+            } finally {
+              session.playback.stop();
+              session.player.stop();
+            }
           },
           now: widget.now,
         ),
@@ -492,6 +517,9 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       var retained = false;
       try {
         retained = _protection!.policy.relock(playing: playing);
+        // The stop callback revokes subtitles on every other relock.
+        // Permission to keep the current video never extends to downloads.
+        if (retained) _session!.revokeSubtitleAccess(deferCleanupFailure: true);
         _lockFailure = null;
       } on PinFailure catch (failure) {
         _lockFailure = failure;
@@ -540,6 +568,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       await _draining;
       step = _ResetStep.erase;
       session.database.reset(keepPending: true);
+      session.clearSubtitleArchive();
       step = _ResetStep.vault;
       await session.vault.clear();
       step = _ResetStep.finish;
@@ -554,45 +583,58 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     final editor = widget.editor;
     if (editor == null) return null;
     final policy = protection.policy;
-    return AccountSettings(
-      editor: editor,
-      guard: () {
-        final active = policy.accountGuard();
-        return () => mounted && !_resetting && !_lockedOut && active();
-      },
-      authorize: (pin) async {
-        try {
-          return switch (await policy.authorizeAccount(pin)) {
-            Decision.accepted => null,
-            Decision.invalid => EditIssue.pinRequired,
-            Decision.incorrect || Decision.mismatch => EditIssue.wrongPin,
-            Decision.throttled => EditIssue.throttled,
-            Decision.cancelled => EditIssue.cancelled,
-            Decision.unavailable => EditIssue.pinUnavailable,
-          };
-        } on PinFailure catch (failure) {
-          return _AccountPinFailure(failure);
-        }
-      },
-      clear: () {
-        setState(() => _resetting = true);
-        return _resetJob = _clear();
-      },
-      complete: (result) {
-        if (!mounted) return;
-        if (result == AccountChange.replaced) {
-          widget.onReplaced?.call();
-        } else {
-          widget.onReset?.call();
-        }
-      },
-      interrupted: (issue) {
-        if (!mounted) return;
-        setState(() {
-          _interrupted ??= issue.code;
-          _failed = true;
-        });
-      },
+    bool Function() guard() {
+      final active = policy.accountGuard();
+      return () => mounted && !_resetting && !_lockedOut && active();
+    }
+
+    Future<EditError?> authorize(String pin) async {
+      try {
+        return switch (await policy.authorizeAccount(pin)) {
+          Decision.accepted => null,
+          Decision.invalid => EditIssue.pinRequired,
+          Decision.incorrect || Decision.mismatch => EditIssue.wrongPin,
+          Decision.throttled => EditIssue.throttled,
+          Decision.cancelled => EditIssue.cancelled,
+          Decision.unavailable => EditIssue.pinUnavailable,
+        };
+      } on PinFailure catch (failure) {
+        return _AccountPinFailure(failure);
+      }
+    }
+
+    return GcForm(
+      children: [
+        AccountSettings(
+          editor: editor,
+          guard: guard,
+          authorize: authorize,
+          clear: () {
+            setState(() => _resetting = true);
+            return _resetJob = _clear();
+          },
+          complete: (result) {
+            if (!mounted) return;
+            if (result == AccountChange.replaced) {
+              widget.onReplaced?.call();
+            } else {
+              widget.onReset?.call();
+            }
+          },
+          interrupted: (issue) {
+            if (!mounted) return;
+            setState(() {
+              _interrupted ??= issue.code;
+              _failed = true;
+            });
+          },
+        ),
+        SubtitleSettings(
+          account: _subtitles!,
+          guard: guard,
+          authorize: authorize,
+        ),
+      ],
     );
   }
 
@@ -600,6 +642,9 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     if (_draining != null) return;
     final pin = _protection;
     _groupPicker.invalidate(disposing: true);
+    // Detach before policy disposal invokes the relock callback. Closing a
+    // library alone preserves approved restart files.
+    _session?.retirePreparedSubtitles();
     try {
       pin?.policy.close();
     } catch (_) {
@@ -608,6 +653,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     // Closing invalidates each producer synchronously. View subscriptions
     // may remain attached until the reset frame unmounts the library.
     pin?.close();
+    _subtitles?.close();
     _window?.dispose();
     _extra?.close();
     _guide?.close();
@@ -616,6 +662,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     _bloc?.close();
     _draining = Future.wait<void>([
       if (_extra?.pending case final pending?) pending,
+      if (_subtitles?.pending case final pending?) pending,
       if (pin?.policy.pending case final pending?) pending.then<void>((_) {}),
     ]).then((_) {});
   }
@@ -661,6 +708,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     final pending = _resetJob ?? _draining;
     if (_resetJob == null &&
         _extra?.pending == null &&
+        _subtitles?.pending == null &&
         _protection?.policy.pending == null) {
       session?.close();
     } else {
@@ -827,8 +875,14 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     }
 
     final selection = SelectProgramme(_session!.playback, _available);
-    OnDemandTarget target(Listing item) =>
-        OnDemandTarget(item.id.providerId, item.title, format: item.format);
+    OnDemandTarget target(Listing item, {TitleDetails? details}) =>
+        OnDemandTarget(
+          item.id.providerId,
+          item.title,
+          format: item.format,
+          movieYear:
+              movieReleaseYear(details?.year) ?? movieReleaseYear(item.year),
+        );
     OnDemandTarget episodeTarget(Listing show, Episode episode) =>
         OnDemandTarget(
           show.id.providerId,
@@ -950,7 +1004,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       playMovie: (context, item, allowed, restart) => showOnDemand(
         context,
         _watch!,
-        target(item),
+        target(item, details: bloc.titles?.cached(item)),
         _video!,
         allowed,
         restart: restart,

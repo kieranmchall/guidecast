@@ -160,7 +160,7 @@ void main() {
           await tester.sendKeyDownEvent(up, platform: device);
           await tester.pumpAndSettle();
           // Hold through the longest (stacked) layout and past the first row.
-          for (var i = 0; i < 12; i++) {
+          for (var i = 0; i < 13; i++) {
             await tester.sendKeyRepeatEvent(up, platform: device);
             await tester.pumpAndSettle();
           }
@@ -208,6 +208,9 @@ void main() {
         focused('Edit login');
         await key(down);
         focused('Sign out');
+        await key(down);
+        focused('OpenSubtitles account');
+        await capture('settings-subtitles');
         await key(down);
         expect(
           tester
@@ -268,6 +271,7 @@ void main() {
           'Forgot PIN',
           'Edit login',
           'Sign out',
+          'OpenSubtitles account',
         ]) {
           await key(down);
           focused(label);

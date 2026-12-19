@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+part 'src/subtitle_document.dart';
 
 part 'src/unsupported.dart';
 
@@ -28,6 +32,9 @@ enum PlayerFailure {
   videoDraw,
   videoConversion,
   videoOutput,
+  subtitleOff,
+  subtitleOffUnconfirmed,
+  subtitleTimeout,
   source,
 }
 
@@ -221,6 +228,14 @@ enum TrackLanguage {
   final String label;
 }
 
+enum SubtitleSwitchFailure implements Exception {
+  submission,
+  rejected,
+  unconfirmed,
+}
+
+enum DeferredPauseFailure { pause, resume }
+
 final class TracksChanged extends PlayerEvent {
   const TracksChanged(
     super.generation,
@@ -229,9 +244,19 @@ final class TracksChanged extends PlayerEvent {
     this.subtitle, {
     this.audioLanguages = const {},
     this.subtitleLanguages = const {},
+    this.subtitleFingerprint,
+    this.subtitleKnown = true,
+    this.subtitleSwitchFailure,
+    this.deferredPauseFailure,
+    this.videoFingerprint,
+    this.attachedSubtitles = const {},
     this.audioIdentities = const {},
     this.subtitleIdentities = const {},
   });
+
+  /// Optional opaque SHA-256 digest of the active subtitle within this
+  /// exact file. Never substitute the tune-local track number or language.
+  final String? subtitleFingerprint;
   final Map<int, TrackLanguage> audioLanguages, subtitleLanguages;
 
   /// Opaque non-negative metadata fingerprints, independent of stream order. Identical
@@ -240,6 +265,42 @@ final class TracksChanged extends PlayerEvent {
   final PlayerCapabilities capabilities;
   final int? audio;
   final int? subtitle;
+
+  /// A missing selection can mean Off only after successful readback.
+  final bool subtitleKnown;
+
+  /// An embedded switch failed. The snapshot still describes the
+  /// observed state and the prior preference must not be replaced.
+  final SubtitleSwitchFailure? subtitleSwitchFailure;
+
+  /// A queued pause or resume can fail independently of the switch itself.
+  final DeferredPauseFailure? deferredPauseFailure;
+
+  /// Opaque SHA-256 of a strongly identified direct video representation.
+  /// A weak, missing or invalidated validator cannot support restoration.
+  final String? videoFingerprint;
+
+  /// Attached track IDs in this snapshot and SHA-256 of their exact bytes.
+  final Map<int, String> attachedSubtitles;
+}
+
+/// Local identity only. Never transcode, normalise or fetch a subtitle.
+abstract interface class SubtitleIdentity {
+  String subtitleFileDigest(SubtitleDocument file);
+}
+
+enum SubtitleTimingFailure { invalidOffset, rejected, restore }
+
+/// Optional on-demand capability. Both operations require the current track
+/// snapshot and an active subtitle. Offsets belong to one track in one tune.
+abstract interface class SubtitleTiming {
+  static const limit = Duration(seconds: 30);
+
+  Duration subtitleOffset({required TracksChanged expected});
+
+  /// Absolute whole milliseconds. Positive delays captions, negative advances
+  /// them. Zero clears only this track's correction.
+  void setSubtitleOffset(Duration offset, {required TracksChanged expected});
 }
 
 abstract interface class PlayerEngine {

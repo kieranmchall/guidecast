@@ -47,6 +47,7 @@ final class _MediaInput {
   // A replacement is usable for one range only, never as a new trust root.
   String? _rangeOrigin;
   String? _strongTag;
+  EmbeddedSubtitles? subtitles;
   // RFC 9110 section 8.8.3 permits obs-text octets in opaque tags.
   static final _strongValidator = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
   bool _openedDirect = false;
@@ -458,6 +459,15 @@ final class _MediaInput {
           reply.response.contentLength > 0) {
         length = reply.response.contentLength;
       }
+      // Validators are scoped to the resource. A redirect target may change
+      // independently of the provider item, and its path is not a safe key.
+      if (reply.uri == source.uri) {
+        subtitles = EmbeddedSubtitles.identify(
+          source.format,
+          length > 0 ? length : reply.response.contentLength,
+          reply.response.headers[HttpHeaders.etagHeader],
+        );
+      }
       if (_interactiveFile && length > 0) {
         _openedDirect = _mediaOrigin == null;
         final tag = reply.response.headers.value(HttpHeaders.etagHeader);
@@ -473,6 +483,15 @@ final class _MediaInput {
     if (length <= 0) throw PlayerFailure.unsupported;
     await _iterator?.cancel();
     final reply = await _get(source.uri, offset: offset);
+    // Equal length alone does not establish the same representation. Once
+    // uncertain, leave timing session-only until a fresh open.
+    subtitles = reply.uri == source.uri
+        ? subtitles?.confirm(
+            source.format,
+            length,
+            reply.response.headers[HttpHeaders.etagHeader],
+          )
+        : null;
     _iterator = StreamIterator(reply.response.timeout(_timeout));
     return reply.uri.origin != source.uri.origin;
   }

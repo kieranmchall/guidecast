@@ -18,11 +18,18 @@ import 'package:flutter/widgets.dart'
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder, BlocConsumer;
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_domain/subtitle_matching.dart';
 
 part 'overlay.dart';
 part 'stream_message.dart';
 part 'next_episode.dart';
 part 'media_controls.dart';
+part 'subtitle_search.dart';
+
+String _subtitleRetirement(TrackResult failure) =>
+    failure == TrackResult.subtitleOff
+    ? 'Couldn’t turn off the previous subtitles. Retry playback or exit.'
+    : 'Couldn’t confirm subtitles are off. Retry playback or exit.';
 
 String _displayError(VideoProblem problem) =>
     'Video output failed (${problem.code}). Retry playback or exit.';
@@ -335,6 +342,12 @@ Future<void> showOnDemand(
           final problem = progress.resumeFailure;
           final kind = item.episode == null ? 'movie' : 'episode';
           final videoProblem = phase.videoProblem;
+          final retirement = switch (phase) {
+            OnDemandPhase.subtitleOff => TrackResult.subtitleOff,
+            OnDemandPhase.subtitleOffUnconfirmed =>
+              TrackResult.subtitleOffUnconfirmed,
+            _ => null,
+          };
           final issue = phase.terminal ? watch.streamProblem : null;
           // A missing Location supplied no destination. Only a fresh user
           // choice can ask the original provider again, with access rechecked.
@@ -365,11 +378,15 @@ Future<void> showOnDemand(
                           issue?.cause == StreamCause.interrupted ||
                           issue?.cause == StreamCause.range ||
                           issue?.cause == StreamCause.representation));
-          final message = issue != null
+          final message = retirement != null
+              ? '${_subtitleRetirement(retirement)} (${retirement.code})'
+              : issue != null
               ? _streamMessage(issue)
               : videoProblem != null
               ? _displayError(videoProblem)
               : switch (phase) {
+                  OnDemandPhase.subtitleTimeout =>
+                    'Subtitle switch timed out. Retry playback or exit. (${TrackResult.subtitleTimeout.code})',
                   OnDemandPhase.loading => 'Opening $kind…',
                   OnDemandPhase.buffering => 'Buffering…',
                   OnDemandPhase.failed =>
@@ -407,6 +424,12 @@ Future<void> showOnDemand(
             message: message,
             information: progress.information,
             selectTrack: watch.selectTrack,
+            timing: watch.timing,
+            search: message == null && progress.information != null
+                ? () => player._validate()
+                      ? watch.openSubtitleSearch(progress.information!)
+                      : null
+                : null,
             announceEveryTune: false,
             terminal: phase.terminal,
             controls: (primary) => [
@@ -414,6 +437,8 @@ Future<void> showOnDemand(
                   retryableResponse ||
                   phase == OnDemandPhase.failed ||
                   phase == OnDemandPhase.ended ||
+                  retirement != null ||
+                  phase == OnDemandPhase.subtitleTimeout ||
                   videoProblem != null ||
                   problem != null)
                 GcButton(

@@ -95,6 +95,10 @@ void vaultContract(CredentialVault Function(VaultAccount) open) {
     'viewer',
     password,
   );
+  final subtitles = OpenSubtitlesSession(
+    'synthetic-session',
+    DateTime.utc(2030, 1, 1, 0, 0, 0, 0, 42),
+  );
   final guide = GuideAddress('https://guide.invalid/?token=synthetic');
   final verifier = PinVerifier(
     base64Encode(List.filled(16, 1)),
@@ -105,7 +109,7 @@ void vaultContract(CredentialVault Function(VaultAccount) open) {
   test(
     'all slots survive scope replacement, with redacted diagnostics',
     () async {
-      for (final secret in [login('synthetic🎬'), guide, verifier]) {
+      for (final secret in [login('synthetic🎬'), guide, verifier, subtitles]) {
         expect(secret.toString(), '[redacted]');
         await vault.replace(secret);
       }
@@ -119,6 +123,9 @@ void vaultContract(CredentialVault Function(VaultAccount) open) {
         isTrue,
       );
       expect((await fresh.read(VaultKey.guide)).url == guide.url, isTrue);
+      final session = await fresh.read(VaultKey.openSubtitles);
+      expect(session.token == subtitles.token, isTrue);
+      expect(session.expiresAt, subtitles.expiresAt);
       final pin = await fresh.read(VaultKey.verifier);
       expect(
         pin.salt == verifier.salt &&
@@ -128,6 +135,33 @@ void vaultContract(CredentialVault Function(VaultAccount) open) {
       );
     },
   );
+
+  test('subtitle disconnect deletes only this account’s session', () async {
+    final other = scope(VaultAccount.generate());
+    await other.replace(subtitles);
+    for (final secret in [login('first'), guide, verifier, subtitles]) {
+      await vault.replace(secret);
+    }
+    final replacement = OpenSubtitlesSession('rotated', DateTime.utc(2031));
+    await vault.replace(replacement);
+    final current = await vault.read(VaultKey.openSubtitles);
+    expect(current.token == replacement.token, isTrue);
+    expect(current.expiresAt, replacement.expiresAt);
+    await vault.delete(VaultKey.openSubtitles);
+    await vault.delete(VaultKey.openSubtitles);
+    vault.close();
+    final fresh = scope(account);
+    await expectLater(
+      fresh.read(VaultKey.openSubtitles),
+      throwsA(VaultFailure.missing),
+    );
+    await fresh.read(VaultKey.login);
+    await fresh.read(VaultKey.guide);
+    await fresh.read(VaultKey.verifier);
+    await fresh.clear();
+    final outside = await other.read(VaultKey.openSubtitles);
+    expect(outside.token == subtitles.token, isTrue);
+  });
 
   test('invalid replacement preserves the last complete value', () async {
     await vault.replace(login('first'));
@@ -139,7 +173,7 @@ void vaultContract(CredentialVault Function(VaultAccount) open) {
   test('delete and repeated reset are isolated by account and slot', () async {
     final other = scope(VaultAccount.generate());
     await other.replace(guide);
-    for (final secret in [login('first'), guide, verifier]) {
+    for (final secret in [login('first'), guide, verifier, subtitles]) {
       await vault.replace(secret);
       await vault.delete(secret.key);
       await vault.delete(secret.key);
@@ -149,7 +183,12 @@ void vaultContract(CredentialVault Function(VaultAccount) open) {
     await vault.read(VaultKey.login);
     await vault.clear();
     await vault.clear();
-    for (final key in [VaultKey.login, VaultKey.guide, VaultKey.verifier]) {
+    for (final key in [
+      VaultKey.login,
+      VaultKey.guide,
+      VaultKey.verifier,
+      VaultKey.openSubtitles,
+    ]) {
       await expectLater(vault.read(key), throwsA(VaultFailure.missing));
     }
     await other.read(VaultKey.guide);

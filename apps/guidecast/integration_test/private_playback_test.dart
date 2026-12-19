@@ -32,6 +32,18 @@ void main() {
       expect(playbackFailure(cause, null).name, cause.name);
     }
     expect(playbackFailure(PlayerFailure.decode, false), Outcome.seekCommand);
+    expect(
+      playbackFailure(PlayerFailure.subtitleTimeout, false),
+      Outcome.subtitleTimeout,
+    );
+    expect(
+      playbackFailure(PlayerFailure.subtitleOff, false),
+      Outcome.subtitleOff,
+    );
+    expect(
+      playbackFailure(PlayerFailure.subtitleOffUnconfirmed, false),
+      Outcome.subtitleOffUnconfirmed,
+    );
   });
   final executable = File(
     '../../build/private-fixture/bundle/bin/private_playback_fixture',

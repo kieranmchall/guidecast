@@ -4,6 +4,7 @@ import 'package:database_core/database_core.dart';
 import 'package:test/test.dart';
 
 part 'home.dart';
+part 'subtitle_offsets.dart';
 part 'channel_switching.dart';
 part 'search.dart';
 
@@ -22,6 +23,59 @@ final class MemoryDatabase implements LocalDatabase {
     int offset = 0,
     bool Function(UnfinishedRow)? supported,
   }) => _unfinished(this, limit, offset, supported);
+
+  final _choices = <SubtitleKey, SubtitleChoice>{};
+  final _bindings = <SubtitleKey, SubtitleBinding>{};
+  @override
+  late final subtitleChoices = SubtitleChoices(
+    revokeArchive: () {
+      _check();
+      _bindings.clear();
+    },
+    archiveSample: () => resetPending ? null : _bindings.values.firstOrNull,
+    read: (key) {
+      if (!_progressAllowed(key.item)) return null;
+      final choice = _choices[key] ?? const SubtitleChoice.none();
+      if (choice.digest case final digest?) {
+        return SubtitleChoice.file(digest, binding: _bindings[key]);
+      }
+      return choice;
+    },
+    save: (key, value) {
+      if (!_progressAllowed(key.item)) return false;
+      _bindings.remove(key);
+      if (value.binding case final link?) {
+        if (_bindings.length == SubtitleChoices.archiveLimit) {
+          _bindings.remove(_bindings.keys.first);
+        }
+        _bindings[key] = link;
+      }
+      if (value.selected) {
+        _choices[key] = value.digest == null
+            ? value
+            : SubtitleChoice.file(value.digest!);
+      } else {
+        _choices.remove(key);
+      }
+      return true;
+    },
+  );
+
+  final _offsets = <SubtitleKey, Duration>{};
+  @override
+  late final subtitleOffsets = SubtitleOffsets(
+    read: (key) =>
+        _progressAllowed(key.item) ? _offsets[key] ?? Duration.zero : null,
+    save: (key, value) {
+      if (!_progressAllowed(key.item)) return false;
+      if (value == Duration.zero) {
+        _offsets.remove(key);
+      } else {
+        _offsets[key] = value;
+      }
+      return true;
+    },
+  );
 
   final _progress = <ProgressKey, WatchProgress>{};
   bool _progressAllowed(ProgressKey key) {
@@ -668,6 +722,9 @@ final class MemoryDatabase implements LocalDatabase {
     _hidden.clear();
     progress.invalidate();
     _progress.clear();
+    _offsets.clear();
+    _choices.clear();
+    _bindings.clear();
     _video.clear();
     _favourites.clear();
     _events.add(DatabaseChange.reset);
@@ -685,6 +742,7 @@ final class MemoryDatabase implements LocalDatabase {
 
 void databaseContract(LocalDatabase Function() open) {
   _homeContract(open);
+  _subtitleOffsetContract(open);
   _searchContract(open);
 
   _channelSwitchingContract(open);

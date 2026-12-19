@@ -73,6 +73,7 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
   OriginPolicy? _active;
   VaultAccount? _library;
   VaultAccount? get library => _library;
+  bool get signedIn => _active != null;
   bool _writing = false;
   bool _recovering = false;
 

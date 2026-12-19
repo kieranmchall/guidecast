@@ -13,6 +13,7 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
 import 'package:player_mpv/surface.dart';
+import 'package:test/test.dart' as checks show expect;
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
@@ -23,6 +24,8 @@ class _Binding extends AutomatedTestWidgetsFlutterBinding {
   bool get overrideHttpClient => false;
 }
 
+// Socket, server and player callbacks can run during a guarded tester.pump.
+// Use package:test assertions there to check the state at the event itself.
 // The provider and both simulated public hosts share one loopback socket.
 final class _LocalOnly extends IOOverrides {
   _LocalOnly(this.provider, this.first, this.second);
@@ -40,7 +43,7 @@ final class _LocalOnly extends IOOverrides {
     if (port != provider.port) throw StateError('Unexpected port');
     if (address is InternetAddress && address.address == second.host) {
       replacements++;
-      expect(
+      checks.expect(
         resolutions,
         greaterThanOrEqualTo(3),
         reason: 'Never connect on the rejected response',
@@ -112,7 +115,7 @@ void main() {
         try {
           final path = request.uri.path;
           if (request.headers.host == origin.host) {
-            expect(path == '/live/fixture/marker/1.m3u8', isTrue);
+            checks.expect(path == '/live/fixture/marker/1.m3u8', isTrue);
             response.statusCode = HttpStatus.found;
             final target = switch (++only.resolutions) {
               1 => first,
@@ -122,7 +125,7 @@ void main() {
             response.headers.set('location', target.toString());
           } else {
             for (final header in ['authorization', 'cookie', 'referer']) {
-              expect(request.headers[header] == null, isTrue);
+              checks.expect(request.headers[header] == null, isTrue);
             }
             final fresh = request.headers.host == second.host;
             media.add(path);
@@ -142,7 +145,7 @@ void main() {
                 ].join('\n'),
               );
             } else {
-              expect(
+              checks.expect(
                 path,
                 matches(fresh ? r'^/part[345]\.ts$' : r'^/part[012]\.ts$'),
               );
@@ -180,22 +183,22 @@ void main() {
         addTearDown(states.cancel);
         final events = player.events.listen((event) {
           if (event case PhaseChanged(phase: PlaybackPhase.opening)) {
-            expect(failures.length, opened.length);
+            checks.expect(failures.length, opened.length);
             opened.add(event.generation);
           } else if (event case PlaybackFailed(
             :final failure,
             :final liveRefresh,
           )) {
             failures.add(liveRefresh);
-            expect(failure, PlayerFailure.redirectBlocked);
-            expect(diagnostics.failureOperation, MediaOperation.read);
-            expect(diagnostics.failureStage, MediaStage.response);
-            expect(diagnostics.refusal, MediaRefusal.crossOrigin);
-            expect(
+            checks.expect(failure, PlayerFailure.redirectBlocked);
+            checks.expect(diagnostics.failureOperation, MediaOperation.read);
+            checks.expect(diagnostics.failureStage, MediaStage.response);
+            checks.expect(diagnostics.refusal, MediaRefusal.crossOrigin);
+            checks.expect(
               diagnostics.redirectDetail,
               RedirectDetail.providerHostChange,
             );
-            expect(only.replacements, 0);
+            checks.expect(only.replacements, 0);
           }
         });
         addTearDown(events.cancel);

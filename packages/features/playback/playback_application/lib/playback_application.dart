@@ -1,13 +1,55 @@
 import 'dart:async';
 
 import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_domain/subtitle_matching.dart';
 
 part 'channel_switching.dart';
 part 'next_episode.dart';
+part 'subtitle_search.dart';
 
 /// Detail retrieval is independent of playback eligibility.
 final class WatchOnDemand {
-  WatchOnDemand(this._session);
+  WatchOnDemand(
+    this._session, {
+    this.subtitles,
+    this.receiveSubtitle,
+    this.downloadSubtitle,
+    this.subtitleMetadata,
+    String? preferredLanguage,
+    String? Function()? deviceLanguage,
+  }) : _preferredLanguage = preferredLanguage,
+       _deviceLanguage = deviceLanguage;
+  final SubtitleDirectory? subtitles;
+  final SubtitleReceiver? receiveSubtitle;
+  final SubtitleDownloader? downloadSubtitle;
+  final SubtitleMetadata? Function(OnDemandTarget)? subtitleMetadata;
+  final String? _preferredLanguage;
+  final String? Function()? _deviceLanguage;
+
+  static String? _usableLanguage(String? value) {
+    if (value == null || !subtitleLanguage(value)) return null;
+    final code = value.toLowerCase();
+    // Undetermined, multiple, no linguistic content or uncoded language.
+    if (const {'und', 'mul', 'zxx', 'mis'}.contains(code.split('-').first))
+      return null;
+    return code;
+  }
+
+  /// Read at form creation only. A change must never replace a viewer's edit.
+  String get preferredLanguage {
+    final selected = _usableLanguage(_preferredLanguage);
+    if (selected != null) return selected;
+    try {
+      return _usableLanguage(_deviceLanguage?.call()) ?? 'en';
+    } catch (_) {
+      // A device hint is optional. Never expose platform errors in the form.
+      return 'en';
+    }
+  }
+
+  _SubtitlePlayback? _playback;
+  SubtitleLookup? openSubtitleSearch(PlaybackInformation info) =>
+      _playback?.open(info);
   final OnDemandSession _session;
   StreamProblem? get streamProblem => switch (_session) {
     StreamFailureSource(:final streamProblem) => streamProblem,
@@ -21,8 +63,13 @@ final class WatchOnDemand {
   static const skip = Duration(seconds: 10);
 
   Stream<OnDemandProgress> start(OnDemandTarget item, bool Function() allowed) {
+    _playback?.retire();
     episodes.invalidate();
-    return _session.play(item, allowed);
+    final playback = _playback = _SubtitlePlayback(this, item, allowed);
+    return _session.play(item, allowed).map((progress) {
+      if (_playback == playback) playback.observe(progress);
+      return progress;
+    });
   }
 
   void toggle(OnDemandProgress progress, {bool? paused}) {
@@ -51,9 +98,36 @@ final class WatchOnDemand {
     );
   }
 
-  TrackResult selectTrack(PlaybackTrack choice) => _session.selectTrack(choice);
+  TrackResult selectTrack(PlaybackTrack choice) {
+    final result = _session.selectTrack(choice);
+    if (choice.subtitle && result == TrackResult.accepted) {
+      _playback?.choice = null;
+      _playback?._lookup?.cancel();
+    }
+    return result;
+  }
+
+  TimingResult timing(PlaybackTrack track, TimingAction action) {
+    final session = _session;
+    if (session is! SubtitleAdjustment || !track.canTime) {
+      return (offset: null, problem: TimingProblem.stale);
+    }
+    final control = session as SubtitleAdjustment;
+    if (action == TimingAction.reset)
+      return control.timing(track, Duration.zero);
+    final current = control.timing(track, null);
+    final offset = current.offset;
+    if (action == TimingAction.read || offset == null) return current;
+    const step = Duration(milliseconds: 100);
+    return control.timing(
+      track,
+      action == TimingAction.earlier ? offset - step : offset + step,
+    );
+  }
 
   void stop() {
+    _playback?.retire();
+    _playback = null;
     episodes.invalidate();
     _session.stop();
   }

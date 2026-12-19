@@ -6,6 +6,53 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets(
+    'device language follows the preferred locale without territory',
+    (tester) async {
+      final platform = tester.binding.platformDispatcher;
+      addTearDown(platform.clearLocalesTestValue);
+      platform.localesTestValue = const [Locale('pt', 'BR'), Locale('es')];
+      expect(GcApp.deviceLanguage(), 'pt');
+      platform.localesTestValue = const [
+        Locale.fromSubtags(
+          languageCode: 'zh',
+          scriptCode: 'Hant',
+          countryCode: 'TW',
+        ),
+      ];
+      expect(GcApp.deviceLanguage(), 'zh');
+      platform.localesTestValue = const [];
+      expect(GcApp.deviceLanguage(), isNull);
+    },
+  );
+
+  testWidgets('prefill belongs to the draft and preserves typed corrections', (
+    tester,
+  ) async {
+    final edits = <String>[];
+    Future<void> show(String id, String value) => tester.pumpWidget(
+      GcApp(
+        home: GcPage(
+          title: 'Form',
+          body: GcTextField(
+            key: ValueKey(id),
+            label: 'Name',
+            initialValue: value,
+            onChanged: edits.add,
+          ),
+        ),
+      ),
+    );
+    await show('a', 'First');
+    expect(find.text('First'), findsOneWidget);
+    await tester.enterText(find.byType(EditableText), 'Edit');
+    await show('a', 'Updated');
+    expect(find.text('Edit'), findsOneWidget);
+    await show('b', 'Second');
+    expect(find.text('Second'), findsOneWidget);
+    expect(edits, ['Edit']);
+  });
+
   testWidgets('locked groups keep their label and announce their lock', (
     tester,
   ) async {

@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:account_application/account_application.dart';
+import 'package:account_application/subtitles.dart';
 import 'package:account_domain/account_domain.dart';
+import 'package:account_domain/subtitles.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
     show
@@ -14,6 +18,8 @@ import 'package:flutter/widgets.dart'
         StatelessWidget,
         Widget;
 import 'package:flutter_bloc/flutter_bloc.dart';
+
+part 'subtitles.dart';
 
 /// Keep the draft in the modal scope only. No saved password is read into
 /// the editor and no field, PIN, origin or provider response enters state.
@@ -151,7 +157,7 @@ class _AccountFormState extends State<_AccountForm>
         ? 'Sign out and erase this library?'
         : 'Replace this account?',
     message:
-        'This permanently erases the current login, library, TV guide sources, '
+        'This permanently erases the current login, subtitle session, library, TV guide sources, '
         'guide corrections, artwork, favourites, viewing progress and history, '
         'settings, PIN and group restrictions on this device. This cannot be undone '
         'even if secure storage fails.',

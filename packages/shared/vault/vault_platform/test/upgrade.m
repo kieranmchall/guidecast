@@ -121,7 +121,7 @@ static BOOL attempt(const char *account, const char *slot, int action, int expec
 // B is read-only. Only attribute an access failure when the native call
 // itself returned that status and the adapter failed closed consistently.
 static BOOL inspectUpdate(const char *account) {
-    for (NSString *slot in @[@"login", @"guide", @"verifier"]) {
+    for (NSString *slot in @[@"login", @"guide", @"verifier", @"subtitles"]) {
         last = none;
         observed = errSecSuccess;
         uint8_t value = 0;
@@ -153,7 +153,7 @@ static BOOL launch(const char *account, NSString *stage) {
     logicalUI = simulateUI;
     if ([stage isEqual:@"cleanup"])
         return attempt(account, "login", 3, ok, none, 0);
-    for (NSString *slot in @[@"login", @"guide", @"verifier"]) {
+    for (NSString *slot in @[@"login", @"guide", @"verifier", @"subtitles"]) {
         if ([stage isEqual:@"save"] &&
             !attempt(account, slot.UTF8String, 1, ok, none, 0)) return NO;
         if (!attempt(account, slot.UTF8String, 0, ok, none, 0)) return NO;
@@ -171,7 +171,7 @@ static BOOL launch(const char *account, NSString *stage) {
     // Repeat with real, disabled interaction and no logical override.
     if (!logicalUI) return NO;
     simulateUI = NO;
-    for (NSString *slot in @[@"login", @"guide", @"verifier"])
+    for (NSString *slot in @[@"login", @"guide", @"verifier", @"subtitles"])
         if (!attempt(account, slot.UTF8String, 0, ok, none, 0)) return NO;
     return attempt(account, "login", 3, cleanupRequired, privateOpen, errSecInteractionNotAllowed)
         && attempt(account, "login", 0, cleanupRequired, none, 0) && last == none

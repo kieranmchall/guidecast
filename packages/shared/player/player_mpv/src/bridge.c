@@ -1,4 +1,4 @@
-// One libmpv instance per tune. Only this private stream may supply bytes.
+// One libmpv instance per tune. Only private callbacks may supply bytes.
 // libmpv never receives a provider location or a provider playlist.
 // Request the nanosleep declaration when compiling in strict C11 mode.
 #if defined(__STRICT_ANSI__) && !defined(_POSIX_C_SOURCE)
@@ -20,9 +20,42 @@
 #define CAPACITY (512 * 1024)
 #define SEEK_REPLY 1u
 #define STOP_REPLY 2u
+#define SUBTITLE_REPLY 3u
 #define SWITCHED_TO_SOFTWARE 2
 
+// One-shot private input for a validated plain SubRip document. The input
+// has its own read cursor and never shares the provider's stream or lock
+// while reading. Once opened, the stream callback owns this copy until close.
+#define CUE_BYTES (256 * 1024)
+#define CUE_LIMIT 8
 typedef struct {
+    size_t size, pos;
+    uint8_t data[];
+} Cues;
+
+static int64_t cue_read(void *cookie, char *dst, uint64_t n) {
+    Cues *c = cookie;
+    size_t count = c->size - c->pos;
+    if (count > n) count = n;
+    memcpy(dst, c->data + c->pos, count);
+    c->pos += count;
+    return count;
+}
+
+static int64_t cue_seek(void *cookie, int64_t offset) {
+    Cues *c = cookie;
+    if (offset < 0 || (uint64_t)offset > c->size) return MPV_ERROR_UNSUPPORTED;
+    c->pos = offset;
+    return offset;
+}
+
+static int64_t cue_size(void *cookie) { return ((Cues *)cookie)->size; }
+
+typedef struct {
+    const char *video_format;
+    Cues *pending_cues;
+    int cue_count, cue_disabled, cue_registered;
+    char cue_name[40];
     mpv_handle *mpv;
     mpv_render_context *render;
     void *gpu;
@@ -192,6 +225,7 @@ API Player *gc_create(int format, int64_t length, int silent, int prior_failure,
     pthread_cond_init(&p->ready, NULL);
     atomic_init(&p->redraw, 0);
     p->length = length;
+    if (format != 0) p->video_format = formats[format];
     mpv_handle *m = p->mpv = mpv_create();
     if (!m) goto error;
     const char *options[][2] = {
@@ -240,6 +274,9 @@ API int gc_event(Player *p) {
         if (event->event_id == MPV_EVENT_COMMAND_REPLY &&
             event->reply_userdata == SEEK_REPLY)
             return event->error < 0 ? -2 : 4;
+        if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY &&
+            event->reply_userdata == SUBTITLE_REPLY)
+            return event->error < 0 ? -3 : 5;
         if (event->error < 0) return -1;
         switch (event->event_id) {
         case MPV_EVENT_NONE: return 0;
@@ -257,6 +294,13 @@ API int gc_event(Player *p) {
 static int64_t number(Player *p, const char *name) {
     int64_t value;
     return mpv_get_property(p->mpv, name, MPV_FORMAT_INT64, &value) < 0 ? -1 : value;
+}
+
+static int subtitles_off(Player *p) {
+    char *sid = mpv_get_property_string(p->mpv, "sid");
+    int off = sid && !strcmp(sid, "no");
+    mpv_free(sid);
+    return off;
 }
 
 static int flag(Player *p, const char *name) {
@@ -298,7 +342,12 @@ API int64_t gc_status(Player *p, int key) {
     }
     case 1: return flag(p, "pause") ? 1 : flag(p, "paused-for-cache") ? 2 : 0;
     case 2: return number(p, "aid");
-    case 3: return number(p, "sid");
+    case 3: {
+        int64_t sid = number(p, "sid");
+        // Zero is confirmed Off. A failed numeric read alone proves nothing.
+        if (sid > 0) return sid;
+        return subtitles_off(p) ? 0 : -1;
+    }
     case 4: return flag(p, "seekable");
     case 5: {
         char *s = mpv_get_property_string(p->mpv, "hwdec-current");
@@ -339,6 +388,90 @@ API int gc_track(Player *p, int index) {
     snprintf(name, sizeof(name), "track-list/%d/id", index);
     int64_t id = number(p, name);
     return id > 0 ? sign * id : 0;
+}
+
+static int open_cues(void *cookie, char *uri, mpv_stream_cb_info *info) {
+    Player *p = cookie;
+    pthread_mutex_lock(&p->lock);
+    Cues *c = p->pending_cues;
+    if (!c || p->closed || strcmp(uri, p->cue_name)) {
+        pthread_mutex_unlock(&p->lock);
+        return MPV_ERROR_LOADING_FAILED;
+    }
+    p->pending_cues = NULL;
+    pthread_mutex_unlock(&p->lock);
+    info->cookie = c;
+    info->read_fn = cue_read;
+    info->size_fn = cue_size;
+    info->seek_fn = cue_seek;
+    info->close_fn = free;
+    return 0;
+}
+
+// A missing origin flag is unknown, never evidence for an embedded track.
+API int gc_external(Player *p, int index) {
+    char name[64];
+    snprintf(name, sizeof(name), "track-list/%d/external", index);
+    int external = 0;
+    return mpv_get_property(p->mpv, name, MPV_FORMAT_FLAG, &external) < 0
+           ? -1 : external;
+}
+
+// Called serially on the player thread after video load. This instance has
+// one fixed video input and no later loadfile. Limit the SRT reader change
+// to the synchronous, memory-only sub-add, then restore the forced format
+// before any selection. Do not relax the protocol whitelist or auto-loading.
+API int gc_attach(Player *p, const uint8_t *data, int length) {
+    if (!data || length <= 0 || length > CUE_BYTES) return -1;
+    if (!p->video_format) return -2;
+    if (p->cue_disabled) return -8;
+    int64_t before = number(p, "track-list/count");
+    if (before <= 0) return -3;
+    if (before >= 256 || p->cue_count >= CUE_LIMIT) return -4;
+    if (!p->cue_registered) {
+        if (mpv_stream_cb_add_ro(p->mpv, "guidecastcue", p, open_cues) < 0)
+            return -5;
+        p->cue_registered = 1;
+    }
+    Cues *c = malloc(sizeof(*c) + length);
+    if (!c) return -6;
+    c->size = length;
+    c->pos = 0;
+    memcpy(c->data, data, length);
+    if (mpv_set_property_string(p->mpv, "demuxer-lavf-format", "srt") < 0) {
+        free(c);
+        return -7;
+    }
+    pthread_mutex_lock(&p->lock);
+    snprintf(p->cue_name, sizeof(p->cue_name),
+             "guidecastcue://%d.srt", ++p->cue_count);
+    p->pending_cues = c;
+    pthread_mutex_unlock(&p->lock);
+    const char *command[] = {"sub-add", p->cue_name, "auto", NULL};
+    int result = mpv_command(p->mpv, command);
+    pthread_mutex_lock(&p->lock);
+    free(p->pending_cues);
+    p->pending_cues = NULL;
+    pthread_mutex_unlock(&p->lock);
+    if (mpv_set_property_string(p->mpv, "demuxer-lavf-format", p->video_format) < 0) {
+        p->cue_disabled = 1;
+        return -8;
+    }
+    if (result < 0) return -9;
+    if (number(p, "track-list/count") != before + 1) return -3;
+    // Require exactly the added external subtitle, never a numeric guess.
+    for (int i = 0; i <= before; ++i) {
+        int track = gc_track(p, i);
+        if (track >= 0 || gc_external(p, i) != 1) continue;
+        char name[64];
+        snprintf(name, sizeof(name), "track-list/%d/external-filename", i);
+        char *value = mpv_get_property_string(p->mpv, name);
+        if (!value) continue;
+        int match = !strcmp(value, p->cue_name);
+        mpv_free(value);
+        if (match) return -track;
+    }
+    return -3;
 }
 
 // Do not expose arbitrary tags, titles or paths to the presentation layer.
@@ -395,6 +528,21 @@ API int gc_command(Player *p, int op, int64_t value) {
         snprintf(arg, sizeof(arg), "%.3f", value / 1000.0);
         const char *cmd[] = {"seek", arg, "absolute+exact", NULL};
         return mpv_command_async(p->mpv, SEEK_REPLY, cmd);
+    }
+    if (op == 7) {
+        // An embedded sid can wait for demuxed packets while paused.
+        // Let the Dart owner keep supplying the private stream until reply.
+        return mpv_set_property_async(p->mpv, SUBTITLE_REPLY, "sid",
+                                      MPV_FORMAT_INT64, &value);
+    }
+    if (op == 6) {
+        // A failed or ambiguous readback is not proof that cues are off.
+        if (mpv_set_property_string(p->mpv, "sid", "no") < 0) return -1;
+        return subtitles_off(p) ? 0 : -2;
+    }
+    if (op == 5) {
+        double seconds = value / 1000.0;
+        return mpv_set_property(p->mpv, "sub-delay", MPV_FORMAT_DOUBLE, &seconds);
     }
     snprintf(arg, sizeof(arg), "%lld", (long long)value);
     if (op == 4) return mpv_set_property_string(p->mpv, "sub-pos", arg);

@@ -6,6 +6,7 @@ export 'search.dart';
 
 part 'home.dart';
 part 'progress.dart';
+part 'subtitle_offsets.dart';
 
 enum DatabaseFailure implements Exception {
   invalid,
@@ -148,6 +149,8 @@ final class CatalogueTransaction {
 /// non-replaying invalidations. Re-read a bounded page after each commit.
 abstract interface class LocalDatabase {
   ProgressStore get progress;
+  SubtitleOffsets get subtitleOffsets;
+  SubtitleChoices get subtitleChoices;
 
   /// In latest playback order. Filter access and availability, then group
   /// episodes by series before applying the offset and limit.

@@ -1,3 +1,5 @@
+import 'subtitle_matching.dart';
+
 export 'stream_problem.dart';
 
 /// The provider's episode ID is independent of list order and display number.
@@ -8,17 +10,37 @@ typedef EpisodeSelection = ({
   int? number,
 });
 
+/// Keep only an unambiguous movie year from a catalogue year or release date.
+/// DateTime normalises overflows, so check the calendar components as well.
+int? movieReleaseYear(String? value) {
+  if (value == null || (value.length != 4 && value.length != 10)) return null;
+  final match = _releaseDate.firstMatch(value);
+  if (match == null) return null;
+  final year = int.parse(match[1]!);
+  if (match[2] == null) return year;
+  final month = int.parse(match[2]!);
+  final day = int.parse(match[3]!);
+  final date = DateTime.utc(year, month, day);
+  return date.year == year && date.month == month && date.day == day
+      ? year
+      : null;
+}
+
+final _releaseDate = RegExp(r'^([1-9][0-9]{3})(?:-([0-9]{2})-([0-9]{2}))?$');
+
 final class OnDemandTarget {
   const OnDemandTarget(
     this.providerId,
     this.title, {
     required this.format,
     this.episode,
+    this.movieYear,
     this.restart = false,
   });
   final String providerId, title;
   final String? format;
   final EpisodeSelection? episode;
+  final int? movieYear;
   final bool restart;
   // Restart changes the history command, not the selected playback. Keep
   // the opaque selection token for a subsequent Retry without replaying
@@ -32,6 +54,7 @@ final class OnDemandTarget {
       title,
       format: format,
       episode: episode,
+      movieYear: movieYear,
       restart: true,
     );
     _selections[copy] = selectionToken;
@@ -93,6 +116,9 @@ enum OnDemandPhase {
   videoDraw(VideoProblem.videoDraw),
   videoConversion(VideoProblem.videoConversion),
   videoOutput(VideoProblem.videoOutput),
+  subtitleOff,
+  subtitleOffUnconfirmed,
+  subtitleTimeout,
   ended;
 
   const OnDemandPhase([this.videoProblem]);
@@ -111,9 +137,10 @@ final class PlaybackTrack {
     this.label, {
     required this.subtitle,
     required this.selected,
+    this.canTime = false,
   });
   final String label;
-  final bool subtitle, selected;
+  final bool subtitle, selected, canTime;
 }
 
 /// Selection only submits a command. The next track event confirms the change.
@@ -143,10 +170,63 @@ enum TrackResult {
   videoDraw('TRACK-121'),
   videoConversion('TRACK-124'),
   videoOutput('TRACK-122'),
+  timing('TRACK-123'),
+  subtitleOff('OS820'),
+  subtitleOffUnconfirmed('OS821'),
+  subtitleRejected('OS826'),
+  subtitleUnconfirmed('OS827'),
+  subtitleTimeout('OS828'),
+  subtitleSubmission('OS829'),
+  pauseRejected('OS830'),
+  resumeRejected('OS831'),
   unknown('TRACK-199');
 
   const TrackResult(this.code);
   final String? code;
+}
+
+String signedSeconds(Duration offset) {
+  final value = offset.inMilliseconds;
+  final sign = value > 0 ? '+' : '';
+  final seconds = (value / Duration.millisecondsPerSecond)
+      .toStringAsFixed(3)
+      .replaceFirst(RegExp(r'0{1,2}$'), '');
+  return '$sign$seconds';
+}
+
+enum TimingAction { read, earlier, later, reset }
+
+enum TimingProblem {
+  stale('TIME-101'),
+  inactive('TIME-102'),
+  denied('TIME-103'),
+  invalid('TIME-104'),
+  rejected('TIME-105'),
+  restore('TIME-106'),
+  readUnknown('TIME-200'),
+  readInvalid('TIME-201'),
+  readBusy('TIME-202'),
+  readClosed('TIME-203'),
+  readFinished('TIME-204'),
+  readStorage('TIME-205'),
+  readMigration('TIME-206'),
+  saveUnknown('TIME-300'),
+  saveInvalid('TIME-301'),
+  saveBusy('TIME-302'),
+  saveClosed('TIME-303'),
+  saveFinished('TIME-304'),
+  saveStorage('TIME-305'),
+  saveMigration('TIME-306'),
+  unknown('TIME-199');
+
+  const TimingProblem(this.code);
+  final String code;
+}
+
+typedef TimingResult = ({Duration? offset, TimingProblem? problem});
+
+abstract interface class SubtitleAdjustment {
+  TimingResult timing(PlaybackTrack track, Duration? value);
 }
 
 abstract interface class TrackSelection {
@@ -164,6 +244,9 @@ final class PlaybackInformation {
     this.generation,
     this.identity, {
     this.tracks,
+    this.savedSubtitleProblem,
+    this.trackProblem,
+    this.pauseProblem,
     this.restoreFailures,
     this.codec,
     this.width,
@@ -174,13 +257,21 @@ final class PlaybackInformation {
   final String identity;
   final List<PlaybackTrack>? tracks;
   final TrackRestoreFailures? restoreFailures;
+  final SubtitleSearchProblem? savedSubtitleProblem;
+  final TrackResult? trackProblem, pauseProblem;
   PlaybackInformation withTracks(
     List<PlaybackTrack> choices, {
+    SubtitleSearchProblem? savedSubtitleProblem,
+    TrackResult? trackProblem,
+    TrackResult? pauseProblem,
     TrackRestoreFailures? restoreFailures,
   }) => PlaybackInformation(
     generation,
     identity,
     tracks: choices,
+    savedSubtitleProblem: savedSubtitleProblem,
+    trackProblem: trackProblem,
+    pauseProblem: pauseProblem,
     restoreFailures: restoreFailures,
     codec: codec,
     width: width,

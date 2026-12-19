@@ -565,10 +565,12 @@ void main() {
           // queued 8 fps frame straddling those two observations. Pause on
           // the next position notification, in the real playback zone,
           // before another pump or screenshot can stall the test isolate.
+          late final int requestedPause;
           await tester.runAsync(() async {
             await player.events
                 .firstWhere((e) => e is PositionChanged && e.generation == id)
                 .timeout(const Duration(seconds: 4));
+            requestedPause = events.length;
             player.pause(true);
           });
           Future<void> waitFor(bool Function() condition) async {
@@ -586,10 +588,43 @@ void main() {
                 events.whereType<PhaseChanged>().last.phase ==
                 PlaybackPhase.paused,
           );
-          final position = events.whereType<PositionChanged>().last.position;
+          // Include events delivered in the same pump after the first pause
+          // acknowledgement. Merely sampling the last position misses those.
+          final pausedAt = events.indexWhere(
+            (e) => e is PhaseChanged && e.phase == PlaybackPhase.paused,
+            requestedPause,
+          );
+          expect(pausedAt, greaterThanOrEqualTo(requestedPause));
+          final position = events
+              .take(pausedAt)
+              .whereType<PositionChanged>()
+              .last
+              .position;
           final decoded = diagnostics.decodedFrames;
           expect(decoded, greaterThan(0));
           final paused = events.length;
+          void stillPaused(String stage) {
+            final changes = events.skip(pausedAt);
+            expect(
+              changes.whereType<PositionChanged>().map((e) => e.position),
+              everyElement(position),
+              reason: 'position changed during $stage',
+            );
+            expect(
+              changes.whereType<PhaseChanged>().map((e) => e.phase),
+              everyElement(PlaybackPhase.paused),
+              reason: 'playback resumed during $stage',
+            );
+            expect(events.whereType<PlaybackFailed>(), isEmpty);
+            expect(events.every((e) => e.generation == id), isTrue);
+          }
+
+          // Observe the paused player before any overlay or aspect change.
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 300)),
+          );
+          await tester.pump();
+          stillPaused('pause before redraw');
           // Check the initial unoccluded position as well as repeated
           // dismissals. The native startup option and Dart's restored value
           // must agree, including when no new decoder frame is arriving.
@@ -635,20 +670,29 @@ void main() {
           }
 
           expect(await pausedBottom(false), initialBottom);
+          stillPaused('initial caption placement');
+          expect(await pausedBottom(true), inExclusiveRange(0, initialBottom!));
+          stillPaused('showing controls');
+          expect(await pausedBottom(false), initialBottom);
+          stillPaused('hiding controls');
           final controls = await pausedBottom(true, inset: 180);
-          expect(controls, inExclusiveRange(0, initialBottom!));
+          expect(controls, inExclusiveRange(0, initialBottom));
+          stillPaused('showing controls with a safe inset');
           final safe = await pausedBottom(false, inset: 180);
           expect(
             safe,
             inExclusiveRange(controls, tester.view.physicalSize.height - 180),
           );
+          stillPaused('hiding controls with a safe inset');
           expect(await pausedBottom(false), initialBottom);
+          stillPaused('removing the safe inset');
           await show(GcPictureShape.cinema);
           await waitFor(
             () => (last!.columns / last!.rows - 2.39).abs() < 0.005,
           );
           expect(premature, isFalse);
           expect(diagnostics.decodedFrames, decoded);
+          stillPaused('cinema aspect redraw');
           expect(events.whereType<PositionChanged>().last.position, position);
           // Catch even a temporary resume or movement during the redraws.
           expect(events.skip(paused).whereType<PositionChanged>(), isEmpty);

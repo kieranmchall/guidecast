@@ -1,17 +1,33 @@
 import 'dart:async';
 
+import 'package:crypto/crypto.dart';
 import 'package:database_core/database_core.dart';
 import 'package:network_core/network_core.dart';
 import 'package:playback_domain/playback_domain.dart';
+import 'package:playback_domain/subtitle_matching.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
+import 'src/subtitle_privacy.dart';
+
+part 'src/subtitle_directory.dart';
+part 'src/subtitle_archive.dart';
+part 'src/subtitle_offsets.dart';
+part 'src/prepared_subtitles.dart';
+part 'src/saved_subtitles.dart';
 part 'resume_tracks.dart';
 part 'stream_problem.dart';
 
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
-  _TrackBinding(this.event, this.allowed, this.active) {
+  _TrackBinding(
+    this.event,
+    this.allowed,
+    this.active, {
+    bool timing = false,
+    this.exactSubtitles = false,
+    this.restoreReply = false,
+  }) {
     final caps = event.capabilities;
     void add(
       List<int> ids,
@@ -26,23 +42,39 @@ final class _TrackBinding {
           ['$name ${index + 1}', if (language != null) language].join(' · '),
           subtitle: subtitle,
           selected: id == active,
+          canTime: timing && subtitle && id == active,
         );
         _ids[choice] = id;
       }
     }
 
     add(caps.audio, event.audio, event.audioLanguages, false);
-    if (caps.subtitles.isNotEmpty) {
+    if (exactSubtitles || caps.subtitles.isNotEmpty) {
       _ids[PlaybackTrack(
             'Subtitles off',
             subtitle: true,
-            selected: event.subtitle == null,
+            selected: event.subtitleKnown && event.subtitle == null,
           )] =
           null;
       add(caps.subtitles, event.subtitle, event.subtitleLanguages, true);
     }
   }
   final TracksChanged event;
+  final bool exactSubtitles, restoreReply;
+  TrackResult? get manualProblem => restoreReply ? null : problem;
+  TrackResult? get pauseProblem => switch (event.deferredPauseFailure) {
+    DeferredPauseFailure.pause => TrackResult.pauseRejected,
+    DeferredPauseFailure.resume => TrackResult.resumeRejected,
+    null => null,
+  };
+  TrackResult? get problem => _switchProblem(event.subtitleSwitchFailure);
+  TrackResult? _switchProblem(SubtitleSwitchFailure? failure) =>
+      switch (failure) {
+        SubtitleSwitchFailure.submission => TrackResult.subtitleSubmission,
+        SubtitleSwitchFailure.rejected => TrackResult.subtitleRejected,
+        SubtitleSwitchFailure.unconfirmed => TrackResult.subtitleUnconfirmed,
+        null => null,
+      };
   final bool Function() allowed, active;
   final _ids = Map<PlaybackTrack, int?>.identity();
   late final List<PlaybackTrack> choices = List.unmodifiable(_ids.keys);
@@ -59,6 +91,10 @@ final class _TrackBinding {
         expected: event,
       );
       return TrackResult.accepted;
+    } on SubtitleSwitchFailure catch (error) {
+      return _switchProblem(error)!;
+    } on SubtitleTimingFailure {
+      return TrackResult.timing;
     } on PlayerFailure catch (failure) {
       return switch (failure) {
         PlayerFailure.cancelled => TrackResult.cancelled,
@@ -81,6 +117,10 @@ final class _TrackBinding {
         PlayerFailure.videoDraw => TrackResult.videoDraw,
         PlayerFailure.videoConversion => TrackResult.videoConversion,
         PlayerFailure.videoOutput => TrackResult.videoOutput,
+        PlayerFailure.subtitleOff => TrackResult.subtitleOff,
+        PlayerFailure.subtitleOffUnconfirmed =>
+          TrackResult.subtitleOffUnconfirmed,
+        PlayerFailure.subtitleTimeout => TrackResult.subtitleTimeout,
       };
     } catch (_) {
       return TrackResult.unknown;
@@ -103,7 +143,12 @@ Stream<void> _accessChanges(LocalDatabase db) => db.changes
 /// One app-scoped session. Subscription lifetime and generation both have to
 /// match before a driver event is allowed to update the viewer.
 final class XtreamOnDemandSession
-    implements OnDemandSession, PlaybackAccess, StreamFailureSource {
+    implements
+        OnDemandSession,
+        SubtitleAdjustment,
+        PlaybackAccess,
+        SubtitlePlaybackAccess,
+        StreamFailureSource {
   StreamProblem? _streamProblem;
   @override
   StreamProblem? get streamProblem => _streamProblem;
@@ -114,9 +159,19 @@ final class XtreamOnDemandSession
     this._vault,
     this._policy, {
     this.beginHistory,
+    this.resolveSubtitle,
   });
   final PlaybackHistory Function(OnDemandTarget item)? beginHistory;
+
+  /// Trusted synchronous lookup in a prepared, private local cache by digest.
+  /// Never perform I/O here. Choice storage is enabled by this resolver or
+  /// a [SessionSubtitleDirectory] that explicitly allows download reuse.
+  final List<int>? Function(String digest)? resolveSubtitle;
+  SessionSubtitleDirectory? _replay;
+  VaultAccount? _libraryScope;
+  _SavedSubtitles? _saved;
   PlaybackHistory? _history;
+  _Corrections? _corrections;
   Tune? _tune;
   Duration? _manualTarget;
   Timer? _manualDeadline;
@@ -130,6 +185,15 @@ final class XtreamOnDemandSession
   final OriginPolicy _policy;
   @override
   Stream<void> get accessChanges => _accessChanges(_db);
+  @override
+  bool canSearchSubtitles(int generation) {
+    final tune = _tune;
+    return tune != null &&
+        tune.active &&
+        tune.generation == generation &&
+        _canControl?.call() == true;
+  }
+
   bool Function()? _canControl;
   StreamSubscription<DatabaseChange>? _library;
   StreamSubscription<PlayerEvent>? _events;
@@ -139,17 +203,67 @@ final class XtreamOnDemandSession
 
   @override
   TrackResult selectTrack(PlaybackTrack choice) {
-    final tracks = _tracks;
-    if (tracks == null) return TrackResult.stale;
-    final result = tracks.send(_engine, choice);
-    if (result == TrackResult.accepted) _selections?.requested(tracks, choice);
+    final binding = _tracks;
+    if (binding == null) return TrackResult.stale;
+    final result = binding.send(_engine, choice);
+    if (result == TrackResult.accepted && identical(binding, _tracks)) {
+      _selections?.requested(binding, choice);
+      if (!choice.subtitle) return result;
+      final id = binding._ids[choice];
+      _saved?.selected(
+        binding,
+        id: id,
+        digest: binding.event.attachedSubtitles[id],
+      );
+    }
     return result;
+  }
+
+  @override
+  TimingResult timing(PlaybackTrack track, Duration? value) {
+    TimingResult failed(TimingProblem cause) => (offset: null, problem: cause);
+    final binding = _tracks;
+    final player = _engine;
+    if (binding == null ||
+        !binding._ids.containsKey(track) ||
+        !track.canTime ||
+        player is! SubtitleTiming) {
+      return failed(TimingProblem.stale);
+    }
+    if (!binding.active()) return failed(TimingProblem.inactive);
+    if (!binding.allowed()) return failed(TimingProblem.denied);
+    try {
+      final timing = player as SubtitleTiming;
+      if (value != null)
+        timing.setSubtitleOffset(value, expected: binding.event);
+      final applied = timing.subtitleOffset(expected: binding.event);
+      if (value != null) {
+        if (value != applied) return failed(TimingProblem.rejected);
+        _corrections?.save(applied);
+      }
+      return (offset: applied, problem: _corrections?.problem);
+    } on SubtitleTimingFailure catch (error) {
+      return failed(switch (error) {
+        SubtitleTimingFailure.invalidOffset => TimingProblem.invalid,
+        SubtitleTimingFailure.rejected => TimingProblem.rejected,
+        SubtitleTimingFailure.restore => TimingProblem.restore,
+      });
+    } on PlayerFailure catch (error) {
+      return failed(
+        error == PlayerFailure.cancelled
+            ? TimingProblem.stale
+            : TimingProblem.inactive,
+      );
+    } catch (_) {
+      return failed(TimingProblem.unknown);
+    }
   }
 
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
     stop();
     final out = _output = StreamController<OnDemandProgress>();
+    final corrections = _corrections = _Corrections(_db, item);
     bool permitted() {
       try {
         if (out.isClosed || !allowed() || !item.supported) return false;
@@ -179,18 +293,39 @@ final class XtreamOnDemandSession
     var position = Duration.zero;
     Duration? total;
     var phase = OnDemandPhase.loading;
+    final resolver = resolveSubtitle;
+    late final _SavedSubtitles? saved;
     void report(OnDemandPhase next, [ResumeFailure? problem]) {
       if (out.isClosed) return;
       phase = next;
+      if (next == OnDemandPhase.denied) {
+        _replay?._forget();
+        if (out.isClosed || !identical(out, _output)) return;
+      }
       final active =
           phase == OnDemandPhase.playing || phase == OnDemandPhase.paused;
       if (active && resume != null) return;
-      final failures = _selections?.failures;
-      if (information?.restoreFailures != failures && _tracks != null) {
-        information = information?.withTracks(
-          _tracks!.choices,
-          restoreFailures: failures,
-        );
+      final binding = _tracks;
+      if (active && binding != null) {
+        if (saved != null && !saved._attempted) {
+          unawaited(saved.restore(this, binding));
+          if (out.isClosed) return;
+        }
+        // An automatic audio change can invalidate the exact snapshot that
+        // a file lookup needs. Let that lookup and its command settle first.
+        if (saved?.restoring != true) _selections?.update(_engine, binding);
+        if (out.isClosed) return;
+        final failures = _selections?.failures;
+        if (information?.savedSubtitleProblem != saved?.problem ||
+            information?.restoreFailures != failures) {
+          information = information?.withTracks(
+            binding.choices,
+            savedSubtitleProblem: saved?.problem,
+            trackProblem: binding.manualProblem,
+            pauseProblem: binding.pauseProblem,
+            restoreFailures: failures,
+          );
+        }
       }
       out.add((
         phase: phase,
@@ -202,6 +337,10 @@ final class XtreamOnDemandSession
       ));
       if (phase.terminal) _release(ended: phase == OnDemandPhase.ended);
     }
+
+    saved = _saved = resolver == null && _replay == null
+        ? null
+        : _SavedSubtitles(_db, item, resolver, _replay, () => report(phase));
 
     void resumeFailed(ResumeFailure problem) {
       if (!permitted()) return report(OnDemandPhase.denied);
@@ -235,6 +374,10 @@ final class XtreamOnDemandSession
         PlayerFailure.videoDraw => OnDemandPhase.videoDraw,
         PlayerFailure.videoConversion => OnDemandPhase.videoConversion,
         PlayerFailure.videoOutput => OnDemandPhase.videoOutput,
+        PlayerFailure.subtitleOff => OnDemandPhase.subtitleOff,
+        PlayerFailure.subtitleOffUnconfirmed =>
+          OnDemandPhase.subtitleOffUnconfirmed,
+        PlayerFailure.subtitleTimeout => OnDemandPhase.subtitleTimeout,
         PlayerFailure.authentication => OnDemandPhase.rejected,
         PlayerFailure.refused ||
         PlayerFailure.redirectBlocked => OnDemandPhase.redirectBlocked,
@@ -310,9 +453,6 @@ final class XtreamOnDemandSession
             PlaybackPhase.ended => OnDemandPhase.ended,
             PlaybackPhase.stopped => OnDemandPhase.cancelled,
           };
-          if (phase == OnDemandPhase.playing || phase == OnDemandPhase.paused) {
-            _selections?.update(_engine, _tracks);
-          }
           report(phase);
         case PositionChanged(position: final current, :final duration):
           final saved = resume;
@@ -346,6 +486,8 @@ final class XtreamOnDemandSession
             event.generation,
             item.identity,
             tracks: _tracks?.choices,
+            trackProblem: _tracks?.manualProblem,
+            pauseProblem: _tracks?.pauseProblem,
             codec: video.codec?.label,
             width: video.width,
             height: video.height,
@@ -353,16 +495,30 @@ final class XtreamOnDemandSession
           );
           report(phase);
         case TracksChanged(:final capabilities):
+          if (_engine case SubtitleTiming timing) {
+            if (!permitted()) return report(OnDemandPhase.denied);
+            corrections.observe(event, timing);
+          }
+          saved?.observe(event, permitted);
+          // Either archive callback may have stopped or replaced this tune.
+          if (out.isClosed || !identical(out, _output)) return;
           final tracks = _tracks = _TrackBinding(
             event,
             permitted,
             () =>
                 phase == OnDemandPhase.playing || phase == OnDemandPhase.paused,
+            timing: _engine is SubtitleTiming,
+            exactSubtitles: saved != null && event.videoFingerprint != null,
+            restoreReply: _selections?.awaitingSubtitle == true,
           );
-          information = information?.withTracks(tracks.choices);
+          information = information?.withTracks(
+            tracks.choices,
+            trackProblem: tracks.manualProblem,
+            pauseProblem: tracks.pauseProblem,
+          );
           seek = capabilities.seek;
           resumeIfReady();
-          if (!out.isClosed) _selections?.update(_engine, tracks);
+          if (!out.isClosed) _selections?.observe(tracks);
           if (!out.isClosed) report(phase);
       }
     });
@@ -392,6 +548,7 @@ final class XtreamOnDemandSession
           information = PlaybackInformation(tune.generation, item.identity);
           final login = await _vault.read(VaultKey.login);
           if (!tune.active || !permitted()) throw PlayerFailure.refused;
+          _libraryScope = login.library;
           final base = Uri.parse(login.server);
           final parts = [login.username, login.password];
           if (!_policy.allows(base) ||
@@ -485,6 +642,9 @@ final class XtreamOnDemandSession
     _resumeDeadline = null;
     _history?.finish(ended);
     _history = null;
+    _corrections = null;
+    _saved?.revokeDownload();
+    _saved = null;
     _selections = null;
     _clearManualSeek();
     _tracks = null;
