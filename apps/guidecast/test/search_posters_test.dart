@@ -97,11 +97,19 @@ void main() {
         await tester.pumpAndSettle();
         expect(opener.hitTestable(), findsNothing);
         final y = tester.getTopLeft(series).dy;
+        // Cover 48 poster slots on both layouts, independent of card width.
+        final cards = find.descendant(
+          of: series,
+          matching: find.byType(GcPosterCard),
+        );
+        final stride =
+            tester.getTopLeft(cards.at(1)).dx -
+            tester.getTopLeft(cards.first).dx;
         for (var step = 0; step < 10; step++) {
           await tester.sendEventToBinding(
             PointerScrollEvent(
               position: tester.getCenter(series),
-              scrollDelta: const Offset(824, 0),
+              scrollDelta: Offset(stride * 4.8, 0),
             ),
           );
           await tester.pumpAndSettle();

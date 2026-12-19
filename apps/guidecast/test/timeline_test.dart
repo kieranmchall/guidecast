@@ -266,7 +266,7 @@ void main() {
             video.width,
             closeTo(
               compact
-                  ? 218.91
+                  ? (tv ? 199.68 : 218.91)
                   : tv
                   ? 346.5
                   : 265.96,
@@ -333,7 +333,7 @@ void main() {
         expect(reportViewport(), greaterThan(capacity));
         tester.view.physicalSize = const Size(860, 360);
         await tester.pumpAndSettle();
-        expect(reportViewport(compact: true), tv ? 2 : 3);
+        expect(reportViewport(compact: true), 3);
         expect(
           tester
               .widget<GcTimeline>(find.byType(GcTimeline))

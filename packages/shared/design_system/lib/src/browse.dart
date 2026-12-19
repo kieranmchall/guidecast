@@ -126,7 +126,7 @@ class GcBrowseShell extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SizedBox(
-                  width: browse.rail,
+                  width: r.railWidth,
                   child: ColoredBox(
                     color: cinema.nav,
                     child: Center(
@@ -387,7 +387,7 @@ class _GroupListState extends State<_GroupList> {
       builder: (focused) => Container(
         constraints: BoxConstraints(minHeight: r.target),
         padding: EdgeInsets.symmetric(
-          horizontal: r.panelInset,
+          horizontal: r.browseInset,
           vertical: r.controlGap,
         ),
         decoration: BoxDecoration(
@@ -569,7 +569,7 @@ class GcGroupsPane extends StatelessWidget {
       builder: (_, box) => Row(
         children: [
           Container(
-            width: (box.maxWidth * browse.groupShare).clamp(
+            width: (box.maxWidth * r.groupShare).clamp(
               browse.groupMin,
               browse.groupWidth,
             ),
@@ -578,12 +578,12 @@ class GcGroupsPane extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: EdgeInsets.all(r.panelInset),
+                  padding: EdgeInsets.all(r.browseInset),
                   child: Text(
                     title,
-                    style: styles.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
+                    style: r
+                        .navigationTitle(styles)
+                        ?.copyWith(fontWeight: FontWeight.bold),
                   ),
                 ),
                 if (failure case final status?)
@@ -715,7 +715,7 @@ abstract interface class GcPosterLoader {
 }
 
 int _posterColumns(double available, Roles roles) =>
-    (available / (browse.posterWidth + roles.cardGap)).round().clamp(
+    (available / (roles.posterWidth + roles.cardGap)).round().clamp(
       browse.minPosters,
       browse.maxPosters,
     );
@@ -762,12 +762,12 @@ class GcPosterCard extends StatelessWidget {
   final FocusNode? focusNode;
 
   static double height(BuildContext context) =>
-      _posterHeight(context, browse.posterWidth);
+      _posterHeight(context, Roles.of(context).posterWidth);
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final width = constraints.constrainWidth(browse.posterWidth);
+      final width = constraints.constrainWidth(Roles.of(context).posterWidth);
       final compact = continueWatching != null;
       final rating = continueWatching?.rating?.trim();
       return SizedBox(
