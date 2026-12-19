@@ -47,6 +47,7 @@ class _Posters extends _Feed implements GcPosterFeed {
     loads++;
     return (
       explainFailure: null,
+      localAddress: null,
       bytes: base64Decode(
         'iVBORw0KGgoAAAANSUhEUgAAABQAAAPoCAAAAAD7WoEuAAAAK0lEQVR4nO3BMQEAAADCoPVPbQsvoAAAAAAAAAAAAAAAAAAAAAAAAAAAeBhSCAABkK6C0gAAAABJRU5ErkJggg==',
       ),
@@ -63,6 +64,69 @@ final class _ShelfPoster implements GcPosterLoader {
 }
 
 void main() {
+  testWidgets(
+    'poster details preserve activation, require consent and retire with artwork',
+    (tester) async {
+      final focus = FocusNode();
+      addTearDown(focus.dispose);
+      var opened = 0;
+      var reveals = 0;
+      final loader = _ShelfPoster(
+        (_) async => (
+          bytes: null,
+          explainFailure: ([failure]) => 'Source blocked',
+          localAddress: (
+            reveal: () {
+              reveals++;
+              return 'https://static.example.org:9443/poster.jpg';
+            },
+            revoked: const Stream<void>.empty(),
+          ),
+        ),
+      );
+      Future<void> render(int generation) async {
+        await tester.pumpWidget(
+          GcApp(
+            home: Scaffold(
+              body: GcPosterCard(
+                label: 'Film',
+                artworkKey: ValueKey(generation),
+                focusNode: focus,
+                poster: loader,
+                onPressed: () => opened++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await render(1);
+      focus.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(opened, 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+      await tester.pumpAndSettle();
+      expect(reveals, isZero);
+      await tester.tap(find.text('Show URL'));
+      await tester.pumpAndSettle();
+      expect(reveals, isPositive);
+      expect(
+        tester.binding.rootElement!.toStringDeep(),
+        isNot(contains('static.example.org')),
+      );
+      await render(2);
+      expect(find.text('Poster details'), findsNothing);
+      expect(
+        find.bySemanticsLabel('Blocked poster URL shown on screen'),
+        findsNothing,
+      );
+      expect(opened, 1);
+    },
+  );
+
   for (final tv in [false, true]) {
     testWidgets(
       'shelf poster matches a catalogue card and releases obsolete art tv=$tv',

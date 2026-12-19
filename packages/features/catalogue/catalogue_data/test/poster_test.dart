@@ -261,6 +261,7 @@ void main() {
         final result = await titles.loadPoster(item);
         expect(result!.failure!.code(result.stage), code);
         expect(result.toString(), isNot(contains('private-marker')));
+        expect(result.localAddress, isNull);
         expectAnonymous([_small]);
       }
       for (final headers in [
@@ -474,6 +475,135 @@ void main() {
     }
     expect(requests, isEmpty);
   });
+
+  test(
+    'local refusal action preserves checked spelling and masks opaque parts',
+    () async {
+      const host = 'https://static.example.org:9443';
+      const cases = [
+        ('$host/art/Film%20One.png', 'AR131', '$host/art/Film%20One.png'),
+        (
+          'https://[::1]:443/poster.jpg',
+          'AR130',
+          'https://[::1]:443/poster.jpg',
+        ),
+        (
+          'https://provider.invalid:9443/cover.png',
+          'AR132',
+          'https://provider.invalid:9443/cover.png',
+        ),
+        ('$host/r4nd0m/private-marker.jpg', 'AR131', '$host/…/….jpg'),
+        ('https://sessionid.example.org:9443/img.jpg', 'AR131', null),
+        ('https://pwd-synthetic.example.org:9443/img.jpg', 'AR131', null),
+        ('https://cdn.sid-123456.example.org:9443/img.jpg', 'AR131', null),
+        ('https://OTP-123456.example.org:9443/img.jpg', 'AR131', null),
+        ('https://user-synthetic.example.org:9443/img.jpg', 'AR131', null),
+        ('$host/example-password.jpg', 'AR138', null),
+        ('$host/poster.jpg?token=fixture', 'AR137', null),
+      ];
+      final mapper = XtreamMapper(Shelf.movies, false, login);
+      db.beginSection(LibraryKind.movies)
+        ..stage([
+          for (final (i, entry) in cases.indexed)
+            mapper.parse(
+              jsonEncode({
+                'stream_id': i,
+                'name': 'Film One',
+                'stream_icon': entry.$1,
+              }),
+            ),
+        ])
+        ..commit();
+      await Future<void>.delayed(Duration.zero);
+      final items = catalogue.read(Shelf.movies, 0, cases.length).items;
+      for (final (i, item) in items.indexed) {
+        final result = (await titles.loadPoster(item))!;
+        expect(
+          result.failure!.code(result.stage),
+          cases[i].$2,
+          reason: 'case $i',
+        );
+        expect(
+          result.localAddress == null,
+          cases[i].$3 == null,
+          reason: 'case $i',
+        );
+        expect(result.localAddress?.reveal(), cases[i].$3);
+        expect('$result ${result.localAddress}', isNot(contains('://')));
+        expect(
+          '$result ${result.localAddress}',
+          isNot(contains('private-marker')),
+        );
+      }
+      expect(requests, isEmpty);
+    },
+  );
+
+  for (final replacement in [
+    'https://static.example.org:9443/art/new.png',
+    null,
+  ]) {
+    test(
+      'same-title artwork ${replacement == null ? "removal" : "replacement"} immediately blocks old reveal',
+      () async {
+        void publish(String? artwork) {
+          db.beginSection(LibraryKind.series)
+            ..stage([ListingRow('1', 'Show', artwork: artwork)])
+            ..commit();
+        }
+
+        publish('https://static.example.org:9443/art/old.png');
+        await Future<void>.delayed(Duration.zero);
+        final item = catalogue.read(Shelf.series, 0, 1).items.single;
+        final action = (await titles.loadPoster(item))!.localAddress!;
+        expect(action.reveal(), isNotNull);
+        final revoked = action.revoked.first;
+        publish(replacement);
+        // No event loop turn. Both file names would mask to the same text.
+        expect(action.reveal() == null, isTrue);
+        await revoked;
+        expect(action.reveal(), isNull);
+        expect(requests, isEmpty);
+      },
+    );
+  }
+
+  test(
+    'relock and removal revoke retained actions without a request',
+    () async {
+      final group = LibraryKey(LibraryKind.movies, 'g');
+      db.beginSection(LibraryKind.movies)
+        ..stage([
+          GroupRow('g', 'Highlights'),
+          ListingRow(
+            '1',
+            'Film',
+            groups: ['g'],
+            artwork: 'https://127.0.0.1:443/poster.jpg',
+          ),
+        ])
+        ..commit();
+      db.setProtected(group, enabled: true);
+      db.unlockGroup(group);
+      await Future<void>.delayed(Duration.zero);
+      final item = catalogue.read(Shelf.movies, 0, 1).items.single;
+      final first = (await titles.loadPoster(item))!.localAddress!;
+      final revoked = first.revoked.first;
+      db.relockGroups();
+      expect(first.reveal(), isNull);
+      await revoked;
+      db.unlockGroup(group);
+      await Future<void>.delayed(Duration.zero);
+      expect(first.reveal(), isNull);
+      final second = (await titles.loadPoster(item))!.localAddress!;
+      expect(second.reveal(), isNotNull);
+      final removed = second.revoked.first;
+      db.beginSection(LibraryKind.movies).commit();
+      await removed;
+      expect(second.reveal(), isNull);
+      expect(requests, isEmpty);
+    },
+  );
 
   test('only a policy refusal without detail keeps AR104', () async {
     db.beginSection(LibraryKind.series)

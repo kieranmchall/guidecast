@@ -16,7 +16,11 @@ Uint8List _gif(int width, int height) {
 }
 
 Future<GcPosterFailure?> _inspect(Uint8List bytes) {
-  final GcPosterArtwork artwork = (bytes: bytes, explainFailure: null);
+  final GcPosterArtwork artwork = (
+    bytes: bytes,
+    explainFailure: null,
+    localAddress: null,
+  );
   return artwork.inspectSize();
 }
 

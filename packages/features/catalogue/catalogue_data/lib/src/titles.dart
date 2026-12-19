@@ -9,6 +9,7 @@ final class _PosterLoad {
   _PosterKey get key => (item.id, item.title, path);
   var stage = PosterStage.original;
   bool recovering = false;
+  String? refusedSource;
   final result = Completer<PosterResult?>();
   NetworkCall? call;
   int consumers = 0;
@@ -36,6 +37,7 @@ final class XtreamTitles implements TitleRepository {
   }
   late final StreamSubscription<DatabaseChange> _changes;
   int _generation = 0;
+  final _revoked = StreamController<void>.broadcast();
   final LocalDatabase _db;
   final NetworkClient _network;
   final CredentialVault _vault;
@@ -365,6 +367,7 @@ final class XtreamTitles implements TitleRepository {
   }
 
   void _clearArt() {
+    _revoked.add(null);
     for (final load in _loads.values.toList()) {
       _cancel(load);
     }
@@ -402,7 +405,16 @@ final class XtreamTitles implements TitleRepository {
           throw PosterCause.privateReference;
         }
         final reason = _policy.posterRefusal(access, target);
-        if (reason != null) throw _posterCause(reason);
+        if (reason != null) {
+          // Only a refusal here proves the original never left the device.
+          // Never reconstruct a provider URL or disclose a redirect target.
+          if (load.stage == PosterStage.original &&
+              path == load.path &&
+              !path.startsWith('/')) {
+            load.refusedSource = _displaySource(path, target, load.item.title);
+          }
+          throw _posterCause(reason);
+        }
         return NetworkRequest.anonymousArtwork(target, poster: access);
       } on FormatException {
         // Port parsing can also fail lazily during the policy check.
@@ -469,6 +481,69 @@ final class XtreamTitles implements TitleRepository {
     }
   }
 
+  // The static-image and credential checks above are necessary but arbitrary
+  // directory names and opaque file identifiers can still be bearer tokens.
+  // Preserve only known artwork words or the already visible title.
+  static final _artWord = RegExp(
+    r'^(?:art|artwork|images?|img|covers?|posters?|static|assets|thumbs?|'
+    r'thumbnail|original|card|t|p|w[0-9]{2,4})$',
+    caseSensitive: false,
+  );
+  static final _sensitive = RegExp(
+    r'token|secret|private|pass|credential|session|auth|key|'
+    r'signature|bearer|access|hmac|signed|jwt|cookie|login|user|nonce|'
+    r'pwd|sid|otp|(?:^|[.-])(?:pin|uid|usr|sig|sess|sso)(?:[.0-9-]|$)',
+    caseSensitive: false,
+  );
+
+  String? _displaySource(String path, Uri target, String title) {
+    final host = target.host;
+    if (_sensitive.hasMatch(host) ||
+        !host.contains(':') &&
+            host
+                .split('.')
+                .any(
+                  (part) =>
+                      part.isEmpty ||
+                      part.length > 24 ||
+                      RegExp(r'[0-9].*[a-z].*[0-9]|[a-z].*[0-9].*[a-z]')
+                          .hasMatch(part),
+                )) {
+      return null;
+    }
+    final start = path.indexOf('/', path.indexOf('://') + 3);
+    final parts = path.substring(start + 1).split('/');
+    final file = parts.removeLast();
+    final dot = file.lastIndexOf('.');
+    final stem = file.substring(0, dot);
+    final name =
+        _artWord.hasMatch(stem) ||
+            (!_sensitive.hasMatch(stem) && stem.replaceAll('%20', ' ') == title)
+        ? stem
+        : '…';
+    return path.substring(0, start + 1) +
+        [
+          for (final part in parts) _artWord.hasMatch(part) ? part : '…',
+          name + file.substring(dot),
+        ].join('/');
+  }
+
+  bool _currentArtwork(Listing item, int generation) {
+    if (generation != _generation || !visible(item)) return false;
+    // Publication is synchronous, but the change stream may still be queued.
+    // Compare the full reference in data, never the masked display text.
+    final original = _references[item]?.$1;
+    if (original == null) return false;
+    try {
+      final row = _db.search.listing(
+        LibraryKey(_kind(item.id.shelf), item.id.providerId),
+      );
+      return row != null && row.title == item.title && row.artwork == original;
+    } catch (_) {
+      return false;
+    }
+  }
+
   bool _transient(PosterCause cause) => switch (cause) {
     PosterCause.offline ||
     PosterCause.timeout ||
@@ -524,7 +599,22 @@ final class XtreamTitles implements TitleRepository {
         },
         _ => PosterCause.unknown,
       };
-      if (cause != null) result = PosterResult.failed(load.stage, cause);
+      if (cause != null) {
+        final source = load.refusedSource;
+        final generation = _generation;
+        final item = load.item;
+        result = PosterResult.failed(
+          load.stage,
+          cause,
+          localAddress: source == null
+              ? null
+              : (
+                  reveal: () =>
+                      _currentArtwork(item, generation) ? source : null,
+                  revoked: _revoked.stream,
+                ),
+        );
+      }
     } finally {
       if (!load.result.isCompleted) {
         _loads.remove(load.key);
@@ -555,5 +645,6 @@ final class XtreamTitles implements TitleRepository {
     }
     _pending.clear();
     _clearArt();
+    unawaited(_revoked.close());
   }
 }
