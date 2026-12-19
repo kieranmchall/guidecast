@@ -70,9 +70,12 @@ class _ResultRowState extends State<GcResultRow> {
         ? end - position.viewportDimension
         : position.pixels;
     if (target != position.pixels) {
-      _scroll.jumpTo(
-        target.clamp(position.minScrollExtent, position.maxScrollExtent),
+      // Activating the card can unmount this row before the next frame.
+      widget.memory._offset = target.clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
       );
+      _scroll.jumpTo(widget.memory._offset);
     }
   }
 

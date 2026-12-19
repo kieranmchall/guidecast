@@ -182,10 +182,15 @@ class _HomeState extends State<HomeShelves> {
     _bloc = _HomeBloc(widget.feed, opener?.index);
     if (memory != null && opener != null) {
       memory._opener = null;
-      final card = _bloc.state.page.rows[HomeShelf.channels]?.at(opener.index);
-      if (card != null && card.item.id == opener.id) {
-        _positions[HomeShelf.channels] = opener.position;
-        _restore = _Open(HomeShelf.channels, card, opener.index);
+      // Removing a neighbour can move the opener within the accessible window.
+      final row = _bloc.state.page.rows[HomeShelf.channels];
+      if (row != null) {
+        for (final (index, card) in row.cards.indexed) {
+          if (card.item.id != opener.id) continue;
+          _positions[HomeShelf.channels] = opener.position;
+          _restore = _Open(HomeShelf.channels, card, row.offset + index);
+          break;
+        }
       }
     }
     _requests = _bloc._requests.stream.listen(_open);

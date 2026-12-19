@@ -6,6 +6,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
+import 'package:flutter/gestures.dart' show Offset, PointerScrollEvent;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -363,9 +364,7 @@ void main() {
         await tester.pumpAndSettle();
       },
     );
-    testWidgets('$platform Home opens the chosen favourite in the live group', (
-      tester,
-    ) async {
+    LocalDatabase favouriteChannels(WidgetTester tester) {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = tv
           ? const Size(1280, 720)
@@ -390,6 +389,77 @@ void main() {
       for (var i = 0; i < 32; i += 2) {
         db.save(LibraryKey(live, '$i'), enabled: true);
       }
+      return db;
+    }
+
+    for (final wheel in [false, true]) {
+      testWidgets(
+        '$platform restores the same favourite after ${wheel ? "wheel scrolling" : "an earlier removal"}',
+        (tester) async {
+          final db = favouriteChannels(tester);
+          final player = await mountHome(
+            tester,
+            tv,
+            db,
+            FakeNetworkTransport((_, _) => throw NetworkFailure.offline),
+          );
+          final opener = find.widgetWithText(GcChannelCard, 'Station 2');
+          tester.widget<GcChannelCard>(opener).focusNode!.requestFocus();
+          await tester.pumpAndSettle();
+          if (wheel) {
+            await tester.sendEventToBinding(
+              PointerScrollEvent(
+                position: tester.getCenter(opener),
+                scrollDelta: const Offset(100000, 0),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(opener.hitTestable(), findsNothing);
+          }
+          await tester.sendKeyEvent(
+            tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+          );
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<PlaybackOverlay>(find.byType(PlaybackOverlay))
+                .information
+                ?.identity,
+            'Station 2',
+          );
+          await tester.pump(GcVideoSlot.inactivity);
+          await tester.pumpAndSettle();
+          if (tv) {
+            await tester.binding.handlePopRoute();
+          } else {
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          }
+          await tester.pumpAndSettle();
+          if (!wheel) {
+            db.save(LibraryKey(LibraryKind.live, '0'), enabled: false);
+            await tester.pumpAndSettle();
+          }
+          await tester.tap(find.byTooltip('Home'));
+          await tester.pumpAndSettle();
+          expect(opener.hitTestable(), findsOneWidget);
+          expect(
+            tester.widget<GcChannelCard>(opener).focusNode!.hasPrimaryFocus,
+            isTrue,
+          );
+          expect(player.commands, ['open', 'stop']);
+          await tester.pumpWidget(
+            const GcApp(home: GcStatus(message: 'Closed')),
+          );
+          await tester.pumpAndSettle();
+        },
+      );
+    }
+
+    testWidgets('$platform Home opens the chosen favourite in the live group', (
+      tester,
+    ) async {
+      final db = favouriteChannels(tester);
+      const live = LibraryKind.live;
       final network = FakeNetworkTransport(
         (_, _) => throw NetworkFailure.offline,
       );
