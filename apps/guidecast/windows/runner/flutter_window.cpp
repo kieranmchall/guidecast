@@ -40,6 +40,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  power_ = {};
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -51,13 +52,29 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
+    const auto event = guidecast::WindowPowerEvent(message, wparam);
+    if (event != guidecast::PowerEvent::kOther) {
+      const bool visible = IsWindowVisible(hwnd) && !IsIconic(hwnd);
+      const auto state =
+          power_.Update(event, visible, GetForegroundWindow() == hwnd);
+      if (!state.empty()) {
+        // Use Flutter's own lifecycle protocol so intermediate transitions
+        // and duplicate notifications follow the framework's normal rules.
+        flutter_controller_->engine()->messenger()->Send(
+            "flutter/lifecycle", reinterpret_cast<const uint8_t*>(state.data()),
+            state.size());
+      }
+    }
+    // Keep normal Flutter and plugin handling for every window message.
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
     if (result) {
       return *result;
+    }
+    if (message == WM_POWERBROADCAST && event != guidecast::PowerEvent::kOther) {
+      return TRUE;
     }
   }
 

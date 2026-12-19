@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
+import 'dart:developer' show Timeline;
 import 'dart:isolate';
 
 import 'package:database_core/database_core.dart';
@@ -6,22 +8,36 @@ import 'package:sqlite3/sqlite3.dart';
 
 import 'src/guide_queries.dart';
 import 'src/guide_storage.dart';
+import 'src/publication_checkpoint.dart';
 
 part 'src/home.dart';
 part 'channel_switching.dart';
 
 part 'src/load.dart';
 part 'search.dart';
+part 'search_comparison.dart';
+part 'search_session.dart';
 
 /// The host supplies one file in application-private storage.
-LocalDatabase openLocalDatabase(String path) {
+/// Only the synthetic benchmark opts into per-snapshot timing.
+LocalDatabase openLocalDatabase(
+  String path, {
+  void Function(SearchSnapshotTiming)? onSearchTiming,
+  void Function(PublicationTiming)? onPublicationTiming,
+}) {
   if (path.trim().isEmpty || path == ':memory:' || path.contains('\u0000')) {
     throw DatabaseFailure.invalid;
   }
-  return _connect(path, writer: false);
+  return _connect(path, writer: false, onSearchTiming: onSearchTiming)
+    .._onPublicationTiming = onPublicationTiming;
 }
 
-_SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
+_SqliteStore _connect(
+  String path, {
+  required bool writer,
+  bool guide = false,
+  void Function(SearchSnapshotTiming)? onSearchTiming,
+}) {
   final db = (guide ? guideWrite : _storage)(
     () => sqlite3.open(
       path,
@@ -54,7 +70,7 @@ _SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
         'CREATE TEMP TABLE incoming_${entry.key} (${entry.value.columns}, UNIQUE(${entry.value.key}))',
       );
     }
-    return _SqliteStore(db, path);
+    return _SqliteStore(db, path, onSearchTiming);
   } catch (error) {
     db.close();
     if (guide && error is SqliteException)
@@ -114,11 +130,13 @@ void _upgradeLibrary(Database db) {
   db.userVersion = 3;
 }
 
-void _atomic(Database db, void Function() change) {
+void _atomic(Database db, void Function() change, [PublicationTiming? timing]) {
   db.execute('BEGIN IMMEDIATE');
   try {
     change();
+    timing?.committing = Timeline.now;
     db.execute('COMMIT');
+    timing?.committed = Timeline.now;
   } catch (_) {
     if (!db.autocommit) db.execute('ROLLBACK');
     rethrow;
@@ -377,8 +395,12 @@ T _storage<T>(T Function() operation) {
   }
 }
 
-final class _SqliteStore implements LocalDatabase {
-  _SqliteStore(this._db, this._path);
+final class _SqliteStore implements LocalDatabase, SnapshotOwner {
+  _SqliteStore(this._db, this._path, this._onSearchTiming);
+  final void Function(SearchSnapshotTiming)? _onSearchTiming;
+  void Function(PublicationTiming)? _onPublicationTiming;
+  // Allocated only by an instrumented background writer.
+  PublicationTiming? _writerTiming;
   @override
   List<UnfinishedRow> unfinishedTitles(
     int limit, {
@@ -399,6 +421,8 @@ final class _SqliteStore implements LocalDatabase {
   final Database _db;
   final _events = StreamController<DatabaseChange>.broadcast();
   SectionLoad? _pending;
+  @override
+  final readers = SnapshotReaders();
 
   static const _progressListing =
       '''
@@ -487,10 +511,14 @@ final class _SqliteStore implements LocalDatabase {
   BatchLoad<GuideEntry> beginGuideLoad(GuideSource source) {
     _check();
     if (_guide != null) throw DatabaseFailure.busy;
-    return _guide = _BackgroundLoad<GuideEntry>(_path, source, (published) {
-      _guide = null;
-      if (published && !_events.isClosed) _events.add(DatabaseChange.guide);
-    });
+    return _guide = _BackgroundLoad<GuideEntry>(
+      this,
+      source,
+      () => _guide = null,
+      () {
+        if (!_events.isClosed) _events.add(DatabaseChange.guide);
+      },
+    );
   }
 
   // A single locked membership wins over a different visible or unlocked
@@ -947,7 +975,7 @@ final class _SqliteStore implements LocalDatabase {
               time.microsecondsSinceEpoch,
             ]);
             clear();
-          }),
+          }, _writerTiming),
         );
         _guide = null;
         _events.add(DatabaseChange.guide);
@@ -1093,10 +1121,14 @@ final class _SqliteStore implements LocalDatabase {
   SectionLoad beginLoad(LibraryKind kind) {
     _check();
     if (_pending != null) throw DatabaseFailure.busy;
-    return _pending = _BackgroundLoad<LibraryRow>(_path, kind, (published) {
-      _pending = null;
-      if (published && !_events.isClosed) _cataloguePublished();
-    });
+    return _pending = _BackgroundLoad<LibraryRow>(
+      this,
+      kind,
+      () => _pending = null,
+      () {
+        if (!_events.isClosed) _cataloguePublished();
+      },
+    );
   }
 
   @override
@@ -1184,8 +1216,9 @@ final class _SqliteStore implements LocalDatabase {
             [kind.name],
           );
         }
-        // Temporarily move positions out of the incoming range so swaps
-        // never collide. Upserts retain the identities of returning rows.
+        // Staging rowid is the incoming position. Leave a key in place
+        // when it already owns that slot. Only moved keys need temporary
+        // negative positions to make room for swaps and insertions.
         for (final entry in _schemas.entries) {
           final table = entry.key;
           final key = entry.value.key;
@@ -1196,15 +1229,21 @@ final class _SqliteStore implements LocalDatabase {
           final update = switch (table) {
             'channels' => ', title=excluded.title,artwork=excluded.artwork,summary=excluded.summary,rating=excluded.rating,year=excluded.year,added=excluded.added,format=excluded.format,guide_id=excluded.guide_id,numeric_id=excluded.numeric_id,added_ms=excluded.added_ms',
             'provider_groups' => ', title=excluded.title',
+            // Memberships carry no other mutable fields. Listings and
+            // group names must still refresh even when they do not move.
+            'memberships' => ' WHERE memberships.position<>excluded.position',
             _ => '',
           };
           _db.execute(
             'DELETE FROM $table WHERE kind=? AND NOT EXISTS (SELECT 1 FROM incoming_$table src WHERE $join)',
             [kind.name],
           );
-          _db.execute('UPDATE $table SET position=-position WHERE kind=?', [
-            kind.name,
-          ]);
+          _db.execute(
+            '''UPDATE $table SET position=-position WHERE kind=? AND NOT EXISTS
+              (SELECT 1 FROM incoming_$table src
+               WHERE src.rowid=$table.position AND $join)''',
+            [kind.name],
+          );
           _db.execute(
             '''INSERT INTO $table SELECT ?,rowid,* FROM incoming_$table WHERE true
               ON CONFLICT(kind,$key) DO UPDATE SET position=excluded.position$update''',
@@ -1230,7 +1269,7 @@ final class _SqliteStore implements LocalDatabase {
           [kind.name, success?.millisecondsSinceEpoch],
         );
         _clearStage();
-      }),
+      }, _writerTiming),
     );
     _pending = null;
     _cataloguePublished();
@@ -1422,6 +1461,7 @@ final class _SqliteStore implements LocalDatabase {
     });
   }
 
+  _SessionReader? _sessionReader;
   @override
   late final LibrarySearchIndex search = _SqlSearch(this);
 
@@ -1606,6 +1646,7 @@ final class _SqliteStore implements LocalDatabase {
   @override
   void reset({bool keepPending = false}) {
     _check();
+    if (_sessionReader != null) throw DatabaseFailure.busy;
     _guide?.rollback();
     _pending?.rollback();
     if (_pending != null || _guide != null) throw DatabaseFailure.busy;
@@ -1647,6 +1688,7 @@ final class _SqliteStore implements LocalDatabase {
   @override
   void close() {
     if (_events.isClosed) return;
+    if (_sessionReader != null) throw DatabaseFailure.busy;
     try {
       _guide?.rollback();
       _pending?.rollback();

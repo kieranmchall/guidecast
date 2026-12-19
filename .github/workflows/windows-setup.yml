@@ -12,6 +12,8 @@ on:
       - 'packages/shared/player/player_mpv/hook/**'
       - 'packages/shared/player/player_mpv/lib/src/native.dart'
       - 'packages/shared/player/player_mpv/src/bridge.c'
+      - 'packages/shared/player/player_mpv/src/windows_texture.h'
+      - 'packages/shared/player/player_mpv/test/windows_texture_test.cpp'
       - 'tool/windows_bridge_exports.dart'
       - 'pubspec.lock'
 permissions:

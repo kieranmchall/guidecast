@@ -5,6 +5,51 @@ import 'package:library_domain/search.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('retirement seals buffered pages and late subscriptions', () async {
+    final db = MemoryDatabase();
+    addTearDown(db.close);
+    void publish() {
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Movie')])
+        ..commit();
+    }
+
+    publish();
+    final source = StoredSearch(db);
+    final query = SearchQuery('movie');
+    final deferred = source.read(query);
+    final buffered =
+        source
+            .read(query)
+            .listen(
+              (_) => fail('Retired page delivered'),
+              onError: expectAsync1(
+                (Object error) => expect(error, SearchFailure.closed),
+              ),
+            )
+          ..pause();
+    addTearDown(buffered.cancel);
+    // The second read cannot finish until the paused page has been queued.
+    final hit = (await source.read(query).single).hits.single;
+    final changes = source.changes.listen(
+      (_) => fail('Retired source refreshed'),
+    );
+    addTearDown(changes.cancel);
+
+    final drained = source.retire();
+    expect(source.retire(), same(drained));
+    expect(source.resolve(hit), isNull);
+    expect(source.allows(hit), isFalse);
+    await drained;
+    db.reset();
+    publish();
+    buffered.resume();
+    await expectLater(deferred.single, throwsA(SearchFailure.closed));
+    await expectLater(source.read(query).single, throwsA(SearchFailure.closed));
+    expect(source.allows(hit), isFalse);
+    expect((await StoredSearch(db).read(query).single).hits.single, hit);
+  });
+
   test(
     'rechecking after database closure preserves the storage cause',
     () async {

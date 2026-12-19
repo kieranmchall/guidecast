@@ -1,8 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:account_application/account_application.dart';
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
+import 'package:guide_data/guide_data.dart';
+import 'package:guide_domain/guide_domain.dart' show ScheduleFeed;
 import 'package:guidecast/main_windows.dart' hide main;
 import 'package:protection_application/protection_application.dart';
 import 'package:protection_data/protection_data.dart';
@@ -52,9 +55,54 @@ void main() {
       'rehearse installer fixture with isolated SQLite and a fake vault',
       () async {
         await run('seed');
+        await run('correct');
+        await run('reopen');
         await run('verify');
         await run('cleanup');
         expect(folder.listSync().length, 2);
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    test(
+      'refuse an unchanged guide on reopen without resetting the library',
+      () async {
+        await run('seed');
+        await expectLater(run('reopen'), throwsA(isA<TestFailure>()));
+        expect(file('${library.id}.sqlite').existsSync(), isTrue);
+        await run('verify');
+        await run('cleanup');
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    test(
+      'reject synthetic login traces before opening or deleting sidecars',
+      () async {
+        await run('seed');
+        // A new rollback journal belongs only to this isolated test.
+        final journal = file('${library.id}.sqlite-journal')
+          ..createSync(exclusive: true);
+        for (final marker in [_user, _password, _origin(listener.port)]) {
+          for (final value in [marker, marker.split('').join('\x00')]) {
+            final bytes = [255, 0, ...value.codeUnits, 0, 254];
+            journal.writeAsBytesSync(bytes);
+            await expectLater(
+              run('correct'),
+              throwsA(
+                isA<TestFailure>().having(
+                  (failure) => failure.message,
+                  'reason',
+                  _unsafeStorage,
+                ),
+              ),
+            );
+            expect(journal.readAsBytesSync(), bytes);
+          }
+        }
+        journal.deleteSync();
+        await run('verify');
+        await run('cleanup');
       },
       timeout: const Timeout(Duration(minutes: 2)),
     );
@@ -91,7 +139,7 @@ void main() {
         unexpected = false;
         await run('seed');
         unexpected = true;
-        for (final stage in ['verify', 'cleanup']) {
+        for (final stage in ['correct', 'reopen', 'verify', 'cleanup']) {
           await expectLater(run(stage), throwsA(VaultFailure.invalid));
         }
         unexpected = false;
@@ -108,7 +156,7 @@ void main() {
       final login = await vault.read(VaultKey.login);
       final verifier = await vault.read(VaultKey.verifier);
       Future<void> refuse() async {
-        for (final stage in ['verify', 'cleanup']) {
+        for (final stage in ['correct', 'reopen', 'verify', 'cleanup']) {
           await expectLater(run(stage), throwsA(isA<TestFailure>()));
           expect(file('installer-vault.txt').existsSync(), isTrue);
           expect(file('${library.id}.sqlite').existsSync(), isTrue);
@@ -207,6 +255,30 @@ Future<void> _empty(CredentialVault vault) async {
   }
 }
 
+const _user = 'installer-fixture-user-42';
+const _password = 'installer-fixture-password-73';
+const _unsafeStorage = 'Unexpected login data in local storage.';
+
+// Scan only this fixture's allowlisted database files, before opening SQLite
+// could recover a journal or checkpoint a WAL. Never log bytes or matches.
+void _checkStorage(List<File> files, int port) {
+  for (final file in files) {
+    if (!file.existsSync()) continue;
+    if (file.lengthSync() > 16 * 1024 * 1024) {
+      fail('Unexpected installer database size.');
+    }
+    final contents = latin1.decode(file.readAsBytesSync());
+    for (final marker in [_user, _password, _origin(port)]) {
+      // The ASCII canaries are contiguous in UTF-8 and interleaved with
+      // zero bytes in both UTF-16 byte orders.
+      if (contents.contains(marker) ||
+          contents.contains(marker.split('').join('\x00'))) {
+        fail(_unsafeStorage);
+      }
+    }
+  }
+}
+
 Future<void> _fixture(
   String step,
   Directory folder,
@@ -232,7 +304,7 @@ Future<void> _fixture(
       for (final f in files) f.uri.pathSegments.last,
     ],
   };
-  if (!['seed', 'verify', 'cleanup'].contains(step) ||
+  if (!['seed', 'correct', 'reopen', 'verify', 'cleanup'].contains(step) ||
       port < 1 ||
       port > 65535 ||
       account.id == library.id ||
@@ -261,8 +333,8 @@ Future<void> _fixture(
     final saved = await vault.read(VaultKey.login);
     if (saved.library?.id != library.id ||
         saved.server != _origin(port) ||
-        saved.username != 'fixture' ||
-        saved.password != 'synthetic') {
+        saved.username != _user ||
+        saved.password != _password) {
       fail('Unexpected saved account.');
     }
     await expectLater(
@@ -280,15 +352,11 @@ Future<void> _fixture(
       claim.createSync(exclusive: true);
       claim.writeAsStringSync(owner, flush: true);
       await vault.replace(
-        ProviderCredentials(
-          _origin(port),
-          'fixture',
-          'synthetic',
-          library: library,
-        ),
+        ProviderCredentials(_origin(port), _user, _password, library: library),
       );
-    } else if (step == 'verify') {
+    } else if (step != 'cleanup') {
       original = await inspectOwner(vault);
+      _checkStorage(files, port);
       // Validate the fixture's PIN without opening or changing its database.
       final scratch = MemoryDatabase();
       try {
@@ -302,6 +370,7 @@ Future<void> _fixture(
       // Only verification may reset the vault. Refuse all residual records,
       // including any new login or PIN that appeared after the reset.
       await checkVault(vault, seeded: false);
+      _checkStorage(files, port);
       for (final file in files) {
         if (file.existsSync()) file.deleteSync();
       }
@@ -329,6 +398,7 @@ Future<void> _fixture(
       final hidden = LibraryKey(LibraryKind.series, '7');
       const group = (family: Family.movies, id: '7');
       final policy = SecureProtection(db, session.vault);
+      final guide = ProviderGuide(db, session.network, session.vault);
       if (step == 'seed') {
         // Keep every section fresh to suppress automatic refresh. No
         // artwork, media or external references are present.
@@ -350,19 +420,28 @@ Future<void> _fixture(
           ..stage([
             GuideStation('8'),
             GuideInterval('8', now, now.add(const Duration(hours: 1)), 'Show'),
+            GuideStation(_manual.id),
+            GuideInterval(
+              _manual.id,
+              now,
+              now.add(const Duration(minutes: 10)),
+              'Regional bulletin',
+            ),
           ])
           ..commit(now);
+        // The corrected window and the raw one do not overlap.
+        guide.save('8', _manual, 30, 0, -5);
         db.save(favourite, enabled: true);
         db.changeGroup(hidden, GroupChange.hide);
         expect(await policy.replace('0359', current: () => true), isTrue);
         policy.protect(group, enabled: true);
+        policy.protect(_liveGroup, enabled: true);
         return;
       }
 
       for (final kind in LibraryKind.values) {
         expect(db.count(kind), 1);
       }
-      expect(db.hasStation(GuideSource.provider, '8'), isTrue);
       expect(db.isSaved(favourite), isTrue);
       expect(db.groupIndex(hidden, includeHidden: true), 0);
       expect(db.groupIndex(hidden, includeHidden: false), isNull);
@@ -372,16 +451,20 @@ Future<void> _fixture(
         expect(access.access(group), Access.locked);
         expect(db.listings(page), isEmpty);
         const challenge = (action: Action.unlock, group: group);
-        expect(
-          await access.submit(challenge, current: '9999'),
-          Decision.incorrect,
-        );
-        expect(db.listings(page), isEmpty);
+        if (step == 'verify') {
+          expect(
+            await access.submit(challenge, current: '9999'),
+            Decision.incorrect,
+          );
+          expect(db.listings(page), isEmpty);
+        }
         expect(
           await access.submit(challenge, current: '0359'),
           Decision.accepted,
         );
         expect(db.listings(page), hasLength(1));
+        // The movie and live groups share an ID, but never an unlock.
+        await _verifyOfflineGuide(db, guide, access, step);
       } finally {
         access.close();
       }
@@ -392,6 +475,7 @@ Future<void> _fixture(
           current.iterations != original.iterations) {
         fail('Installer PIN changed during verification.');
       }
+      if (step != 'verify') return;
       // Exercise confirmed reset through the same storage boundaries.
       db.markResetPending();
       db.reset(keepPending: true);
@@ -408,4 +492,106 @@ Future<void> _fixture(
   } finally {
     app.host.close();
   }
+}
+
+const _liveGroup = (family: Family.live, id: '7');
+const _manual = (feed: ScheduleFeed.provider, id: 'regional');
+
+Future<void> _verifyOfflineGuide(
+  LocalDatabase db,
+  ProviderGuide guide,
+  ManageProtection access,
+  String step,
+) async {
+  final raw = guide.lastSuccess!;
+  final corrected = raw.add(const Duration(minutes: 25));
+  final end = corrected.add(const Duration(minutes: 10));
+  final saved = LibraryPage(LibraryKind.live, group: LibraryPage.favourites);
+  Future<List<LibraryMatch>> matches(String query) async =>
+      (await db.search.read(query, offset: 0, limit: 5)).programmes;
+  bool selectable(LibraryMatch hit) =>
+      db.search.contains(hit.id, hit.title, hit.start!, hit.slot!);
+
+  Future<void> expectConcealed() async {
+    expect(access.access(_liveGroup), Access.locked);
+    expect(db.listings(saved), isEmpty);
+    expect(db.hasStation(GuideSource.provider, '8'), isFalse);
+    expect(db.hasStation(GuideSource.provider, _manual.id), isFalse);
+    expect(
+      guide.read('8', raw.subtract(const Duration(hours: 1)), end),
+      isEmpty,
+    );
+    expect(await matches('bulletin'), isEmpty);
+    expect(await matches('show'), isEmpty);
+  }
+
+  await expectConcealed();
+  const unlock = (action: Action.unlock, group: _liveGroup);
+  expect(await access.submit(unlock, current: '0359'), Decision.accepted);
+  expect(db.listings(saved).single.id, '8');
+  expect(db.hasStation(GuideSource.provider, '8'), isTrue);
+  expect(db.hasStation(GuideSource.provider, _manual.id), isTrue);
+  Future<LibraryMatch> checkProjection({
+    required bool earlier,
+    bool manual = true,
+  }) async {
+    final settings = guide.settings('8');
+    expect(settings.automatic, (feed: ScheduleFeed.provider, id: '8'));
+    expect(settings.manual, manual ? _manual : null);
+    expect((
+      settings.provider,
+      settings.channel,
+    ), earlier ? (-30, 5) : (30, -5));
+    final start = earlier
+        ? raw.subtract(const Duration(minutes: 25))
+        : corrected;
+    final length = Duration(minutes: manual ? 10 : 60);
+    final stop = start.add(length);
+    if (manual) expect(guide.read('8', raw, corrected), isEmpty);
+    final show = guide.read('8', start, stop).single;
+    expect(show.title, manual ? 'Regional bulletin' : 'Show');
+    expect((show.start, show.stop), (start, stop));
+    expect(await matches(manual ? 'show' : 'bulletin'), isEmpty);
+    final hit = (await matches(manual ? 'bulletin' : 'show')).single;
+    expect((hit.id, hit.title, hit.start), ('8', show.title, start));
+    expect(hit.slot!.station, manual ? _manual.id : '8');
+    expect((hit.slot!.from, hit.slot!.until), (raw, raw.add(length)));
+    expect(selectable(hit), isTrue);
+    return hit;
+  }
+
+  // Check remapping and time correction independently. Both station IDs
+  // must still belong to the protected channel when grants are revoked.
+  var hit = await checkProjection(earlier: step == 'reopen');
+  if (step == 'correct' || step == 'reopen') {
+    if (step == 'correct') {
+      guide.save('8', null, 30, 0, -5);
+      expect(selectable(hit), isFalse);
+      final automatic = await checkProjection(earlier: false, manual: false);
+      guide.save('8', _manual, -30, 0, 5);
+      expect(selectable(automatic), isFalse);
+      // An interrupted replacement must leave the last good guide usable.
+      db.beginGuide(GuideSource.provider)
+        ..stage([
+          GuideStation('8'),
+          GuideInterval(
+            '8',
+            raw,
+            raw.add(const Duration(hours: 1)),
+            'Interrupted',
+          ),
+        ])
+        ..rollback();
+      expect(guide.lastSuccess, raw);
+      expect(await matches('interrupted'), isEmpty);
+    } else {
+      guide.save('8', _manual, 30, 0, -5);
+    }
+    expect(selectable(hit), isFalse);
+    hit = await checkProjection(earlier: step == 'correct');
+  }
+
+  access.relock();
+  await expectConcealed();
+  expect(selectable(hit), isFalse);
 }

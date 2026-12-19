@@ -10,13 +10,30 @@ LibraryKind _section(SearchKind kind) => switch (kind) {
 };
 
 final class StoredSearch implements SearchSource {
-  StoredSearch(this._db);
+  StoredSearch(
+    this._db, {
+    ({LibrarySearchIndex index, Future<void> Function() close})? session,
+  }) : _session = session;
+  final ({LibrarySearchIndex index, Future<void> Function() close})? _session;
+  LibrarySearchIndex get _index => _session?.index ?? _db.search;
   final LocalDatabase _db;
+  bool _retired = false;
+
+  /// Seal this session immediately, then wait for its last database read.
+  /// Join the optional reader before the owner resets or closes storage.
+  /// View subscriptions remain caller-owned and may still be paused.
+  Future<void> retire() {
+    if (_retired) return _tail;
+    _retired = true;
+    if (_session case final session?) _tail = _tail.whenComplete(session.close);
+    return _tail;
+  }
 
   @override
   Stream<void> get changes => _db.changes
       .where(
         (change) =>
+            !_retired &&
             change != DatabaseChange.favourites &&
             change != DatabaseChange.progress,
       )
@@ -28,10 +45,9 @@ final class StoredSearch implements SearchSource {
   /// Validate and resolve in one pass. Missing access and unreadable storage
   /// have different recovery paths, including on a later activation.
   ListingRow? resolve(SearchHit hit) {
+    if (_retired) return null;
     try {
-      final listing = _db.search.listing(
-        LibraryKey(_section(hit.kind), hit.id),
-      );
+      final listing = _index.listing(LibraryKey(_section(hit.kind), hit.id));
       if (listing == null) return null;
       if (hit.kind != SearchKind.programme)
         return listing.title == hit.title ? listing : null;
@@ -39,7 +55,7 @@ final class StoredSearch implements SearchSource {
       return listing.title == hit.channel &&
               start != null &&
               slot != null &&
-              _db.search.contains(hit.id, hit.title, start, slot)
+              _index.contains(hit.id, hit.title, start, slot)
           ? listing
           : null;
     } on DatabaseFailure catch (error) {
@@ -60,10 +76,17 @@ final class StoredSearch implements SearchSource {
         cancelled = true;
       },
       onListen: () {
+        if (_retired) {
+          result.addError(SearchFailure.closed);
+          unawaited(result.close());
+          return;
+        }
         _tail = _tail.then((_) async {
           if (cancelled) return;
           try {
+            if (_retired) throw SearchFailure.closed;
             final page = await _page(query);
+            if (_retired) throw SearchFailure.closed;
             if (!cancelled) result.add(page);
           } catch (error) {
             if (!cancelled)
@@ -76,12 +99,16 @@ final class StoredSearch implements SearchSource {
         });
       },
     );
-    return result.stream;
+    // A paused listener can receive a previously buffered page after reset.
+    return result.stream.map((page) {
+      if (_retired) throw SearchFailure.closed;
+      return page;
+    });
   }
 
   Future<SearchPage> _page(SearchQuery query) async {
     try {
-      final window = await _db.search.read(
+      final window = await _index.read(
         query.text,
         offset: query.offset,
         limit: query.size + 1,

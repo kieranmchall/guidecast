@@ -28,6 +28,254 @@ snapshot costs time even if the result has to be discarded and read again.
 Only inputs dispatched before publication completes count toward the
 concurrent subset. Percentiles use nearest rank.
 
+For individual storage samples, run `"$bench" --search-samples`. This adds
+a third series of 100 searches after the refresh finishes, before verifying
+all station windows. Every returned title must carry the refreshed suffix.
+The benchmark prints one numeric row per search after each series.
+Each row gives the one-based ordinal, start time relative to the series,
+one duration per read attempt (including any stale reads), and time to
+validate the page and recheck access.
+Each attempt has a separate numeric snapshot row with the same ordinal,
+attempt number and nine timestamps relative to the series start. The VM's
+monotonic clock spans both isolates. The timestamps mark the start of the
+adapter read, dispatch, worker entry, read-only connection open, setup
+complete, query complete, read transaction ended, connection closed and
+caller receipt. The check rejects missing or reordered rows and any mark
+outside its attempt.
+All times are in microseconds. The refresh series also records start and
+finish times around each publication in fixture order. The Windows check
+validates all three series against the aggregates and reports each input over
+500,000 microseconds before rounding. The default and seed commands keep
+their original output.
+
+The four `Writer` rows follow fixture publication order (live, movies,
+series, guide). They time SQLite `COMMIT`, the wait for existing searches
+to close, a passive checkpoint attempt and writer close. On the pinned
+engine each background writer defers its automatic checkpoint until after
+commit. The verifier requires the drain and passive intervals for both the
+movie and guide replacements. Smaller writes may omit both intervals.
+
+When the WAL reaches the connection's threshold the owner announces the
+commit before the checkpoint. Searches already in flight close their
+snapshots and discard the result. They may retry against the committed
+WAL while the writer copies pages. The writer waits up to 500 ms for those
+searches, attempts PASSIVE even on expiry and closes before `finish` returns.
+Later searches can still overlap I/O. All retries and access checks count.
+
+The Windows standard run reported a failed refresh page check without
+identifying which condition failed. A [two-connection test](library_scale_search_test.dart)
+reproduces one possible cause. A writer can commit after the search returns
+an immutable page but before its owner receives the change notification.
+The live access check then rejects the old title.
+
+The refresh clock includes reading the relevant publication times before
+each attempt. A denied page can be discarded only if the corresponding
+committed time changed from the seed to the refresh and every replacement
+passes access with the exact fixture suffix change, IDs and programme slots.
+Before considering a retry the check verifies each expected ID, title,
+channel, slot, position and continuation against the synthetic query.
+Programme titles and channel names have separate publications. The benchmark
+waits for any outstanding publication acknowledgement in this case to avoid
+counting the same change twice. The rejected page, checks and wait count in
+the same input, with the original four-invalidation cap for the whole series.
+The report distinguishes malformed pages (`check-searchMalformed`), old
+post-refresh titles (`check-searchPostRefreshTitle`), denied access without
+a matching publication (`check-searchAccessDenied`) and an inaccessible or
+mismatched replacement (`check-searchReplacementRejected`). All four fail
+the check. The parser also recognises the original `check-searchPage` code.
+
+The verifier enforces ordered marks inside each publication. For a slow
+refresh input, `Writer overlap` gives each nonzero intersection of a writer
+stage with that attempt's reader close and post-reply time. These intervals
+overlap the original measurements and must not be added to them. Coincident
+work alone cannot identify a lock or prove a checkpoint succeeded.
+
+### Windows comparison on all 300 inputs
+
+The Windows runner uses three fresh disposable databases and three
+invocations of the same AOT binary, each with its own five-minute budget.
+
+1. `--search-samples` opens and closes a reader for every request.
+2. `--cached-search-samples` measures the original pre-opened control.
+3. `--windows-search-samples` uses the [Windows host factory](../lib/windows_search.dart)
+   and one signed-in search source. Its first input includes opening the
+   worker and connection in the dispatch time. The verifier requires a
+   separate `Windows reader shutdown_us` measurement after the final page.
+
+Compare baseline, refresh and post-refresh separately across the three
+runs, including every miss, retry, overlap count and peak RSS. Scheduling
+and file cache state can differ between runs. None includes paint.
+
+The second and third runs each reuse one isolate and one read-only connection
+across all three series. Each requests a 16 MiB SQLite page cache and checks the setting
+before accepting requests. This is a suggested cache size. It places no
+limit on total process memory. Each request uses the existing search SQL,
+publication coordination, access checks and stale snapshot handling.
+Concurrent requests are refused. A fresh transaction holds any current
+grants in an in-memory temporary table. Rollback and an empty-table check
+precede delivery, including on a failed query. No read transaction spans
+two requests. No writer, checkpoint, or durability setting changes.
+
+The cached report records zero per-request open and close time. The
+`Cached reader` line reports setup and awaited shutdown separately in
+microseconds, and the actual number of requests, including retries. The
+verifier rejects any mismatch with the full set of samples. Shutdown stops
+new requests, discards outstanding replies and waits for the isolate to
+close its handle before the benchmark verifies the final snapshot and
+removes the file. The Windows host uses the same read transactions without
+a timing callback. Other hosts keep opening a fresh reader per search.
+
+### Windows connection cleanup comparison
+
+After all three 300-input trials, `windows_library_scale.dart` builds and runs
+a separate [AOT probe](../../../packages/shared/database/database_sqlite/test/close_comparison.dart).
+It replaces 100,000 synthetic movies in a fresh database through the normal
+background writer. Four independent readers run from the start of publication
+until it finishes, at most 512 attempts each, with 25 ms between attempts.
+
+* **search** uses the normal timed search, including the temporary grants
+  table and title folding callback. Discarded snapshots remain in the sample.
+* **file** opens the same database read-only and looks up a known ID without
+  registering a Dart callback.
+* **memory** exercises the same folding callback in a private in-memory
+  database without opening the published file.
+* **persistent** opens a read-only connection in a dedicated isolate before
+  publication. It checks the old title, ends that read, and signals readiness.
+  Each timed lookup runs the same ID query as **file** in a fresh transaction.
+  No transaction stays open between requests. After publication and all
+  in-flight reads finish, the same handle must see the new title before close.
+
+For the first three readers the verifier checks ordered worker entry, open, setup,
+query, transaction end and close timestamps. It reports the number of closes
+that began before publication finished, maximum transaction end and close
+durations, and the publication-relative start of the longest close. All
+values are microseconds. Every close over 500,000 microseconds gets its own
+line. The readers have different workloads. This diagnostic measures overlap
+and cannot identify the cause of a stall on its own. It leaves the original
+search latency target and checks unchanged.
+
+The two file controls also report **Transaction** time from the call to
+`BEGIN` through return from `END`. This excludes opening, setting query-only
+mode, closing and dispatch. It includes query preparation and result checking.
+`started_before_publish` on this line counts transactions that began before
+publication finished. A slow file open may leave no such transaction even
+when the worker started in time. Compare peaks and overlap counts separately.
+The persistent connection also reuses its isolate and SQLite cache, so the
+comparison cannot attribute a difference solely to connection lifetime.
+
+For each reader the **Stage** lines alone sum to the publication duration
+in `during_us`. The first three readers have eight stages covering the wait for the
+first worker, open, setup, query, transaction end, close, gaps from close
+to the next worker entry and the tail after the last close. A gap includes
+the planned 25 ms delay, delivery to the caller and scheduling. It cannot
+be attributed solely to SQLite.
+
+For **persistent**, the six stages cover time to the first `BEGIN`, the
+`BEGIN` call, query, `END`, gaps between transactions and the remaining
+tail. Its one open and close sit outside the publication window. The **file**
+setup stage still includes `BEGIN`. Transaction totals overlap these stages
+and must be kept out of the stage sum.
+
+Each `max_us` is the full longest interval for that stage, even if it ran
+past publication. `peak_start_us` locates it relative to publication start.
+A missing gap or tail reports zero. Compare roles separately because they
+run concurrently. Their totals must never be added together.
+
+### Windows search on a pre-opened connection
+
+The probe then creates a second disposable file and publishes another
+100,000-movie replacement. The last movie belongs to a protected group.
+Two readers search for that movie with a one-row limit per section. The
+same 25 ms delay and 512-attempt cap apply to each reader independently.
+
+* **fresh** calls the normal adapter search with an unlocked group. Each
+  attempt opens and closes its own read-only connection. The probe retains
+  invalidated attempts. After publication it relocks the group during a real
+  search, requires the outstanding page to be discarded and checks that the
+  next page excludes the movie.
+* **warm** owns one pre-opened read-only connection on one isolate. It runs
+  the adapter's [visibility, title and programme SQL](../../../packages/shared/database/database_sqlite/lib/src/guide_queries.dart)
+  across all four sections. Only the movie section has fixture data. Setup
+  starts a transaction, installs the synthetic grant in a memory-only temp
+  table and enables query-only mode before reading. Release rolls back that
+  transaction and verifies the grant table is empty. Before and after the
+  publication, the same handle must hide the movie without the grant, find
+  the correct title with it and hide it again after both success and a
+  simulated failure. Only timings return to the caller.
+
+Each **Worker** line measures the whole attempt on that isolate, including
+the fresh connection's open and close or the warm reader's setup and release.
+The warm reader opens before the trial and closes after all requests finish.
+The harness awaits its shutdown before deleting the database. Worker times
+exclude dispatch, caller-side validation and paint. The warm worker checks
+rows locally and never delivers results to the app. It also reuses the
+isolate, callback and cache. Use this trial to locate delays, and keep the
+500 ms target on the original 300 searches.
+
+#### Locating the wait
+
+Each **Query** line describes one part of the warm reader's **Stage query**.
+The probe checks visibility first, then channels, programmes, movies and
+series in the original trial order. Each statement has three phases.
+
+* **prepare** includes argument construction and statement preparation.
+* **select** binds parameters, executes the statement and materialises rows.
+* **finish** closes the statement and validates the result locally.
+
+These 15 intervals use the same monotonic clock as the fresh reader. Equal
+adjacent timestamps are valid. The verifier requires each warm row to have
+18 ordered timestamps, with up to nine decimal digits per timestamp. It
+reconciles the sum of the 15 `during_us` values with the query stage.
+Setup and grant release stay outside that sum.
+
+For each phase, `fresh_close_us` counts time shared with **all** fresh
+connection closes in that publication. `max_us` and `peak_start_us` locate
+the longest instance of that phase. `peak_fresh_close_us` counts its overlap.
+Different phases may peak on different attempts. To reconstruct one actual
+slow request, read `longest_query_us` and `longest_query_fresh_close_us`
+across the 15 lines. Those durations and overlaps refer to the phase within
+the same longest query, choosing the first in a tie. All overlap values stop
+at publication completion even when the query and close continue. Concurrent
+time alone cannot identify a lock or distinguish I/O from scheduling.
+
+#### Read-only page cache comparison
+
+A third disposable publication repeats the protected trial with a fresh
+adapter reader (**fresh16**) and a pre-opened reader (**warm16**). Only
+the latter requests a 16 MiB main database page cache. SQLite reports the
+setting in `warm_cache_kib` for both protected trials. The verifier requires
+a smaller positive default in the first trial and 16,384 KiB in the second.
+This is a suggested page cache size, not measured memory use. No writer,
+checkpoint or durability setting changes. Both trials perform the same
+old and new title checks, abort, rollback and relock checks.
+
+The larger cache tests whether retaining more pages across repeated title
+scans reduces time spent reading the file. Compare the same query phases
+and their fresh close overlap separately in each trial. A fast trial without
+a comparable long close provides little evidence about the original stall.
+Each trial has its own publication clock and CPU and storage contention can
+vary between trials. Neither trial changes the 300-input benchmark.
+
+### Windows search lifetime
+
+The Windows host reserves a single SQLite search session at library open.
+It starts the worker only on the first read. Each request takes fresh grants
+and reads the current publication. Relocks and publications invalidate
+in-flight pages. The adapter refuses a second owner or overlapping read.
+
+`StoredSearch.retire()` immediately blocks new work and selections, drains
+the running request, discards queued results and joins the worker. The
+signed-in library waits for retirement before erasing storage or closing
+the writable handle. SQLite rejects synchronous reset or close while a
+reader is reserved. A failed reader release during reset preserves the
+pending marker and leaves the library locked for retry.
+
+The [SQLite tests](../../../packages/shared/database/database_sqlite/test/search_session_test.dart)
+exercise revocation, publication, worker failure, exclusive ownership and
+file replacement without timing hooks. The [Windows host tests](windows_viewing_test.dart)
+unmount the library during a real read with and without reset, then verify
+that the sidecars disappear and the renamed file reopens.
+
 ### Cloud storage sample
 
 Guidecast `e1518963548043b075ffcb8f94cbb496662400fd` has no declared
@@ -78,6 +326,19 @@ reject misses before reading its slots. The final per-title comparison,
 source precedence, access and duplicate checks all happen before paging.
 The projection adds storage and one streaming pass at upgrade or publication.
 Reset, extra-guide removal and failed publications cover it transactionally.
+
+The `guide_search` table uses SQLite index pages. With a default 4096-byte
+page, payloads above 1002 bytes spill onto overflow pages. In the synthetic
+fixture the refresh suffix expands each station's 50 folded titles from
+849–850 to 1049–1050 UTF-8 bytes. Keeping them together added 20,000
+overflow pages. The index builder now budgets for the folded text, newline
+separators, key and record header. The refreshed fixture fits in 40,000
+blocks with no overflow pages, checked with SQLite `dbstat` on Linux.
+A single long title stays intact. When a key alone would occupy over half
+the budget, a page-sized text limit avoids repeating the key for every
+short title. Both cases may still use overflow pages. Existing installations
+pick up the new layout on the next successful guide refresh for each
+source. The stored format and query are unchanged.
 
 ## Signed-in app in release mode
 

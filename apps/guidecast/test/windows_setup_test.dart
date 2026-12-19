@@ -9,6 +9,7 @@ import 'package:database_core/database_core.dart';
 import 'package:guide_data/guide_data.dart';
 import 'package:guide_domain/guide_domain.dart' show GuideFailure;
 import 'package:guidecast/main_windows.dart' hide main;
+import 'package:library_domain/search.dart';
 import 'package:protection_application/protection_application.dart';
 import 'package:protection_data/protection_data.dart';
 import 'package:protection_domain/protection_domain.dart';
@@ -221,7 +222,15 @@ void main() {
           SecureProtection(db, restored.vault),
           stop: () {},
         );
+        final search = restored.openSearch();
+        addTearDown(search.retire);
+        expect(restored.openSearch, throwsA(DatabaseFailure.busy));
+        Future<Iterable<SearchHit>> movies() async =>
+            (await search.read(SearchQuery('test item')).single).hits.where(
+              (hit) => hit.kind == SearchKind.movie,
+            );
         expect(access.access(group), Access.locked);
+        expect(await movies(), isEmpty);
         final page = LibraryPage(LibraryKind.movies);
         expect(db.listings(page), isEmpty);
         const challenge = (action: Action.unlock, group: group);
@@ -235,10 +244,16 @@ void main() {
           Decision.accepted,
         );
         expect(db.listings(page), hasLength(1));
+        final movie = (await movies()).single;
+        expect(search.allows(movie), isTrue);
         access.close();
+        expect(search.allows(movie), isFalse);
+        expect(await movies(), isEmpty);
 
         // The signed-in library executes this sequence after confirmation.
+        final retired = search.retire();
         db.markResetPending();
+        await retired;
         db.reset(keepPending: true);
         await restored.vault.clear();
         db.reset();
