@@ -238,6 +238,8 @@ final class MemoryDatabase implements LocalDatabase {
   void cacheMovie(String id, String title, TitleExtras extras) {
     if (!visibleMovie(id, title)) throw DatabaseFailure.invalid;
     _extras[(id, title)] = extras;
+    // Continue Watching includes the cached movie rating.
+    _events.add(DatabaseChange.progress);
   }
 
   GuideLoad? _guide;
@@ -822,6 +824,28 @@ void databaseContract(LocalDatabase Function() open) {
         () => WatchProgress.resume(Duration.zero, now),
         throwsA(DatabaseFailure.invalid),
       );
+    });
+
+    test('only committed movie details refresh unfinished titles', () async {
+      final db = open();
+      seed(db);
+      db.progress.begin(movie).save(checkpoint);
+      final changes = <(DatabaseChange, String?)>[];
+      final subscription = db.changes.listen((event) {
+        changes.add((event, db.unfinishedTitles(1).single.rating));
+      });
+      addTearDown(subscription.cancel);
+
+      db.cacheMovie('1', 'Shared', TitleExtras(rating: '8.4'));
+      await Future<void>.delayed(Duration.zero);
+      expect(changes, [(DatabaseChange.progress, '8.4')]);
+      expect(
+        () => db.cacheMovie('1', 'Replaced', TitleExtras(rating: '5')),
+        throwsA(DatabaseFailure.invalid),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(changes, [(DatabaseChange.progress, '8.4')]);
+      expect(db.progress.read(movie)!.position, checkpoint.position);
     });
 
     test(

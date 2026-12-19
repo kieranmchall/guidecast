@@ -9,8 +9,14 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'bloc.dart';
 
 class SignInPage extends StatefulWidget {
-  const SignInPage({super.key, required this.bloc, this.signedIn});
+  const SignInPage({
+    super.key,
+    required this.bloc,
+    this.signedIn,
+    this.usesKeychain = false,
+  });
   final Widget? signedIn;
+  final bool usesKeychain;
   final AccountBloc bloc;
   @override
   State<SignInPage> createState() => _SignInPageState();
@@ -75,17 +81,16 @@ class _SignInPageState extends State<SignInPage> {
         title: 'Access your saved account',
         body: GcForm(
           children: [
-            GcStatus(
-              kind: GcStatusKind.error,
-              message: _message(state.failure ?? SignInFailure.storage),
-            ),
+            GcStatus(kind: GcStatusKind.error, message: _message(state)),
             GcButton(
               label: 'Try again',
               autofocus: true,
               focusNode: _nodes[AccountFocus.submit],
               onPressed: () => widget.bloc.add(Restore()),
             ),
-            if (state.failure == SignInFailure.accessDenied)
+            if (state.failure == SignInFailure.accessDenied &&
+                (widget.usesKeychain ||
+                    state.storage?.cause != LoginStorageCause.unavailable))
               GcButton(
                 label: 'Sign in again',
                 onPressed: () => widget.bloc.add(SignInAgain()),
@@ -106,6 +111,56 @@ class _SignInPageState extends State<SignInPage> {
       _ => _form(state),
     },
   );
+
+  String _message(AccountState state) {
+    final reason = state.failure ?? SignInFailure.storage;
+    if ((widget.usesKeychain && state.storage == null) ||
+        (reason != SignInFailure.accessDenied &&
+            reason != SignInFailure.storage)) {
+      return _signInMessage(reason);
+    }
+    final problem =
+        state.storage ??
+        LoginStorageError(
+          state.phase == AccountPhase.recovery
+              ? LoginStorageStep.restore
+              : LoginStorageStep.save,
+          reason == SignInFailure.accessDenied
+              ? LoginStorageCause.denied
+              : LoginStorageCause.unknown,
+        );
+    final action = switch (problem.step) {
+      LoginStorageStep.restore => 'read your saved login',
+      LoginStorageStep.recheck => 'confirm your saved login',
+      LoginStorageStep.save => 'save your login',
+      LoginStorageStep.cleanup => 'finish clearing your saved login',
+    };
+    final guidance = switch (problem.cause) {
+      LoginStorageCause.denied
+          when widget.usesKeychain &&
+              problem.step == LoginStorageStep.restore =>
+        'Allow Keychain access and try again, or sign in again with your TV provider. Your library is still saved.',
+      LoginStorageCause.denied when widget.usesKeychain =>
+        'Allow Keychain access and try again.',
+      LoginStorageCause.unavailable when widget.usesKeychain =>
+        'Unlock your login keychain and try again.',
+      LoginStorageCause.denied when problem.step == LoginStorageStep.restore => 'Allow access and try again, or sign in again with your TV provider. Your library is still saved.',
+      LoginStorageCause.denied =>
+        'Allow access to secure storage and try again.',
+      LoginStorageCause.unavailable => 'Unlock your device and try again.',
+      LoginStorageCause.missing || LoginStorageCause.invalid =>
+        'Keep your app data and request help with this code.',
+      LoginStorageCause.changed =>
+        'Your saved login changed. Reopen Guidecast and try again.',
+      LoginStorageCause.pending => 'Reopen Guidecast to finish the reset.',
+      LoginStorageCause.closed => 'Reopen Guidecast and try again.',
+      LoginStorageCause.failed =>
+        'Check storage access and available space, then try again.',
+      LoginStorageCause.unknown =>
+        'Try again. If this continues, request help with this code.',
+    };
+    return 'Guidecast can’t $action. $guidance (${problem.code})';
+  }
 
   Widget _form(AccountState state) {
     final editable = state.phase == AccountPhase.editing;
@@ -151,8 +206,8 @@ class _SignInPageState extends State<SignInPage> {
                       ? () => widget.bloc.add(BackToRecovery())
                       : null,
                 ),
-              if (state.failure case final reason?)
-                GcStatus(kind: GcStatusKind.error, message: _message(reason)),
+              if (state.failure != null)
+                GcStatus(kind: GcStatusKind.error, message: _message(state)),
               if (state.phase == AccountPhase.checking)
                 const GcStatus(
                   kind: GcStatusKind.loading,
@@ -179,7 +234,7 @@ class _SignInPageState extends State<SignInPage> {
   }
 }
 
-String _message(SignInFailure reason) => switch (reason) {
+String _signInMessage(SignInFailure reason) => switch (reason) {
   SignInFailure.address =>
     'Enter a valid server address without a username, password or query.',
   SignInFailure.fields => 'Enter both your username and password.',

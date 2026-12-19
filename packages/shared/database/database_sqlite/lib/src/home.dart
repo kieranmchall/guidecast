@@ -82,8 +82,10 @@ List<UnfinishedRow> _unfinished(
   // change must not crowd older playable checkpoints out of the result.
   final query = db.prepare('''
     SELECT c.kind,c.id,c.title,e.id AS episode_id,e.title AS episode_title,p.position_us,
+      COALESCE(m.rating,s.rating,c.rating) AS rating,
       CASE WHEN c.kind='movies' THEN c.format ELSE e.format END AS format
     FROM watch_progress p JOIN channels c ON c.kind=p.kind AND c.id=p.listing
+    LEFT JOIN movie_extras m ON c.kind='movies' AND m.id=c.id AND m.title=c.title
     LEFT JOIN series_cache s ON c.kind='series' AND s.id=c.id AND s.title=c.title
     LEFT JOIN episodes e ON e.series=s.id AND e.id=p.episode
     WHERE p.position_us IS NOT NULL AND (c.kind='movies' OR e.id IS NOT NULL)
@@ -101,6 +103,7 @@ List<UnfinishedRow> _unfinished(
           row['id'] as String,
         ),
         title: row['title'] as String,
+        rating: row['rating'] as String?,
         format: row['format'] as String?,
         episodeId: row['episode_id'] as String?,
         episodeTitle: row['episode_title'] as String?,

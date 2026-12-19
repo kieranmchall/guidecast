@@ -20,6 +20,7 @@ final class _Library implements HomeRepository {
       (index) => (
         item: (family: GroupFamily.movies, id: '$index'),
         title: 'Title $index',
+        rating: null,
         format: null,
         position: null,
         episode: null,

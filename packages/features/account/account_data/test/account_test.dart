@@ -23,6 +23,16 @@ NetworkResponse _response(String json, {String? redirect}) => NetworkResponse(
 );
 const active = '{"user_info":{"auth":"1","status":"Active","exp_date":"2000"}}';
 
+class _BrokenVault implements CredentialVault {
+  @override
+  Future<T> read<T extends VaultSecret>(VaultKey<T> key) async {
+    throw StateError('synthetic private detail');
+  }
+
+  @override
+  Never noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
 void main() {
   late FakeVaultStore store;
   late CredentialVault vault;
@@ -48,6 +58,100 @@ void main() {
     );
     addTearDown(vault.close);
     addTearDown(accounts.cancel);
+  });
+
+  test(
+    'unexpected storage error preserves the operation without raw details',
+    () async {
+      final broken = XtreamAccounts(
+        _BrokenVault(),
+        (_) => throw StateError('no network'),
+        now: DateTime.now,
+        detailedStorageErrors: true,
+      );
+      addTearDown(broken.cancel);
+      await expectLater(
+        broken.restore(),
+        throwsA(
+          isA<LoginStorageError>()
+              .having((error) => error.code, 'fallback', 'SI199')
+              .having(
+                (error) => error.toString(),
+                'redaction',
+                isNot(contains('private detail')),
+              ),
+        ),
+      );
+    },
+  );
+
+  test('host vault diagnostics keep stage and cause separate from sign-in rejection', () async {
+    final host = XtreamAccounts(
+      vault,
+      (policy) => ScopedNetworkClient(
+        FakeNetworkTransport((request, _) {
+          requests++;
+          return respond(request);
+        }),
+        policy,
+        NetworkLimits(maxRetries: 0),
+      ),
+      now: () => DateTime.fromMillisecondsSinceEpoch(1000000),
+      detailedStorageErrors: true,
+    );
+    addTearDown(host.cancel);
+    Matcher code(String value) => throwsA(
+      isA<LoginStorageError>()
+          .having((e) => e.code, 'code', value)
+          .having(
+            (e) => e.toString(),
+            'redacted',
+            isNot(matches('secret|synthetic|example')),
+          ),
+    );
+    for (final entry in {
+      VaultFailure.denied: '01',
+      VaultFailure.inaccessible: '02',
+      VaultFailure.invalid: '03',
+      VaultFailure.failed: '05',
+      VaultFailure.closed: '06',
+    }.entries) {
+      store.failure = entry.key;
+      await expectLater(host.restore(), code('SI1${entry.value}'));
+    }
+    store.failure = VaultFailure.denied;
+    await expectLater(host.authenticate(login), code('SI201'));
+    expect(requests, 0);
+    store.failure = VaultFailure.missing;
+    await expectLater(host.restore(), code('SI104'));
+    store.failure = null;
+    await vault.replace(
+      ProviderCredentials(
+        login.server.toString(),
+        login.username,
+        login.password,
+      ),
+    );
+    expect(await host.restore(), isTrue);
+    store.failure = VaultFailure.denied;
+    await expectLater(host.authenticate(login), code('SI301'));
+    expect(requests, 1);
+    await expectLater(vault.clear(), throwsA(VaultFailure.cleanupRequired));
+    await expectLater(host.restore(), code('SI407'));
+    store.failure = null;
+    expect(await host.restore(), isFalse);
+    final codes = {
+      for (final step in LoginStorageStep.values)
+        for (final cause in LoginStorageCause.values)
+          LoginStorageError(step, cause).code,
+    };
+    expect(
+      codes,
+      hasLength(
+        LoginStorageStep.values.length * LoginStorageCause.values.length,
+      ),
+    );
+    expect(codes, everyElement(matches(r'^SI[1-4][0-9]{2}$')));
   });
 
   test(

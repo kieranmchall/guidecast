@@ -122,8 +122,9 @@ final class ScheduleView {
   final bool above, below;
   GuideChannel? get current =>
       channels.where((row) => row.id == channel).firstOrNull;
-  GuideSlot? get selected =>
-      current?.slots.where((slot) => slot.contains(anchor)).firstOrNull;
+  GuideSlot? _slotAt(DateTime instant) =>
+      current?.slots.where((slot) => slot.contains(instant)).firstOrNull;
+  GuideSlot? get selected => _slotAt(anchor);
   bool get live => selected?.contains(now) == true;
   String get date => anchor.toLocal().toIso8601String().split('T').first;
 }
@@ -182,8 +183,10 @@ final class WatchGuideWindow {
     _anchor = null;
   }
 
-  ScheduleView read() {
-    final now = _clock().toUtc(), anchor = _anchor ??= now;
+  ScheduleView read() => _read(_clock().toUtc());
+
+  ScheduleView _read(DateTime now) {
+    final anchor = _anchor ??= now;
     if (_from == null ||
         anchor.isBefore(_from!) ||
         !anchor.isBefore(_from!.add(_range))) {
@@ -228,6 +231,70 @@ final class WatchGuideWindow {
     _channel = id;
     _anchor = at.toUtc();
     return read();
+  }
+
+  /// The host must be able to decline platform Back synchronously when
+  /// the group selector is unavailable.
+  bool canStepBack(ScheduleView view) =>
+      view.selected?.from.isAfter(_clock().toUtc()) == true;
+
+  /// A short press walks back to the live interval. A null result hands
+  /// focus back to the group without changing the selection or window.
+  ScheduleView? stepBack(ScheduleView view) {
+    final now = _clock().toUtc();
+    final selected = view.selected;
+    if (selected == null || !selected.from.isAfter(now)) return null;
+
+    final edge = _visibleStart(view, selected, now);
+    final earlier = edge.isAfter(now) ? edge.subtract(_epsilon) : now;
+    _anchor = earlier;
+    final window = earlier.isBefore(view.from) ? _read(now) : view;
+    final previous = window._slotAt(earlier);
+    if (previous != null &&
+        (previous.contains(now) ||
+            previous.show?.start.isAfter(now) == false &&
+                !_visibleStart(window, previous, now).isAfter(now))) {
+      _anchor = now;
+    }
+    return window.anchor == _anchor ? window : _read(now);
+  }
+
+  /// A show can resume after another show interrupts it. Only contiguous
+  /// resolved slots prove that it stayed visible across a window boundary.
+  /// Limit extra reads for very long broadcasts. A later press can continue
+  /// from the last verified boundary without skipping an unknown interval.
+  DateTime _visibleStart(ScheduleView view, GuideSlot slot, DateTime now) {
+    final show = slot.show;
+    var edge = slot.from;
+    if (show == null || edge != view.from) return edge;
+    const maxWindows = 2;
+    for (
+      var i = 0;
+      i < maxWindows && edge.isAfter(now) && edge.isAfter(show.start);
+      i++
+    ) {
+      final from = edge.subtract(_range);
+      final rows = source.readWindow(
+        _group,
+        _offset,
+        visibleRows + 1,
+        from,
+        edge,
+      );
+      final row = rows.where((row) => row.id == view.channel).firstOrNull;
+      final prior = row?.slots.lastOrNull;
+      final programme = prior?.show;
+      if (prior == null ||
+          prior.until != edge ||
+          programme == null ||
+          programme.start != show.start ||
+          programme.stop != show.stop ||
+          programme.title != show.title)
+        break;
+      edge = prior.from;
+      if (edge != from) break;
+    }
+    return edge;
   }
 
   /// Only held Back needs a listing boundary. A wheel or trackpad can

@@ -1,6 +1,40 @@
 part of 'catalogue_presentation.dart';
 
-typedef _Selection = ({Season? season, Episode? episode, String? restore});
+typedef _EpisodeLocation = ({Season season, Episode episode});
+
+_EpisodeLocation? _locate(List<Season>? seasons, EpisodeId id) {
+  for (final season in seasons ?? const <Season>[]) {
+    for (final episode in season.episodes) {
+      if (episode.id == id) return (season: season, episode: episode);
+    }
+  }
+  return null;
+}
+
+Widget _episodeUnavailable(BuildContext context) => GcForm(
+  children: [
+    const GcStatus(message: 'This episode is no longer available.'),
+    GcButton(
+      label: 'Back to Home',
+      autofocus: true,
+      onPressed: () => GcTheatre.dismissDetails(context),
+    ),
+  ],
+);
+
+// Each visit owns its callbacks, even if the same episode is chosen again.
+final class _Selection {
+  const _Selection({
+    this.season,
+    this.episode,
+    this.restore,
+    this.direct = false,
+  });
+  final Season? season;
+  final Episode? episode;
+  final String? restore;
+  final bool direct;
+}
 
 sealed class _Browse {}
 
@@ -31,27 +65,34 @@ String _episodeLabel(Episode e) =>
     e.number == null ? e.title : 'Episode ${e.number} · ${e.title}';
 
 final class _SeriesBloc extends Bloc<_Browse, _Selection> {
-  _SeriesBloc() : super((season: null, episode: null, restore: null)) {
+  _SeriesBloc(_EpisodeLocation? shortcut)
+    : super(
+        _Selection(
+          season: shortcut?.season,
+          episode: shortcut?.episode,
+          direct: shortcut != null,
+        ),
+      ) {
     on<_Browse>((event, emit) {
       switch (event) {
         case _ChooseSeason(:final season):
-          if (state.season == null)
-            emit((season: season, episode: null, restore: null));
+          if (state.season == null) emit(_Selection(season: season));
         case _ChooseEpisode(:final episode):
           if (state.season?.episodes.contains(episode) == true)
-            emit((season: state.season, episode: episode, restore: null));
+            emit(_Selection(season: state.season, episode: episode));
         case _ReturnToList(:final season, :final id):
-          emit((season: season, episode: null, restore: id));
+          emit(_Selection(season: season, restore: id));
         case _Up():
           final current = state;
           if (current.episode case final episode?) {
-            emit((
-              season: current.season,
-              episode: null,
-              restore: episode.id.providerId,
-            ));
+            emit(
+              _Selection(
+                season: current.season,
+                restore: episode.id.providerId,
+              ),
+            );
           } else if (current.season case final season?) {
-            emit((season: null, episode: null, restore: _seasonLabel(season)));
+            emit(_Selection(restore: _seasonLabel(season)));
           }
       }
     });
@@ -62,6 +103,7 @@ class _SeriesView extends StatefulWidget {
   const _SeriesView({
     super.key,
     required this.item,
+    required this.shortcut,
     required this.favourite,
     required this.supports,
     required this.play,
@@ -71,6 +113,7 @@ class _SeriesView extends StatefulWidget {
     required this.refresh,
   });
   final Listing item;
+  final _EpisodeLocation? shortcut;
   final Widget? favourite;
   final bool Function(Episode) supports;
   final Future<void> Function(Episode, bool, void Function(String)) play;
@@ -82,7 +125,7 @@ class _SeriesView extends StatefulWidget {
     void Function(bool),
   )?
   viewingActions;
-  final bool Function() allowed;
+  final bool Function(Episode) allowed;
   final _Info info;
   final void Function() refresh;
   @override
@@ -90,24 +133,32 @@ class _SeriesView extends StatefulWidget {
 }
 
 class _SeriesViewState extends State<_SeriesView> {
-  final _bloc = _SeriesBloc();
+  late final _bloc = _SeriesBloc(widget.shortcut);
   final _return = FocusNode();
   final _play = FocusNode();
   bool _playing = false;
-  Future<void> _open(Episode episode, [bool restart = false]) async {
-    if (_playing || _bloc.state.episode != episode) return;
+  Future<void> _open(_Selection selection, [bool restart = false]) async {
+    if (!mounted || _playing || _bloc.state != selection) return;
+    final episode = selection.episode!;
+    if (!widget.allowed(episode)) return;
     _playing = true;
     try {
       var latest = episode.id.providerId;
       await widget.play(episode, restart, (id) => latest = id);
-      if (!mounted || _bloc.state.episode != episode) return;
-      for (final season in widget.info.details?.seasons ?? const <Season>[]) {
-        if (season.episodes.any((e) => e.id.providerId == latest)) {
-          _bloc.add(_ReturnToList(season, latest));
-          return;
-        }
+      if (!mounted || _bloc.state != selection) return;
+      if (selection.direct) {
+        GcTheatre.dismissDetails(context);
+        return;
       }
-      _back();
+      final location = _locate(widget.info.details?.seasons, (
+        series: widget.item.id,
+        providerId: latest,
+      ));
+      if (location == null) {
+        _back();
+      } else {
+        _bloc.add(_ReturnToList(location.season, latest));
+      }
     } finally {
       _playing = false;
     }
@@ -128,6 +179,11 @@ class _SeriesViewState extends State<_SeriesView> {
     builder: (_, selection) {
       final season = selection.season;
       final episode = selection.episode;
+      if (widget.shortcut case final shortcut?) {
+        if (!widget.allowed(episode ?? shortcut.episode)) {
+          return _episodeUnavailable(context);
+        }
+      }
       final details = widget.info.details;
       final seasons = details?.seasons;
       final rating = details?.rating ?? widget.item.rating;
@@ -140,7 +196,9 @@ class _SeriesViewState extends State<_SeriesView> {
         details?.summary ?? widget.item.summary,
       ].whereType<String>().join('\n');
       return GcBack(
-        onBack: season == null ? null : _back,
+        // Native Back retraces the actual path. The visible list action
+        // still lets a Home shortcut browse this episode's siblings.
+        onBack: season == null || selection.direct ? null : _back,
         child: GcPanel(
           title: widget.item.title,
           child: GcForm(
@@ -209,14 +267,14 @@ class _SeriesViewState extends State<_SeriesView> {
                     widget.viewingActions?.call(
                           widget.item,
                           episode,
-                          _play,
-                          widget.allowed,
-                          (restart) => _open(episode, restart),
+                          selection.direct ? null : _play,
+                          () => widget.allowed(episode),
+                          (restart) => _open(selection, restart),
                         ) ??
                         GcButton(
                           label: 'Play episode',
                           focusNode: _play,
-                          onPressed: () => _open(episode),
+                          onPressed: () => _open(selection),
                         ),
                 ],
                 GcButton(

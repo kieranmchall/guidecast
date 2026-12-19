@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:design_system/design_system.dart';
+import 'package:flutter/widgets.dart' show FocusNode, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guide_application/guide_application.dart';
 import 'package:guide_domain/guide_domain.dart';
@@ -41,8 +42,67 @@ class _Schedule implements ScheduleSource {
   ];
 }
 
+class _FailedGroups implements GcGroupFeed {
+  @override
+  int get editingIndex => 0;
+  @override
+  int get selectedIndex => 0;
+  @override
+  List<({String id, String label, bool locked, bool hidden})> Function(int, int)
+  get rows =>
+      (_, _) => fail('Group list unavailable');
+}
+
 void main() {
   for (final tv in [false, true]) {
+    testWidgets('a failed group list leaves route Back to the host, tv=$tv', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 720);
+      addTearDown(tester.view.reset);
+      final source = _Schedule();
+      final window = WatchGuideWindow(source, now: () => DateTime.utc(2027));
+      final navigation = ScheduleNavigation();
+      final back = FocusNode(), manage = FocusNode();
+      addTearDown(back.dispose);
+      addTearDown(manage.dispose);
+      addTearDown(window.dispose);
+      addTearDown(source.updates.close);
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: GcGroupsPane(
+            title: 'Live TV',
+            selected: null,
+            groups: _FailedGroups(),
+            back: back,
+            manageFocus: manage,
+            manage: () {},
+            select: (_) {},
+            failure: GcButton(label: 'Reload groups', onPressed: () {}),
+            child: GcGuideViewport(
+              child: ScheduleBrowser(
+                navigation: navigation,
+                window: window,
+                allowed: (_) => true,
+                onTune: (_, _) => fail('Back must not tune'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final grid = tester.widget<GcTimeline>(find.byType(GcTimeline));
+      grid.focusNode.requestFocus();
+      await tester.pumpAndSettle();
+      expect(grid.focusNode.hasPrimaryFocus, isTrue);
+      expect(find.text('Reload groups'), findsOneWidget);
+      expect(navigation.back(), isFalse);
+      await tester.pumpAndSettle();
+      expect(navigation.back(), isFalse);
+    });
+
     testWidgets(
       'an absent logo does not rebuild or preserve stale actions, tv=$tv',
       (tester) async {

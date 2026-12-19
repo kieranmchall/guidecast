@@ -720,6 +720,8 @@ final class _SqliteStore implements LocalDatabase {
         ],
       ),
     );
+    // Continue Watching includes the cached movie rating.
+    _events.add(DatabaseChange.progress);
   }
 
   @override
