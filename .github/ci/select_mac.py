@@ -210,14 +210,14 @@ def plan(base, head):
                         "-U0", ancestor, head, "--", path).decode()
             if not delta:
                 return ALL, {"incomplete diff"}
-            # Android platform channels and the Android vault adapter are
-            # expected here. Still flag Mac references and unexpected FFI.
-            channels = "" if android_only(path) else r"MethodChannel|EventChannel|package:vault_platform/|"
+            # Android playback uses platform channels. The shared vault package
+            # can reach Mac Keychain even from an Android-named test.
+            channels = "" if android_only(path) else r"MethodChannel|EventChannel|"
             native = re.search(
                 r"^Binary files |^(?:old|new(?: file)?|deleted file) mode 1[26]0000|"
                 r"^[+-].*(?:" + channels + r"dart:ffi|package:ffi/|DynamicLibrary|"
                 r"@Native\b|\bisMacOS\b|\boperatingSystem(?:Version)?\b|"
-                r"package:player_mpv/)", delta, re.M | re.I,
+                r"package:(?:player_mpv|vault_platform)/|\bcreateCredentialVault\b)", delta, re.M | re.I,
             )
             if native or native_mac_reference(path, delta, ancestor, head):
                 return ALL, {"native dependency outside a known adapter"}

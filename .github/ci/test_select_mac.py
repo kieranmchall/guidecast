@@ -141,6 +141,19 @@ class Selection(unittest.TestCase):
             self.assertEqual(plan("a" * 40, "b" * 40)[0], ALL)
 
     @patch("select_mac.git")
+    def test_android_path_still_checks_desktop_vault_references(self, git):
+        test = b"apps/guidecast/test/android_contracts_test.dart\0"
+        for sign in (b"+", b"-"):
+            for line, expected in [
+                (b"import 'package:vault_platform/vault_platform.dart';", ALL),
+                (b"final vault = platform.createCredentialVault(account);", ALL),
+                (b"final vault = createAndroidVault(account, transport);", set()),
+            ]:
+                with self.subTest(sign=sign, line=line):
+                    git.side_effect = [b"false", b"b" * 40, test, sign + line]
+                    self.assertEqual(plan("a" * 40, "c" * 40)[0], expected)
+
+    @patch("select_mac.git")
     def test_native_boundaries_outside_adapters(self, git):
         lib = b"apps/guidecast/lib/library.dart\0"
         test = b"apps/guidecast/test/guide_logo_test.dart\0"

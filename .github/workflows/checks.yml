@@ -152,7 +152,7 @@ jobs:
           out="$RUNNER_TEMP/release"
           flutter assemble -o "$out" -dTargetPlatform=darwin -dDarwinArchs=arm64 \
             -dBuildMode=release -dTargetFile=lib/main.dart -dTreeShakeIcons=false \
-            -dDartObfuscation=false -dTrackWidgetCreation=false -dCodesignIdentity=- \
+            -dDartObfuscation=false -dTrackWidgetCreation=false \
             release_macos_bundle_flutter_assets
           for framework in App FlutterMacOS native_assets/{guidecast_keychain,guidecast_mpv,sqlite3}; do
             xcrun lipo "$out/$framework.framework/${framework##*/}" -verify_arch arm64

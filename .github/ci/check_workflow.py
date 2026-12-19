@@ -5,6 +5,7 @@ from fnmatch import fnmatchcase
 from itertools import combinations
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from zoneinfo import ZoneInfo
@@ -63,6 +64,8 @@ def check_workflow():
         require(conditions[name] == f"contains(needs.mac-plan.outputs.suites, '{suite}')",
                 "Unexpected native suite condition")
     require(conditions["bundle"] == "github.event_name == 'schedule'", "Release build must stay nightly")
+    require(not any(re.search(r"\bcodesign\b|codesignidentity", step.get("run", ""), re.I)
+                    for step in mac_steps), "Mac verification must not request code signing")
     require(jobs["mac"]["outputs"]["bundle"] == "${{ steps.bundle.outcome }}" and
             jobs["keychain"]["steps"][0]["env"]["BUNDLE"] == "${{ needs.mac.outputs.bundle }}",
             "Missing Mac release outcome")
