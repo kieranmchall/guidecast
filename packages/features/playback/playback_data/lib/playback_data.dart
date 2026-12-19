@@ -102,7 +102,12 @@ Stream<void> _accessChanges(LocalDatabase db) => db.changes
 
 /// One app-scoped session. Subscription lifetime and generation both have to
 /// match before a driver event is allowed to update the viewer.
-final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
+final class XtreamOnDemandSession
+    implements OnDemandSession, PlaybackAccess, StreamFailureSource {
+  StreamProblem? _streamProblem;
+  @override
+  StreamProblem? get streamProblem => _streamProblem;
+
   XtreamOnDemandSession(
     this._engine,
     this._db,
@@ -203,8 +208,13 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
       report(OnDemandPhase.failed, problem);
     }
 
-    void failure(Object reason, [SeekFailure? seekFailure]) {
+    void failure(
+      Object reason, [
+      SeekFailure? seekFailure,
+      InputProblem? detail,
+    ]) {
       if (!permitted()) return report(OnDemandPhase.denied);
+      _streamProblem = _problem(detail, resuming: resumeSent && resume != null);
       // Drivers can report a decode error while the seek is pending.
       // That alone does not establish rejection of the seek command.
       if (resumeSent && resume != null && reason == PlayerFailure.decode) {
@@ -280,7 +290,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
       if (out.isClosed || event.generation != generation) return;
       switch (event) {
         case PlaybackFailed(failure: final reason, :final seekFailure):
-          failure(reason, seekFailure);
+          failure(reason, seekFailure, event.inputProblem);
         case PhaseChanged(phase: final playerPhase):
           if (playerPhase == PlaybackPhase.playing) {
             playing = true;
@@ -419,7 +429,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
           );
         });
       } catch (error) {
-        failure(error);
+        failure(error, null, _tune?.inputProblem);
       }
     }
 
@@ -457,6 +467,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
 
   @override
   void stop() {
+    _streamProblem = null;
     _output?.add((
       phase: OnDemandPhase.cancelled,
       resumeFailure: null,

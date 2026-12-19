@@ -418,16 +418,19 @@ final class ListingRow extends LibraryRow {
   static bool publicArtwork(String text) =>
       !text.contains('[') &&
       !text.contains('%') &&
-      _logoSuffix.hasMatch(text) &&
+      _logoPath.hasMatch(text) &&
       publicPoster(text);
 
-  static final _logoSuffix = RegExp(
-    r'\.(?:png|jpe?g|webp|gif|avif)$',
+  static final _logoPath = RegExp(
+    r'^(?:https?://[a-z0-9.-]+(?::[0-9]+)?)?/(?:[a-z0-9_-]+/)*'
+    r'[a-z0-9_.-]+\.(?:png|jpe?g|webp|gif|avif)$',
     caseSensitive: false,
   );
   static final _poster = RegExp(
     r'^(?:https?://(?:[a-z0-9.-]+|\[[a-f0-9:.]{2,45}\])(?::[0-9]+)?)?/'
-    r'(?:[a-z0-9_-]+(?: +[a-z0-9_-]+)*/)*[a-z0-9_.-]+(?: +[a-z0-9_.-]+)*'
+    // A directory dot must separate two words. Keep dot segments invalid.
+    r'(?:[a-z0-9_-]+(?:(?:\.| +)[a-z0-9_-]+)*/)*'
+    r'[a-z0-9_.-]+(?: +[a-z0-9_.-]+)*(?: \([0-9]{4}\))?'
     r'\.(?:png|jpe?g|jpgv|jpe|jfif|bmp|webp|gif|avif)$',
     caseSensitive: false,
   );

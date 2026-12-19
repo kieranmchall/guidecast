@@ -47,18 +47,21 @@ final class _MediaInput {
   // A replacement is usable for one range only, never as a new trust root.
   String? _rangeOrigin;
   String? _strongTag;
+  // RFC 9110 section 8.8.3 permits obs-text octets in opaque tags.
+  static final _strongValidator = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
   bool _openedDirect = false;
   InputOperation _request = InputOperation.open;
   InputCause? _cause;
   HttpClient? _mediaClient;
 
+  bool _mediaShape(Uri uri) => policy.isMediaCandidate(
+    source.uri,
+    uri,
+    interactivePlayback: _interactive,
+  );
+
   bool _candidate(Uri uri) =>
-      policy.isMediaCandidate(
-        source.uri,
-        uri,
-        interactivePlayback: _interactive,
-      ) &&
-      source.permitsHandoff?.call(uri) == true;
+      _mediaShape(uri) && source.permitsHandoff?.call(uri) == true;
 
   bool _delegated(Uri uri) =>
       _mediaOrigin != null &&
@@ -142,9 +145,14 @@ final class _MediaInput {
         _mediaOrigin = next.origin;
       } else if (directRange && bound != null && next.origin != bound) {
         final original = Uri.parse(bound);
+        // A port change is a new endpoint. Only TLS plus a strong opening
+        // validator can qualify. Check the returned range and tag before use.
+        final changedPort = next.port != original.port;
         if (next.scheme == original.scheme &&
-            next.port == original.port &&
-            next.host != original.host &&
+            (!changedPort ||
+                (next.scheme == 'https' &&
+                    next.port >= 1024 &&
+                    _strongTag != null)) &&
             _candidate(next)) {
           _rangeOrigin = next.origin;
         }
@@ -165,6 +173,16 @@ final class _MediaInput {
     if (_delegated(next)) return next;
     // Diagnose only after rejection. The session stays bound to the original
     // origin and no lookup or connection is attempted for the refused target.
+    final literal = InternetAddress.tryParse(next.host);
+    if (literal != null && !publicMediaAddress(literal)) {
+      _cause = InputCause.address;
+    }
+    // A target can look public but still echo a login. Only the source
+    // knows that veto. Never include the rejected value in diagnostics.
+    final eligible = _interactive && _candidate(next);
+    if (_interactive && !eligible && _mediaShape(next)) {
+      _cause ??= InputCause.unsafe;
+    }
     final origin = _mediaOrigin;
     if (delegatedResponse && next.origin != from.origin) {
       // A temporary range host cannot redirect back to the opening host.
@@ -176,6 +194,15 @@ final class _MediaInput {
           : next.scheme != bound.scheme
           ? RedirectDetail.providerSchemeChange
           : RedirectDetail.providerPortChange;
+      // Keep the verifier's host-first detail. For the interactive viewer,
+      // identify what ruled out an otherwise possible host replacement.
+      if (_interactive) {
+        if (next.scheme != bound.scheme) {
+          _cause ??= InputCause.schemeChange;
+        } else if (next.port != bound.port) {
+          _cause ??= InputCause.portChange;
+        }
+      }
       // Never follow or look up the refused destination. A fresh tune may
       // ask the original provider again, with its own validation and pin.
       if (directRefresh &&
@@ -183,8 +210,7 @@ final class _MediaInput {
           next.host != bound.host &&
           next.scheme == bound.scheme &&
           next.port == bound.port &&
-          _candidate(next)) {
-        final literal = InternetAddress.tryParse(next.host);
+          eligible) {
         if (literal == null || publicMediaAddress(literal)) {
           liveRefresh = LiveRefreshFailure.providerHostChanged;
         }
@@ -241,7 +267,8 @@ final class _MediaInput {
     int offset = 0,
     bool playlistRefresh = false,
   }) async {
-    _request = _interactiveFile && length > 0
+    final fileRange = _interactiveFile && length > 0;
+    _request = fileRange
         ? InputOperation.range
         : start != source.uri
         ? InputOperation.segment
@@ -285,7 +312,9 @@ final class _MediaInput {
       // Ask the validated media host for the entire file as a range on
       // the same GET. This needs no second stream or speculative probe.
       final ranged =
-          offset > 0 || (_interactiveFile && uri.origin != source.uri.origin);
+          offset > 0 ||
+          fileRange ||
+          (_interactiveFile && uri.origin != source.uri.origin);
       if (ranged)
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
       stage = MediaStage.headers;
@@ -299,7 +328,9 @@ final class _MediaInput {
           throw PlayerFailure.authentication;
         }
       } else if (status == 401 || status == 403) {
-        if (delegatedResponse) _refuse(MediaRefusal.restricted);
+        if (delegatedResponse || (_interactive && status == 403)) {
+          _refuse(MediaRefusal.restricted);
+        }
         throw PlayerFailure.authentication;
       }
       // Explicit backoff takes precedence over a redirect or format fallback.
@@ -317,13 +348,18 @@ final class _MediaInput {
         if (locations.length != 1) _refuse(MediaRefusal.invalidRedirect);
         if (hop == 5) _refuse(MediaRefusal.redirectLimit);
         try {
-          final fileRange = _interactiveFile && offset > 0;
           uri = _redirect(
             uri,
             locations.single,
             start == source.uri &&
                 (!fileRange || hop == 0 || _mediaOrigin != null),
-            directRange: fileRange && hop == 0 && uri == source.uri,
+            directRange:
+                fileRange &&
+                hop == 0 &&
+                uri == source.uri &&
+                (offset > 0 ||
+                    (_strongTag != null &&
+                        _mediaOrigin?.startsWith('https:') == true)),
             directRefresh: playlistRefresh && hop == 0 && uri == source.uri,
           );
         } catch (_) {
@@ -334,6 +370,13 @@ final class _MediaInput {
       if (status == 404 || status == 410) _cause = InputCause.unavailable;
       if (status >= 500) _cause = InputCause.server;
       if (_interactiveFile && status >= 400) {
+        // A 408 is a timed-out request. An explicit Retry-After was handled
+        // above and must never be turned into a retryable interruption.
+        if (status == HttpStatus.requestTimeout)
+          _cause = InputCause.interrupted;
+        if (status == 416 && fileRange) _cause = InputCause.unsatisfiedRange;
+        // Remaining client errors are refusals, never retryable 5xx errors.
+        if (status < 500) _cause ??= InputCause.denied;
         if (status == 415) throw PlayerFailure.unsupported;
         throw PlayerFailure.serverRejected;
       }
@@ -356,6 +399,7 @@ final class _MediaInput {
         _refuse(MediaRefusal.restricted);
       }
       if (ranged) {
+        _cause = InputCause.range;
         final encoding = response.headers.value(
           HttpHeaders.contentEncodingHeader,
         );
@@ -366,6 +410,7 @@ final class _MediaInput {
       if (ranged && status == HttpStatus.partialContent) {
         length = _rangeLength(response, offset);
       } else if (offset != 0 ||
+          (fileRange && _rangeOrigin != null) ||
           status != HttpStatus.ok ||
           (ranged &&
               response.headers[HttpHeaders.contentRangeHeader] != null) ||
@@ -375,12 +420,17 @@ final class _MediaInput {
       if (_interactiveFile && uri.origin != source.uri.origin) {
         if (!_delegated(uri)) throw PlayerFailure.refused;
         // Never forward a representation validator to another host.
-        if ((_rangeOrigin != null || _openedDirect) &&
-            _strongTag != null &&
-            response.headers.value(HttpHeaders.etagHeader) != _strongTag) {
-          throw PlayerFailure.transport;
+        if ((_rangeOrigin != null || _openedDirect) && _strongTag != null) {
+          final tags = response.headers[HttpHeaders.etagHeader];
+          if (tags == null || tags.length != 1 || tags.single != _strongTag) {
+            _cause = tags == null
+                ? InputCause.missingValidator
+                : InputCause.representation;
+            throw PlayerFailure.transport;
+          }
         }
       }
+      _cause = null;
       _remaining = status == HttpStatus.partialContent ? length - offset : null;
       stage = MediaStage.stream;
       return (uri: uri, response: response);
@@ -411,7 +461,7 @@ final class _MediaInput {
       if (_interactiveFile && length > 0) {
         _openedDirect = _mediaOrigin == null;
         final tag = reply.response.headers.value(HttpHeaders.etagHeader);
-        if (tag != null && tag.startsWith('"') && tag.endsWith('"')) {
+        if (tag != null && _strongValidator.hasMatch(tag)) {
           _strongTag = tag;
         }
       }

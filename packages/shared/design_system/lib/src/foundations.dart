@@ -1,4 +1,4 @@
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -30,6 +30,13 @@ const _artOpacity = 0.24;
 const _outline = 2.0;
 const _dialogLimit = 480.0;
 const _guidePreviewShare = 0.375;
+const _compactPreviewShare = 0.32;
+const _compactPreviewLimit = 240.0;
+const _compactGroupShare = 0.20;
+const _posterWidth = 156.0;
+const _compactPosterWidth = 116.0;
+const _largeTvHeight = 640.0;
+const _widescreen = 16 / 10;
 const _guideMaxRows = 64;
 const _summaryLines = 3;
 const _wideLayout = 800.0;
@@ -53,6 +60,32 @@ final scheme = ColorScheme.fromSeed(
 /// platform metrics into layout choices.
 class Roles extends ThemeExtension<Roles> {
   const Roles({required this.tv, this.panelInset = _regular});
+
+  // A TV can present the same short logical canvas at very different
+  // output resolutions. Use logical height and honour the viewer's text scale.
+  factory Roles.forViewport(BuildContext context, {required bool tv}) {
+    if (!tv) return const Roles(tv: false);
+    final size = MediaQuery.sizeOf(context);
+    if (size.aspectRatio < _widescreen || size.height >= _largeTvHeight) {
+      return const Roles(tv: true);
+    }
+    // Give enlarged captions more room, up to the regular TV card width.
+    final scale = MediaQuery.textScalerOf(context).scale(_baseFont) / _baseFont;
+    return _CompactTvRoles(
+      posterWidth: (_compactPosterWidth * scale).clamp(
+        _compactPosterWidth,
+        _posterWidth,
+      ),
+    );
+  }
+
+  double get browseInset => panelInset;
+  double get railWidth => browse.rail;
+  double get groupShare => browse.groupShare;
+  double get posterWidth => _posterWidth;
+  TextStyle? pageTitle(TextTheme text) => text.headlineLarge;
+  TextStyle? sectionTitle(TextTheme text) => text.titleLarge;
+  TextStyle? navigationTitle(TextTheme text) => text.headlineSmall;
 
   final bool tv;
   final double panelInset;
@@ -143,6 +176,7 @@ class Roles extends ThemeExtension<Roles> {
   double get timelineInset => _unit;
   double get dialogLimit => _dialogLimit;
   double get pageMargin => tv ? _wide : _large;
+  EdgeInsets get contentInsets => pageInsets;
   double get target => tv ? _jumbo : _wide;
 
   // Fit short rails in grid steps. Tighten the gaps before scrolling,
@@ -233,6 +267,45 @@ class Roles extends ThemeExtension<Roles> {
   }
 }
 
+class _CompactTvRoles extends Roles {
+  const _CompactTvRoles({required this.posterWidth, super.panelInset})
+    : super(tv: true);
+
+  @override
+  final double posterWidth;
+
+  @override
+  double get browseInset => _medium;
+  @override
+  double get railWidth => _jumbo;
+  @override
+  double get groupShare => _compactGroupShare;
+  @override
+  double guidePreviewWidth(double width) =>
+      min(width * _compactPreviewShare, _compactPreviewLimit);
+  @override
+  EdgeInsets get contentInsets => const EdgeInsets.all(_large);
+  @override
+  double get target => _wide;
+  @override
+  double get sectionGap => _medium;
+  @override
+  double get cardGap => _medium;
+
+  @override
+  TextStyle? pageTitle(TextTheme text) => text.titleLarge;
+  @override
+  TextStyle? sectionTitle(TextTheme text) => text.titleMedium;
+  @override
+  TextStyle? navigationTitle(TextTheme text) => text.titleLarge;
+
+  @override
+  Roles copyWith({double? panelInset}) => _CompactTvRoles(
+    posterWidth: posterWidth,
+    panelInset: panelInset ?? this.panelInset,
+  );
+}
+
 // Intrinsic image bounds, checked before decoding the first frame.
 const posterLimits = (dimension: 4096, pixels: 8000000, frames: 1, minimum: 1);
 
@@ -246,7 +319,6 @@ const browse = (
   groupRows: 32,
   groupEndAnchor: 1.0,
   choiceRows: 4,
-  posterWidth: 156.0,
   posterRatio: 2 / 3,
   posterCaption: 96.0,
   posterPixels: 320,

@@ -9,6 +9,10 @@ part 'next_episode.dart';
 final class WatchOnDemand {
   WatchOnDemand(this._session);
   final OnDemandSession _session;
+  StreamProblem? get streamProblem => switch (_session) {
+    StreamFailureSource(:final streamProblem) => streamProblem,
+    _ => null,
+  };
   final episodes = EpisodeCountdown();
   Stream<void> get accessChanges => switch (_session) {
     PlaybackAccess(:final accessChanges) => accessChanges,
@@ -235,8 +239,22 @@ final class PlaybackSession {
       ? _transport.selectTrack(choice)
       : TrackResult.inactive;
 
+  bool get _incompleteLocation =>
+      _streamProblem?.stage == StreamStage.response &&
+      (_streamProblem?.cause == StreamCause.missingRedirect ||
+          _streamProblem?.cause == StreamCause.emptyRedirect);
+
   void retry() {
     if (_status != LiveStatus.failed || _channel == null) return;
+    if (_incompleteLocation &&
+        _streamProblem?.operation == StreamOperation.refresh) {
+      // No target was supplied. Ask the provider for a new live window,
+      // checking access again in _start before opening any source.
+      _attempt = 0;
+      _publish(LiveStatus.loading);
+      _start(liveEdge: true);
+      return;
+    }
     if (_reconnectProblem != null) {
       // An explicit retry of the same live selection must also skip the
       // old window. Only this user action replenishes the retry budget.
@@ -253,7 +271,7 @@ final class PlaybackSession {
     _start();
   }
 
-  void _start() {
+  void _start({bool liveEdge = false}) {
     _streamProblem = null;
     if (!_checkAccess()) return;
     final generation = _generation;
@@ -265,12 +283,9 @@ final class PlaybackSession {
     var established = false;
     void observe(LiveEvent event) {
       if (generation != _generation) return;
-      // The opening future can complete before the corresponding event.
-      // Take the fresh cause before stop releases all input diagnostics.
-      if (reopening && !established) {
-        if (_transport case StreamFailureSource(:final streamProblem)) {
-          _streamProblem = streamProblem;
-        }
+      // Capture the bounded cause before stopping the current transport.
+      if (_transport case StreamFailureSource(:final streamProblem)) {
+        _streamProblem = streamProblem;
       }
       switch (event) {
         case LiveEvent.playing:
@@ -308,12 +323,22 @@ final class PlaybackSession {
           if (established &&
               _format == LiveFormat.hls &&
               recovery?.providerHostChanged == true) {
+            // This eligible rotation uses the live recovery budget (H226).
+            _streamProblem = null;
             _reconnectProblem = LiveReconnectProblem.providerHostChanged;
             _reconnect();
           } else if (reopening && !established) {
             // The fresh provider response was unsafe. Stop here. Only an
             // explicit choice can start a new, independently checked tune.
             _reconnectProblem = LiveReconnectProblem.redirectBlocked;
+            _finish(LiveStatus.failed);
+          } else if (_incompleteLocation &&
+              (!established &&
+                      _streamProblem?.operation == StreamOperation.open ||
+                  established &&
+                      _format == LiveFormat.hls &&
+                      _streamProblem?.operation == StreamOperation.refresh)) {
+            // No automatic attempt, format change or destination reuse.
             _finish(LiveStatus.failed);
           } else {
             _finish(LiveStatus.redirectBlocked);
@@ -336,7 +361,7 @@ final class PlaybackSession {
     }
 
     try {
-      final events = reopening && recovery != null
+      final events = (reopening || liveEdge) && recovery != null
           ? recovery.startAtLiveEdge(_channel!)
           : _transport.start(_channel!, _format);
       _events = events.listen(

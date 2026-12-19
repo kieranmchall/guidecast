@@ -15,15 +15,19 @@ The design system has no dependency on a feature, provider, database or Bloc. A 
 
 Use logical pixels. Start with a four-unit grid and an eight-unit default gap. The private spacing scale is 0, 4, 8, 12, 16, 24, 32, 48 and 64. The following values define initial roles in the library. Feature code uses the role through its component.
 
-| Role | Desktop | TV |
-| --- | ---: | ---: |
-| Page margin on each side | 24 | 48 |
-| Gap between major sections | 32 | 32 |
-| Panel content inset | 16 | 16 |
-| Gap between posters or cards | 16 | 16 |
-| Gap between related controls | 8 | 8 |
-| Gap between an icon and label | 8 | 8 |
-| Tight gap within metadata | 4 | 4 |
+| Role | Desktop | TV | Compact TV |
+| --- | ---: | ---: | ---: |
+| Page margin on each side | 24 | 48 | 24 |
+| Full-screen control margin | 24 | 48 | 48 |
+| Gap between major sections | 32 | 32 | 12 |
+| Panel content inset | 16 | 16 | 16 |
+| Browse content inset | 16 | 16 | 12 |
+| Gap between posters or cards | 16 | 16 | 12 |
+| Gap between related controls | 8 | 8 | 8 |
+| Gap between an icon and label | 8 | 8 | 8 |
+| Tight gap within metadata | 4 | 4 | 4 |
+
+Use 960 × 540 logical pixels as the TV baseline. TV windows below 640 logical pixels high with an aspect ratio of 16:10 or wider use compact roles. Desktop windows use desktop roles at the same size. Keep the minimum TV target at 48 logical pixels and respect system text scaling. Check Home and the guide at 720p (213 dpi), 1080p (320 dpi), 4K (640 dpi) and on a 4K output with a 1080p UI. Retain coverage at 1280 × 720 logical pixels.
 
 Apply page margins once in the page shell. Honour the greater of the safe area and the page margin on each edge. Nested sections never add the page margin again. The Live TV, Movies and Series browse shell fills the system safe area. Keep spacing inside the rail and group list and between the panes, with no outer page margin. Video can fill the viewport. Player controls stay within safe insets. Resolve platform, window width, text scale, reduced motion and focus state centrally. A narrow window uses a library layout variant. Features cannot choose their own breakpoints.
 

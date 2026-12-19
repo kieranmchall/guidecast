@@ -43,6 +43,8 @@ StreamProblem? _problem(InputProblem? issue, {bool resuming = false}) {
       InputCause.range => StreamCause.range,
       InputCause.representation => StreamCause.representation,
       InputCause.interrupted => StreamCause.interrupted,
+      InputCause.missingValidator => StreamCause.missingValidator,
+      InputCause.unsatisfiedRange => StreamCause.unsatisfiedRange,
       InputCause.unknown => StreamCause.unknown,
     },
   );

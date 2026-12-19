@@ -220,6 +220,20 @@ void main() {
     }
   });
 
+  test('poster hops retain the earlier encoded space grammar', () {
+    final access = PosterAccess(
+      provider: http,
+      active: () => true,
+      publicReference: (_) => true,
+      containsCredential: (_) => false,
+    );
+    for (final path in ['/Film%20Art/a.png', '/%20old%20/%20card.jpg']) {
+      final initial = http.resolve(path);
+      expect(policy.allowsPoster(access, initial), isTrue);
+      expect(policy.posterRedirect(access, http, path), initial);
+    }
+  });
+
   test('a trailing DNS dot never turns a provider into an external host', () {
     final provider = Uri.parse('http://source.example.org.:8181');
     final access = PosterAccess(
