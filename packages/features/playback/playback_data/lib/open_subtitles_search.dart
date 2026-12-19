@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:playback_domain/subtitle_matching.dart';
 import 'package:vault_core/vault_core.dart';
 
+import 'src/subtitle_privacy.dart';
+
 /// Maps the synthetic OpenSubtitles search format used by the offline tests.
 /// The service schema and its limits still require independent verification.
 /// Accept one already received JSON page at a time. The transport must verify
@@ -30,9 +32,12 @@ final class OpenSubtitlesSearchMapper {
   }) {
     if (status != 200) {
       throw switch (status) {
+        >= 300 && < 400 => SubtitleSearchProblem.redirect,
         401 => SubtitleSearchProblem.expired,
+        403 => SubtitleSearchProblem.forbidden,
         408 || 504 => SubtitleSearchProblem.timeout,
         429 => SubtitleSearchProblem.quota,
+        >= 500 && < 600 => SubtitleSearchProblem.server,
         _ => SubtitleSearchProblem.unknown,
       };
     }
@@ -65,6 +70,7 @@ final class OpenSubtitlesSearchMapper {
           throw _malformed;
         }
         final metadata = _metadata(attributes, query, echoes);
+        checkSubtitleMetadata(metadata, echoes);
         for (final part in parts) {
           if (part is! _Object) throw _malformed;
           final id = _positive(part['file_id']);

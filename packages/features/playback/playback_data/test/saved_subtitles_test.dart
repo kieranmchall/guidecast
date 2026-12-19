@@ -984,6 +984,37 @@ void main() {
     );
 
     test(
+      'service failures survive the directory and the final grant read',
+      () async {
+        final mapper = OpenSubtitlesSearchMapper();
+        var status = 403;
+        final mapped = SessionSubtitleDirectory(
+          session,
+          () => now,
+          (grant, query, {required cancelled}) async => mapper.decode(
+            status,
+            const [],
+            query: query,
+            echoes: SecretEchoCheck([grant.token]),
+          ),
+        );
+        addTearDown(mapped.close);
+        for (final (code, cause) in [
+          (403, SubtitleSearchProblem.forbidden),
+          (503, SubtitleSearchProblem.server),
+          (302, SubtitleSearchProblem.redirect),
+          (418, SubtitleSearchProblem.unknown),
+        ]) {
+          status = code;
+          await expectLater(
+            mapped.search(query, cancelled: Completer<void>().future),
+            throwsA(cause),
+          );
+        }
+      },
+    );
+
+    test(
       'search without delivery checks the exact metadata it returns',
       () async {
         final original = SubtitleFile(query);

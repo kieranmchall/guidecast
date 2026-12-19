@@ -206,8 +206,10 @@ void main() {
       (429, SubtitleSearchProblem.quota, 'OS609'),
       (408, SubtitleSearchProblem.timeout, 'OS612'),
       (504, SubtitleSearchProblem.timeout, 'OS612'),
-      (403, SubtitleSearchProblem.unknown, 'OS699'),
-      (503, SubtitleSearchProblem.unknown, 'OS699'),
+      (403, SubtitleSearchProblem.forbidden, 'OS616'),
+      (503, SubtitleSearchProblem.server, 'OS617'),
+      (302, SubtitleSearchProblem.redirect, 'OS618'),
+      (418, SubtitleSearchProblem.unknown, 'OS699'),
     ]) {
       expect(
         () => decode(utf8.encode('marker'), status: status),
@@ -276,6 +278,34 @@ void main() {
       );
     }
     expect(SubtitleSearchProblem.searchPrivate.code, 'OS615');
+  });
+
+  test('numeric metadata cannot expose a private value after formatting', () {
+    List<SubtitleFile> read(_Json row, String marker) => mapper.decode(
+      200,
+      utf8.encode(
+        jsonEncode({
+          'data': [row],
+        }),
+      ),
+      query: _movie,
+      echoes: SecretEchoCheck([marker]),
+    );
+    for (final (row, marker) in [
+      (_row(1), '2023'),
+      (_row(1, detail: {..._show, 'season_number': 12345}), '12345'),
+      (_row(1, detail: {..._show, 'episode_number': 45678}), '45678'),
+      (_row(1, detail: _show), '2'),
+      (_row(1, extra: {'fps': 123.456}), '123.456'),
+      (_row(1, extra: {'fps': 123.4559}), '123.456'),
+      (_row(1, extra: {'fps': 123.39999}), '123.4'),
+    ]) {
+      expect(
+        () => read(row, marker),
+        throwsA(SubtitleSearchProblem.searchPrivate),
+      );
+    }
+    expect(read(_row(1), '2'), hasLength(1));
   });
 
   test('bounds apply to bytes and total files, including multi-file rows', () {

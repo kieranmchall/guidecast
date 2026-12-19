@@ -56,6 +56,9 @@ enum SubtitleSearchProblem implements Exception {
   notConnected('OS613'),
   sessionChanged('OS614'),
   searchPrivate('OS615'),
+  forbidden('OS616'),
+  server('OS617'),
+  redirect('OS618'),
   sessionInaccessible('OS621'),
   sessionDenied('OS622'),
   sessionStorage('OS623'),
@@ -134,6 +137,13 @@ enum SubtitleSearchProblem implements Exception {
 
   const SubtitleSearchProblem(this.code);
   final String code;
+}
+
+/// Keep the shown rate and the value checked for private echoes identical.
+String? subtitleFrameRate(double? fps) {
+  return fps != null && fps.isFinite && fps > 0 && fps < 1000
+      ? fps.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '')
+      : null;
 }
 
 /// Only bounded display metadata is eligible for a query or a result label.

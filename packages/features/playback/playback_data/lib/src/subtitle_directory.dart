@@ -250,26 +250,16 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
         files = List.unmodifiable(response);
         final echoes = SecretEchoCheck([grant.token]);
         for (final file in files) {
-          final value = file.metadata;
-          if ([
-            value.title,
-            value.language,
-            value.release,
-            value.alternate,
-            value.episodeTitle,
-            value.feedLabel,
-            value.movieId?.value,
-            value.seriesId?.value,
-            value.episodeId?.value,
-          ].whereType<String>().any(echoes.containsCredential)) {
-            throw SubtitleSearchProblem.searchPrivate;
-          }
+          checkSubtitleMetadata(file.metadata, echoes);
         }
       } catch (error) {
         throw switch (error) {
           SubtitleSearchProblem.empty ||
           SubtitleSearchProblem.expired ||
           SubtitleSearchProblem.quota ||
+          SubtitleSearchProblem.forbidden ||
+          SubtitleSearchProblem.server ||
+          SubtitleSearchProblem.redirect ||
           SubtitleSearchProblem.offline ||
           SubtitleSearchProblem.malformed ||
           SubtitleSearchProblem.searchPrivate ||

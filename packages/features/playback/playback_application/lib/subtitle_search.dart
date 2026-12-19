@@ -165,12 +165,7 @@ final class SubtitleOffer {
   final int? year;
   final (int, int)? number;
   final String language, release;
-  String? get frameRate {
-    final fps = framesPerSecond;
-    return fps != null && fps.isFinite && fps > 0 && fps < 1000
-        ? fps.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '')
-        : null;
-  }
+  String? get frameRate => subtitleFrameRate(framesPerSecond);
 
   final bool? hearingImpaired;
   final double? framesPerSecond;

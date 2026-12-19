@@ -557,6 +557,18 @@ void main() {
               'Search results contained private data. Try again later. (OS615)',
             ),
             (
+              SubtitleSearchProblem.forbidden,
+              'OpenSubtitles denied this search. Check account access in Settings. (OS616)',
+            ),
+            (
+              SubtitleSearchProblem.server,
+              'OpenSubtitles had a server error. Try again later. (OS617)',
+            ),
+            (
+              SubtitleSearchProblem.redirect,
+              'OpenSubtitles redirected the search. Go back and try later. (OS618)',
+            ),
+            (
               SubtitleSearchProblem.notConnected,
               'Connect OpenSubtitles in Settings, then search again. (OS613)',
             ),
@@ -613,6 +625,15 @@ void main() {
             directory.replies.last.completeError(error);
             await tester.pumpAndSettle();
             expect(find.textContaining(guidance), findsOneWidget);
+            if (error == SubtitleSearchProblem.forbidden ||
+                error == SubtitleSearchProblem.server ||
+                error == SubtitleSearchProblem.redirect) {
+              expect(
+                find.textContaining(guidance).hitTestable(),
+                findsOneWidget,
+              );
+              await capture('-${(error as SubtitleSearchProblem).code}');
+            }
             if (error == SubtitleSearchProblem.searchPrivate) {
               expect(
                 find.textContaining(guidance).hitTestable(),

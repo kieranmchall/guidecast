@@ -22,6 +22,12 @@ String _searchIssue(SubtitleSearchProblem error) {
       'Connect OpenSubtitles in Settings, then search again.',
     SubtitleSearchProblem.searchPrivate =>
       'Search results contained private data. Try again later.',
+    SubtitleSearchProblem.forbidden =>
+      'OpenSubtitles denied this search. Check account access in Settings.',
+    SubtitleSearchProblem.server =>
+      'OpenSubtitles had a server error. Try again later.',
+    SubtitleSearchProblem.redirect =>
+      'OpenSubtitles redirected the search. Go back and try later.',
     SubtitleSearchProblem.sessionChanged =>
       'OpenSubtitles session changed. Check Settings and search again.',
     SubtitleSearchProblem.sessionInaccessible =>

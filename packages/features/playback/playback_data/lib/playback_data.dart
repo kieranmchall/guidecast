@@ -8,6 +8,8 @@ import 'package:playback_domain/subtitle_matching.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
+import 'src/subtitle_privacy.dart';
+
 part 'src/subtitle_directory.dart';
 part 'src/subtitle_archive.dart';
 part 'src/subtitle_offsets.dart';

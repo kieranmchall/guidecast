@@ -91,6 +91,9 @@ void main() {
         SubtitleSearchProblem.notConnected: 'OS613',
         SubtitleSearchProblem.sessionChanged: 'OS614',
         SubtitleSearchProblem.searchPrivate: 'OS615',
+        SubtitleSearchProblem.forbidden: 'OS616',
+        SubtitleSearchProblem.server: 'OS617',
+        SubtitleSearchProblem.redirect: 'OS618',
         SubtitleSearchProblem.sessionInaccessible: 'OS621',
         SubtitleSearchProblem.sessionDenied: 'OS622',
         SubtitleSearchProblem.sessionStorage: 'OS623',
@@ -509,6 +512,9 @@ void main() {
         for (final issue in [
           SubtitleSearchProblem.expired,
           SubtitleSearchProblem.quota,
+          SubtitleSearchProblem.forbidden,
+          SubtitleSearchProblem.server,
+          SubtitleSearchProblem.redirect,
           SubtitleSearchProblem.offline,
         ])
           (issue, issue),
