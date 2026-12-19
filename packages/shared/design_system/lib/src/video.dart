@@ -674,7 +674,10 @@ class _PlaybackInputState extends State<GcPlaybackInput>
   final _keys = <LogicalKeyboardKey>{};
   final _pointers = <int>{};
   final _stepping = <LogicalKeyboardKey>{};
-  void _notify() => widget.activity(_keys.isNotEmpty || _pointers.isNotEmpty);
+  void _notify() {
+    if (mounted) widget.activity(_keys.isNotEmpty || _pointers.isNotEmpty);
+  }
+
   bool get _modified =>
       HardwareKeyboard.instance.isAltPressed ||
       HardwareKeyboard.instance.isControlPressed ||
@@ -778,6 +781,9 @@ class _PlaybackInputState extends State<GcPlaybackInput>
   // Input inactivity is independent of the transport and position updates.
   // An expanded theatre can also be running in a normal desktop window.
   void _syncPointer({bool activity = false}) {
+    // A drag or trackpad gesture retains its initial hit-test path even
+    // when the player is removed before the final update or release.
+    if (!mounted) return;
     final eligible =
         _inside &&
         widget.fullScreenPlaying &&

@@ -105,6 +105,62 @@ void main() {
     );
   }
 
+  for (final gesture in ['release', 'cancel', 'pan']) {
+    testWidgets('late $gesture ignores a disposed player', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      tester.view.display.size = tester.view.physicalSize;
+      addTearDown(tester.view.display.resetSize);
+      final focus = FocusNode();
+      addTearDown(focus.dispose);
+      final activity = <bool>[];
+      await tester.pumpWidget(
+        GcApp(
+          home: GcPlaybackInput(
+            fullScreenPlaying: true,
+            activity: activity.add,
+            child: GcVideoSlot(
+              surface: (_) => const GcStatus(message: 'Picture'),
+              fullScreen: true,
+              label: 'Controls',
+              focusNode: focus,
+              onPressed: () => fail('Stale click'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+      final point = tester.getCenter(find.byType(GcVideoSlot));
+      await mouse.addPointer(location: point);
+      if (gesture == 'pan') {
+        await pad.panZoomStart(point);
+      } else {
+        await mouse.down(point);
+      }
+      await tester.pump(_idle);
+      final tracker = tester.binding.mouseTracker;
+      expect(tracker.debugDeviceActiveCursor(1), SystemMouseCursors.none);
+      await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Library')));
+      expect(tracker.debugDeviceActiveCursor(1), SystemMouseCursors.basic);
+      activity.clear();
+      if (gesture == 'pan') {
+        await pad.panZoomUpdate(point, pan: const Offset(0, 10));
+        await pad.panZoomEnd();
+      } else if (gesture == 'cancel') {
+        await mouse.cancel();
+      } else {
+        await mouse.moveBy(const Offset(1, 0));
+        await mouse.up();
+      }
+      await tester.pump(_idle);
+      expect(tester.takeException(), isNull);
+      expect(activity, isEmpty);
+      expect(tracker.debugDeviceActiveCursor(1), SystemMouseCursors.basic);
+      await mouse.removePointer();
+    });
+  }
+
   testWidgets(
     'only focused, playing, display-filling theatre can hide the pointer',
     (tester) async {
