@@ -222,6 +222,7 @@ class _SeriesViewState extends State<_SeriesView> {
                 if (!widget.info.busy && seasons != null && seasons.isNotEmpty)
                   GcChoices(
                     key: const ValueKey('seasons'),
+                    downToAction: widget.favourite != null,
                     restore: selection.restore,
                     entries: [
                       for (final s in seasons)

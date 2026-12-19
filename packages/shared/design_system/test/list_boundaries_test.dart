@@ -319,7 +319,7 @@ void main() {
     );
 
     testWidgets(
-      '$platform a series picker keeps the dialog action accessible',
+      '$platform a default picker keeps Right as the exit to form actions',
       (tester) async {
         await mount(
           tester,
@@ -351,6 +351,45 @@ void main() {
         expect(node(tester, 'Season one').hasPrimaryFocus, isTrue);
         await press(tester, right, 'Add to favourites');
         await press(tester, up, 'Season one');
+      },
+    );
+
+    testWidgets(
+      '$platform only a fresh Down leaves the last choice for a form action',
+      (tester) async {
+        await mount(
+          tester,
+          GcPage(
+            title: 'Series',
+            body: GcForm(
+              children: [
+                GcChoices(
+                  downToAction: true,
+                  entries: [
+                    for (final name in ['First', 'Middle', 'Last'])
+                      (id: name, label: name, choose: () {}),
+                  ],
+                ),
+                button('Favourite'),
+                button('Retry'),
+              ],
+            ),
+          ),
+        );
+        await edge(tester, up, 'First');
+        await tester.sendKeyDownEvent(down, platform: device);
+        await tester.pumpAndSettle();
+        expect(node(tester, 'Middle').hasPrimaryFocus, isTrue);
+        for (var i = 0; i < 4; i++) {
+          await tester.sendKeyRepeatEvent(down, platform: device);
+          await tester.pumpAndSettle();
+          expect(node(tester, 'Last').hasPrimaryFocus, isTrue);
+        }
+        await tester.sendKeyUpEvent(down, platform: device);
+        await press(tester, down, 'Favourite');
+        await press(tester, up, 'Last');
+        await press(tester, up, 'Middle');
+        await press(tester, right, 'Favourite');
       },
     );
 
