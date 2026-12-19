@@ -13,6 +13,32 @@ typedef MediaControls = ({
 });
 typedef MediaControlsFactory = MediaControls? Function(MediaCommands commands);
 
+/// A failed registration leaves local playback available. Keep the
+/// registration stage, known cause and stable guidance on the controls.
+enum MediaControlStage { link, register }
+
+enum MediaControlProblem implements Exception {
+  linkage(
+    MediaControlStage.link,
+    'MC101',
+    'Mac media support failed to load. Use in-app controls and update Guidecast.',
+  ),
+  unavailable(
+    MediaControlStage.register,
+    'MC201',
+    'Mac media controls unavailable. Use in-app controls or reopen Guidecast.',
+  ),
+  unknown(
+    MediaControlStage.register,
+    'MC299',
+    'Mac media controls failed to start. Use the in-app controls.',
+  );
+
+  const MediaControlProblem(this.stage, this.code, this.guidance);
+  final MediaControlStage stage;
+  final String code, guidance;
+}
+
 /// Host-supplied adapter. Its absence leaves in-app media keys fully usable.
 class PlaybackMediaScope extends StatelessWidget {
   const PlaybackMediaScope({

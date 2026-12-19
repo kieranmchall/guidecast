@@ -25,7 +25,7 @@ final class GcSeekController extends ChangeNotifier {
   ({GcSeekSource source, bool forward})? _held;
   Timer? _feedback, _repeat;
   LogicalKeyboardKey? _key;
-  int? _pointer;
+  int? _pointer, _buttonPointer;
   bool get _enabled => _total > Duration.zero && step > Duration.zero;
   bool get holding => _held != null;
   bool get repeatingActivation => holding && activationKeys.contains(_key);
@@ -44,8 +44,19 @@ final class GcSeekController extends ChangeNotifier {
     }
     _position = _enabled ? _clamp(position) : Duration.zero;
     if (_pending?.inSeconds == _position.inSeconds) _pending = null;
-    if (_pending == null) _feedback?.cancel();
+    if (_pending == null) {
+      _feedback?.cancel();
+    } else if (_feedback?.isActive != true) {
+      _scheduleFeedback();
+    }
     notifyListeners();
+  }
+
+  /// A stalled stream can resume with a queued pre-seek sample. Keep the
+  /// last completed request, but retire any gesture still in progress.
+  void buffering() {
+    _feedback?.cancel();
+    cancel();
   }
 
   // Several separate taps can arrive before even the first player sample.
@@ -61,13 +72,17 @@ final class GcSeekController extends ChangeNotifier {
       return;
     }
     _pending = target;
+    _scheduleFeedback();
+    notifyListeners();
+    onSeek(target);
+  }
+
+  void _scheduleFeedback() {
     _feedback?.cancel();
     _feedback = Timer(seekFeedback, () {
       _pending = null;
       notifyListeners();
     });
-    notifyListeners();
-    onSeek(target);
   }
 
   void _clear() {
@@ -75,6 +90,7 @@ final class GcSeekController extends ChangeNotifier {
     _held = null;
     _key = null;
     _pointer = null;
+    _buttonPointer = null;
     _preview = null;
   }
 
@@ -173,7 +189,7 @@ class _SeekButtonState extends State<GcSeekButton> {
   void _cancel(int pointer) {
     if (_pointer != pointer) return;
     _pointer = null;
-    widget.controller.cancel();
+    if (widget.controller._buttonPointer == pointer) widget.controller.cancel();
   }
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
@@ -187,7 +203,12 @@ class _SeekButtonState extends State<GcSeekButton> {
   Widget build(BuildContext context) => Focus(
     canRequestFocus: false,
     onFocusChange: (focused) {
-      if (!focused) widget.controller.cancel();
+      final controller = widget.controller;
+      if (!focused &&
+          (controller.repeatingActivation ||
+              (_pointer != null && controller._buttonPointer == _pointer))) {
+        controller.cancel();
+      }
     },
     onKeyEvent: _key,
     child: Listener(
@@ -195,6 +216,7 @@ class _SeekButtonState extends State<GcSeekButton> {
         if (_pointer != null || event.buttons != kPrimaryButton) return;
         _pointer = event.pointer;
         widget.controller.begin(GcSeekSource.button, widget.forward);
+        widget.controller._buttonPointer = event.pointer;
       },
       onPointerCancel: (event) => _cancel(event.pointer),
       onPointerUp: (event) {
@@ -209,8 +231,11 @@ class _SeekButtonState extends State<GcSeekButton> {
           if (_pointer == null) {
             widget.controller.tap(widget.forward);
           } else {
+            final pointer = _pointer;
             _pointer = null;
-            widget.controller.end(GcSeekSource.button, widget.forward);
+            if (widget.controller._buttonPointer == pointer) {
+              widget.controller.end(GcSeekSource.button, widget.forward);
+            }
           }
         },
       ),

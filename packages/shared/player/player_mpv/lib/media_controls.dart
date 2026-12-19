@@ -17,6 +17,31 @@ external void _update(Pointer<Void> owner, bool paused, bool seekable);
 @Native<Void Function(Pointer<Void>)>(symbol: 'gc_media_close')
 external void _close(Pointer<Void> owner);
 
+/// The operation is registration with the Mac remote command center.
+/// Never expose an FFI exception or native system message to the host.
+enum MediaRegistrationStage { link, register }
+
+enum MediaRegistrationFailure implements Exception {
+  linkage(MediaRegistrationStage.link),
+  unavailable(MediaRegistrationStage.register),
+  unknown(MediaRegistrationStage.register);
+
+  const MediaRegistrationFailure(this.stage);
+  final MediaRegistrationStage stage;
+}
+
+/// Resolve every symbol before lending a callback to the native side.
+/// The native null probes cannot change the active session or system state.
+void checkMediaControlLinkage() {
+  try {
+    if (_open(nullptr) != nullptr) throw MediaRegistrationFailure.linkage;
+    _update(nullptr, false, false);
+    _close(nullptr);
+  } catch (_) {
+    throw MediaRegistrationFailure.linkage;
+  }
+}
+
 /// A disposable command registration for one on-demand session. Bindings
 /// are structural so the adapter need not know the playback feature.
 ({void Function(bool paused, bool seekable) update, void Function() close})?
@@ -29,6 +54,7 @@ connectMediaControls(
   commands,
 ) {
   if (!Platform.isMacOS) return null;
+  checkMediaControlLinkage();
   var active = true;
   final listener = NativeCallable<_RemoteEvent>.listener((int command) {
     if (!active) return;
@@ -54,11 +80,11 @@ connectMediaControls(
     owner = _open(listener.nativeFunction);
   } catch (_) {
     listener.close();
-    return null;
+    throw MediaRegistrationFailure.unknown;
   }
   if (owner == nullptr) {
     listener.close();
-    return null;
+    throw MediaRegistrationFailure.unavailable;
   }
   ({bool paused, bool seekable})? last;
   return (

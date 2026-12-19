@@ -15,11 +15,11 @@ import 'package:flutter/widgets.dart'
 import 'package:navigation_presentation/navigation_presentation.dart';
 import 'package:playback_presentation/playback_presentation.dart'
     show PlaybackMediaScope;
-import 'package:player_mpv/media_controls.dart';
 
 import 'account.dart';
 import 'guidecast.dart';
 import 'library.dart';
+import 'media_controls.dart';
 
 void main() {
   try {

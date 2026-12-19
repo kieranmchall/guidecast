@@ -10,10 +10,12 @@ typedef MPRemoteCommandHandlerStatus (^Receiver)(MPRemoteCommandEvent *);
 @property(nonatomic, strong) NSArray *preferredIntervals;
 @property(nonatomic, copy) Receiver receive;
 @property(nonatomic) MPSeekCommandEventType type;
+@property(nonatomic) BOOL reject;
 @end
 @implementation TestCommand
 - (id)addTargetWithHandler:(Receiver)handler {
     assert(self.receive == nil);
+    if (self.reject) return nil;
     self.receive = handler;
     return self;
 }
@@ -52,7 +54,12 @@ int main(void) {
         center.seekForwardCommand = [TestCommand new];
         center.skipBackwardCommand.preferredIntervals = @[@15];
         GCRemoteSession *owner = current = [GCRemoteSession new];
-        [owner start:(id)center info:(id)center send:receive];
+        center.pauseCommand.reject = YES;
+        assert(![owner start:(id)center info:(id)center send:receive]);
+        assert(!center.playCommand.enabled && center.playCommand.receive == nil);
+        assert([center.skipBackwardCommand.preferredIntervals isEqual:@[@15]]);
+        center.pauseCommand.reject = NO;
+        assert([owner start:(id)center info:(id)center send:receive]);
         void *handle = (__bridge_retained void *)owner;
         gc_media_update(handle, false, false);
         assert(center.playbackState == MPNowPlayingPlaybackStatePlaying);

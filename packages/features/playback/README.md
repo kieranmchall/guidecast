@@ -29,7 +29,10 @@ buttons depend on the device. Now Playing shows only Guidecast and playback
 state. It receives no titles or artwork. The registration continues while
 paused and ends when the session stops or access changes. No keyboard
 monitor is installed. The window lifecycle policy determines when a hidden
-window stops playback.
+window stops playback. A Mac registration failure leaves local controls
+active. MC101 identifies an unavailable native binding, MC201 an unavailable
+registration and MC299 an unknown registration failure. Platforms without
+this integration continue using their in-app media keys without a warning.
 
 Run the playback presentation tests on desktop and TV with synthetic events.
 The host's `seek_commands_test.dart` checks actual timestamps and saved

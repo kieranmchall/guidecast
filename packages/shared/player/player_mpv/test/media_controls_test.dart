@@ -18,6 +18,10 @@ void main() {
     return;
   }
 
+  test('all production Mac symbols link without acquiring media keys', () {
+    checkMediaControlLinkage();
+  });
+
   test(
     'Mac remote transport registers, switches capability and releases',
     () async {

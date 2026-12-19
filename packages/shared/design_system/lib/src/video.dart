@@ -516,10 +516,15 @@ class GcTransportBar extends StatelessWidget {
                   // Keep action state (including the painted focus ring) with
                   // its button when a late duration adds or removes seeking.
                   for (final action in actions)
-                    IntrinsicWidth(
-                      key: action.key == null ? null : ValueKey(action.key),
-                      child: action,
-                    ),
+                    // A transport error needs its own line so it cannot split
+                    // the buttons that share horizontal focus traversal.
+                    if (action is GcStatus && action.kind == GcStatusKind.error)
+                      action
+                    else
+                      IntrinsicWidth(
+                        key: action.key == null ? null : ValueKey(action.key),
+                        child: action,
+                      ),
                 ],
               ),
             ),

@@ -4,6 +4,7 @@
 #import <MediaPlayer/MediaPlayer.h>
 #include <stdbool.h>
 
+#define GC_MEDIA_API __attribute__((visibility("default")))
 typedef void (*GCRemoteAction)(int);
 enum {
     GCPlay = 1, GCPause, GCToggle, GCSkipBack, GCSkipForward,
@@ -24,8 +25,9 @@ enum {
 static GCRemoteSession *current;
 
 @implementation GCRemoteSession
-- (void)start:(MPRemoteCommandCenter *)center
+- (BOOL)start:(MPRemoteCommandCenter *)center
          info:(MPNowPlayingInfoCenter *)info send:(GCRemoteAction)send {
+    if (!center || !info) return NO;
     self.send = send;
     self.info = info;
     self.commands = @[center.playCommand, center.pauseCommand,
@@ -63,8 +65,13 @@ static GCRemoteSession *current;
             }
             return MPRemoteCommandHandlerStatusSuccess;
         }];
+        if (!token) {
+            [self stop];
+            return NO;
+        }
         [self.tokens addObject:token];
     }
+    return YES;
 }
 
 - (void)updatePaused:(BOOL)paused seekable:(BOOL)seekable {
@@ -86,8 +93,8 @@ static GCRemoteSession *current;
     @synchronized(self) { self.send = NULL; }
     for (NSUInteger i = 0; i < self.commands.count; ++i) {
         MPRemoteCommand *command = self.commands[i];
-        [command removeTarget:self.tokens[i]];
-        command.enabled = self.enabled[i].boolValue;
+        if (i < self.tokens.count) [command removeTarget:self.tokens[i]];
+        if (i < self.enabled.count) command.enabled = self.enabled[i].boolValue;
     }
     ((MPSkipIntervalCommand *)self.commands[3]).preferredIntervals = self.backIntervals;
     ((MPSkipIntervalCommand *)self.commands[4]).preferredIntervals = self.forwardIntervals;
@@ -101,26 +108,33 @@ static void on_main(dispatch_block_t task) {
     else dispatch_sync(dispatch_get_main_queue(), task);
 }
 
-void *gc_media_open(GCRemoteAction send) {
-    __block GCRemoteSession *owner;
+// Null arguments probe the linked asset without accessing either system center.
+GC_MEDIA_API void *gc_media_open(GCRemoteAction send) {
+    if (!send) return NULL;
+    __block GCRemoteSession *owner = nil;
     on_main(^{
         if (!NSApp) return;
         [current stop];
-        current = owner = [GCRemoteSession new];
-        [owner start:MPRemoteCommandCenter.sharedCommandCenter
-                info:MPNowPlayingInfoCenter.defaultCenter send:send];
+        current = nil;
+        GCRemoteSession *candidate = [GCRemoteSession new];
+        if ([candidate start:MPRemoteCommandCenter.sharedCommandCenter
+                        info:MPNowPlayingInfoCenter.defaultCenter send:send]) {
+            current = owner = candidate;
+        }
     });
     return (__bridge_retained void *)owner;
 }
 
-void gc_media_update(void *handle, bool paused, bool seekable) {
+GC_MEDIA_API void gc_media_update(void *handle, bool paused, bool seekable) {
+    if (!handle) return;
     GCRemoteSession *owner = (__bridge GCRemoteSession *)handle;
     on_main(^{
         if (owner == current) [owner updatePaused:paused seekable:seekable];
     });
 }
 
-void gc_media_close(void *handle) {
+GC_MEDIA_API void gc_media_close(void *handle) {
+    if (!handle) return;
     GCRemoteSession *owner = (__bridge_transfer GCRemoteSession *)handle;
     on_main(^{
         if (owner != current) return;

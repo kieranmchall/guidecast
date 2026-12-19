@@ -131,6 +131,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
 
   final MediaControlsFactory? _media;
   MediaControls? _binding;
+  MediaControlProblem? _registration;
   Object? _owner;
   int? _generation;
   GcSeekController? _timeline;
@@ -141,17 +142,28 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
     _generation = null;
     _binding?.close();
     _binding = null;
+    _registration = null;
     _timeline?.dispose();
     _timeline = null;
   }
 
   void _syncControls(OnDemandProgress progress) {
     final phase = progress.phase;
+    final generation = progress.information?.generation;
+    // Buffering deliberately hides metadata. A missing information object
+    // does not mean a replacement title or a new system media session.
+    if (phase == OnDemandPhase.buffering &&
+        (generation == null || generation == _generation)) {
+      _timeline?.buffering();
+      if (state.phase != OnDemandPhase.buffering) {
+        _binding?.update(state.phase == OnDemandPhase.paused, false);
+      }
+      return;
+    }
     if (phase != OnDemandPhase.playing && phase != OnDemandPhase.paused) {
       _releaseControls();
       return;
     }
-    final generation = progress.information?.generation;
     if (generation != _generation) _releaseControls();
     if (_owner == null) {
       if (!_validate()) return;
@@ -165,23 +177,32 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
       );
       // A late platform callback must fail closed, even when a replacement
       // episode happens to have the same duration, track IDs or title.
-      bool active() => owner == _owner && _validate();
-      _binding = _media?.call((
-        playback: (paused) {
-          if (active()) add(_Playback(paused, owner));
-        },
-        skip: (forward) {
-          if (active()) timeline.tap(forward);
-        },
-        seek: (forward, pressed) {
-          if (!active()) return;
-          if (pressed) {
-            timeline.begin(GcSeekSource.system, forward);
-          } else {
-            timeline.end(GcSeekSource.system, forward);
-          }
-        },
-      ));
+      bool active() =>
+          owner == _owner &&
+          _validate() &&
+          state.phase != OnDemandPhase.buffering;
+      try {
+        _binding = _media?.call((
+          playback: (paused) {
+            if (active()) add(_Playback(paused, owner));
+          },
+          skip: (forward) {
+            if (active()) timeline.tap(forward);
+          },
+          seek: (forward, pressed) {
+            if (!active()) return;
+            if (pressed) {
+              timeline.begin(GcSeekSource.system, forward);
+            } else {
+              timeline.end(GcSeekSource.system, forward);
+            }
+          },
+        ));
+      } on MediaControlProblem catch (problem) {
+        _registration = problem;
+      } catch (_) {
+        _registration = MediaControlProblem.unknown;
+      }
     }
     _timeline!.report(
       position: progress.position,
@@ -366,6 +387,11 @@ Future<void> showOnDemand(
                   onPressed: () => player.add(_Control.startOver),
                 ),
               if (message == null) ...[
+                if (player._registration case final failure?)
+                  GcStatus(
+                    kind: GcStatusKind.error,
+                    message: '${failure.guidance} (${failure.code})',
+                  ),
                 GcButton(
                   key: const ValueKey('pause-playback'),
                   label: phase == OnDemandPhase.paused ? 'Resume' : 'Pause',
