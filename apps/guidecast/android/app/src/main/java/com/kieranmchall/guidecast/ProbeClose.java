@@ -7,7 +7,7 @@ import java.util.function.Consumer;
  */
 final class ProbeClose {
     final long id;
-    private boolean failed, closing;
+    private boolean failed, extractFailed, closing;
     private String outcome;
     private Consumer<String> waiter;
 
@@ -29,12 +29,17 @@ final class ProbeClose {
         failed = true;
     }
 
+    void extractReleaseFailed() {
+        extractFailed = true;
+    }
+
     // Queue a barrier after every codec release, including any earlier unbind
     // during surface replacement. Its callback returns to the platform queue.
     void begin(Consumer<Runnable> enqueueBarrier, Consumer<Runnable> deadline) {
         if (closing) return;
         closing = true;
-        enqueueBarrier.accept(() -> finish(failed ? "CODEC_RELEASE" : "RELEASED"));
+        enqueueBarrier.accept(() -> finish(extractFailed ? "EXTRACT_RELEASE"
+                : failed ? "CODEC_RELEASE" : "RELEASED"));
         if (outcome == null) deadline.accept(() -> finish("CODEC_RELEASE_TIMEOUT"));
     }
 

@@ -125,6 +125,43 @@ void main() {
         });
       });
 
+      for (final error in {
+        'EXTRACT_OPEN': PlayerFailure.source,
+        'EXTRACT_TRACK': PlayerFailure.unsupported,
+        'EXTRACT_SAMPLE': PlayerFailure.decode,
+        'EXTRACT_RELEASE': PlayerFailure.videoOutput,
+      }.entries) {
+        testWidgets(
+          '${error.key} fails before a picture and relinquishes focus',
+          (tester) async {
+            messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
+              commands.add(call.method);
+              if (call.method == 'close') {
+                return error.key == 'EXTRACT_RELEASE' ? error.key : 'RELEASED';
+              }
+              await videoEvent(error.key, call.arguments as int);
+              return true;
+            });
+            await expectLater(
+              player.open(MediaKind.onDemand, _movie),
+              throwsA(error.value),
+            );
+            await tester.pump();
+            expect(
+              events.whereType<PlaybackFailed>().single.failure,
+              error.value,
+            );
+            expect(events.whereType<PositionChanged>(), isEmpty);
+            expect(
+              await fixture.released,
+              error.key == 'EXTRACT_RELEASE' ? _Failure.extractRelease : null,
+            );
+            expect(commands, ['start', 'close']);
+            expect(releases, requests);
+          },
+        );
+      }
+
       testWidgets('submission, one picture and stale renders cannot open', (
         tester,
       ) async {
@@ -319,6 +356,10 @@ void main() {
       'SURFACE_INVALID': _Failure.invalid,
       'BIND_FAILED': _Failure.bind,
       'UNBIND_FAILED': _Failure.unbind,
+      'EXTRACT_OPEN': _Failure.extractOpen,
+      'EXTRACT_TRACK': _Failure.extractTrack,
+      'EXTRACT_SAMPLE': _Failure.extractSample,
+      'EXTRACT_RELEASE': _Failure.extractRelease,
       'CODEC_UNAVAILABLE': _Failure.noCodec,
       'CODEC_OPEN': _Failure.configure,
       'CODEC_INPUT': _Failure.input,
@@ -361,6 +402,7 @@ void main() {
 
     for (final error in {
       'CODEC_RELEASE': _Failure.release,
+      'EXTRACT_RELEASE': _Failure.extractRelease,
       'CODEC_RELEASE_TIMEOUT': _Failure.releaseTimeout,
       'CODEC_DETACHED': _Failure.detached,
       'private marker': _Failure.channel,
@@ -685,6 +727,10 @@ enum _Failure {
   invalid,
   bind,
   unbind,
+  extractOpen,
+  extractTrack,
+  extractSample,
+  extractRelease,
   noCodec,
   configure,
   input,
@@ -751,6 +797,10 @@ final class _Probe {
           'SURFACE_INVALID' => _Failure.invalid,
           'BIND_FAILED' => _Failure.bind,
           'UNBIND_FAILED' => _Failure.unbind,
+          'EXTRACT_OPEN' => _Failure.extractOpen,
+          'EXTRACT_TRACK' => _Failure.extractTrack,
+          'EXTRACT_SAMPLE' => _Failure.extractSample,
+          'EXTRACT_RELEASE' => _Failure.extractRelease,
           'CODEC_UNAVAILABLE' => _Failure.noCodec,
           'CODEC_OPEN' => _Failure.configure,
           'CODEC_INPUT' => _Failure.input,
@@ -796,6 +846,7 @@ final class _Probe {
       if (reply != 'RELEASED') {
         throw switch (reply) {
           'CODEC_RELEASE' => _Failure.release,
+          'EXTRACT_RELEASE' => _Failure.extractRelease,
           'CODEC_RELEASE_TIMEOUT' => _Failure.releaseTimeout,
           'CODEC_DETACHED' => _Failure.detached,
           _ => _Failure.channel,

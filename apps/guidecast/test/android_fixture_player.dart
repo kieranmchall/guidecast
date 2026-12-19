@@ -28,7 +28,9 @@ final class _FixturePlayer extends SessionPlayer {
       if (!tune.active) return;
       failure = reason;
       fail(tune, switch (reason) {
-        _Failure.noCodec => PlayerFailure.unsupported,
+        _Failure.extractOpen => PlayerFailure.source,
+        _Failure.extractTrack || _Failure.noCodec => PlayerFailure.unsupported,
+        _Failure.extractSample ||
         _Failure.configure ||
         _Failure.input ||
         _Failure.output => PlayerFailure.decode,

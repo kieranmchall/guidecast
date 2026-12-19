@@ -90,8 +90,20 @@ targets and delays, including loss before submission, replacement and
 exceptional cleanup. The Flutter tests simulate the platform messages.
 
 Only a debuggable host registers the video probe. It accepts a numeric request
-ID and decodes two generated 160 × 96 VP8 keyframes through Android MediaCodec.
-The synthetic pictures alternate every five frames at ten frames per second.
+ID and opens one generated 478-byte WebM from memory. The codec worker
+uses Android MediaExtractor with a private MediaDataSource. It requires one
+160 × 96 VP8 track with exactly two sync samples at zero and 500 ms.
+It checks both sample sizes and SHA-256 digests against the original
+keyframes before sending either to MediaCodec. The synthetic pictures
+alternate every five frames at ten frames per second.
+
+Unbinding closes the reader immediately. Native reads can copy at most
+the clip size and hold no lock during extraction. The worker releases the
+extractor on every path before any decoding. JVM tests simulate the
+extractor to check short reads, invalid ranges, interrupted access, corrupt
+samples and failed cleanup. Running the integration target on Android
+exercises the platform extractor as well as the codec.
+
 The probe accepts no external bytes, files or URLs. The integration test
 drives it through the same Android playback and media focus guard as the
 app. Run it on an idle test target, since the guard requests audio focus
@@ -113,8 +125,8 @@ callbacks, failure after startup and replacement during release.
 Android sends rendered timestamps to the player as they arrive. These
 callbacks measure delivery to the output surface. They cannot verify
 the composited picture, GPU acceleration, audio sync, sustained performance
-or fallback. The JVM and Flutter tests use
-simulated codec events and platform messages. The normal setup player still
+or fallback. The JVM and Flutter tests use simulated codec events and
+platform messages. The normal setup player still
 refuses playback before requesting any provider media.
 
 The reset test reopens a library with a pending reset, interrupts the first

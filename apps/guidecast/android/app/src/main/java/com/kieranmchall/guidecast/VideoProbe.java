@@ -9,21 +9,11 @@ import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.view.TextureRegistry;
 import java.util.Arrays;
-import java.util.Base64;
 
 /** Debug-only local stream. No input bytes, addresses or audio from the caller. */
 final class VideoProbe implements VideoOutput.Renderer<Surface> {
     private static final int WIDTH = 160, HEIGHT = 96;
     private static final int PERIOD_MS = 100;
-    // Two original solid-colour VP8 keyframes. Generate each with FFmpeg's
-    // lavfi color at 160x96, libvpx, one thread and one frame; omit IVF headers.
-    // RGB values in decimal: (36,84,100) and (119,96,150).
-    private static final byte[][] FRAMES = {
-        Base64.getDecoder().decode(
-            "8AUAnQEqoABgAABHCIWFiIWEiAICAnWqA/gCBpoT4Iaqk13EOqpNdxDqqTXcQ6qk13EOqpNdxBgA/v3a0P/JTX+NuWr/6yv5lfzK/3dg"),
-        Base64.getDecoder().decode(
-            "sAUAnQEqoABgAABHCIWFiIWEiAICAnWqAgZ5lqTnr0ZeI569GXiOevRl4jnr0ZeI569GXiOUAP7yqX/9CT/4JP/gk/dP8ikWLwA=")
-    };
     private final Handler platform = new Handler(Looper.getMainLooper());
     private final MethodChannel channel;
     private VideoOutput<Surface> output;
@@ -73,10 +63,13 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
 
     private final class Binding implements Runnable {
         final VideoDecode decoder;
+        final ProbeSource source = new ProbeSource();
+        final ProbeClose session;
+        byte[][] pictures;
         int frame, ticks;
 
         Binding(Surface surface, Runnable submitted) {
-            ProbeClose session = release;
+            session = release;
             MediaFormat format = MediaFormat.createVideoFormat(
                     MediaFormat.MIMETYPE_VIDEO_VP8, WIDTH, HEIGHT);
             decoder = new VideoDecode(new SurfaceCodec(surface, worker, format),
@@ -100,7 +93,22 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
         @Override
         public void run() {
             if (current != this) return;
-            if (decoder.step(FRAMES[(frame / 5) % 2], (frame + 1L) * PERIOD_MS * 1000)) frame++;
+            if (pictures == null) {
+                pictures = source.extract(new ProbeExtractor());
+                if (pictures == null) {
+                    platform.post(() -> {
+                        if (source.failure == ProbeSource.Failure.EXTRACT_RELEASE) {
+                            session.extractReleaseFailed();
+                        }
+                        if (current != this) return;
+                        channel.invokeMethod(source.failure.name(), session.id);
+                        close();
+                    });
+                    return;
+                }
+                if (current != this) return;
+            }
+            if (decoder.step(pictures[(frame / 5) % 2], (frame + 1L) * PERIOD_MS * 1000)) frame++;
             if (++ticks < 120) {
                 worker.postDelayed(this, PERIOD_MS);
             } else {
@@ -133,6 +141,7 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
         Binding previous = current;
         current = null;
         if (previous != null) {
+            previous.source.close();
             worker.removeCallbacks(previous);
             if (!worker.post(previous.decoder::close)) release.releaseFailed();
         }
