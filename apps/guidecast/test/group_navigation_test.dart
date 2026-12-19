@@ -238,6 +238,7 @@ void main() {
         );
         await capture('settings-narrow');
         for (final label in [
+          'Refresh library',
           'Control hints off',
           'Check full screen',
           'Reset navigation',

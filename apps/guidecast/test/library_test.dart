@@ -207,6 +207,9 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(network.requests, 0);
+        expect(find.text('Refresh library'), findsNothing);
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
         expect(
           find.textContaining('Updated 2026-12-05 19:30 UTC'),
           findsOneWidget,
@@ -215,10 +218,16 @@ void main() {
         await capture('refresh');
         await key(choose);
         expect(network.requests, 3);
-        expect(find.textContaining('Open to retry'), findsOneWidget);
+        expect(find.textContaining('Provider unreachable'), findsOneWidget);
+        for (final section in ['Live TV', 'Movies', 'Series']) {
+          expect(find.text('Retry $section'), findsOneWidget);
+        }
+        await tester.ensureVisible(find.text('Refresh library'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Refresh library'));
         await tester.pumpAndSettle();
         expect(network.requests, 6);
+        await key(LogicalKeyboardKey.escape);
         await tester.tap(find.text('Live TV').first);
         await tester.pumpAndSettle();
         expect(find.text('Saved programme'), findsOneWidget);
@@ -357,9 +366,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Try again'), findsOneWidget);
         await press(choose);
-        expect(find.textContaining('Movies · 4 saved'), findsOneWidget);
-        expect(find.textContaining('Series · Open to retry'), findsOneWidget);
+        expect(find.text('Refresh library'), findsNothing);
         await capture('home');
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Movies · 4 saved'), findsOneWidget);
+        expect(find.textContaining('Series · Login rejected'), findsOneWidget);
+        expect(find.text('Retry Series'), findsOneWidget);
+        await press(LogicalKeyboardKey.escape);
         await press(LogicalKeyboardKey.arrowRight);
         await press(LogicalKeyboardKey.arrowRight);
         await press(choose);

@@ -215,24 +215,43 @@ extension on Shelf {
 String _progress(Shelf shelf, SectionView? view) {
   final total = view?.page?.savedTotal;
   final count = view?.staged;
-  final status = view?.failure != null
-      ? 'Open to retry'
-      : count != null
-      ? (total == null ? 'Importing ($count)' : 'Refreshing ($count)')
-      : total == null
-      ? 'Waiting'
-      : '$total saved';
+  final status = switch (view?.failure) {
+    ImportFailure.denied => 'Login rejected',
+    ImportFailure.unreachable => 'Provider unreachable',
+    ImportFailure.blocked => 'Unsafe connection blocked',
+    ImportFailure.storage => 'Storage unavailable',
+    ImportFailure.unexpectedEmpty => 'Empty update',
+    ImportFailure.malformed => 'Invalid listing',
+    ImportFailure.cancelled => 'Import interrupted',
+    null when count != null =>
+      total == null ? 'Importing ($count)' : 'Refreshing ($count)',
+    null => total == null ? 'Waiting' : '$total saved',
+  };
   final updated = view?.page?.updated ?? 'Never updated';
   return '${shelf.label} · $status · $updated';
 }
 
-class LibraryProgress extends StatelessWidget {
+class LibraryProgress extends StatefulWidget {
   const LibraryProgress({super.key, required this.bloc});
   final CatalogueBloc bloc;
+
+  @override
+  State<LibraryProgress> createState() => _LibraryProgressState();
+}
+
+class _LibraryProgressState extends State<LibraryProgress> {
+  final _refresh = FocusNode();
+
+  @override
+  void dispose() {
+    _refresh.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) =>
       BlocBuilder<CatalogueBloc, LibraryState>(
-        bloc: bloc,
+        bloc: widget.bloc,
         builder: (_, state) {
           final busy = state.values.any((view) => view.staged != null);
           final failed = state.values.any((view) => view.failure != null);
@@ -250,8 +269,20 @@ class LibraryProgress extends StatelessWidget {
               ),
               GcButton(
                 label: 'Refresh library',
-                onPressed: () => bloc.add(RefreshLibrary()),
+                focusNode: _refresh,
+                onPressed: () => widget.bloc.add(RefreshLibrary()),
               ),
+              for (final shelf in Shelf.values)
+                if (state[shelf]?.failure != null)
+                  GcButton(
+                    key: ValueKey(shelf),
+                    label: 'Retry ${shelf.label}',
+                    kind: GcButtonKind.secondary,
+                    onPressed: () {
+                      widget.bloc.add(RetrySection(shelf));
+                      GcFocus.afterLayout(_refresh);
+                    },
+                  ),
             ],
           );
         },
