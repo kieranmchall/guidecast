@@ -48,6 +48,32 @@ The [playback host](../playback/README.md#audio-and-subtitles) can use the
 saved grant for an explicitly requested search with an injected trusted
 adapter. The shipped app has no service integration.
 
+### Receiving a login reply
+
+`OpenSubtitlesLoginResponse` in `account_data/subtitles.dart` consumes one
+pending `NetworkCall`. It has no login fields or means of sending a request.
+Only tests supply replies through a fixture authenticator. The caller must
+establish the source of the reply and supply an independently trusted expiry.
+The consumer accepts at most 24 hours of remaining validity. This local limit
+does not establish a service lifetime. There is no default expiry.
+
+The synthetic contract requires HTTP 200, UTF-8 JSON, integer `status` 200
+and a single bearer token. Content encoding must be absent or `identity`
+so an optional declared length can be checked against the received bytes.
+Optional `user` and `base_url` metadata are discarded. Duplicate grant fields,
+unexpected envelope fields and malformed tokens fail with OS307. The
+repository also rejects a token equal to either sign-in field. This check
+cannot detect embedded or transformed credentials.
+The consumer limits the response to 64 KiB and the wait for headers and body
+to 15 seconds. Cancellation and timeout discard partial or late replies.
+
+HTTP 401 maps to OS305, 403 to OS317 and 429 to OS306. Redirects map to OS309,
+408 and 504 to OS312, other server errors to OS316 and unexpected statuses
+or invalid headers to OS315. These mappings, the payload shape and the source
+of a trusted expiry still need verification against the service. The offline
+tests exercise only the receiving and storage paths. The app has no service
+endpoint, outgoing login implementation or application credentials.
+
 The host test in apps/guidecast/test/subtitle_settings_test.dart exercises
 desktop and TV input, expiry, storage access, cancellation, PIN checks,
 disconnect and full erase. The account suites cover late results, typed

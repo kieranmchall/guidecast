@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:account_domain/subtitles.dart';
+import 'package:network_core/network_core.dart';
 import 'package:vault_core/vault_core.dart';
 
 /// Optional capability for an independently authenticated subtitle account.
@@ -9,6 +12,181 @@ import 'package:vault_core/vault_core.dart';
 abstract interface class SubtitleAuthenticator {
   Future<OpenSubtitlesSession> authenticate(SubtitleLogin login);
   void cancel();
+}
+
+/// Receives a single already pending reply. The caller must establish trust
+/// in the response source and supply an independently verified expiry.
+/// This consumer cannot send a request or receive a sign-in draft.
+final class OpenSubtitlesLoginResponse {
+  OpenSubtitlesLoginResponse(
+    NetworkCall call, {
+    required DateTime expiresAt,
+    required DateTime Function() now,
+    Duration timeout = _maxWait,
+  }) : _call = call {
+    final budget = timeout < _maxWait ? timeout : _maxWait;
+    _deadline = Timer(budget, () => _fail(SubtitleCause.timeout));
+    unawaited(_receive(expiresAt.toUtc(), now, budget));
+  }
+
+  static const _maxWait = Duration(seconds: 15);
+  static const _maxBytes = 64 * 1024;
+  static const _fields = {'status', 'token', 'user', 'base_url'};
+  static final _jsonType = RegExp(
+    r'^application/json(?:[ \t]*;[ \t]*charset=(?:utf-8|"utf-8"))?$',
+    caseSensitive: false,
+  );
+  static final _length = RegExp(r'^[0-9]{1,10}$');
+  static final _bearer = RegExp(r'^[a-zA-Z0-9._~+/-]+=*$');
+
+  NetworkCall? _call;
+  StreamIterator<List<int>>? _body;
+  late final Timer _deadline;
+  final _result = Completer<OpenSubtitlesSession>();
+
+  Future<OpenSubtitlesSession> get result => _result.future;
+
+  void cancel() => _fail(SubtitleCause.cancelled);
+
+  void _fail(SubtitleCause cause) {
+    if (_result.isCompleted) return;
+    _result.completeError(cause);
+    _release();
+  }
+
+  void _release() {
+    _deadline.cancel();
+    try {
+      _body?.cancel().ignore();
+    } catch (_) {
+      // A broken stream must not prevent cancellation of the call.
+    }
+    _body = null;
+    try {
+      _call?.cancel();
+    } catch (_) {
+      // The result is final. Never expose transport cleanup errors.
+    }
+    _call = null;
+  }
+
+  Future<void> _receive(
+    DateTime expiry,
+    DateTime Function() now,
+    Duration budget,
+  ) async {
+    // Also check elapsed time inside the loop. A stream of microtasks can
+    // otherwise delay the deadline timer, even when every chunk is empty.
+    final elapsed = Stopwatch()..start();
+    bool stopped() {
+      if (elapsed.elapsed >= budget) _fail(SubtitleCause.timeout);
+      return _result.isCompleted;
+    }
+
+    try {
+      final reply = await _call!.response;
+      if (stopped()) return;
+      final failure = switch (reply.status) {
+        200 => null,
+        >= 300 && < 400 => SubtitleCause.refused,
+        401 => SubtitleCause.rejected,
+        403 => SubtitleCause.forbidden,
+        408 || 504 => SubtitleCause.timeout,
+        429 => SubtitleCause.limited,
+        >= 500 && < 600 => SubtitleCause.server,
+        _ => SubtitleCause.invalidResponse,
+      };
+      if (failure != null) return _fail(failure);
+      final types = reply.headers['content-type'];
+      if (types.length != 1 || !_jsonType.hasMatch(types.single)) {
+        return _fail(SubtitleCause.invalidResponse);
+      }
+      // Only identity encoding has an unambiguous length after transport.
+      final encodings = reply.headers['content-encoding'];
+      if (encodings.isNotEmpty &&
+          (encodings.length != 1 ||
+              encodings.single.toLowerCase() != 'identity')) {
+        return _fail(SubtitleCause.invalidResponse);
+      }
+      final lengths = reply.headers['content-length'];
+      if (lengths.length > 1 ||
+          lengths.isNotEmpty && !_length.hasMatch(lengths.single)) {
+        return _fail(SubtitleCause.invalidResponse);
+      }
+      final declared = lengths.isEmpty ? null : int.parse(lengths.single);
+      if (declared != null && declared > _maxBytes) {
+        return _fail(SubtitleCause.malformed);
+      }
+      final bytes = BytesBuilder();
+      final body = _body = StreamIterator(reply.bytes);
+      while (await body.moveNext()) {
+        if (stopped()) return;
+        final chunk = body.current;
+        if (chunk.length > _maxBytes - bytes.length ||
+            chunk.any((byte) => byte < 0 || byte > 255)) {
+          return _fail(SubtitleCause.malformed);
+        }
+        bytes.add(chunk);
+      }
+      if (stopped()) return;
+      if (declared != null && bytes.length != declared) {
+        return _fail(SubtitleCause.invalidResponse);
+      }
+      final token = _token(bytes.takeBytes());
+      if (token == null) return _fail(SubtitleCause.malformed);
+      final remaining = expiry.difference(now());
+      if (remaining <= Duration.zero) return _fail(SubtitleCause.expired);
+      if (remaining > const Duration(days: 1)) {
+        return _fail(SubtitleCause.malformed);
+      }
+      if (stopped()) return;
+      _result.complete(OpenSubtitlesSession(token, expiry));
+      _release();
+    } catch (error) {
+      _fail(switch (error) {
+        NetworkFailure.refused => SubtitleCause.refused,
+        NetworkFailure.tls => SubtitleCause.tls,
+        NetworkFailure.offline => SubtitleCause.offline,
+        NetworkFailure.timeout => SubtitleCause.timeout,
+        NetworkFailure.cancelled => SubtitleCause.cancelled,
+        NetworkFailure.closed => SubtitleCause.closed,
+        NetworkFailure.interrupted => SubtitleCause.interrupted,
+        NetworkFailure.invalidResponse => SubtitleCause.invalidResponse,
+        VaultFailure.invalid => SubtitleCause.malformed,
+        _ => SubtitleCause.unknown,
+      });
+    }
+  }
+
+  String? _token(List<int> bytes) {
+    try {
+      // jsonDecode normally keeps the last duplicate. Reject ambiguous
+      // grants, including escaped spellings and shadowed grant fields.
+      final seen = <String>{};
+      final value = jsonDecode(
+        utf8.decode(bytes),
+        reviver: (key, value) {
+          if (key is String && _fields.contains(key) && !seen.add(key)) {
+            throw const FormatException();
+          }
+          return value;
+        },
+      );
+      if (value is! Map<String, dynamic> ||
+          !value.keys.every(_fields.contains) ||
+          value['status'] is! int ||
+          value['status'] != 200 ||
+          value.containsKey('user') && value['user'] is! Map ||
+          value.containsKey('base_url') && value['base_url'] is! String) {
+        return null;
+      }
+      final token = value['token'];
+      return token is String && _bearer.hasMatch(token) ? token : null;
+    } catch (_) {
+      // Both UTF-8 and JSON diagnostics can contain private response bytes.
+      return null;
+    }
+  }
 }
 
 final class StoredSubtitleAccount implements SubtitleAccount {
@@ -88,6 +266,10 @@ final class StoredSubtitleAccount implements SubtitleAccount {
         attempt.future,
       ]);
       if (grant == null || _active != attempt) _fail(SubtitleCause.cancelled);
+      // A returned sign-in field cannot become a stored bearer token.
+      if (grant.token == login.username || grant.token == login.password) {
+        _fail(SubtitleCause.malformed);
+      }
       session = grant;
       if (!session.isValidAt(_now())) _fail(SubtitleCause.expired);
     } on SubtitleCause catch (cause) {
