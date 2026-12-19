@@ -32,7 +32,13 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
             long id = ((Number) call.arguments).longValue();
             if ("start".equals(call.method) && id > 0 && output == null
                     && (release == null || release.reusable())) {
-                release = new ProbeClose(id);
+                release = new ProbeClose(id, (failed, reason) -> platform.post(() -> {
+                    // A replaced surface still belongs to this lease. Never fail a
+                    // distinct lease, even if a caller reuses its numeric ID.
+                    if (release != failed || active != failed.id) return;
+                    channel.invokeMethod(reason, failed.id);
+                    close();
+                }));
                 active = id;
                 output = new VideoOutput<>(this, state -> report(id, state));
                 output.start(() -> new FlutterVideoTexture(registry), WIDTH, HEIGHT);
@@ -72,36 +78,42 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
                     MediaFormat.MIMETYPE_VIDEO_VP8, WIDTH, HEIGHT);
             decoder = new VideoDecode(new SurfaceCodec(surface, worker, format),
                     () -> platform.post(() -> {
-                        if (current == this) submitted.run();
+                        if (current == this && session.healthy()) submitted.run();
                     }),
                     stamp -> platform.post(() -> {
-                        if (current == this) {
+                        if (current == this && session.healthy()) {
                             channel.invokeMethod("RENDERED", Arrays.asList(session.id, stamp));
                         }
                     }),
-                    error -> platform.post(() -> {
-                        // Preserve release failures even after unbind invalidates frame callbacks.
+                    error -> {
                         if (error == VideoDecode.Failure.CODEC_RELEASE) session.releaseFailed();
-                        if (current != this) return;
-                        channel.invokeMethod(error.name(), active);
-                        close();
-                    }));
+                        else reportFailure(error.name());
+                    });
+        }
+
+        private void reportFailure(String reason) {
+            platform.post(() -> {
+                if (current != this || !session.healthy()) return;
+                channel.invokeMethod(reason, session.id);
+                close();
+            });
         }
 
         @Override
         public void run() {
+            if (current == this) session.runBinding(this::pump);
+        }
+
+        private void pump() {
             if (current != this) return;
             if (sequence == null) {
                 byte[][] pictures = source.extract(new ProbeExtractor());
                 if (pictures == null) {
-                    platform.post(() -> {
-                        if (source.failure == ProbeSource.Failure.EXTRACT_RELEASE) {
-                            session.extractReleaseFailed();
-                        }
-                        if (current != this) return;
-                        channel.invokeMethod(source.failure.name(), session.id);
-                        close();
-                    });
+                    if (source.failure == ProbeSource.Failure.EXTRACT_RELEASE) {
+                        session.extractReleaseFailed();
+                    } else {
+                        reportFailure(source.failure.name());
+                    }
                     return;
                 }
                 if (current != this) return;
@@ -109,7 +121,7 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
             }
             if (sequence.pump(decoder)) {
                 platform.post(() -> {
-                    if (current == this) {
+                    if (current == this && session.healthy()) {
                         channel.invokeMethod("ENDED", active);
                         close();
                     }
@@ -142,7 +154,7 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
         if (previous != null) {
             previous.source.close();
             worker.removeCallbacks(previous);
-            if (!worker.post(previous.decoder::close)) release.releaseFailed();
+            if (!worker.post(previous.decoder::close)) previous.session.releaseFailed();
         }
     }
 

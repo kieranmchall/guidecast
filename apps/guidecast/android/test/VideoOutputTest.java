@@ -2,6 +2,7 @@ package com.kieranmchall.guidecast;
 
 import static com.kieranmchall.guidecast.VideoOutput.State.*;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -10,7 +11,7 @@ public final class VideoOutputTest {
         if (!condition) throw new AssertionError();
     }
 
-    private static final class Driver implements VideoOutput.Producer<Object>,
+    private static class Driver implements VideoOutput.Producer<Object>,
             VideoOutput.Renderer<Object> {
         final List<VideoOutput.State> states = new ArrayList<>();
         final VideoOutput<Object> output = new VideoOutput<>(this, states::add);
@@ -49,7 +50,61 @@ public final class VideoOutputTest {
         void start() { output.start(() -> this, 3840, 2160); }
     }
 
+    private static void failedRebind(String expected) {
+        // Unbind enqueues release, then the replacement binding is ready before
+        // the platform thread has processed the old binding's failure.
+        var worker = new ArrayDeque<Runnable>();
+        var platform = new ArrayDeque<Runnable>();
+        List<String> events = new ArrayList<>();
+        List<ProbeClose> owners = new ArrayList<>();
+        ProbeClose session = new ProbeClose(9, (owner, reason) ->
+                platform.add(() -> {
+                    owners.add(owner);
+                    events.add(reason);
+                }));
+        Driver driver = new Driver() {
+            @Override public void unbind() {
+                super.unbind();
+                worker.add(expected.equals("EXTRACT_RELEASE")
+                        ? session::extractReleaseFailed : session::releaseFailed);
+            }
+            @Override public void bind(Object target, Runnable submitted) {
+                super.bind(target, submitted);
+                worker.add(() -> session.runBinding(() -> {
+                    submitted.run();
+                    if (unbinds > 0) events.add("ENDED");
+                }));
+            }
+        };
+        driver.start();
+        worker.remove().run();
+        driver.cleanup.run();
+        driver.available.run();
+        check(worker.size() == 2 && platform.isEmpty());
+        worker.remove().run(); // Retired binding fails.
+        worker.remove().run(); // Queued replacement must not submit or end.
+        check(driver.states.equals(List.of(SUBMITTED, CLEARED)));
+        check(!session.healthy() && !session.reusable() && events.isEmpty());
+        session.releaseFailed(); // A secondary failure cannot replace the first one.
+        check(platform.size() == 1);
+        platform.remove().run();
+        check(events.equals(List.of(expected)) && owners.equals(List.of(session)));
+        driver.output.close();
+        worker.remove().run();
+        check(platform.isEmpty() && driver.releases == 1);
+        session.begin(Runnable::run, ignored -> { throw new AssertionError(); });
+        List<String> replies = new ArrayList<>();
+        session.await(replies::add);
+        check(replies.equals(List.of(expected)) && !session.reusable());
+        // Session identity, not the caller's numeric ID, owns the failure.
+        ProbeClose separate = new ProbeClose(9, (owner, reason) -> { throw new AssertionError(); });
+        separate.runBinding(() -> events.add("SEPARATE"));
+        check(events.equals(List.of(expected, "SEPARATE")) && separate.healthy());
+    }
+
     public static void main(String[] args) {
+        failedRebind("CODEC_RELEASE");
+        failedRebind("EXTRACT_RELEASE");
         Driver first = new Driver();
         first.start();
         first.start();

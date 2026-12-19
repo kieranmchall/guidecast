@@ -230,7 +230,7 @@ public final class VideoDecodeTest {
         for (String outcome : List.of("RELEASED", "CODEC_RELEASE", "EXTRACT_RELEASE",
                 "CODEC_RELEASE_TIMEOUT",
                 "CODEC_DETACHED")) {
-            ProbeClose session = new ProbeClose(9);
+            ProbeClose session = new ProbeClose(9, (owner, reason) -> check(reason.equals(outcome)));
             List<String> replies = new ArrayList<>();
             List<Runnable> barrier = new ArrayList<>(), deadline = new ArrayList<>();
             session.await(replies::add);
@@ -248,7 +248,7 @@ public final class VideoDecodeTest {
             check(session.reusable() == outcome.equals("RELEASED"));
         }
         // Auto-close can finish before the client asks. Never forget its failure.
-        ProbeClose auto = new ProbeClose(10);
+        ProbeClose auto = new ProbeClose(10, (owner, reason) -> check(reason.equals("CODEC_RELEASE")));
         auto.releaseFailed();
         auto.begin(Runnable::run, ignored -> { throw new AssertionError(); });
         List<String> replies = new ArrayList<>();

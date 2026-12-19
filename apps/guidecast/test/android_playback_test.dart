@@ -300,6 +300,42 @@ void main() {
           },
         );
       }
+      for (final error in {
+        'CODEC_RELEASE': _Failure.release,
+        'EXTRACT_RELEASE': _Failure.extractRelease,
+      }.entries) {
+        testWidgets(
+          '${error.key} from a retired binding stops the entire tune',
+          (tester) async {
+            close = () async => error.key;
+            final opening = player.open(MediaKind.onDemand, _movie);
+            await tester.pump();
+            await render(100000);
+            await render(600000);
+            await opening;
+            await videoEvent('CLEARED', id);
+            await videoEvent(error.key, id);
+            await submit();
+            await render(12000000);
+            await videoEvent('ENDED', id);
+            await tester.pump();
+            expect(
+              events.whereType<PlaybackFailed>().single.failure,
+              PlayerFailure.videoOutput,
+            );
+            expect(events.whereType<PositionChanged>(), hasLength(1));
+            expect(
+              events.whereType<PhaseChanged>().map((e) => e.phase),
+              isNot(contains(PlaybackPhase.ended)),
+            );
+            expect(fixture.failure, error.value);
+            expect(await fixture.released, error.value);
+            expect(commands, ['start', 'close']);
+            expect(releases, requests);
+          },
+        );
+      }
+
       for (final result in ['RELEASED', 'CODEC_RELEASE']) {
         testWidgets('replacement waits for native close with $result', (
           tester,

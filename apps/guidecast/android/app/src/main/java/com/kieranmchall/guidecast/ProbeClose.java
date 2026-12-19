@@ -1,22 +1,37 @@
 package com.kieranmchall.guidecast;
 
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-/** One probe session. All methods are platform-thread only. Keep the result
- * for a close request arriving after backgrounding or automatic shutdown.
+/** One probe session. Close and replies belong to the platform thread.
+ * A worker must latch a release failure before the next queued binding runs.
  */
 final class ProbeClose {
     final long id;
-    private boolean failed, extractFailed, closing;
+    private final AtomicReference<String> failure = new AtomicReference<>();
+    private final BiConsumer<ProbeClose, String> notifyFailure;
+    private boolean closing;
     private String outcome;
     private Consumer<String> waiter;
 
-    ProbeClose(long id) {
+    ProbeClose(long id, BiConsumer<ProbeClose, String> notifyFailure) {
         this.id = id;
+        this.notifyFailure = notifyFailure;
+    }
+
+    boolean healthy() {
+        return failure.get() == null;
+    }
+
+    // Called on the serial codec worker, after earlier unbinds have returned.
+    // The platform thread may still be waiting to receive their errors.
+    void runBinding(Runnable work) {
+        if (healthy()) work.run();
     }
 
     boolean reusable() {
-        return "RELEASED".equals(outcome);
+        return healthy() && "RELEASED".equals(outcome);
     }
 
     void await(Consumer<String> reply) {
@@ -26,11 +41,15 @@ final class ProbeClose {
     }
 
     void releaseFailed() {
-        failed = true;
+        fail("CODEC_RELEASE");
     }
 
     void extractReleaseFailed() {
-        extractFailed = true;
+        fail("EXTRACT_RELEASE");
+    }
+
+    private void fail(String reason) {
+        if (failure.compareAndSet(null, reason)) notifyFailure.accept(this, reason);
     }
 
     // Queue a barrier after every codec release, including any earlier unbind
@@ -38,8 +57,10 @@ final class ProbeClose {
     void begin(Consumer<Runnable> enqueueBarrier, Consumer<Runnable> deadline) {
         if (closing) return;
         closing = true;
-        enqueueBarrier.accept(() -> finish(extractFailed ? "EXTRACT_RELEASE"
-                : failed ? "CODEC_RELEASE" : "RELEASED"));
+        enqueueBarrier.accept(() -> {
+            String reason = failure.get();
+            finish(reason == null ? "RELEASED" : reason);
+        });
         if (outcome == null) deadline.accept(() -> finish("CODEC_RELEASE_TIMEOUT"));
     }
 

@@ -126,7 +126,11 @@ both explicit Stop and natural completion at 12 seconds of media time.
 
 The close reply waits for queued codec releases, including those from earlier
 bindings. Release failure, engine detachment and a two-second release timeout
-are separate outcomes. None is a successful teardown.
+are separate outcomes. A failed extractor or codec release on a retired
+surface stops the entire session. The worker records the failure before
+the next binding can start, even if the platform has yet to process the
+failure message. A failed session cannot report natural completion or be
+reused. A different session owns its own release state.
 
 The test-only player opens after two distinct synthetic pictures reach
 the surface. It checks rendered timestamps, one tune and one texture at
