@@ -102,7 +102,7 @@ class GcTimeline extends StatefulWidget {
     this.openPreview,
     this.favourite,
     this.returnToNow,
-    this.returnToGroups,
+    this.shortBack,
     this.canMoveEarlier,
     this.details,
     this.detailsPanel,
@@ -119,7 +119,7 @@ class GcTimeline extends StatefulWidget {
   final GcVideoSurface? preview;
   final ({Key key, VoidCallback open})? openPreview;
   final Widget? favourite;
-  final VoidCallback? returnToNow, returnToGroups, details;
+  final VoidCallback? returnToNow, shortBack, details;
   final String? notice;
   final Widget? detailsPanel;
   @override
@@ -175,7 +175,7 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     } else if (event is KeyUpEvent && _backKey == event.logicalKey) {
       final short = !_held && !event.synthesized;
       _cancelBack();
-      if (short) widget.returnToGroups?.call();
+      if (short) widget.shortBack?.call();
     }
   }
 
@@ -225,7 +225,7 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     final key = event.logicalKey;
     if (_hovered != null) setState(() => _hovered = null);
     if (node.hasPrimaryFocus &&
-        widget.returnToGroups != null &&
+        widget.shortBack != null &&
         (key == LogicalKeyboardKey.arrowLeft ||
             key == LogicalKeyboardKey.escape ||
             key == LogicalKeyboardKey.goBack ||
