@@ -9,6 +9,10 @@ part 'next_episode.dart';
 final class WatchOnDemand {
   WatchOnDemand(this._session);
   final OnDemandSession _session;
+  StreamProblem? get streamProblem => switch (_session) {
+    StreamFailureSource(:final streamProblem) => streamProblem,
+    _ => null,
+  };
   final episodes = EpisodeCountdown();
   Stream<void> get accessChanges => switch (_session) {
     PlaybackAccess(:final accessChanges) => accessChanges,
@@ -115,6 +119,22 @@ final class PlaybackSession {
   AudioFocusProblem? _audioFocusProblem;
   AudioFocusProblem? get audioFocusProblem =>
       _status == LiveStatus.failed ? _audioFocusProblem : null;
+  StreamProblem? _streamProblem;
+  StreamProblem? get streamProblem => switch (_status) {
+    LiveStatus.failed ||
+    LiveStatus.redirectBlocked ||
+    LiveStatus.blocked ||
+    LiveStatus.rejected ||
+    LiveStatus.providerLimit => _streamProblem,
+    _ => null,
+  };
+  LiveReconnectProblem? _reconnectProblem;
+  LiveReconnectProblem? get reconnectProblem =>
+      _status == LiveStatus.failed &&
+          _streamProblem == null &&
+          _audioFocusProblem == null
+      ? _reconnectProblem
+      : null;
   VideoProblem? _videoProblem;
   VideoProblem? get videoProblem =>
       _status == LiveStatus.failed ? _videoProblem : null;
@@ -156,6 +176,7 @@ final class PlaybackSession {
 
   void _deny(LiveAccessFailure failure) {
     _restriction = failure;
+    _streamProblem = null;
     _forgetChannels();
     _finish(LiveStatus.blocked);
   }
@@ -204,8 +225,8 @@ final class PlaybackSession {
   void tune(LiveChannel channel) {
     if (_states.isClosed) return;
     _release();
-    _audioFocusProblem = null;
     _videoProblem = null;
+    _reconnectProblem = null;
     _restriction = null;
     _issues.clear();
     _selection = Object();
@@ -223,24 +244,61 @@ final class PlaybackSession {
       ? _transport.selectTrack(choice)
       : TrackResult.inactive;
 
+  bool get _incompleteLocation =>
+      _streamProblem?.stage == StreamStage.response &&
+      (_streamProblem?.cause == StreamCause.missingRedirect ||
+          _streamProblem?.cause == StreamCause.emptyRedirect);
+
   void retry() {
     if (_status != LiveStatus.failed || _channel == null) return;
+    if (_incompleteLocation &&
+        _streamProblem?.operation == StreamOperation.refresh) {
+      // No target was supplied. Ask the provider for a new live window,
+      // checking access again in _start before opening any source.
+      _attempt = 0;
+      _publish(LiveStatus.loading);
+      _start(liveEdge: true);
+      return;
+    }
+    if (_reconnectProblem != null) {
+      // An explicit retry of the same live selection must also skip the
+      // old window. Only this user action replenishes the retry budget.
+      _attempt = 0;
+      _reconnectProblem = LiveReconnectProblem.providerHostChanged;
+      _publish(LiveStatus.loading);
+      _start();
+      return;
+    }
     if (_videoProblem == null && _audioFocusProblem == null)
       return tune(_channel!);
     // Output setup cannot make an already rejected format playable.
-    _audioFocusProblem = null;
     _videoProblem = null;
     _publish(LiveStatus.loading);
     _start();
   }
 
-  void _start() {
+  void _start({bool liveEdge = false}) {
+    _audioFocusProblem = null;
+    _streamProblem = null;
     if (!_checkAccess()) return;
     final generation = _generation;
+    final recovery = _transport is LiveRecoverySource
+        ? _transport as LiveRecoverySource
+        : null;
+    final reopening =
+        _reconnectProblem == LiveReconnectProblem.providerHostChanged;
+    var established = false;
     void observe(LiveEvent event) {
       if (generation != _generation) return;
+      // Capture the bounded cause before stopping the current transport.
+      if (_transport case StreamFailureSource(:final streamProblem)) {
+        _streamProblem = streamProblem;
+      }
       switch (event) {
         case LiveEvent.playing:
+          established = true;
+          _streamProblem = null;
+          _reconnectProblem = null;
           _issues.clear();
           _timer?.cancel();
           _timer = null;
@@ -251,6 +309,7 @@ final class PlaybackSession {
         case LiveEvent.interrupted:
           _reconnect();
         case LiveEvent.incompatible:
+          _reconnectProblem = null;
           _issues.add(
             _transport.incompatibility ??
                 LiveIncompatibility(
@@ -268,7 +327,29 @@ final class PlaybackSession {
         case LiveEvent.rejected:
           _finish(LiveStatus.rejected);
         case LiveEvent.redirectBlocked:
-          _finish(LiveStatus.redirectBlocked);
+          if (established &&
+              _format == LiveFormat.hls &&
+              recovery?.providerHostChanged == true) {
+            // This eligible rotation uses the live recovery budget (H226).
+            _streamProblem = null;
+            _reconnectProblem = LiveReconnectProblem.providerHostChanged;
+            _reconnect();
+          } else if (reopening && !established) {
+            // The fresh provider response was unsafe. Stop here. Only an
+            // explicit choice can start a new, independently checked tune.
+            _reconnectProblem = LiveReconnectProblem.redirectBlocked;
+            _finish(LiveStatus.failed);
+          } else if (_incompleteLocation &&
+              (!established &&
+                      _streamProblem?.operation == StreamOperation.open ||
+                  established &&
+                      _format == LiveFormat.hls &&
+                      _streamProblem?.operation == StreamOperation.refresh)) {
+            // No automatic attempt, format change or destination reuse.
+            _finish(LiveStatus.failed);
+          } else {
+            _finish(LiveStatus.redirectBlocked);
+          }
         case LiveEvent.providerLimit:
           _finish(LiveStatus.providerLimit);
         case LiveEvent.blocked:
@@ -285,19 +366,21 @@ final class PlaybackSession {
           }
           if (_transport case VideoFailureSource(:final videoProblem)) {
             _videoProblem = videoProblem;
+            if (videoProblem != null) _reconnectProblem = null;
           }
           _finish(LiveStatus.failed);
       }
     }
 
     try {
-      _events = _transport
-          .start(_channel!, _format)
-          .listen(
-            observe,
-            onError: (Object _) => observe(LiveEvent.failed),
-            onDone: () => observe(LiveEvent.interrupted),
-          );
+      final events = (reopening || liveEdge) && recovery != null
+          ? recovery.startAtLiveEdge(_channel!)
+          : _transport.start(_channel!, _format);
+      _events = events.listen(
+        observe,
+        onError: (Object _) => observe(LiveEvent.failed),
+        onDone: () => observe(LiveEvent.interrupted),
+      );
     } catch (_) {
       _finish(LiveStatus.failed);
     }

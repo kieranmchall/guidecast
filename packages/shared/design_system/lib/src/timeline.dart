@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'focus.dart';
 import 'foundations.dart';
+import 'navigation.dart';
 import 'video.dart';
 
 /// One bounded read per viewport. Overflow scrolling remains available
@@ -135,8 +136,11 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
   final _favourite = FocusNode();
 
   Timer? _backTimer;
-  LogicalKeyboardKey? _backKey;
+  GuideBackButton? _backKey;
   bool _held = false;
+  VoidCallback? _removeGroupHandler;
+  FocusNode? _owner;
+  Key? _previewKey;
 
   @override
   void initState() {
@@ -149,7 +153,14 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     if (state != AppLifecycleState.resumed) _cancelBack();
   }
 
+  void _checkOwner() {
+    if (_owner?.hasPrimaryFocus != true) _cancelBack();
+  }
+
   void _cancelBack() {
+    _owner?.removeListener(_checkOwner);
+    _owner = null;
+    _previewKey = null;
     _backTimer?.cancel();
     _backTimer = null;
     _backKey = null;
@@ -168,22 +179,63 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     _backTimer = Timer(guideBackRepeat, _earlier);
   }
 
-  void _back(KeyEvent event) {
+  bool _groupBack(GuideBackButton button, GuidePress press) {
+    if (widget.preview == null ||
+        widget.openPreview == null ||
+        widget.detailsPanel != null)
+      return false;
+    final back = context.findAncestorWidgetOfExactType<GcBack>()?.onBack;
+    if (back == null) return false;
+    _back(button, press, back);
+    return true;
+  }
+
+  void _expand() {
+    final action = widget.openPreview;
+    if (_owner?.hasPrimaryFocus != true ||
+        widget.detailsPanel != null ||
+        widget.preview == null ||
+        action == null ||
+        action.key != _previewKey) {
+      _cancelBack();
+      return;
+    }
+    _held = true;
+    action.open();
+  }
+
+  void _back(
+    GuideBackButton button,
+    GuidePress press,
+    VoidCallback? shortBack,
+  ) {
     // Only a fresh down starts the deadline. Hardware repeats must never
     // accelerate the cadence or turn a cancelled hold into a new press.
-    if (event is KeyDownEvent && _backKey == null && !event.synthesized) {
-      _backKey = event.logicalKey;
-      _backTimer = Timer(guideBackHold, _earlier);
-    } else if (event is KeyUpEvent && _backKey == event.logicalKey) {
-      final short = !_held && !event.synthesized;
+    if (press == GuidePress.down && _backKey == null) {
+      _backKey = button;
+      if (button != GuideBackButton.left && widget.preview != null) {
+        _previewKey = widget.openPreview?.key;
+      }
+      if (_previewKey != null) {
+        _owner = FocusManager.instance.primaryFocus;
+        _owner?.addListener(_checkOwner);
+      }
+      _backTimer = Timer(
+        guideBackHold,
+        _previewKey == null ? _earlier : _expand,
+      );
+    } else if ((press == GuidePress.up || press == GuidePress.cancel) &&
+        _backKey == button) {
+      final short = !_held && press == GuidePress.up;
       _cancelBack();
-      if (short) widget.shortBack?.call();
+      if (short) shortBack?.call();
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _removeGroupHandler?.call();
     _cancelBack();
     _favourite.dispose();
     super.dispose();
@@ -201,6 +253,9 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
   void didChangeDependencies() {
     super.didChangeDependencies();
     MediaQuery.of(context);
+    _removeGroupHandler?.call();
+    _removeGroupHandler = context.listenForGuideBack(_groupBack);
+    if (ModalRoute.isCurrentOf(context) == false) _cancelBack();
     if (_focused) _reveal();
   }
 
@@ -218,21 +273,22 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                 .where((cell) => cell.key == previous.key && !cell.selected)
                 .firstOrNull;
     }
-    if (widget.focusNode != oldWidget.focusNode || widget.detailsPanel != null)
+    if (widget.focusNode != oldWidget.focusNode ||
+        widget.detailsPanel != null ||
+        (_previewKey != null &&
+            (widget.preview == null ||
+                widget.openPreview?.key != _previewKey))) {
       _cancelBack();
+    }
     if (_focused) _reveal();
   }
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     final key = event.logicalKey;
     if (_hovered != null) setState(() => _hovered = null);
-    if (node.hasPrimaryFocus &&
-        widget.shortBack != null &&
-        (key == LogicalKeyboardKey.arrowLeft ||
-            key == LogicalKeyboardKey.escape ||
-            key == LogicalKeyboardKey.goBack ||
-            key == LogicalKeyboardKey.browserBack)) {
-      _back(event);
+    final button = event.guideButton;
+    if (node.hasPrimaryFocus && widget.shortBack != null && button != null) {
+      _back(button, event.guidePress, widget.shortBack);
       return KeyEventResult.handled;
     }
     if (event is KeyUpEvent) return KeyEventResult.ignored;

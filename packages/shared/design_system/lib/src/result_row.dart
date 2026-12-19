@@ -70,9 +70,12 @@ class _ResultRowState extends State<GcResultRow> {
         ? end - position.viewportDimension
         : position.pixels;
     if (target != position.pixels) {
-      _scroll.jumpTo(
-        target.clamp(position.minScrollExtent, position.maxScrollExtent),
+      // Activating the card can unmount this row before the next frame.
+      widget.memory._offset = target.clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
       );
+      _scroll.jumpTo(widget.memory._offset);
     }
   }
 
@@ -112,19 +115,19 @@ class _ResultRowState extends State<GcResultRow> {
     final roles = Roles.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: roles.panelInset,
+      spacing: roles.browseInset,
       children: [
         Semantics(
           header: true,
           child: Text(
             widget.title,
-            style: Theme.of(context).textTheme.titleLarge,
+            style: roles.sectionTitle(Theme.of(context).textTheme),
           ),
         ),
         LayoutBuilder(
           builder: (context, box) {
             final width = widget.posters
-                ? browse.posterWidth
+                ? roles.posterWidth
                 : roles.shelfWidth(
                     context,
                     box.maxWidth,

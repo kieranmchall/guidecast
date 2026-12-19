@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +10,7 @@ import 'foundations.dart';
 import 'layout.dart';
 
 part 'browse.dart';
+part 'poster_image.dart';
 part 'result_row.dart';
 
 /// Native Back uses the route's pop protocol. Escape and remote key events
@@ -67,7 +69,7 @@ class GcNavigationBar extends StatelessWidget {
     final roles = Roles.of(context);
     return Wrap(
       crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: roles.panelInset,
+      spacing: roles.browseInset,
       runSpacing: roles.controlGap,
       children: [
         Row(
@@ -82,7 +84,7 @@ class GcNavigationBar extends StatelessWidget {
             Flexible(
               child: Text(
                 brand,
-                style: Theme.of(context).textTheme.headlineSmall,
+                style: roles.navigationTitle(Theme.of(context).textTheme),
               ),
             ),
           ],
@@ -127,7 +129,7 @@ class GcNavigationItem extends StatelessWidget {
           onPressed: onPressed,
           style: FilledButton.styleFrom(
             padding: EdgeInsets.symmetric(
-              horizontal: roles.panelInset,
+              horizontal: roles.browseInset,
               vertical: roles.controlGap,
             ),
             backgroundColor: selected ? roles.selected : scheme.surface,
@@ -317,13 +319,13 @@ class _ShelfState extends State<GcShelf> {
     final roles = Roles.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: roles.panelInset,
+      spacing: roles.browseInset,
       children: [
         Semantics(
           header: true,
           child: Text(
             widget.title,
-            style: Theme.of(context).textTheme.titleLarge,
+            style: roles.sectionTitle(Theme.of(context).textTheme),
           ),
         ),
         LayoutBuilder(

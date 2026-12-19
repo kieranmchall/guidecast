@@ -13,13 +13,23 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
     this._connect, {
     required DateTime Function() now,
     this.detailedStorageErrors = false,
+    this.commitAccount,
   }) : _now = now;
   // The application host handles typed recovery. Headless account clients
   // keep the existing SignInFailure contract and verifier result vocabulary.
   final bool detailedStorageErrors;
   final CredentialVault _vault;
+  // The installation owner serializes mutations with startup recovery.
+  // Keep network validation and confirmation outside the critical section.
+  final Future<void> Function(Future<void> Function() write)? commitAccount;
+  Future<void> _commit(Future<void> Function() write) =>
+      commitAccount?.call(write) ?? write();
 
   Never _storage(LoginStorageStep step, Object failure) {
+    // Any failed restore must keep a later missing record in recovery.
+    if (step == LoginStorageStep.restore || step == LoginStorageStep.cleanup) {
+      _recovering = true;
+    }
     final cause = switch (failure) {
       VaultFailure.denied => LoginStorageCause.denied,
       VaultFailure.inaccessible => LoginStorageCause.unavailable,
@@ -29,6 +39,10 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
       VaultFailure.closed => LoginStorageCause.closed,
       VaultFailure.cleanupRequired => LoginStorageCause.pending,
       LoginStorageCause() => failure,
+      EditIssue.changed => LoginStorageCause.changed,
+      EditIssue.writeInvalid => LoginStorageCause.invalid,
+      EditIssue.writeDenied => LoginStorageCause.denied,
+      EditIssue.writeFailed => LoginStorageCause.failed,
       LoginVaultIssue() => switch (failure) {
         LoginVaultIssue.channel => LoginStorageCause.channel,
         LoginVaultIssue.reply => LoginStorageCause.reply,
@@ -99,14 +113,9 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
       return true;
     } on LoginVaultIssue catch (error) {
       _retire();
-      _recovering = true;
       _storage(LoginStorageStep.restore, error);
     } on VaultFailure catch (error) {
       _retire();
-      if (error == VaultFailure.denied || error == VaultFailure.inaccessible) {
-        _recovering = true;
-        _storage(LoginStorageStep.restore, error);
-      }
       if (error == VaultFailure.missing) {
         if (_recovering) _storage(LoginStorageStep.restore, error);
         return false;
@@ -115,7 +124,7 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
         // Database deletion precedes vault cleanup. Complete an interrupted
         // vault clear before allowing another login.
         try {
-          await _vault.clear();
+          await _commit(_vault.clear);
           _recovering = false;
         } catch (failure) {
           _storage(LoginStorageStep.cleanup, failure);
@@ -181,15 +190,17 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
       _writing = true;
       try {
         final library = saved == null ? VaultAccount.generate() : saved.library;
-        if (saved == null || saved.password != login.password)
-          await _saveLogin(
-            ProviderCredentials(
-              login.server.toString(),
-              login.username,
-              login.password,
-              library: library,
-            ),
-          );
+        await _commit(() async {
+          if (saved == null || saved.password != login.password)
+            await _saveLogin(
+              ProviderCredentials(
+                login.server.toString(),
+                login.username,
+                login.password,
+                library: library,
+              ),
+            );
+        });
         _active = policy;
         _library = library;
         _recovering = false;
@@ -282,6 +293,28 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
     _connectionInUse = null;
   }
 
+  /// Startup-only full reset. A live account must use the Settings flow.
+  Future<void> resetRecovery(
+    Future<void> Function() clear, {
+    required bool resuming,
+  }) async {
+    if ((!_recovering && !resuming) ||
+        _active != null ||
+        _pending != null ||
+        _writing) {
+      throw SignInFailure.cancelled;
+    }
+    _writing = true;
+    _recovering = true;
+    try {
+      _retire();
+      await clear();
+      _recovering = false;
+    } finally {
+      _writing = false;
+    }
+  }
+
   @override
   Future<void> signOut({
     required void Function() committing,
@@ -290,12 +323,14 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
     if (_writing || _recovering || _active == null) throw EditIssue.cancelled;
     final saved = await _currentLogin();
     if (_writing || saved.library?.id != _library?.id) throw EditIssue.changed;
-    committing();
     _writing = true;
     try {
-      cancel();
-      _retire();
-      await clear();
+      await _commit(() async {
+        committing();
+        cancel();
+        _retire();
+        await clear();
+      });
     } finally {
       _writing = false;
     }
@@ -352,22 +387,24 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
         login.password,
         library: library,
       );
-      committing();
       _writing = true;
       try {
-        if (replace) {
-          _retire();
-          await clear();
-        }
-        if (replace || saved.password != login.password) {
-          try {
-            await _vault.replace(candidate);
-          } on VaultFailure catch (failure) {
-            throw _vaultIssue(failure, writing: true);
-          } catch (_) {
-            throw EditIssue.writeUnknown;
+        await _commit(() async {
+          committing();
+          if (replace) {
+            _retire();
+            await clear();
           }
-        }
+          if (replace || saved.password != login.password) {
+            try {
+              await _vault.replace(candidate);
+            } on VaultFailure catch (failure) {
+              throw _vaultIssue(failure, writing: true);
+            } catch (_) {
+              throw EditIssue.writeUnknown;
+            }
+          }
+        });
         _active = policy;
         _library = library;
         _connectionInUse = activity.$1;

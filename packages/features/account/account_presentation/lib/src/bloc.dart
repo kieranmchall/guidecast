@@ -10,6 +10,11 @@ final class Restore extends AccountIntent {}
 
 final class SignInAgain extends AccountIntent {}
 
+final class _EraseConfirmed extends AccountIntent {
+  _EraseConfirmed(this.expected);
+  final AccountState expected;
+}
+
 final class BackToRecovery extends AccountIntent {}
 
 final class LocalResetCompleted extends AccountIntent {}
@@ -27,7 +32,16 @@ final class _Completed extends AccountIntent {
   final SignInResult result;
 }
 
-enum AccountPhase { opening, recovery, editing, confirming, checking, ready }
+enum AccountPhase {
+  opening,
+  recovery,
+  resetting,
+  blocked,
+  editing,
+  confirming,
+  checking,
+  ready,
+}
 
 enum AccountFocus { address, username, password, submit }
 
@@ -36,6 +50,7 @@ final class AccountState {
     this.phase, {
     this.failure,
     this.storage,
+    this.blocked,
     this.recovering = false,
     this.focus = AccountFocus.address,
   });
@@ -43,6 +58,7 @@ final class AccountState {
   final bool recovering;
   final SignInFailure? failure;
   final LoginStorageError? storage;
+  final ResetBlocked? blocked;
   final AccountFocus focus;
 }
 
@@ -60,6 +76,11 @@ final class FocusField extends AccountEffect {
 
 AccountState _reduce(AccountState current, SignInResult result) {
   return switch (result) {
+    ResetBlocked() => AccountState(
+      AccountPhase.blocked,
+      blocked: result,
+      focus: AccountFocus.submit,
+    ),
     SignedIn() => const AccountState(AccountPhase.ready),
     NeedsSetup() => const AccountState(AccountPhase.editing),
     NeedsConsent() => AccountState(
@@ -111,6 +132,12 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
   Object? _operation;
   bool _closed = false;
 
+  bool get canReset => _signIn.canReset;
+
+  void eraseAfterConfirmation(AccountState expected) {
+    if (!_closed) add(_EraseConfirmed(expected));
+  }
+
   void submit(Login input) {
     if (_closed || state.phase != AccountPhase.editing || _candidate != null)
       return;
@@ -130,6 +157,19 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
   void _handle(AccountIntent intent, Emitter<AccountState> emit) {
     if (_closed) return;
     switch (intent) {
+      case _EraseConfirmed(:final expected):
+        if (!canReset ||
+            _operation != null ||
+            !identical(expected, state) ||
+            (state.phase != AccountPhase.recovery &&
+                state.phase != AccountPhase.blocked) ||
+            state.blocked?.stage == ResetStage.inspect)
+          return;
+        _candidate = null;
+        _origin = null;
+        _recoveryStorage = null;
+        emit(const AccountState(AccountPhase.resetting));
+        _launch(_signIn.eraseAfterConfirmation());
       case SignInAgain():
         if (state.phase != AccountPhase.recovery ||
             state.failure != SignInFailure.accessDenied)
@@ -158,6 +198,11 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
         emit(const AccountState(AccountPhase.editing));
         _effects.add(FocusField(AccountFocus.address));
       case Restore():
+        if (state.blocked?.stage == ResetStage.inspect) {
+          emit(const AccountState(AccountPhase.opening));
+          _launch(_signIn.restore());
+          return;
+        }
         if (_operation != null ||
             !{
               AccountPhase.opening,
@@ -205,7 +250,9 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
           _effects.add(ConfirmHttp(result.origin));
         } else {
           _candidate = null;
-          if (next.failure != null) _effects.add(FocusField(next.focus));
+          if (next.failure != null || next.blocked != null) {
+            _effects.add(FocusField(next.focus));
+          }
         }
     }
   }

@@ -143,6 +143,12 @@ class _Call implements NetworkCall {
       final abort = _abort = Completer<void>();
       final reply = await client._transport.dispatch(request, abort.future);
       if (_finished) return;
+      // The poster loader must see the service's request to wait before
+      // following a redirect, retrying this hop or selecting a rendition.
+      if (poster != null &&
+          (reply.status == 429 || reply.headers['retry-after'].isNotEmpty)) {
+        return _expose(reply);
+      }
       if (const {301, 302, 303, 307, 308}.contains(reply.status)) {
         _stopHop();
         final locations = reply.headers['location'];

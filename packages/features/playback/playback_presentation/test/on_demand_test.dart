@@ -11,7 +11,9 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
-final class _Refusal implements OnDemandSession {
+final class _Refusal implements OnDemandSession, StreamFailureSource {
+  @override
+  StreamProblem? streamProblem;
   _Refusal(this.phase, [this.failure]);
   final ResumeFailure? failure;
   final starts = <bool>[];
@@ -985,6 +987,157 @@ void main() {
       },
     );
     testWidgets(
+      '$platform a rejected range or server failure offers one access-checked action',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: const GcStatus(message: 'Ready'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        for (final (operation, cause, code) in [
+          (StreamOperation.resume, StreamCause.unsatisfiedRange, 'N6326'),
+          (StreamOperation.open, StreamCause.server, 'N1313'),
+          (StreamOperation.resume, StreamCause.server, 'N6313'),
+          (StreamOperation.open, StreamCause.interrupted, 'N1324'),
+          (StreamOperation.resume, StreamCause.interrupted, 'N6324'),
+        ]) {
+          final restart = cause == StreamCause.unsatisfiedRange;
+          for (final relock in [false, true]) {
+            final session = _Refusal(OnDemandPhase.refused)
+              ..streamProblem = StreamProblem(
+                operation,
+                StreamStage.response,
+                cause,
+              );
+            var allowed = true;
+            final closed = showOnDemand(
+              tester.element(find.text('Ready')),
+              WatchOnDemand(session),
+              OnDemandTarget(
+                '42',
+                'Fixture',
+                format: 'mp4',
+                episode: tv
+                    ? (id: '2', title: 'Part', number: 1, season: 1)
+                    : null,
+              ),
+              (_) => const GcStatus(message: 'No picture'),
+              () => allowed,
+            );
+            await tester.pumpAndSettle();
+            expect(find.textContaining('($code)'), findsOneWidget);
+            expect(find.text(restart ? 'Retry' : 'Start over'), findsNothing);
+            expect(
+              find.text(restart ? 'Start over' : 'Retry').hitTestable(),
+              findsOneWidget,
+            );
+            expect(session.starts, [false]);
+            if (!relock)
+              await _capture(
+                tester,
+                restart ? '$platform-unsatisfied' : '$platform-$code',
+              );
+            allowed = !relock;
+            await tester.sendKeyEvent(
+              tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+            );
+            await tester.pumpAndSettle();
+            expect(session.starts, [false, if (!relock) restart]);
+            if (!relock) {
+              await tester.tap(find.text('Exit playback'));
+              await tester.pumpAndSettle();
+            }
+            await closed;
+          }
+        }
+      },
+    );
+    testWidgets(
+      '$platform resume opens the original selection again only on request',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: const GcStatus(message: 'Ready'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        for (final (phase, cause, canRecover) in [
+          (OnDemandPhase.redirectBlocked, StreamCause.missingRedirect, true),
+          (OnDemandPhase.failed, StreamCause.representation, true),
+          (OnDemandPhase.failed, StreamCause.missingValidator, true),
+          (OnDemandPhase.refused, StreamCause.backoff, false),
+          (OnDemandPhase.redirectBlocked, StreamCause.unsafe, false),
+          (OnDemandPhase.redirectBlocked, StreamCause.address, false),
+          (OnDemandPhase.redirectBlocked, StreamCause.tls, false),
+          (OnDemandPhase.refused, StreamCause.rateLimit, false),
+          (OnDemandPhase.refused, StreamCause.denied, false),
+        ]) {
+          final session = _Refusal(phase)
+            ..streamProblem = StreamProblem(
+              StreamOperation.resume,
+              StreamStage.response,
+              cause,
+            );
+          final closed = showOnDemand(
+            tester.element(find.text('Ready')),
+            WatchOnDemand(session),
+            OnDemandTarget(
+              '42',
+              'private-fixture',
+              format: 'mp4',
+              episode: tv
+                  ? (id: '2', title: 'Part', number: 1, season: 1)
+                  : null,
+            ),
+            (_) => const GcStatus(message: 'No picture'),
+            () => true,
+          );
+          await tester.pumpAndSettle();
+          expect(session.starts, [false]);
+          expect(
+            find.textContaining('(${session.streamProblem!.code})'),
+            findsOneWidget,
+          );
+          expect(find.textContaining('private-fixture'), findsNothing);
+          for (final label in ['Retry', 'Start over']) {
+            expect(
+              find.text(label).hitTestable(),
+              canRecover ? findsOneWidget : findsNothing,
+            );
+          }
+          if (canRecover) {
+            if (cause == StreamCause.missingRedirect) {
+              await _capture(tester, '$platform-missing-location');
+            }
+            await tester.sendKeyEvent(
+              tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+            );
+            await tester.pumpAndSettle();
+            expect(session.starts, [false, false]);
+            await tester.tap(find.text('Start over'));
+            await tester.pumpAndSettle();
+            expect(session.starts, [false, false, true]);
+          }
+          await tester.tap(find.text('Exit playback'));
+          await tester.pumpAndSettle();
+          await closed;
+        }
+      },
+    );
+    testWidgets(
       '$platform on-demand failures focus Retry only for recoverable errors',
       (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -1013,9 +1166,10 @@ void main() {
           OnDemandPhase.focusReply: 'Audio focus could not be confirmed. Reopen the app and retry. (FOCUS-REPLY)',
           OnDemandPhase.focusTimeout:
               'Audio focus timed out. Wait a moment and retry. (FOCUS-TIMEOUT)',
-          OnDemandPhase.redirectBlocked: 'Playback blocked by security policy.',
+          OnDemandPhase.redirectBlocked: 'Guidecast couldn’t verify the stream address. Contact your provider. (N0001)',
           OnDemandPhase.rejected: 'Provider login rejected.',
-          OnDemandPhase.refused: 'Server refused playback.',
+          OnDemandPhase.refused:
+              'This stream is unavailable. Check the library later. (N6312)',
           OnDemandPhase.denied: tv
               ? 'Access to this episode is restricted.'
               : 'Access to this movie is restricted.',
@@ -1027,6 +1181,13 @@ void main() {
           OnDemandPhase.cancelled: 'Playback stopped.',
         }.entries) {
           final session = _Refusal(entry.key);
+          if (entry.key == OnDemandPhase.refused) {
+            session.streamProblem = const StreamProblem(
+              StreamOperation.resume,
+              StreamStage.response,
+              StreamCause.unavailable,
+            );
+          }
           final closed = showOnDemand(
             tester.element(find.text('Play')),
             WatchOnDemand(session),
@@ -1049,6 +1210,9 @@ void main() {
           if (entry.key == OnDemandPhase.focusCleanupPending ||
               entry.key == OnDemandPhase.focusCleanupFailed) {
             await _capture(tester, '$platform-${entry.key.name}');
+          }
+          if (entry.key == OnDemandPhase.refused) {
+            await _capture(tester, '$platform-unavailable');
           }
           final recoverable =
               entry.key.audioFocusProblem != null &&

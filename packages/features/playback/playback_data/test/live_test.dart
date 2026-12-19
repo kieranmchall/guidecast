@@ -128,6 +128,69 @@ void main() {
     expect(player.resolutions, isEmpty);
   });
 
+  for (final action in ['retry', 'refresh', 'relock']) {
+    test(
+      'unsaving a hidden live tune never grants a new source after $action',
+      () async {
+        const live = LibraryKind.live;
+        final key = LibraryKey(live, '1');
+        final group = LibraryKey(live, 'a');
+        void publish(String title) {
+          db.beginSection(live)
+            ..stage([
+              GroupRow('a', 'Private group'),
+              ListingRow('1', title, groups: ['a']),
+            ])
+            ..commit();
+        }
+
+        publish('Station');
+        db.changeGroup(group, GroupChange.hide);
+        if (action == 'relock') {
+          db.setProtected(group, enabled: true);
+          db.unlockGroup(group);
+        }
+        db.save(key, enabled: true);
+        final player = ScriptedPlayer();
+        addTearDown(player.dispose);
+        final transport = XtreamLive(player, vault, policy, db);
+        addTearDown(transport.stop);
+        final channel = LiveChannel('1', label: 'Station');
+        final events = StreamIterator(
+          transport.start(channel, LiveFormat.hls).distinct(),
+        );
+        addTearDown(events.cancel);
+        expect(await events.moveNext(), isTrue);
+        expect(events.current, LiveEvent.playing);
+        db.save(key, enabled: false);
+        await Future<void>.delayed(Duration.zero);
+        expect(db.containsListing(key), isFalse);
+        expect(transport.restriction(channel), isNull);
+        expect(
+          transport.restriction(LiveChannel('1', label: 'Station')),
+          LiveAccessFailure.unavailable,
+        );
+        expect(player.commands, ['open']);
+        if (action != 'retry') {
+          if (action == 'refresh') {
+            publish('Renamed');
+          } else {
+            db.relockGroups();
+          }
+          expect(await events.moveNext(), isTrue);
+          expect(events.current, LiveEvent.blocked);
+          expect(player.commands, ['open', 'stop']);
+          expect(transport.restriction(channel), LiveAccessFailure.unavailable);
+        }
+        expect(
+          await transport.start(channel, LiveFormat.hls).first,
+          LiveEvent.blocked,
+        );
+        expect(player.commands, ['open', 'stop']);
+      },
+    );
+  }
+
   test('only a current search result may play a hidden channel and any locked membership revokes it', () async {
     const live = LibraryKind.live;
     final a = LibraryKey(live, 'a'), b = LibraryKey(live, 'b');

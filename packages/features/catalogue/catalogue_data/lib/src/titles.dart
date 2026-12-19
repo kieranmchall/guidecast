@@ -8,6 +8,7 @@ final class _PosterLoad {
   final String path;
   _PosterKey get key => (item.id, item.title, path);
   var stage = PosterStage.original;
+  bool recovering = false;
   final result = Completer<PosterResult?>();
   NetworkCall? call;
   int consumers = 0;
@@ -15,13 +16,20 @@ final class _PosterLoad {
 
 /// Artwork references stay in data. Neither endpoint nor login enters UI state.
 final class XtreamTitles implements TitleRepository {
-  XtreamTitles(this._db, this._network, this._vault, this._policy) {
+  XtreamTitles(
+    this._db,
+    this._network,
+    this._vault,
+    this._policy, {
+    Future<PosterCause?> Function(PosterResult)? checkPoster,
+  }) : _checkPoster = checkPoster {
     _changes = _db.changes.listen((change) {
       if (change == DatabaseChange.groups ||
           change == DatabaseChange.reset ||
           change == DatabaseChange.catalogue) {
         _generation++;
-        if (change != DatabaseChange.groups) _references = Expando<String>();
+        if (change != DatabaseChange.groups)
+          _references = Expando<(String?, ArtworkRejection?)>();
         _clearArt();
       }
     });
@@ -32,24 +40,32 @@ final class XtreamTitles implements TitleRepository {
   final NetworkClient _network;
   final CredentialVault _vault;
   final OriginPolicy _policy;
+  final Future<PosterCause?> Function(PosterResult)? _checkPoster;
   // A long browse can evict the first page's paths while the UI still owns
   // those listings. Associate paths with their projections until released.
-  var _references = Expando<String>();
+  var _references = Expando<(String?, ArtworkRejection?)>();
   // Cache eviction must never revoke another tile's pending read.
   final _art = <_PosterKey, PosterResult>{};
+  // Remember fixed limits independently of the much smaller byte cache.
+  // A recovered card can go straight to the smaller width after eviction.
+  final _sizes =
+      <_PosterKey, ({PosterStage stage, PosterCause cause, bool trySmaller})>{};
   final _loads = <_PosterKey, _PosterLoad>{};
   final _waiting = <_PosterLoad>{};
   int _loading = 0;
   static const _parallel = 8;
   static const _metadataLimit = 512 * 1024;
   static const _posterLimit = 512 * 1024;
-  static final _tmdbOriginal = RegExp(
-    r'^/t/p/original/([a-zA-Z0-9_-]+\.(?:jpe?g|png|webp))$',
+  static final _tmdbPoster = RegExp(
+    r'^/t/p/(original|w500|w780|w1280|w600_and_h900_bestv2)/'
+    r'((?:[a-zA-Z0-9_-]|%20)+\.[a-zA-Z]{3,4})$',
   );
   final _active = <NetworkCall>{};
   bool _closed = false;
-  void _remember(Listing item, String? path) {
-    if (path != null) _references[item] = path;
+  void _remember(Listing item, ListingRow row) {
+    if (row.artwork != null || row.artworkRejection != null) {
+      _references[item] = (row.artwork, row.artworkRejection);
+    }
   }
 
   @override
@@ -128,6 +144,12 @@ final class XtreamTitles implements TitleRepository {
       if (response.status == 401 || response.status == 403) {
         if (artwork != null) throw PosterCause.denied;
         throw ImportFailure.denied;
+      }
+      if (artwork != null &&
+          (response.status == 429 ||
+              response.status == 509 ||
+              response.headers['retry-after'].isNotEmpty)) {
+        throw PosterCause.backoff;
       }
       if (artwork != null &&
           (response.status == 404 || response.status == 410)) {
@@ -286,16 +308,29 @@ final class XtreamTitles implements TitleRepository {
     Listing item, {
     Future<void>? released,
   }) async {
-    final path = _references[item];
-    if (path == null || !visible(item)) return null;
+    final reference = _references[item];
+    if (reference == null || !visible(item)) return null;
+    final (path, rejection) = reference;
+    if (path == null) {
+      return PosterResult.failed(PosterStage.original, switch (rejection) {
+        ArtworkRejection.private => PosterCause.importPrivate,
+        ArtworkRejection.invalid => PosterCause.importInvalid,
+        null => PosterCause.unknown,
+      });
+    }
     final key = (item.id, item.title, path);
     final generation = _generation;
+    final size = _sizes.remove(key);
+    if (size != null) _sizes[key] = size;
     final cached = _art.remove(key);
     if (cached != null) _art[key] = cached;
+    final failure = size != null && !size.trySmaller
+        ? PosterResult.failed(size.stage, size.cause)
+        : null;
     // Recheck access after the asynchronous handoff, including cache hits.
-    final result = await (cached == null
+    final result = await (cached == null && failure == null
         ? _request(item, path, released)
-        : Future.value(cached));
+        : Future.value(cached ?? failure));
     return generation == _generation && visible(item) ? result : null;
   }
 
@@ -334,6 +369,7 @@ final class XtreamTitles implements TitleRepository {
       _cancel(load);
     }
     _art.clear();
+    _sizes.clear();
   }
 
   void _drain() {
@@ -374,26 +410,85 @@ final class XtreamTitles implements TitleRepository {
       }
     }
 
-    // Keep the saved path for identity and access. Only the anonymous request
-    // for an exact TMDB original gets a width, without cropping the image.
+    Future<Uint8List> read(NetworkRequest request) async {
+      if (load.result.isCompleted) throw NetworkFailure.cancelled;
+      final bytes = await _read(load.item, request, artwork: load);
+      final check = _checkPoster;
+      if (bytes.isNotEmpty && check != null) {
+        final failure = await check(PosterResult.loaded(load.stage, bytes));
+        if (failure != null) throw failure;
+      }
+      return bytes;
+    }
+
+    // Validate the stored spelling even on a recovery hit. Never derive a
+    // request from a redirect or treat the account server as an image CDN.
     final original = checked(load.path);
     final uri = original.uri;
-    final key =
+    final match =
         uri.origin != base.origin && uri.origin == 'https://image.tmdb.org'
-        ? _tmdbOriginal.firstMatch(uri.path)?.group(1)
+        ? _tmdbPoster.firstMatch(uri.path)
         : null;
-    if (key != null) {
-      load.stage = PosterStage.thumbnail;
-      final small = checked(uri.replace(path: '/t/p/w500/$key').toString());
+    if (match == null) return read(original);
+    NetworkRequest width(String size) =>
+        checked(uri.replace(path: '/t/p/$size/${match[2]}').toString());
+
+    Future<Uint8List> preferred() async {
+      if (match[1] != 'w500') {
+        load.stage = PosterStage.thumbnail;
+        try {
+          return await read(width('w500'));
+        } on PosterCause catch (failure) {
+          if (failure != PosterCause.missing || load.result.isCompleted)
+            rethrow;
+          load.stage = PosterStage.originalAfterMissing;
+        }
+      }
+      return read(original);
+    }
+
+    final prior = _sizes[load.key];
+    if (prior == null) {
       try {
-        return await _read(load.item, small, artwork: load);
+        return await preferred();
       } on PosterCause catch (failure) {
-        // Only a missing variant can fall back to the bounded original.
-        if (failure != PosterCause.missing || load.result.isCompleted) rethrow;
-        load.stage = PosterStage.originalAfterMissing;
+        if (!failure.sizeLimit || load.result.isCompleted) rethrow;
+        _rememberSize(load, failure, trySmaller: true);
       }
     }
-    return _read(load.item, original, artwork: load);
+    // One smaller rendition, never a larger original after a size refusal.
+    final previous = _sizes[load.key]!;
+    load.recovering = true;
+    load.stage = PosterStage.thumbnail;
+    try {
+      return await read(width('w342'));
+    } on PosterCause catch (failure) {
+      if (failure != PosterCause.missing) rethrow;
+      load.stage = previous.stage;
+      throw previous.cause;
+    }
+  }
+
+  bool _transient(PosterCause cause) => switch (cause) {
+    PosterCause.offline ||
+    PosterCause.timeout ||
+    PosterCause.interrupted ||
+    PosterCause.noAddress ||
+    PosterCause.response => true,
+    _ => false,
+  };
+
+  void _rememberSize(
+    _PosterLoad load,
+    PosterCause cause, {
+    bool trySmaller = false,
+  }) {
+    _sizes[load.key] = (
+      stage: load.stage,
+      cause: cause,
+      trySmaller: trySmaller,
+    );
+    if (_sizes.length > 256) _sizes.remove(_sizes.keys.first);
   }
 
   Future<void> _load(_PosterLoad load) async {
@@ -436,6 +531,13 @@ final class XtreamTitles implements TitleRepository {
         if (result != null && result.bytes != null) {
           _art[load.key] = result;
           if (_art.length > 32) _art.remove(_art.keys.first);
+        }
+        // A refused or invalid smaller rendition is terminal too. A later
+        // remount must not repeat the request or discard the precise cause.
+        final failure = result?.failure;
+        if (failure != null &&
+            (failure.sizeLimit || load.recovering && !_transient(failure))) {
+          _rememberSize(load, failure);
         }
         load.result.complete(result);
       }

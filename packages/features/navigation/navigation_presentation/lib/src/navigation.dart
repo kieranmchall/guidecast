@@ -43,7 +43,7 @@ class GuidecastNavigation extends StatefulWidget {
     this.series,
     this.search,
   });
-  final Widget Function(FocusNode fallback)? home;
+  final Widget Function(FocusNode fallback, void Function() openLive)? home;
   final bool Function()? leaveGuide;
   final Widget? extraGuide, protection, challenge, account, libraryProgress;
   final Widget Function(GroupLibrary library, void Function() done)?
@@ -177,7 +177,10 @@ class _NavigationState extends State<GuidecastNavigation> {
                       : null,
                   body: switch (state.section) {
                     Section.home =>
-                      widget.home?.call(_focus[Anchor.home]!) ??
+                      widget.home?.call(
+                            _focus[Anchor.home]!,
+                            () => _bloc.add(const OpenSection(Section.live)),
+                          ) ??
                           const GcStatus(
                             message: 'Choose a section from the menu to get started.',
                           ),

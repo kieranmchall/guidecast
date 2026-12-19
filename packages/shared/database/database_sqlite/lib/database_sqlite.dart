@@ -330,6 +330,17 @@ void _migrate(Database db) {
   });
 }
 
+// Stable, non-URL tags in the existing nullable column. Previous nulls and
+// validated references read unchanged. Unknown text still requires validation.
+const _invalidArtwork = '!invalid', _privateArtwork = '!private';
+ArtworkRejection? _rejection(Row row) => switch (row['artwork']) {
+  _invalidArtwork => ArtworkRejection.invalid,
+  _privateArtwork => ArtworkRejection.private,
+  _ => null,
+};
+String? _reference(Row row) =>
+    _rejection(row) == null ? row['artwork'] as String? : null;
+
 T _storage<T>(T Function() operation) {
   try {
     return operation();
@@ -1096,7 +1107,11 @@ final class _SqliteStore implements LocalDatabase {
               insert['channels']!.execute([
                 row.id,
                 row.title,
-                row.artwork,
+                switch (row.artworkRejection) {
+                  ArtworkRejection.invalid => _invalidArtwork,
+                  ArtworkRejection.private => _privateArtwork,
+                  null => row.artwork,
+                },
                 row.summary,
                 row.rating,
                 row.year,
@@ -1432,7 +1447,8 @@ final class _SqliteStore implements LocalDatabase {
             entry.key,
             row['title'] as String,
             groups: groups[entry.key] ?? const [],
-            artwork: row['artwork'] as String?,
+            artwork: _reference(row),
+            artworkRejection: _rejection(row),
             summary: row['summary'] as String?,
             rating: row['rating'] as String?,
             year: row['year'] as String?,

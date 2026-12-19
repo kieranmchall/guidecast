@@ -49,12 +49,13 @@ when running the fixture with Flutter. Only post-sign-in screens are captured.
 
 ## Poster diagnostics
 
-Home, Search and group libraries use the same poster loader. Posters and thumbnails can follow up to two safe image redirects. Focus a placeholder to see a failed request’s code. A missing or filtered reference shows the placeholder without a request. A library refresh can replace an outdated reference. It cannot make a blocked destination safe.
+Home, Search and group libraries use the same poster loader. Posters and thumbnails can follow up to two safe image redirects. Focus a placeholder to see a failed request’s code. An absent reference keeps a quiet placeholder. For a rejected reference the importer saves only a fixed reason, so focus can explain it even after restart. Neither case sends a request. A library refresh can replace an outdated reference. It cannot make a blocked destination safe.
 
 The prefix identifies the original poster (`AR1`), a thumbnail (`AR2`) or the original after a missing thumbnail (`AR3`). Before the split below, `AR104` could also indicate a malformed address or any of several safety checks on the original. That code alone cannot identify the cause on an older installation.
 
 | Original poster | Meaning |
 | --- | --- |
+| AR102 | Image download exceeds 512 KiB |
 | AR104 | Safety refusal with no more specific reason |
 | AR119 | Invalid image link |
 | AR120 | Link may contain private data |
@@ -74,6 +75,23 @@ The prefix identifies the original poster (`AR1`), a thumbnail (`AR2`) or the or
 | AR134 | Non-public redirect literal |
 | AR135 | External redirect port blocked |
 | AR136 | Redirect conflicts with provider approval |
+| AR137 | Image link rejected at import |
+| AR138 | Possible private data in an imported link |
+| AR139 | Unsupported content such as video or executable data |
+| AR140 | Animation or multiple frames |
+| AR141 | Width or height exceeds 4096 pixels |
+| AR142 | Image exceeds eight million pixels in total |
+| AR143 | Image service signalled a rate or bandwidth limit or requested a delay |
+
+Older builds reported all three size limits as `AR102` on a saved poster. That code alone cannot tell which limit the image hit. The previous thumbnail rule applied only to exact TMDB `original` paths with certain suffixes. A saved width such as `w780` went straight to the full download. Resizing for the card happens after both the transfer and source size checks.
+
+For existing and freshly imported movies and series, the loader now recognises TMDB `original`, `w780`, `w1280` and `w600_and_h900_bestv2` poster paths and asks for the same key at `w500`. A missing rendition can fall back to the saved link. A saved `w500` is used directly. If the file or source dimensions exceed a limit, the loader tries `w342` once. A missing smaller image retains the size explanation. Denial, backoff, invalid data and safety failures stop recovery. All requests remain anonymous and individually checked. Other sources use their saved link unchanged.
+
+The app checks the image descriptor before decoding a frame. The renderer checks the dimensions again. The queue still runs at most eight loads with a 32-image cache. A separate cache remembers up to 256 size failures, smaller-width selections or terminal recovery failures without storing more image bytes. Changes to groups or the catalogue, reset and session disposal clear both caches. If no usable rendition fits, ask the provider for smaller artwork. Refreshing the same link cannot change the limits.
+
+Movie and series posters allow encoded spaces (%20) within a name. No other escape is accepted. Saved references keep that spelling through the anonymous request, thumbnail fallback and safe redirects. A normal library refresh can recover older discarded artwork. Live logos keep their existing rules.
+
+The new .jpgv, .jpe and .jfif suffixes are candidates for an image request. The app checks the body regardless of the suffix or MIME type. It also supports .bmp with a 40-byte Windows header and uncompressed 24-bit RGB pixels. JPEG, PNG, GIF, WebP and AVIF still require a supported static decoder on the platform. The reader enforces 512 KiB, 4096 pixels per side and eight million source pixels. The decoder must provide one frame fitted within 320 × 480. The [synthetic import fixture](../../../apps/guidecast/test/poster_import_test.dart) exercises generated images, movie and series refresh, SQLite reopen, unsafe destinations, misleading headers and focus on both layouts.
 
 A missing image response (AR101), failed download (AR106), TLS failure (AR109) and decoding error (AR105) retain separate codes. Quote only the code when asking for help.
 
