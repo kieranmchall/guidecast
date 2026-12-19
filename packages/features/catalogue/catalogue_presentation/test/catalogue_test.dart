@@ -16,6 +16,7 @@ class _Repository implements CatalogueRepository {
   bool closed = false;
   bool fault = false;
   int failures = 0;
+  ImportFailure? readError;
   @override
   void cancel() {
     closed = true;
@@ -27,6 +28,7 @@ class _Repository implements CatalogueRepository {
   Stream<void> get changes => events.stream;
   @override
   ListingPage read(Shelf shelf, int offset, int limit, {String? group}) {
+    if (shelf == Shelf.movies && readError != null) throw readError!;
     if (fault && offset > 0) {
       failures++;
       throw ImportFailure.storage;
@@ -41,7 +43,7 @@ class _Repository implements CatalogueRepository {
         (i) => Listing((
           shelf: shelf,
           providerId: (i + 1).toString(),
-        ), 'Listing ${i + 1}'),
+        ), readError == null ? 'Listing ${i + 1}' : 'private-marker'),
       ).skip(offset).take(limit),
       lastSuccess: total == null ? null : created,
     );
@@ -84,6 +86,75 @@ void main() {
     await tester.pumpAndSettle();
     back.requestFocus();
     await tester.pumpAndSettle();
+  }
+
+  for (final tv in [false, true]) {
+    testWidgets('safe refresh guidance and stable codes on tv=$tv', (
+      tester,
+    ) async {
+      const cases = <ImportFailure, (String, bool)>{
+        ImportFailure.denied: (
+          'Can’t use login. Check account access in Settings. (LI101)',
+          false,
+        ),
+        ImportFailure.unreachable: (
+          'Provider unreachable. Check your connection. (LI102)',
+          true,
+        ),
+        ImportFailure.blocked: (
+          'Connection blocked. Check the server in Edit login. (LI103)',
+          false,
+        ),
+        ImportFailure.storage: (
+          'Library unavailable. Check device storage. (LI104)',
+          true,
+        ),
+        ImportFailure.unexpectedEmpty: (
+          'Empty update. Check with your provider. (LI105)',
+          true,
+        ),
+        ImportFailure.malformed: (
+          'Couldn’t read update. Try again later. (LI106)',
+          true,
+        ),
+        ImportFailure.cancelled: (
+          'Update interrupted. Check the library later. (LI107)',
+          false,
+        ),
+      };
+      expect(cases.keys, unorderedEquals(ImportFailure.values));
+      repo = _Repository();
+      repo.totals.addAll({Shelf.movies: 1, Shelf.series: 1});
+      bloc = CatalogueBloc(RefreshCatalogue(ImportCatalogue(repo)))
+        ..add(OpenLibrary());
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: GcPage(
+            title: 'Settings',
+            body: LibraryProgress(bloc: bloc),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final entry in cases.entries) {
+        repo.readError = entry.key;
+        repo.events.add(null);
+        await tester.pumpAndSettle();
+        final (guidance, retry) = entry.value;
+        expect(find.textContaining('Movies · $guidance'), findsOneWidget);
+        expect(find.textContaining('private-marker'), findsNothing);
+        expect(
+          find.text('Retry Movies'),
+          retry ? findsOneWidget : findsNothing,
+        );
+      }
+      expect(repo.runs, isEmpty);
+      await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      unawaited(bloc.close());
+      await tester.pumpAndSettle();
+      expect(repo.closed, isTrue);
+    });
   }
 
   test(

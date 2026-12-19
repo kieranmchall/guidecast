@@ -371,8 +371,13 @@ void main() {
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();
         expect(find.textContaining('Movies · 4 saved'), findsOneWidget);
-        expect(find.textContaining('Series · Login rejected'), findsOneWidget);
-        expect(find.text('Retry Series'), findsOneWidget);
+        expect(
+          find.textContaining(
+            'Series · Can’t use login. Check account access in Settings. (LI101)',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Retry Series'), findsNothing);
         await press(LogicalKeyboardKey.escape);
         await press(LogicalKeyboardKey.arrowRight);
         await press(LogicalKeyboardKey.arrowRight);

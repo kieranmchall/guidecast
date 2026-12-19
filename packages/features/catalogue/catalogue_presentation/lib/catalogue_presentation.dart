@@ -216,13 +216,20 @@ String _progress(Shelf shelf, SectionView? view) {
   final total = view?.page?.savedTotal;
   final count = view?.staged;
   final status = switch (view?.failure) {
-    ImportFailure.denied => 'Login rejected',
-    ImportFailure.unreachable => 'Provider unreachable',
-    ImportFailure.blocked => 'Unsafe connection blocked',
-    ImportFailure.storage => 'Storage unavailable',
-    ImportFailure.unexpectedEmpty => 'Empty update',
-    ImportFailure.malformed => 'Invalid listing',
-    ImportFailure.cancelled => 'Import interrupted',
+    // ImportFailure.denied can also mean that the vault was unavailable.
+    ImportFailure.denied =>
+      'Can’t use login. Check account access in Settings. (LI101)',
+    ImportFailure.unreachable =>
+      'Provider unreachable. Check your connection. (LI102)',
+    ImportFailure.blocked =>
+      'Connection blocked. Check the server in Edit login. (LI103)',
+    ImportFailure.storage =>
+      'Library unavailable. Check device storage. (LI104)',
+    ImportFailure.unexpectedEmpty =>
+      'Empty update. Check with your provider. (LI105)',
+    ImportFailure.malformed => 'Couldn’t read update. Try again later. (LI106)',
+    ImportFailure.cancelled =>
+      'Update interrupted. Check the library later. (LI107)',
     null when count != null =>
       total == null ? 'Importing ($count)' : 'Refreshing ($count)',
     null => total == null ? 'Waiting' : '$total saved',
@@ -273,7 +280,11 @@ class _LibraryProgressState extends State<LibraryProgress> {
                 onPressed: () => widget.bloc.add(RefreshLibrary()),
               ),
               for (final shelf in Shelf.values)
-                if (state[shelf]?.failure != null)
+                if (state[shelf]?.failure
+                    case ImportFailure.unreachable ||
+                        ImportFailure.storage ||
+                        ImportFailure.unexpectedEmpty ||
+                        ImportFailure.malformed)
                   GcButton(
                     key: ValueKey(shelf),
                     label: 'Retry ${shelf.label}',

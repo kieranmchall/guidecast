@@ -145,10 +145,14 @@ void main() {
         expect(db.lastSuccess(LibraryKind.movies), previous);
         await settings();
         expect(
-          find.textContaining('Movies · Provider unreachable'),
+          find.textContaining(
+            'Movies · Provider unreachable. Check your connection. (LI102)',
+          ),
           findsOneWidget,
         );
         expect(find.textContaining('Series · 1 saved'), findsOneWidget);
+        expect(find.textContaining('fixture.invalid'), findsNothing);
+        expect(find.textContaining('synthetic'), findsNothing);
         await capture('failure');
 
         tester.view.physicalSize = const Size(540, 480);
