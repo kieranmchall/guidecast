@@ -78,6 +78,9 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   StreamSubscription<void>? _changes;
   StreamSubscription<ImportProgress>? _work;
 
+  // A later successful read clears only the read error. Another section
+  // publishing must not acknowledge a failed download for this one.
+  final _failedImports = <Shelf, ImportProgress>{};
   final _unreadable = <Shelf>{};
   final _windows = <(Shelf, String?, int), ListingPage>{};
 
@@ -115,15 +118,15 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   }
 
   SectionView _read(Shelf shelf) {
-    final recovering = _unreadable.remove(shelf);
+    _unreadable.remove(shelf);
     _windows.removeWhere((key, _) => key.$1 == shelf);
     final old = state[shelf];
     try {
       final next = _import.first(shelf, _groups[shelf]);
       return (
         page: next,
-        failure: recovering ? null : old?.failure,
-        issue: recovering ? null : old?.issue,
+        failure: _failedImports[shelf]?.failure,
+        issue: _failedImports[shelf]?.issue,
         staged: old?.staged,
       );
     } on ImportIssue catch (issue) {
@@ -168,16 +171,19 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
           issue: issue,
           staged: null,
         );
-      case RetrySection(:final shelf) when _unreadable.contains(shelf):
-        next[shelf] = _read(shelf);
-        if (next[shelf]!.failure == null &&
-            next[shelf]!.page?.savedTotal == null) {
-          _refresh.request(retry: shelf);
-        }
       case RetrySection(:final shelf):
-        if (state[shelf]?.failure == null) return;
+        if (_unreadable.contains(shelf)) {
+          final read = next[shelf] = _read(shelf);
+          if (read.page == null ||
+              (read.failure == null && read.page?.savedTotal != null)) {
+            break;
+          }
+        } else if (state[shelf]?.failure == null) {
+          return;
+        }
+        _failedImports.remove(shelf);
         next[shelf] = (
-          page: state[shelf]?.page,
+          page: next[shelf]?.page,
           failure: null,
           issue: null,
           staged: null,
@@ -185,6 +191,11 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
         _refresh.request(retry: shelf);
       case _Progress(:final progress):
         final shelf = progress.shelf;
+        if (progress.failure == null) {
+          _failedImports.remove(shelf);
+        } else {
+          _failedImports[shelf] = progress;
+        }
         next[shelf] = progress.complete
             ? _read(shelf)
             : (
@@ -402,10 +413,7 @@ String _progress(Shelf shelf, SectionView? view) {
   final total = view?.page?.savedTotal;
   final count = view?.staged;
   final status = switch (view?.failure) {
-    _
-        when view?.issue != null &&
-            (view!.issue!.step == ImportStep.login || total == null) =>
-      _explain(view.issue!),
+    _ when view?.issue != null => _explain(view!.issue!),
     ImportFailure.denied =>
       'Can’t use login. Check account access in Settings. (LI101)',
     ImportFailure.unreachable =>
@@ -630,11 +638,7 @@ class CatalogueList extends StatelessWidget {
                 GcStatus(
                   kind: GcStatusKind.error,
                   message: switch (error) {
-                    _
-                        when view?.issue != null &&
-                            (view!.issue!.step == ImportStep.login ||
-                                page?.savedTotal == null) =>
-                      _explain(view.issue!),
+                    _ when view?.issue != null => _explain(view!.issue!),
                     ImportFailure.denied => 'Your provider refused library access. Check your account in Settings. (LI101)',
                     ImportFailure.unreachable =>
                       'Provider unreachable. Check your connection.',
