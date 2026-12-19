@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 /// A single deadline governs entry information and recalled controls.
 const playbackInactivity = Duration(seconds: 5);
+const playbackPointerInactivity = Duration(seconds: 3);
 const seekFeedback = Duration(seconds: 2);
 const seekHold = Duration(milliseconds: 500);
 const seekRepeat = Duration(milliseconds: 200);

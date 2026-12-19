@@ -362,6 +362,7 @@ Future<void> showOnDemand(
           }
 
           return AspectPlayback(
+            playing: phase == OnDemandPhase.playing,
             playback: message == null ? playback : null,
             systemMedia: player._binding != null,
             aspect: aspect,
@@ -685,6 +686,7 @@ class _BrowserState extends State<LiveBrowser> {
             ValueKey<Object> action(String name) =>
                 ValueKey((name, generation));
             return AspectPlayback(
+              playing: status == LiveStatus.playing,
               aspect: _aspect,
               information: state.information,
               switching: switching,
