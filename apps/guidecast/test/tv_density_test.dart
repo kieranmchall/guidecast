@@ -4,7 +4,6 @@ import 'dart:math' show Random;
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart'
     show FocusManager, FocusNode, Size, ValueKey;
@@ -397,7 +396,7 @@ void main() {
             final manage = find.widgetWithText(GcButton, 'Manage groups');
             final startedOnManage = hasFocus(manage);
             await press(LogicalKeyboardKey.arrowUp);
-            debugPrint(
+            stdout.writeln(
               'Settings Up (seed $seed, text $scale): '
               'started on Manage groups=$startedOnManage, '
               'reached menu=${hasFocus(find.byType(GcNavigationItem))}, '
