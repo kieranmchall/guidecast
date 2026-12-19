@@ -325,6 +325,12 @@ void main() {
       }
 
       final start = await sample('start', startup: true);
+      // A headless Mac has no texture registry. Verify that the picture
+      // really went through the software conversion path under test.
+      expect(
+        video.output,
+        Platform.isMacOS ? VideoOutput.noRegistry : VideoOutput.software,
+      );
       final first = position();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       final partial = await sample('partial');
