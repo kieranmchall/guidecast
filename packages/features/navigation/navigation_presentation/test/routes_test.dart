@@ -10,7 +10,7 @@ void main() {
       final states = <NavigationState>[];
       bloc.requests.listen(requests.add);
       bloc.stream.listen(states.add);
-      bloc.add(const OpenSection(Section.settings, origin: Anchor.settings));
+      bloc.add(const OpenSection(Section.settings));
       for (final action in [
         ActionKind.toggleHints,
         ActionKind.checkDisplay,
@@ -29,7 +29,7 @@ void main() {
       ]);
       expect(states.last.atRoot, isTrue);
       expect(states.last.hints, isTrue);
-      expect(requests, [Anchor.hints, Anchor.settingsDisplay, Anchor.settings]);
+      expect(requests, [Anchor.hints, Anchor.settingsDisplay, Anchor.home]);
     },
   );
 }

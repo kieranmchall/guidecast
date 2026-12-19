@@ -330,6 +330,7 @@ class CatalogueList extends StatelessWidget {
     this.playEpisode,
     this.canPlay,
     this.favourite,
+    this.isFavourite,
     this.statusOnly = false,
     this.footer,
   });
@@ -369,10 +370,10 @@ class CatalogueList extends StatelessWidget {
   final Widget Function(
     String id,
     String title, {
-    required bool compact,
-    void Function()? afterRemoval,
+    required void Function() afterRemoval,
   })?
   favourite;
+  final bool? Function(String id)? isFavourite;
   final bool statusOnly;
   final Widget? footer;
 
@@ -457,9 +458,7 @@ class CatalogueList extends StatelessWidget {
           section: shelf.symbol,
           group: bloc.selectedGroup(shelf),
           header: header,
-          favourite: favourite == null
-              ? null
-              : (id, title) => favourite!(id, title, compact: true),
+          isFavourite: isFavourite,
           feed: _Posters(
             page.total ?? page.items.length,
             (index) {
@@ -569,7 +568,6 @@ class CatalogueList extends StatelessWidget {
     final save = favourite?.call(
       item.id.providerId,
       item.title,
-      compact: false,
       afterRemoval: () => removed = true,
     );
     final play = playMovie;

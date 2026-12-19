@@ -148,39 +148,44 @@ void main() {
               .hasFocus,
           isTrue,
         );
-        for (var i = 0; i < 6; i++) {
-          await key(tester, LogicalKeyboardKey.tab);
-        }
-        final tile = find.byType(GcTile).first;
-        expect(tester.widget<GcTile>(tile).focusNode!.hasFocus, isTrue);
-        final margin = tv ? 48 : 24;
-        expect(tester.getTopLeft(tile).dx, margin);
+        expect(find.byType(GcShelf), findsNothing);
+        expect(find.byType(GcTile), findsNothing);
+        expect(find.text('Check full screen'), findsNothing);
+        final menu = find.byType(GcNavigationItem);
+        expect(menu, findsNWidgets(6));
+        final home = tester.widget<GcNavigationItem>(menu.first).focusNode!;
         final name = large ? '${platform}_large' : platform;
         await expectLater(
           find.byType(GcApp),
           matchesGoldenFile('goldens/$name.png'),
         );
+        await key(tester, LogicalKeyboardKey.tab);
         await key(tester, activate);
         expect(find.text('No channels in your library yet.'), findsOneWidget);
         await key(tester, back);
-        expect(tester.widget<GcTile>(tile).focusNode!.hasFocus, isTrue);
+        expect(home.hasPrimaryFocus, isTrue);
         tester.view.physicalSize = const Size(540, 480);
         await tester.pumpAndSettle();
-        expect(tester.widget<GcTile>(tile).focusNode!.hasFocus, isTrue);
-        expect(tester.getRect(tile).top, greaterThanOrEqualTo(margin));
-        expect(tester.getRect(tile).bottom, lessThanOrEqualTo(480 - margin));
+        expect(home.hasPrimaryFocus, isTrue);
+        final margin = tv ? 48 : 24;
+        expect(tester.getRect(menu.first).top, greaterThanOrEqualTo(margin));
+        expect(
+          tester.getRect(menu.first).bottom,
+          lessThanOrEqualTo(480 - margin),
+        );
       });
     }
     testWidgets('$platform directional controls, modal and full-screen exit', (
       tester,
     ) async {
       await open(tester);
-      await key(tester, LogicalKeyboardKey.arrowDown);
-      expect(
-        tester.widget<GcTile>(find.byType(GcTile).first).focusNode!.hasFocus,
-        isTrue,
-      );
-      await key(tester, LogicalKeyboardKey.arrowRight);
+      final menu = find.byType(GcNavigationItem);
+      final home = tester.widget<GcNavigationItem>(menu.first).focusNode!;
+      for (var i = 1; i < menu.evaluate().length; i++) {
+        await key(tester, LogicalKeyboardKey.arrowRight);
+      }
+      await key(tester, activate);
+      expect(find.text('Control hints off'), findsOneWidget);
       await key(tester, LogicalKeyboardKey.arrowDown);
       await key(tester, activate);
       expect(find.text('Exit full screen'), findsOneWidget);
@@ -189,8 +194,12 @@ void main() {
         matchesGoldenFile('goldens/${platform}_full.png'),
       );
       await key(tester, back);
-      await key(tester, LogicalKeyboardKey.arrowRight);
-      await key(tester, activate);
+      final display = find.widgetWithText(GcButton, 'Check full screen');
+      expect(
+        tester.widget<GcButton>(display).focusNode!.hasPrimaryFocus,
+        isTrue,
+      );
+      await key(tester, LogicalKeyboardKey.arrowUp);
       expect(find.text('Control hints off'), findsOneWidget);
       await key(tester, activate);
       expect(find.text('Control hints on'), findsOneWidget);
@@ -211,10 +220,7 @@ void main() {
       await key(tester, activate);
       expect(find.text('Control hints off'), findsOneWidget);
       await key(tester, back);
-      expect(
-        tester.widget<GcTile>(find.byType(GcTile).last).focusNode!.hasFocus,
-        isTrue,
-      );
+      expect(home.hasPrimaryFocus, isTrue);
     });
   }
 }

@@ -705,6 +705,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             number: episode.number,
           ),
         );
+    FavouriteId favouriteId(Shelf shelf, String id) =>
+        (family: GroupFamily.values.byName(shelf.name), id: id);
     Widget favourite(
       Shelf shelf,
       FocusNode back,
@@ -714,7 +716,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       void Function()? afterRemoval,
     }) => FavouriteAction(
       library: _favourites,
-      item: (family: GroupFamily.values.byName(shelf.name), id: id),
+      item: favouriteId(shelf, id),
       title: title,
       compact: compact,
       onRemoved: () {
@@ -731,14 +733,17 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       shelf: shelf,
       back: back,
       allowed: allowed,
-      favourite: (id, title, {required compact, afterRemoval}) => favourite(
-        shelf,
-        back,
-        id,
-        title,
-        compact: compact,
-        afterRemoval: afterRemoval,
-      ),
+      // The catalogue observes the same commits as the favourites store.
+      // Read only the visible posters when their listing page is rebuilt.
+      isFavourite: (id) {
+        try {
+          return _favourites.saved(favouriteId(shelf, id));
+        } on FavouriteFailure {
+          return null;
+        }
+      },
+      favourite: (id, title, {required afterRemoval}) =>
+          favourite(shelf, back, id, title, afterRemoval: afterRemoval),
       viewingActions: (item, episode, focus, allowed, play) => ViewingActions(
         history: _history,
         id: (listing: item.id.providerId, episode: episode?.id.providerId),
@@ -853,7 +858,6 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       builder: (challenge) => GuidecastNavigation(
         challenge: challenge,
         protection: _settings(protection),
-        status: LibraryProgress(bloc: bloc),
         extraGuide: ExtraGuideSettings(bloc: _extra!),
         leaveGuide: () {
           if (_navigation.back()) return true;
@@ -911,11 +915,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           back: back,
           open: (context, hit) => openLocal(context, hit, field),
         ),
-        home: (fallback, shortcuts) => HomeShelves(
+        home: (fallback) => HomeShelves(
           feed: _home,
           poster: (card) => loadPoster(homeDestination(card)),
           fallback: fallback,
-          shortcuts: shortcuts,
+          status: LibraryProgress(bloc: bloc),
           open: (context, card) => openLocal(
             context,
             homeDestination(card),
