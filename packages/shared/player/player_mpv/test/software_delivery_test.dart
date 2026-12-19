@@ -1,14 +1,19 @@
+import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_mpv/player_mpv.dart';
 import 'package:player_mpv/src/engine.dart'
-    show SoftwareDelivery, framesFor, completeFor;
+    show SoftwareDelivery, framesFor, completeFor, validFor;
 
 import 'fixtures.dart';
 
 void main() {
+  final nativeOutput = Platform.isMacOS
+      ? VideoOutput.noRegistry
+      : VideoOutput.software;
   test(
     'only the current conversion can fail the display and never reopens media',
     () async {
@@ -56,13 +61,66 @@ void main() {
       }
       expect(pixels, hasLength(3));
       expect(failures.single.generation, generation);
-      expect(failures.single.failure, PlayerFailure.videoDraw);
+      expect(failures.single.failure, PlayerFailure.videoConversion);
       expect(failures.single.unsupported, isNull);
       expect(failures.single.seekFailure, isNull);
-      expect(diagnostics.output?.code, 'VIDEO-DRAW');
+      expect(diagnostics.output, nativeOutput);
       expect(opens, 1);
     },
   );
+
+  test('seek invalidates cached pixels and a paused replay failure survives another display leaving', () async {
+    final fixtures = Fixtures();
+    await fixtures.start();
+    addTearDown(fixtures.close);
+    final diagnostics = MpvDiagnostics();
+    final player = createMpvPlayer(
+      fixtures.policy,
+      silent: true,
+      diagnostics: diagnostics,
+    );
+    addTearDown(player.dispose);
+    const limit = Duration(seconds: 5);
+    final source = fixtures.source('/movie.mp4', StreamFormat.mp4);
+    final failures = <PlaybackFailed>[];
+    final events = player.events.listen((event) {
+      if (event is PlaybackFailed) failures.add(event);
+    });
+    addTearDown(events.cancel);
+    await player.open(MediaKind.onDemand, source);
+    final old = (await framesFor(
+      player,
+    ).firstWhere((f) => f?.rgba != null).timeout(limit))!.rgba!;
+    expect(validFor(player, old), isTrue);
+    player.seek(const Duration(seconds: 2));
+    expect(validFor(player, old), isFalse);
+    final replay = await framesFor(player, display: true).first.timeout(limit);
+    expect(replay?.rgba, isNot(same(old)));
+    completeFor(player, old, failed: true);
+    await framesFor(player).firstWhere((f) => f?.rgba != null).timeout(limit);
+    final paused = player.events.firstWhere(
+      (e) => e is PhaseChanged && e.phase == PlaybackPhase.paused,
+    );
+    player.pause(true);
+    await paused.timeout(limit);
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(failures, isEmpty);
+    final a = StreamIterator(framesFor(player, display: true));
+    final b = StreamIterator(framesFor(player, display: true));
+    addTearDown(a.cancel);
+    addTearDown(b.cancel);
+    expect(await a.moveNext().timeout(limit), isTrue);
+    expect(await b.moveNext().timeout(limit), isTrue);
+    final current = a.current!.rgba!;
+    expect(b.current?.rgba, same(current));
+    expect(validFor(player, current), isTrue);
+    await a.cancel();
+    completeFor(player, current, failed: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(failures.single.failure, PlayerFailure.videoConversion);
+    expect(validFor(player, current), isFalse);
+    expect(diagnostics.output, nativeOutput);
+  });
 
   final first = Uint8List(4);
   final next = Uint8List(4);

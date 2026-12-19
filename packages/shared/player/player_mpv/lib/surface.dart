@@ -9,9 +9,13 @@ final class _Feed implements GcVideoComposer, GcSoftwareVideoFeed {
   _Feed(this.player);
   final PlayerEngine player;
   @override
-  void Function(Uint8List, {required bool failed}) get complete =>
-      (pixels, {required failed}) =>
-          completeFor(player, pixels, failed: failed);
+  bool Function(Uint8List) get valid =>
+      (pixels) => validFor(player, pixels);
+  @override
+  void Function(Uint8List, GcVideoConversion) get complete => (pixels, result) {
+    if (result == GcVideoConversion.cancelled) return;
+    completeFor(player, pixels, failed: result == GcVideoConversion.failed);
+  };
   @override
   void compose(GcPictureShape shape) => composeFor(player, shape.ratio);
   @override

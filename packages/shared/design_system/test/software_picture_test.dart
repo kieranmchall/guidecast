@@ -16,11 +16,14 @@ class _Feed implements GcSoftwareVideoFeed {
   Stream<_Frame?> get frames => controller.stream;
 
   @override
-  void Function(Uint8List, {required bool failed}) get complete =>
-      (pixels, {required failed}) {
-        released.add(pixels);
-        if (failed) errors.add(pixels);
-      };
+  bool Function(Uint8List) get valid =>
+      (pixels) => !invalid.contains(pixels);
+  final invalid = <Uint8List>{};
+  @override
+  void Function(Uint8List, GcVideoConversion) get complete => (pixels, result) {
+    released.add(pixels);
+    if (result == GcVideoConversion.failed) errors.add(pixels);
+  };
 
   Uint8List send(int width, {bool malformed = false}) {
     final pixels = Uint8List(malformed ? 0 : width * 4);
@@ -69,6 +72,24 @@ void main() {
       expect(feed.errors, isEmpty);
       expect(first, 1);
       expect(tester.widget<RawImage>(find.byType(RawImage)).image?.width, 3);
+    },
+  );
+
+  testWidgets(
+    'seek discards pending and queued pictures but keeps the last painted frame',
+    (tester) async {
+      await tester.pumpWidget(GcApp(home: GcVideoPicture(feed: feed)));
+      feed.send(1);
+      await _wait(tester, feed, 1);
+      final pending = feed.send(2);
+      final queued = feed.send(3);
+      feed.invalid.addAll([pending, queued]);
+      await _wait(tester, feed, 3);
+      expect(tester.widget<RawImage>(find.byType(RawImage)).image?.width, 1);
+      feed.send(4);
+      await _wait(tester, feed, 4);
+      expect(tester.widget<RawImage>(find.byType(RawImage)).image?.width, 4);
+      expect(feed.errors, isEmpty);
     },
   );
 

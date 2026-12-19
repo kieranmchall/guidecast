@@ -57,4 +57,5 @@ export 'src/video.dart'
         GcVideoPicture,
         GcVideoComposer,
         GcVideoFeed,
-        GcSoftwareVideoFeed;
+        GcSoftwareVideoFeed,
+        GcVideoConversion;

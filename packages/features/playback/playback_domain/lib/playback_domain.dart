@@ -64,6 +64,7 @@ enum VideoProblem {
   videoRenderer('VIDEO-RENDERER'),
   videoSurface('VIDEO-SURFACE'),
   videoDraw('VIDEO-DRAW'),
+  videoConversion('VIDEO-CONVERSION'),
   videoOutput('VIDEO-OUTPUT');
 
   const VideoProblem(this.code);
@@ -88,6 +89,7 @@ enum OnDemandPhase {
   videoRenderer(VideoProblem.videoRenderer),
   videoSurface(VideoProblem.videoSurface),
   videoDraw(VideoProblem.videoDraw),
+  videoConversion(VideoProblem.videoConversion),
   videoOutput(VideoProblem.videoOutput),
   ended;
 
@@ -138,6 +140,7 @@ enum TrackResult {
   videoSurface('TRACK-120'),
   videoDraw('TRACK-121'),
   videoOutput('TRACK-122'),
+  videoConversion('TRACK-123'),
   unknown('TRACK-199');
 
   const TrackResult(this.code);

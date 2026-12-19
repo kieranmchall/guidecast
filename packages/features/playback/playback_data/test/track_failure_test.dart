@@ -98,6 +98,7 @@ void main() {
       PlayerFailure.videoSurface: 'TRACK-120',
       PlayerFailure.videoDraw: 'TRACK-121',
       PlayerFailure.videoOutput: 'TRACK-122',
+      PlayerFailure.videoConversion: 'TRACK-123',
       StateError(marker): 'TRACK-199',
     };
     expect(

@@ -270,19 +270,24 @@ abstract interface class GcVideoFeed {
   get frames;
 }
 
+enum GcVideoConversion { presented, cancelled, failed }
+
 /// Optional feedback for a software renderer. Acknowledge the exact buffer
 /// once the picture has converted, replaced or abandoned it.
 abstract interface class GcSoftwareVideoFeed implements GcVideoFeed {
-  void Function(Uint8List, {required bool failed}) get complete;
+  bool Function(Uint8List) get valid;
+  void Function(Uint8List, GcVideoConversion) get complete;
 }
 
 final class _SoftwarePicture {
-  _SoftwarePicture(this.pixels, this.columns, this.rows, this.complete);
+  _SoftwarePicture(this.pixels, this.columns, this.rows, this.feed);
   final Uint8List pixels;
   final int columns, rows;
-  final void Function(Uint8List, {required bool failed})? complete;
+  final GcSoftwareVideoFeed? feed;
+  bool get valid => feed?.valid(pixels) ?? true;
 
-  void release({bool failed = false}) => complete?.call(pixels, failed: failed);
+  void release([GcVideoConversion result = GcVideoConversion.cancelled]) =>
+      feed?.complete(pixels, result);
 
   // Use the same raw RGBA conversion as decodeImageFromPixels, but observe
   // its Future so an unsuccessful conversion cannot leave the feed waiting.
@@ -464,12 +469,12 @@ final class _PictureState extends State<GcVideoPicture> {
         frame.rgba!,
         frame.columns,
         frame.rows,
-        feed is GcSoftwareVideoFeed ? feed.complete : null,
+        feed is GcSoftwareVideoFeed ? feed : null,
       );
       if (_decoding != null) {
         // A paused resize or caption change may be the final redraw.
         // Keep only the latest replacement from a paced software feed.
-        if (picture.complete != null) {
+        if (picture.feed != null && picture.valid) {
           _queued?.release();
           _queued = picture;
         }
@@ -481,16 +486,17 @@ final class _PictureState extends State<GcVideoPicture> {
 
   Future<void> _decode(_SoftwarePicture picture) async {
     _decoding = picture;
-    var failed = false;
+    var result = GcVideoConversion.cancelled;
     try {
+      if (!picture.valid) return;
       final ui.Image image;
       try {
         image = await picture.convert();
       } catch (_) {
-        if (picture.complete == null) rethrow;
-        if (mounted && picture == _decoding) {
+        if (picture.feed == null) rethrow;
+        if (mounted && picture == _decoding && picture.valid) {
           // Report only the failed buffer. Never pass raw decoder errors.
-          failed = true;
+          result = GcVideoConversion.failed;
           setState(() {
             _texture = null;
             _image?.dispose();
@@ -499,7 +505,7 @@ final class _PictureState extends State<GcVideoPicture> {
         }
         return;
       }
-      if (!mounted || picture != _decoding) {
+      if (!mounted || picture != _decoding || !picture.valid) {
         image.dispose();
         return;
       }
@@ -511,12 +517,13 @@ final class _PictureState extends State<GcVideoPicture> {
         _image?.dispose();
         _image = image;
       });
+      result = GcVideoConversion.presented;
       if (resized) _place();
       if (first) widget.onFirstImage?.call();
     } finally {
       if (picture == _decoding) {
         _decoding = null;
-        picture.release(failed: failed);
+        picture.release(result);
         final next = _queued;
         _queued = null;
         if (next != null) unawaited(_decode(next));
