@@ -113,6 +113,33 @@ abstract final class GcFrame {
 /// After a state change the target control may still be disabled until
 /// Flutter has built its next frame.
 abstract final class GcFocus {
+  /// Allow a separate Up press at the top of a page menu to reach its tab.
+  static Widget pageMenu({required FocusNode tab, required Widget child}) =>
+      ListFocus.column(upToTab: tab, child: child);
+
+  /// Down from the active tab enters the menu's first action even when
+  /// another column is closer to the tab on screen.
+  static Widget menuHeader({
+    required FocusNode tab,
+    required FocusNode? firstAction,
+    required Widget child,
+  }) => Focus(
+    canRequestFocus: false,
+    onKeyEvent: (_, event) {
+      if (event is! KeyDownEvent ||
+          event.logicalKey != LogicalKeyboardKey.arrowDown ||
+          !tab.hasPrimaryFocus ||
+          firstAction?.context == null ||
+          !firstAction!.canRequestFocus) {
+        return KeyEventResult.ignored;
+      }
+      firstAction.requestFocus();
+      firstAction.context?.findRenderObject()?.showOnScreen();
+      return KeyEventResult.handled;
+    },
+    child: child,
+  );
+
   /// Recheck any transient condition immediately before dispatching focus.
   static void afterLayout(FocusNode node, {bool Function()? when}) {
     GcFrame.afterLayout(() {
@@ -135,15 +162,18 @@ abstract final class GcFocus {
 class ListFocus extends StatelessWidget {
   const ListFocus.row({super.key, required this.child})
     : _horizontal = true,
+      upToTab = null,
       downToAction = false,
       formActions = false;
   const ListFocus.column({
     super.key,
     required this.child,
+    this.upToTab,
     this.formActions = false,
     this.downToAction = false,
   }) : _horizontal = false;
   final bool _horizontal;
+  final FocusNode? upToTab;
   final bool formActions;
   final bool downToAction;
   final Widget child;
@@ -216,6 +246,15 @@ class ListFocus extends StatelessWidget {
     if (target != null) {
       target.requestFocus();
       target.context?.findRenderObject()?.showOnScreen();
+    } else if (backward && event is KeyDownEvent && upToTab != null) {
+      final tab = upToTab!;
+      final header = tab.context;
+      if (header != null && tab.canRequestFocus) {
+        tab.requestFocus();
+        // Reveal the whole header, including any rows above the active tab.
+        final page = Scrollable.maybeOf(header, axis: Axis.vertical)?.position;
+        if (page != null) page.jumpTo(page.minScrollExtent);
+      }
     } else if (formActions &&
         downToAction &&
         !backward &&
