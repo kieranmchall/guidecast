@@ -7,6 +7,7 @@ import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
 part 'resume_tracks.dart';
+part 'stream_problem.dart';
 
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
@@ -491,7 +492,18 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
 
 /// Borrows the host's one engine. Never save an address between attempts.
 final class XtreamLive
-    implements LiveTransport, VideoFailureSource, LiveAccess {
+    implements
+        LiveTransport,
+        VideoFailureSource,
+        LiveAccess,
+        StreamFailureSource,
+        LiveRecoverySource {
+  StreamProblem? _streamProblem;
+  @override
+  StreamProblem? get streamProblem => _streamProblem;
+  bool _providerHostChanged = false;
+  @override
+  bool get providerHostChanged => _providerHostChanged;
   VideoProblem? _videoProblem;
   @override
   VideoProblem? get videoProblem => _videoProblem;
@@ -573,14 +585,26 @@ final class XtreamLive
   LiveAccessFailure? get accessFailure => _accessFailure;
 
   @override
-  Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
+  Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) =>
+      _start(channel, format, liveEdge: false);
+
+  @override
+  Stream<LiveEvent> startAtLiveEdge(LiveChannel channel) =>
+      _start(channel, LiveFormat.hls, liveEdge: true);
+
+  Stream<LiveEvent> _start(
+    LiveChannel channel,
+    LiveFormat format, {
+    required bool liveEdge,
+  }) {
     stop();
     final events = _events = StreamController<LiveEvent>();
     int? generation;
     var playing = false, started = false;
     Tune? opening;
-    void failed(Object error, UnsupportedMedia? detail) {
+    void failed(Object error, UnsupportedMedia? detail, InputProblem? issue) {
       if (events.isClosed) return;
+      _streamProblem = _problem(issue);
       final event = _failure(error);
       _incompatibility = event == LiveEvent.incompatible
           ? _incompatible(format, detail, started)
@@ -613,8 +637,15 @@ final class XtreamLive
     _subscription = _engine.events.listen((event) {
       if (events.isClosed || event.generation != generation) return;
       switch (event) {
+        case PlaybackFailed(
+              failure: PlayerFailure.redirectBlocked,
+              liveRefresh: LiveRefreshFailure.providerHostChanged,
+            )
+            when interactive && started && format == LiveFormat.hls:
+          _providerHostChanged = true;
+          failed(event.failure, event.unsupported, event.inputProblem);
         case PlaybackFailed(:final failure, :final unsupported):
-          failed(failure, unsupported);
+          failed(failure, unsupported, event.inputProblem);
         case TracksChanged():
           final tracks = _tracks = _TrackBinding(
             event,
@@ -690,6 +721,7 @@ final class XtreamLive
             uri,
             hls ? StreamFormat.hls : StreamFormat.transportStream,
             outputRetryKey: _outputKey(channel),
+            liveEdge: liveEdge,
             permitsHandoff: !interactive
                 ? null
                 : (target) {
@@ -710,7 +742,7 @@ final class XtreamLive
           if (permitted()) events.add(LiveEvent.playing);
         }
       } catch (error) {
-        failed(error, opening?.unsupported);
+        failed(error, opening?.unsupported, opening?.inputProblem);
       }
     }
 
@@ -794,6 +826,8 @@ final class XtreamLive
 
   @override
   void stop() {
+    _streamProblem = null;
+    _providerHostChanged = false;
     _accessFailure = null;
     _release();
   }

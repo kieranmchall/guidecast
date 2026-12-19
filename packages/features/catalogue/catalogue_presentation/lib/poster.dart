@@ -1,5 +1,22 @@
 part of 'catalogue_presentation.dart';
 
+PosterCause _decodeCause(GcPosterFailure? failure) => switch (failure) {
+  GcPosterFailure.animated => PosterCause.animatedImage,
+  GcPosterFailure.dimensionLimit => PosterCause.dimensionLimit,
+  GcPosterFailure.pixelLimit => PosterCause.pixelLimit,
+  GcPosterFailure.malformed || null => PosterCause.corrupt,
+};
+
+/// Allow the shared download queue to recover an oversized image before
+/// handing it to a card. Reject malformed envelopes before native inspection.
+Future<PosterCause?> posterSizeFailure(PosterResult poster) async {
+  final failure = poster.displayFailure;
+  if (failure != null) return failure;
+  final GcPosterArtwork artwork = (bytes: poster.bytes, explainFailure: null);
+  final size = await artwork.inspectSize();
+  return size == null ? null : _decodeCause(size);
+}
+
 /// The same bounded explanation for grid, Home and Search. The image widget
 /// can also report a decode failure without forwarding the decoder error.
 GcPosterArtwork? posterArtwork(PosterResult? result) {
@@ -9,17 +26,17 @@ GcPosterArtwork? posterArtwork(PosterResult? result) {
   return (
     bytes: priorFailure == null ? result.bytes : null,
     explainFailure: ([failure]) {
-      final cause =
-          priorFailure ??
-          switch (failure) {
-            GcPosterFailure.animated => PosterCause.animatedImage,
-            GcPosterFailure.oversized => PosterCause.oversized,
-            GcPosterFailure.malformed || null => PosterCause.corrupt,
-          };
+      final cause = priorFailure ?? _decodeCause(failure);
       final subject = stage == PosterStage.thumbnail ? 'Thumbnail' : 'Poster';
       final reason = switch (cause) {
         PosterCause.missing => 'is missing. Refresh the library later.',
-        PosterCause.oversized => 'is too large. Refresh the library later.',
+        PosterCause.oversized =>
+          'file is too large. Ask your provider for a smaller file.',
+        PosterCause.dimensionLimit =>
+          'is too wide or tall. Ask your provider for a smaller image.',
+        PosterCause.pixelLimit =>
+          'has too many pixels. Ask your provider for a smaller image.',
+        PosterCause.backoff => 'service is limiting requests. Try again later.',
         PosterCause.denied =>
           'access was refused by the image service. Try again later.',
         PosterCause.unsafe => 'was blocked for safety. Contact your provider.',

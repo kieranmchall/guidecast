@@ -20,6 +20,7 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 
 part 'overlay.dart';
+part 'stream_message.dart';
 part 'next_episode.dart';
 part 'media_controls.dart';
 
@@ -432,7 +433,16 @@ typedef _LiveState = ({
   PlaybackInformation? information,
 });
 
-String _liveFailure(List<LiveIncompatibility> issues) {
+String _liveFailure(PlaybackSession session) {
+  if (session.reconnectProblem case final problem?) {
+    final reason = switch (problem) {
+      LiveReconnectProblem.providerHostChanged => 'The provider changed media servers and the channel could not reconnect.',
+      LiveReconnectProblem.redirectBlocked =>
+        'Guidecast blocked a new stream redirect for your safety.',
+    };
+    return '$reason (${problem.code}) Retry or choose another channel.';
+  }
+  final issues = session.incompatibilities;
   if (issues.isEmpty)
     return 'Unable to play this channel. Playback requires a connection to your provider.';
   String explain(LiveIncompatibility issue) {
@@ -711,23 +721,24 @@ class _BrowserState extends State<LiveBrowser> {
                     !_bloc.hasPicture && !_terminal(session.status);
                 close();
               },
-              message: switch (status) {
-                LiveStatus.loading => 'Connecting to channel…',
-                LiveStatus.playing || LiveStatus.idle => null,
-                LiveStatus.reconnecting => 'Reconnecting…',
-                LiveStatus.rejected =>
-                  'Login rejected. Check your provider account.',
-                LiveStatus.redirectBlocked =>
-                  'Guidecast blocked a stream redirect for your safety.',
-                LiveStatus.providerLimit =>
-                  'The streaming server is limiting requests. Try again later.',
-                LiveStatus.blocked =>
-                  'Stream refused. Check your server settings.',
-                LiveStatus.failed =>
-                  session.videoProblem != null
-                      ? _displayError(session.videoProblem!)
-                      : _liveFailure(session.incompatibilities),
-              },
+              message: session.streamProblem != null
+                  ? _streamMessage(session.streamProblem!)
+                  : switch (status) {
+                      LiveStatus.loading => 'Connecting to channel…',
+                      LiveStatus.playing || LiveStatus.idle => null,
+                      LiveStatus.reconnecting => 'Reconnecting…',
+                      LiveStatus.rejected =>
+                        'Login rejected. Check your provider account.',
+                      LiveStatus.redirectBlocked =>
+                        'Guidecast blocked a stream redirect for your safety.',
+                      LiveStatus.providerLimit => 'The streaming server is limiting requests. Try again later.',
+                      LiveStatus.blocked =>
+                        'Stream refused. Check your server settings.',
+                      LiveStatus.failed =>
+                        session.videoProblem != null
+                            ? _displayError(session.videoProblem!)
+                            : _liveFailure(session),
+                    },
               terminal: _terminal(status),
               controls: (primary) => [
                 if (status == LiveStatus.failed)
