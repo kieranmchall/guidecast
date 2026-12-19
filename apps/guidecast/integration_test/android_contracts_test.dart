@@ -7,10 +7,12 @@ import 'package:test/test.dart';
 import 'package:vault_core/vault_core.dart';
 
 import '../test/android_contracts.dart';
+import '../test/android_playback_test.dart' show androidTextureContract;
 import '../test/android_reset.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  androidTextureContract();
   androidContracts(androidApplicationDirectory, openAndroidVault);
   androidResetContract(androidApplicationDirectory, openAndroidVault);
 

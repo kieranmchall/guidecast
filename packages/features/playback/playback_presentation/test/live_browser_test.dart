@@ -11,9 +11,15 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
 final class _Feed
-    implements LiveTransport, VideoFailureSource, StreamFailureSource {
+    implements
+        LiveTransport,
+        VideoFailureSource,
+        AudioFocusFailureSource,
+        StreamFailureSource {
   @override
   StreamProblem? streamProblem;
+  @override
+  AudioFocusProblem? audioFocusProblem;
   @override
   VideoProblem? videoProblem;
   @override
@@ -200,18 +206,21 @@ void main() {
         }
         await tester.pump(GcVideoSlot.inactivity);
         expect(find.text('Subtitles off'), findsOneWidget);
-        final evidence = Platform.environment['GUIDECAST_EVIDENCE'];
-        if (evidence != null) {
+        Future<void> captureSelector(String suffix) async {
+          final evidence = Platform.environment['GUIDECAST_EVIDENCE'];
+          if (evidence == null) return;
           final shot = captureImage(tester.element(find.byType(GcApp)));
           await tester.runAsync(() async {
             final image = await shot;
             final data = await image.toByteData();
             image.dispose();
             final name = tv ? 'tv' : 'desktop';
-            await File('$evidence/$name-selector.rgba')
+            await File('$evidence/$name-selector$suffix.rgba')
                 .writeAsBytes(data!.buffer.asUint8List());
           });
         }
+
+        await captureSelector('');
         await key(LogicalKeyboardKey.arrowRight);
         expect(focused(tracks[1].label), isTrue);
         await key(select);
@@ -242,6 +251,18 @@ void main() {
             'Track unavailable. Choose another track. (TRACK-107)',
           ),
           (
+            TrackResult.focusNative,
+            'The TV could not request audio focus. Restart Guidecast and retry. (TRACK-132)',
+          ),
+          (
+            TrackResult.focusCleanupPending,
+            'Previous audio is stopping. Wait a moment and retry. (TRACK-136)',
+          ),
+          (
+            TrackResult.focusCleanupFailed,
+            'Previous audio could not stop. Restart Guidecast. (TRACK-137)',
+          ),
+          (
             TrackResult.unknown,
             'Cannot change track. Keep the current selection or choose another. (TRACK-199)',
           ),
@@ -250,6 +271,10 @@ void main() {
           await tester.tap(find.text('Subtitle 1'));
           await tester.pumpAndSettle();
           expect(find.text(message), findsOneWidget);
+          if (error == TrackResult.focusCleanupPending ||
+              error == TrackResult.focusCleanupFailed) {
+            await captureSelector('-${error.code}');
+          }
           expect(focused(tracks.first.label), isTrue);
           expect(selections, [tracks[1]]);
           expect(tester.element(find.text('Picture')), same(picture));
@@ -482,6 +507,128 @@ void main() {
           expect(find.textContaining(code), findsNothing);
         },
       );
+    testWidgets('$platform audio focus failure requires an explicit retry', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      final feed = _Feed();
+      final session = PlaybackSession(feed);
+      addTearDown(session.dispose);
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: LiveBrowser(
+            session: session,
+            surface: (_) => const GcStatus(message: 'Test signal'),
+            channels: (play, preview) => GcButton(
+              label: 'Channel',
+              onPressed: () => play('41', 'Channel'),
+            ),
+            openSettings: () => fail('Unexpected account route'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Channel'));
+      feed.audioFocusProblem = AudioFocusProblem.denied;
+      feed.current.add(LiveEvent.failed);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 20));
+      expect(feed.calls, ['41']);
+      expect(
+        find.text(
+          'Audio focus denied. Stop other audio and retry. (FOCUS-DENIED)',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Retry'), findsOneWidget);
+      expect(find.text('Exit playback'), findsOneWidget);
+      final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+      if (directory != null) {
+        final shot = captureImage(tester.element(find.byType(GcApp)));
+        await tester.runAsync(() async {
+          final image = await shot;
+          final bytes = await image.toByteData();
+          image.dispose();
+          await File('$directory/$platform-focus-denied.rgba')
+              .writeAsBytes(bytes!.buffer.asUint8List());
+        });
+      }
+      await tester.sendKeyEvent(
+        tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+      );
+      await tester.pumpAndSettle();
+      expect(feed.calls, ['41', '41']);
+      expect(find.textContaining('FOCUS-'), findsNothing);
+      feed.audioFocusProblem = AudioFocusProblem.cleanupPending;
+      feed.current.add(LiveEvent.failed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('FOCUS-CLOSING'), findsOneWidget);
+      await tester.sendKeyEvent(
+        tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+      );
+      await tester.pumpAndSettle();
+      expect(feed.calls, ['41', '41', '41']);
+      feed.audioFocusProblem = AudioFocusProblem.cleanupFailed;
+      feed.current.add(LiveEvent.failed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('FOCUS-RELEASE'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      await tester.sendKeyEvent(
+        tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Channel'), findsOneWidget);
+      expect(feed.calls, ['41', '41', '41']);
+      for (final problem in [
+        AudioFocusProblem.playerRelease,
+        AudioFocusProblem.focusRelease,
+        AudioFocusProblem.playerFocusRelease,
+        AudioFocusProblem.textureRelease,
+        AudioFocusProblem.playerTextureRelease,
+        AudioFocusProblem.textureFocusRelease,
+        AudioFocusProblem.allRelease,
+      ]) {
+        await tester.tap(find.text('Channel'));
+        await tester.pumpAndSettle();
+        final attempts = feed.calls.length;
+        feed.audioFocusProblem = problem;
+        feed.current.add(LiveEvent.failed);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Restart Guidecast. (${problem.code})'),
+          findsOneWidget,
+        );
+        expect(find.text('Retry'), findsNothing);
+        expect(find.text('Exit playback'), findsOneWidget);
+        if (problem == AudioFocusProblem.textureRelease) {
+          expect(find.textContaining('audio'), findsNothing);
+          expect(find.textContaining('video surface'), findsOneWidget);
+        }
+        if (directory != null &&
+            (problem == AudioFocusProblem.textureRelease ||
+                problem == AudioFocusProblem.allRelease)) {
+          final shot = captureImage(tester.element(find.byType(GcApp)));
+          await tester.runAsync(() async {
+            final image = await shot;
+            final bytes = await image.toByteData();
+            image.dispose();
+            await File('$directory/$platform-live-${problem.name}.rgba')
+                .writeAsBytes(bytes!.buffer.asUint8List());
+          });
+        }
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Channel'), findsOneWidget);
+        expect(feed.calls, hasLength(attempts));
+      }
+    });
     testWidgets(
       '$platform stop before the first full-screen frame restores the guide',
       (tester) async {

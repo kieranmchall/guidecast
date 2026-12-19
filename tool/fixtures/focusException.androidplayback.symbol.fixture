@@ -1,0 +1,3 @@
+import 'package:flutter/services.dart' show PlatformException;
+
+final failure = PlatformException(code: 'unapproved');

@@ -28,6 +28,12 @@ android {
     }
 }
 
+dependencies {
+    val media3 = "1.6.1"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
+}
+
 flutter {
     source = "../.."
     target = "lib/main_android.dart"

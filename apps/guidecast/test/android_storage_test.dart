@@ -10,7 +10,7 @@ import 'package:database_sqlite/database_sqlite.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, MethodCall, MethodChannel, PlatformException;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show AppLifecycleState, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/account.dart';
 import 'package:guidecast/android_storage.dart';
@@ -200,7 +200,13 @@ void main() {
     tester,
   ) async {
     tv(tester);
-    var requests = 0, reads = 0, resolutions = 0;
+    var requests = 0, reads = 0, resolutions = 0, focusCalls = 0;
+    const focus = MethodChannel('guidecast.android/focus');
+    messenger.setMockMethodCallHandler(focus, (_) async {
+      focusCalls++;
+      return false;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(focus, null));
     final home = privateHome();
     final server = (await tester.runAsync(() async {
       final listener = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -225,6 +231,15 @@ void main() {
     final session = root.openSession!();
     addTearDown(session.close);
     expect(reads, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await expectLater(
+      session.player.open(MediaKind.live, (_) async {
+        resolutions++;
+        throw PlayerFailure.source;
+      }),
+      throwsA(PlayerFailure.cancelled),
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     for (final kind in MediaKind.values) {
       await expectLater(
         session.player.open(kind, (_) async {
@@ -290,6 +305,7 @@ void main() {
     await verifyAndReturn();
     await closed;
     expect(resolutions, 0);
+    expect(focusCalls, 0);
     expect(reads, 1, reason: 'Only the initial offline account restoration');
     expect(requests, 0);
   });

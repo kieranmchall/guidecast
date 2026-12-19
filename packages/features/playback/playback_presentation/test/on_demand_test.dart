@@ -1156,6 +1156,23 @@ void main() {
         );
         await tester.pumpAndSettle();
         for (final entry in {
+          OnDemandPhase.focusDenied:
+              'Audio focus denied. Stop other audio and retry. (FOCUS-DENIED)',
+          OnDemandPhase.focusService: 'Audio service unavailable. Restart the TV and try again. (FOCUS-SERVICE)',
+          OnDemandPhase.focusNative: 'The TV could not request audio focus. Restart Guidecast and retry. (FOCUS-NATIVE)',
+          OnDemandPhase.focusCleanupPending: 'Previous audio is stopping. Wait a moment and retry. (FOCUS-CLOSING)',
+          OnDemandPhase.focusCleanupFailed: 'Previous audio could not stop. Restart Guidecast. (FOCUS-RELEASE)',
+          OnDemandPhase.playerRelease: 'The previous player could not close. Restart Guidecast. (TVM-RELEASE)',
+          OnDemandPhase.focusRelease: 'Audio focus could not be released. Restart Guidecast. (TVM-ABANDON)',
+          OnDemandPhase.playerFocusRelease: 'The player and audio focus could not be released. Restart Guidecast. (TVM-PLAYER-FOCUS)',
+          OnDemandPhase.textureRelease: 'The video surface could not be released. Restart Guidecast. (TVM-TEXTURE-RELEASE)',
+          OnDemandPhase.playerTextureRelease: 'The player and video surface could not be released. Restart Guidecast. (TVM-PLAYER-TEXTURE)',
+          OnDemandPhase.textureFocusRelease: 'The video surface and audio focus could not be released. Restart Guidecast. (TVM-TEXTURE-FOCUS)',
+          OnDemandPhase.allRelease: 'The player, video surface and audio focus could not be released. Restart Guidecast. (TVM-ALL-RELEASE)',
+          OnDemandPhase.focusChannel: 'Guidecast could not reach the audio service. Reopen the app and retry. (FOCUS-CHANNEL)',
+          OnDemandPhase.focusReply: 'Audio focus could not be confirmed. Reopen the app and retry. (FOCUS-REPLY)',
+          OnDemandPhase.focusTimeout:
+              'Audio focus timed out. Wait a moment and retry. (FOCUS-TIMEOUT)',
           OnDemandPhase.redirectBlocked: 'Guidecast couldn’t verify the stream address. Contact your provider. (N0001)',
           OnDemandPhase.rejected: 'Provider login rejected.',
           OnDemandPhase.refused:
@@ -1194,12 +1211,29 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(find.text(entry.value), findsOneWidget);
+          if (entry.key.audioFocusProblem == AudioFocusProblem.channel) {
+            await _capture(tester, '${platform}-focus-channel');
+          }
+          if (entry.key == OnDemandPhase.focusCleanupPending ||
+              entry.key == OnDemandPhase.focusCleanupFailed ||
+              entry.key == OnDemandPhase.textureRelease ||
+              entry.key == OnDemandPhase.allRelease) {
+            await _capture(tester, '$platform-${entry.key.name}');
+          }
           if (entry.key == OnDemandPhase.refused) {
             await _capture(tester, '$platform-unavailable');
           }
-          final recoverable =
-              entry.key == OnDemandPhase.videoDraw ||
-              entry.key == OnDemandPhase.videoConversion;
+          final recoverable = const {
+            OnDemandPhase.focusDenied,
+            OnDemandPhase.focusService,
+            OnDemandPhase.focusNative,
+            OnDemandPhase.focusCleanupPending,
+            OnDemandPhase.focusChannel,
+            OnDemandPhase.focusReply,
+            OnDemandPhase.focusTimeout,
+            OnDemandPhase.videoDraw,
+            OnDemandPhase.videoConversion,
+          }.contains(entry.key);
           expect(
             find.text('Retry'),
             recoverable ? findsOneWidget : findsNothing,

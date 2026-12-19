@@ -1,6 +1,10 @@
 package com.kieranmchall.guidecast;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -14,8 +18,60 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
 
+@androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class MainActivity extends FlutterActivity {
     private MethodChannel storage;
+    private MethodChannel audio;
+    private Media3Host playback;
+    private VideoProbe probe;
+
+    private static final class AudioService implements PlaybackFocus.Platform {
+        private final Context app;
+        private AudioManager manager;
+        private Runnable release;
+
+        AudioService(Context app) {
+            this.app = app;
+        }
+
+        @Override
+        public PlaybackFocus.Result acquire(Runnable lost) {
+            manager = app.getSystemService(AudioManager.class);
+            if (manager == null) return PlaybackFocus.Result.UNAVAILABLE;
+            AudioManager.OnAudioFocusChangeListener listener = change -> {
+                // Permanent, transient and duck requests all stop playback.
+                if (change < 0) lost.run();
+            };
+            int result;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                .build())
+                        .setWillPauseWhenDucked(true)
+                        .setOnAudioFocusChangeListener(listener)
+                        .build();
+                release = () -> PlaybackFocus.checkAbandon(
+                        manager.abandonAudioFocusRequest(request), AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+                result = manager.requestAudioFocus(request);
+            } else {
+                release = () -> PlaybackFocus.checkAbandon(
+                        manager.abandonAudioFocus(listener), AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+                result = manager.requestAudioFocus(listener, AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN);
+            }
+            return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                    ? PlaybackFocus.Result.GRANTED : PlaybackFocus.Result.DENIED;
+        }
+
+        @Override
+        public void abandon() {
+            Runnable current = release;
+            release = null;
+            if (current != null) current.run();
+        }
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -37,6 +93,12 @@ public final class MainActivity extends FlutterActivity {
         super.configureFlutterEngine(engine);
         Context app = getApplicationContext();
         BinaryMessenger messenger = engine.getDartExecutor().getBinaryMessenger();
+        if ((app.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            probe = new VideoProbe(engine.getRenderer(), messenger);
+        }
+        audio = new MethodChannel(messenger, "guidecast.android/focus");
+        playback = Media3Host.setup(new AudioService(app), audio);
+        audio.setMethodCallHandler(playback);
         storage = new MethodChannel(messenger, "guidecast.android/storage",
                 StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue());
         storage.setMethodCallHandler((call, result) -> {
@@ -68,7 +130,23 @@ public final class MainActivity extends FlutterActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (playback != null) playback.setForeground(true);
+    }
+
+    @Override
+    protected void onStop() {
+        if (playback != null) playback.setForeground(false);
+        if (probe != null) probe.close();
+        super.onStop();
+    }
+
+    @Override
     public void cleanUpFlutterEngine(FlutterEngine engine) {
+        if (probe != null) probe.detach();
+        if (playback != null) playback.detach();
+        if (audio != null) audio.setMethodCallHandler(null);
         if (storage != null) storage.setMethodCallHandler(null);
         super.cleanUpFlutterEngine(engine);
     }

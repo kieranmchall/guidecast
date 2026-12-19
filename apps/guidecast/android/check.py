@@ -150,12 +150,57 @@ def sources():
                   'fatal += "NewApi"',
                   'target = "lib/main_android.dart"'):
         require(entry in script, "Android build configuration mismatch")
+    require('val media3 = "1.6.1"' in script and
+            all(f'implementation("androidx.media3:{name}:$media3")' in script
+                for name in ("media3-exoplayer", "media3-exoplayer-hls")),
+            "Expected pinned ExoPlayer and HLS")
     native = SOURCE / "java" / APP.replace(".", "/")
+    require(not any((native / name).exists() for name in
+                    ("AndroidAudioDecode.java", "PcmOutput.java", "AndroidPcmTrack.java")),
+            "Custom PCM path must remain outside production")
     with tempfile.TemporaryDirectory() as work:
         subprocess.run(["java", "-m", "jdk.compiler/com.sun.tools.javac.Main",
                         "-source", "17", "-target", "17", "-Xlint:-options",
                         "-d", work, native / "VaultStore.java",
-                        ANDROID / "test/VaultStoreTest.java"], check=True)
+                        native / "PlaybackFocus.java", native / "ControlledMedia.java",
+                        ANDROID / "test/ControlledMediaTest.java",
+                        native / "Media3Input.java", ANDROID / "test/Media3InputTest.java",
+                        native / "Media3Failure.java", ANDROID / "test/Media3FailureTest.java",
+                        native / "FlutterVideoTexture.java",
+                        native / "Media3Host.java", ANDROID / "test/Media3HostTest.java",
+                        native / "Media3Session.java", ANDROID / "test/Media3SessionTest.java",
+                        *sorted((ANDROID / "test/framework/io").rglob("*.java")),
+                        *sorted((ANDROID / "test/framework/androidx").rglob("*.java")),
+                        ANDROID / "test/VaultStoreTest.java", ANDROID / "test/legacy/MediaFocus.java",
+                        ANDROID / "test/MediaFocusTest.java", native / "VideoOutput.java",
+                        ANDROID / "test/VideoOutputTest.java", native / "VideoDecode.java",
+                        native / "ProbeClose.java", native / "ProbeSource.java",
+                        native / "ProbeAudio.java", ANDROID / "test/ProbeAudioTest.java",
+                        *sorted((ANDROID / "test/framework/android").rglob("*.java")),
+                        ANDROID / "test/legacy/AndroidAudioDecode.java", ANDROID / "test/AndroidAudioDecodeTest.java",
+                        ANDROID / "test/legacy/PcmOutput.java", ANDROID / "test/PcmOutputTest.java",
+                        ANDROID / "test/VideoDecodeTest.java"], check=True)
+        subprocess.run(["java", "-cp", work, APP + ".Media3HostTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".Media3SessionTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".Media3FailureTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".ControlledMediaTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".Media3InputTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".AndroidAudioDecodeTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".PcmOutputTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".ProbeAudioTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".VideoDecodeTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".VideoOutputTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".MediaFocusTest"], check=True)
         subprocess.run(["java", "-cp", work, APP + ".VaultStoreTest", work], check=True)
     print("TV launcher, SDK, backup and storage checks passed.")
 

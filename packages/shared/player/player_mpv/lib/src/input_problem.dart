@@ -1,6 +1,14 @@
-part of 'engine.dart';
+part of 'transport.dart';
 
-extension on _MediaInput {
+extension MediaInputFailure on MediaInput {
+  PlayerFailure failure(Object error) => error == PlayerFailure.refused
+      ? refusalFailure
+      : error is PlayerFailure
+      ? error
+      : error is TlsException
+      ? PlayerFailure.refused
+      : PlayerFailure.transport;
+
   InputProblem? problem(Object error) {
     if (!_interactive ||
         error == PlayerFailure.cancelled ||

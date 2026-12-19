@@ -1,6 +1,44 @@
-part of 'engine.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
-const _timeout = Duration(seconds: 15);
+import 'package:network_core/network_core.dart';
+import 'package:player_core/player_core.dart';
+
+import 'destination.dart';
+import 'unsupported.dart';
+
+part 'input_problem.dart';
+
+/// Only fixed categories may leave the transport, never response data.
+enum MediaStage { connection, headers, response, stream }
+
+/// Facts about the refused target, never an address or a new permission.
+enum RedirectDetail {
+  providerHostChange,
+  providerPortChange,
+  providerSchemeChange,
+  onwardRedirect,
+  unsafeReference,
+}
+
+/// Fixed reasons only. No origin, credentials, HTTP values or exception text.
+enum MediaRefusal {
+  localPolicy,
+  tls,
+  missingRedirect,
+  emptyRedirect,
+  invalidRedirect,
+  crossOrigin,
+  sameOriginPolicy,
+  redirectLimit,
+  backoff,
+  rateLimit,
+  restricted,
+}
+
+const mediaTimeout = Duration(seconds: 15);
 const _manifestLimit = 1024 * 1024;
 
 typedef _Page = ({
@@ -12,8 +50,8 @@ typedef _Page = ({
 
 /// A per-tune, non-Dio media transport. No cookies, automatic redirects,
 /// certificate overrides or forwarded provider headers.
-final class _MediaInput {
-  _MediaInput(
+final class MediaInput {
+  MediaInput(
     this.policy,
     MediaSource source, {
     required MediaKind kind,
@@ -32,7 +70,7 @@ final class _MediaInput {
            } {
     _client = HttpClient()
       ..autoUncompress = false
-      ..connectionTimeout = _timeout;
+      ..connectionTimeout = mediaTimeout;
     // Only the trusted Cloud smoke opts into Dart's managed environment
     // routing. The app keeps its direct-only media policy.
     if (!useEnvironmentProxy) _client.findProxy = (_) => 'DIRECT';
@@ -161,7 +199,7 @@ final class _MediaInput {
         _mediaClient = HttpClient()
           ..findProxy = ((_) => 'DIRECT')
           ..autoUncompress = false
-          ..connectionTimeout = _timeout
+          ..connectionTimeout = mediaTimeout
           ..connectionFactory = (uri, proxy, port) {
             if (_closed || proxy != null || !_delegated(uri))
               throw PlayerFailure.refused;
@@ -295,7 +333,7 @@ final class _MediaInput {
           ? _mediaClient!
           : throw PlayerFailure.refused;
       delegatedResponse = identical(client, _mediaClient);
-      final request = await client.getUrl(uri).timeout(_timeout);
+      final request = await client.getUrl(uri).timeout(mediaTimeout);
       if (_closed) {
         request.abort();
         throw PlayerFailure.cancelled;
@@ -318,7 +356,7 @@ final class _MediaInput {
       if (ranged)
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
       stage = MediaStage.headers;
-      final response = await request.close().timeout(_timeout);
+      final response = await request.close().timeout(mediaTimeout);
       stage = MediaStage.response;
       final status = response.statusCode;
       // A delegated endpoint has never seen the login. Its rejection
@@ -465,7 +503,7 @@ final class _MediaInput {
           _strongTag = tag;
         }
       }
-      _iterator = StreamIterator(reply.response.timeout(_timeout));
+      _iterator = StreamIterator(reply.response.timeout(mediaTimeout));
     }
   }
 
@@ -473,7 +511,7 @@ final class _MediaInput {
     if (length <= 0) throw PlayerFailure.unsupported;
     await _iterator?.cancel();
     final reply = await _get(source.uri, offset: offset);
-    _iterator = StreamIterator(reply.response.timeout(_timeout));
+    _iterator = StreamIterator(reply.response.timeout(mediaTimeout));
     return reply.uri.origin != source.uri.origin;
   }
 
@@ -498,7 +536,7 @@ final class _MediaInput {
       playlistRefresh: _operation == UnsupportedOperation.refresh,
     );
     final bytes = BytesBuilder(copy: false);
-    await for (final chunk in reply.response.timeout(_timeout)) {
+    await for (final chunk in reply.response.timeout(mediaTimeout)) {
       if (bytes.length + chunk.length > _manifestLimit)
         _unsupported(UnsupportedCause.oversized);
       bytes.add(chunk);
@@ -605,7 +643,7 @@ final class _MediaInput {
       if (next < page.sequence) throw PlayerFailure.transport;
       while (next - page.sequence < page.segments.length) {
         final reply = await _get(page.segments[next++ - page.sequence]);
-        yield* reply.response.timeout(_timeout);
+        yield* reply.response.timeout(mediaTimeout);
       }
       if (page.end || _closed) return;
       final waiting = _refresh = Completer<void>();

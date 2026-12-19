@@ -55,6 +55,7 @@ Future<void> main() async {
           'vaultcore' => '$vaultCore/lib/vault_core.dart',
           'adapter' => '$adapterPath/lib/network_dio.dart',
           'contract' => '$corePath/lib/network_core.dart',
+          'androidplayback' => '$hostPath/lib/android_playback.dart',
           'androidstorage' => '$hostPath/lib/android_storage.dart',
           'hostlib' => '$hostPath/lib/test/case.dart',
           'host' => '$hostPath/lib/case.dart',

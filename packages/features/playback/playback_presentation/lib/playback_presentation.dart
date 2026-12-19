@@ -27,6 +27,39 @@ part 'media_controls.dart';
 String _displayError(VideoProblem problem) =>
     'Video output failed (${problem.code}). Retry playback or exit.';
 
+String _focusGuidance(AudioFocusProblem problem) => switch (problem) {
+  AudioFocusProblem.denied => 'Audio focus denied. Stop other audio and retry.',
+  AudioFocusProblem.service =>
+    'Audio service unavailable. Restart the TV and try again.',
+  AudioFocusProblem.native =>
+    'The TV could not request audio focus. Restart Guidecast and retry.',
+  AudioFocusProblem.cleanupPending =>
+    'Previous audio is stopping. Wait a moment and retry.',
+  AudioFocusProblem.cleanupFailed =>
+    'Previous audio could not stop. Restart Guidecast.',
+  AudioFocusProblem.playerRelease =>
+    'The previous player could not close. Restart Guidecast.',
+  AudioFocusProblem.focusRelease =>
+    'Audio focus could not be released. Restart Guidecast.',
+  AudioFocusProblem.playerFocusRelease =>
+    'The player and audio focus could not be released. Restart Guidecast.',
+  AudioFocusProblem.textureRelease =>
+    'The video surface could not be released. Restart Guidecast.',
+  AudioFocusProblem.playerTextureRelease =>
+    'The player and video surface could not be released. Restart Guidecast.',
+  AudioFocusProblem.textureFocusRelease => 'The video surface and audio focus could not be released. Restart Guidecast.',
+  AudioFocusProblem.allRelease => 'The player, video surface and audio focus could not be released. Restart Guidecast.',
+  AudioFocusProblem.channel =>
+    'Guidecast could not reach the audio service. Reopen the app and retry.',
+  AudioFocusProblem.reply =>
+    'Audio focus could not be confirmed. Reopen the app and retry.',
+  AudioFocusProblem.timeout =>
+    'Audio focus timed out. Wait a moment and retry.',
+};
+
+String _focusMessage(AudioFocusProblem problem) =>
+    '${_focusGuidance(problem)} (${problem.code})';
+
 sealed class _PlayerCommand {}
 
 enum _Control implements _PlayerCommand { play, advance, startOver }
@@ -365,7 +398,10 @@ Future<void> showOnDemand(
                           issue?.cause == StreamCause.interrupted ||
                           issue?.cause == StreamCause.range ||
                           issue?.cause == StreamCause.representation));
-          final message = issue != null
+          final focusProblem = phase.audioFocusProblem;
+          final message = focusProblem != null
+              ? _focusMessage(focusProblem)
+              : issue != null
               ? _streamMessage(issue)
               : videoProblem != null
               ? _displayError(videoProblem)
@@ -414,6 +450,7 @@ Future<void> showOnDemand(
                   retryableResponse ||
                   phase == OnDemandPhase.failed ||
                   phase == OnDemandPhase.ended ||
+                  focusProblem != null && !focusProblem.restartRequired ||
                   videoProblem != null ||
                   problem != null)
                 GcButton(
@@ -733,6 +770,9 @@ class _BrowserState extends State<LiveBrowser> {
               );
             }
             final status = state.status;
+            final canRetry =
+                status == LiveStatus.failed &&
+                session.audioFocusProblem?.restartRequired != true;
             final generation = session.generation;
             // A pointer held across a tune must never activate the action
             // that replaced it, including a retry or a different channel.
@@ -770,6 +810,9 @@ class _BrowserState extends State<LiveBrowser> {
                       LiveStatus.providerLimit => 'The streaming server is limiting requests. Try again later.',
                       LiveStatus.blocked =>
                         'Stream refused. Check your server settings.',
+                      LiveStatus.failed
+                          when session.audioFocusProblem != null =>
+                        _focusMessage(session.audioFocusProblem!),
                       LiveStatus.failed =>
                         session.videoProblem != null
                             ? _displayError(session.videoProblem!)
@@ -777,7 +820,7 @@ class _BrowserState extends State<LiveBrowser> {
                     },
               terminal: _terminal(status),
               controls: (primary) => [
-                if (status == LiveStatus.failed)
+                if (canRetry)
                   GcButton(
                     key: action('retry'),
                     label: 'Retry',
@@ -787,8 +830,7 @@ class _BrowserState extends State<LiveBrowser> {
                       session.retry();
                     },
                   ),
-                if (switching != null &&
-                    (!_terminal(status) || status == LiveStatus.failed)) ...[
+                if (switching != null && (!_terminal(status) || canRetry)) ...[
                   GcButton(
                     key: action('up'),
                     label: 'Channel up',

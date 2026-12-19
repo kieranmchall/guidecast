@@ -130,6 +130,18 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   String? _guidance(TrackResult result) {
     final guidance = switch (result) {
       TrackResult.accepted => null,
+      TrackResult.focusDenied => _focusGuidance(AudioFocusProblem.denied),
+      TrackResult.focusService => _focusGuidance(AudioFocusProblem.service),
+      TrackResult.focusNative => _focusGuidance(AudioFocusProblem.native),
+      TrackResult.focusCleanupPending => _focusGuidance(
+        AudioFocusProblem.cleanupPending,
+      ),
+      TrackResult.focusCleanupFailed => _focusGuidance(
+        AudioFocusProblem.cleanupFailed,
+      ),
+      TrackResult.focusChannel => _focusGuidance(AudioFocusProblem.channel),
+      TrackResult.focusReply => _focusGuidance(AudioFocusProblem.reply),
+      TrackResult.focusTimeout => _focusGuidance(AudioFocusProblem.timeout),
       TrackResult.stale => 'Tracks changed. Choose from the current list.',
       TrackResult.denied =>
         'Access changed. Return to the library to check access.',

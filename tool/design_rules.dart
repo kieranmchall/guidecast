@@ -303,8 +303,29 @@ class DesignRules extends GeneralizingAstVisitor<void> {
             node.parent is MethodInvocation)) {
       fail('colour', node, 'Use scheme roles instead of $name');
     }
-    // Only the Android storage bridge owns a platform channel. A different
-    // host file, feature or a visual symbol still follows the ordinary rules.
+    // A restored TV session needs the current state before the first
+    // observer callback. Flutter declares this WidgetsBinding getter on
+    // SchedulerBinding. Keep the rest of the scheduler private to Flutter.
+    if (path == '$hostPath/lib/android_playback.dart' &&
+        uri.toString() == 'package:flutter/src/scheduler/binding.dart' &&
+        name == 'SchedulerBinding' &&
+        element is GetterElement &&
+        element.name == 'lifecycleState') {
+      return;
+    }
+    // Only the two Android bridges and their corresponding tests own
+    // platform channels. Playback needs no access to vault exceptions.
+    if (owner == 'flutter' &&
+        (path == '$hostPath/lib/android_playback.dart' &&
+                const {'MethodChannel', 'MethodCall'}.contains(name) ||
+            path == '$hostPath/test/android_playback_test.dart' &&
+                const {
+                  'MethodChannel',
+                  'MethodCall',
+                  'MethodCodec',
+                }.contains(name))) {
+      return;
+    }
     if (owner == 'flutter' &&
         (path == '$hostPath/lib/android_storage.dart' &&
                 const {

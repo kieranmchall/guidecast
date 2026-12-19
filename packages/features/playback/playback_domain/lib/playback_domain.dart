@@ -73,6 +73,34 @@ enum VideoProblem {
   final String code;
 }
 
+/// An unsuccessful request to start audio. Losing focus after a grant is
+/// an ordinary interruption, not an acquisition error.
+enum AudioFocusProblem {
+  denied('FOCUS-DENIED'),
+  service('FOCUS-SERVICE'),
+  native('FOCUS-NATIVE'),
+  channel('FOCUS-CHANNEL'),
+  reply('FOCUS-REPLY'),
+  timeout('FOCUS-TIMEOUT'),
+  cleanupPending('FOCUS-CLOSING'),
+  cleanupFailed('FOCUS-RELEASE', restartRequired: true),
+  playerRelease('TVM-RELEASE', restartRequired: true),
+  focusRelease('TVM-ABANDON', restartRequired: true),
+  playerFocusRelease('TVM-PLAYER-FOCUS', restartRequired: true),
+  textureRelease('TVM-TEXTURE-RELEASE', restartRequired: true),
+  playerTextureRelease('TVM-PLAYER-TEXTURE', restartRequired: true),
+  textureFocusRelease('TVM-TEXTURE-FOCUS', restartRequired: true),
+  allRelease('TVM-ALL-RELEASE', restartRequired: true);
+
+  const AudioFocusProblem(this.code, {this.restartRequired = false});
+  final bool restartRequired;
+  final String code;
+}
+
+abstract interface class AudioFocusFailureSource {
+  AudioFocusProblem? get audioFocusProblem;
+}
+
 enum OnDemandPhase {
   loading,
   playing,
@@ -80,6 +108,21 @@ enum OnDemandPhase {
   buffering,
   failed,
   denied,
+  focusDenied.focus(AudioFocusProblem.denied),
+  focusService.focus(AudioFocusProblem.service),
+  focusNative.focus(AudioFocusProblem.native),
+  focusChannel.focus(AudioFocusProblem.channel),
+  focusReply.focus(AudioFocusProblem.reply),
+  focusTimeout.focus(AudioFocusProblem.timeout),
+  focusCleanupPending.focus(AudioFocusProblem.cleanupPending),
+  focusCleanupFailed.focus(AudioFocusProblem.cleanupFailed),
+  playerRelease.focus(AudioFocusProblem.playerRelease),
+  focusRelease.focus(AudioFocusProblem.focusRelease),
+  playerFocusRelease.focus(AudioFocusProblem.playerFocusRelease),
+  textureRelease.focus(AudioFocusProblem.textureRelease),
+  playerTextureRelease.focus(AudioFocusProblem.playerTextureRelease),
+  textureFocusRelease.focus(AudioFocusProblem.textureFocusRelease),
+  allRelease.focus(AudioFocusProblem.allRelease),
   redirectBlocked,
   unsupported,
   rejected,
@@ -95,7 +138,9 @@ enum OnDemandPhase {
   videoOutput(VideoProblem.videoOutput),
   ended;
 
-  const OnDemandPhase([this.videoProblem]);
+  const OnDemandPhase([this.videoProblem]) : audioFocusProblem = null;
+  const OnDemandPhase.focus(this.audioFocusProblem) : videoProblem = null;
+  final AudioFocusProblem? audioFocusProblem;
   final VideoProblem? videoProblem;
 
   bool get terminal => switch (this) {
@@ -126,6 +171,14 @@ enum TrackResult {
   cancelled('TRACK-104'),
   closed('TRACK-105'),
   unavailable('TRACK-106'),
+  focusDenied('TRACK-130'),
+  focusService('TRACK-131'),
+  focusNative('TRACK-132'),
+  focusChannel('TRACK-133'),
+  focusReply('TRACK-134'),
+  focusTimeout('TRACK-135'),
+  focusCleanupPending('TRACK-136'),
+  focusCleanupFailed('TRACK-137'),
   unsupported('TRACK-107'),
   refused('TRACK-108'),
   redirectBlocked('TRACK-109'),

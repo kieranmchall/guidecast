@@ -116,6 +116,9 @@ final class PlaybackSession {
   LiveStatus _status = LiveStatus.idle;
   LiveStatus get status => _status;
   LiveChannel? _channel;
+  AudioFocusProblem? _audioFocusProblem;
+  AudioFocusProblem? get audioFocusProblem =>
+      _status == LiveStatus.failed ? _audioFocusProblem : null;
   StreamProblem? _streamProblem;
   StreamProblem? get streamProblem => switch (_status) {
     LiveStatus.failed ||
@@ -127,7 +130,9 @@ final class PlaybackSession {
   };
   LiveReconnectProblem? _reconnectProblem;
   LiveReconnectProblem? get reconnectProblem =>
-      _status == LiveStatus.failed && _streamProblem == null
+      _status == LiveStatus.failed &&
+          _streamProblem == null &&
+          _audioFocusProblem == null
       ? _reconnectProblem
       : null;
   VideoProblem? _videoProblem;
@@ -143,6 +148,9 @@ final class PlaybackSession {
   List<LiveIncompatibility> get incompatibilities =>
       _status == LiveStatus.failed ? List.unmodifiable(_issues) : const [];
   LiveFormat _format = LiveFormat.hls;
+  // A focus request can fail before any media is read. Keep the requested
+  // HLS window separate from the diagnostic for the most recent attempt.
+  bool _pendingLiveEdge = false;
   StreamSubscription<LiveEvent>? _events;
   Timer? _timer;
   int _attempt = 0;
@@ -210,6 +218,7 @@ final class PlaybackSession {
     _selection = Object();
     _previous = _latest = null;
     _channel = null;
+    _pendingLiveEdge = false;
   }
 
   void _publish(LiveStatus status) {
@@ -226,6 +235,7 @@ final class PlaybackSession {
     _issues.clear();
     _selection = Object();
     _channel = channel;
+    _pendingLiveEdge = false;
     if (_transport case LiveAccess access) {
       _access ??= access.accessChanges.listen((_) => _changed(access));
     }
@@ -246,32 +256,28 @@ final class PlaybackSession {
 
   void retry() {
     if (_status != LiveStatus.failed || _channel == null) return;
-    if (_incompleteLocation &&
-        _streamProblem?.operation == StreamOperation.refresh) {
-      // No target was supplied. Ask the provider for a new live window,
-      // checking access again in _start before opening any source.
+    if (_pendingLiveEdge) {
+      // Only this user action replenishes the live recovery budget. A
+      // missing Location does not itself establish a host change.
       _attempt = 0;
-      _publish(LiveStatus.loading);
-      _start(liveEdge: true);
-      return;
-    }
-    if (_reconnectProblem != null) {
-      // An explicit retry of the same live selection must also skip the
-      // old window. Only this user action replenishes the retry budget.
-      _attempt = 0;
-      _reconnectProblem = LiveReconnectProblem.providerHostChanged;
+      _videoProblem = null;
+      if (_reconnectProblem != null) {
+        _reconnectProblem = LiveReconnectProblem.providerHostChanged;
+      }
       _publish(LiveStatus.loading);
       _start();
       return;
     }
-    if (_videoProblem == null) return tune(_channel!);
-    // A display failure must not switch back to an already rejected format.
+    if (_videoProblem == null && _audioFocusProblem == null)
+      return tune(_channel!);
+    // Output setup cannot make an already rejected format playable.
     _videoProblem = null;
     _publish(LiveStatus.loading);
     _start();
   }
 
-  void _start({bool liveEdge = false}) {
+  void _start() {
+    _audioFocusProblem = null;
     _streamProblem = null;
     if (!_checkAccess()) return;
     final generation = _generation;
@@ -290,6 +296,7 @@ final class PlaybackSession {
       switch (event) {
         case LiveEvent.playing:
           established = true;
+          _pendingLiveEdge = false;
           _streamProblem = null;
           _reconnectProblem = null;
           _issues.clear();
@@ -302,6 +309,7 @@ final class PlaybackSession {
         case LiveEvent.interrupted:
           _reconnect();
         case LiveEvent.incompatible:
+          _pendingLiveEdge = false;
           _reconnectProblem = null;
           _issues.add(
             _transport.incompatibility ??
@@ -325,6 +333,7 @@ final class PlaybackSession {
               recovery?.providerHostChanged == true) {
             // This eligible rotation uses the live recovery budget (H226).
             _streamProblem = null;
+            _pendingLiveEdge = true;
             _reconnectProblem = LiveReconnectProblem.providerHostChanged;
             _reconnect();
           } else if (reopening && !established) {
@@ -339,6 +348,7 @@ final class PlaybackSession {
                       _format == LiveFormat.hls &&
                       _streamProblem?.operation == StreamOperation.refresh)) {
             // No automatic attempt, format change or destination reuse.
+            if (established) _pendingLiveEdge = true;
             _finish(LiveStatus.failed);
           } else {
             _finish(LiveStatus.redirectBlocked);
@@ -352,6 +362,11 @@ final class PlaybackSession {
             _finish(LiveStatus.blocked);
           }
         case LiveEvent.failed:
+          if (_transport case AudioFocusFailureSource(
+            :final audioFocusProblem,
+          )) {
+            _audioFocusProblem = audioFocusProblem;
+          }
           if (_transport case VideoFailureSource(:final videoProblem)) {
             _videoProblem = videoProblem;
             if (videoProblem != null) _reconnectProblem = null;
@@ -361,7 +376,7 @@ final class PlaybackSession {
     }
 
     try {
-      final events = (reopening || liveEdge) && recovery != null
+      final events = _pendingLiveEdge && recovery != null
           ? recovery.startAtLiveEdge(_channel!)
           : _transport.start(_channel!, _format);
       _events = events.listen(

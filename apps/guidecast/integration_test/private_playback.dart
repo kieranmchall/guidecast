@@ -831,6 +831,16 @@ Outcome playbackFailure(
   // fixed output vocabulary independent of widget-only failure details.
   PlayerFailure.videoConversion ||
   PlayerFailure.videoOutput => Outcome.videoOutput,
+  // The headless verifier has no audio focus outcomes. These describe
+  // local output setup, never a provider refusal or a user cancellation.
+  PlayerFailure.focusDenied ||
+  PlayerFailure.focusService ||
+  PlayerFailure.focusNative ||
+  PlayerFailure.focusCleanupPending ||
+  PlayerFailure.focusCleanupFailed ||
+  PlayerFailure.focusChannel ||
+  PlayerFailure.focusReply ||
+  PlayerFailure.focusTimeout => Outcome.failed,
   PlayerFailure.authentication => Outcome.playerAuthentication,
   // #101 adds a distinct refusal that is absent on standalone main.
   _ when failure.name == 'serverRejected' => Outcome.refused,

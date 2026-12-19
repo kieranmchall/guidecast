@@ -3,11 +3,41 @@ import 'dart:async';
 import 'package:database_core/database_core.dart';
 import 'package:network_core/network_core.dart';
 import 'package:playback_domain/playback_domain.dart';
+import 'package:player_core/audio_focus.dart' show BlockedCleanupSource;
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
 part 'resume_tracks.dart';
 part 'stream_problem.dart';
+
+AudioFocusProblem _blockedGrant(PlayerEngine engine, Tune? tune) {
+  if ((engine, tune) case (BlockedCleanupSource source, Tune attempt)) {
+    final failure = source.blockedCleanup(attempt);
+    if (failure == null) return AudioFocusProblem.cleanupFailed;
+    return switch ((
+      failure.playerFailed,
+      failure.textureFailed,
+      failure.focusFailed,
+    )) {
+      (true, true, true) => AudioFocusProblem.allRelease,
+      (true, true, false) => AudioFocusProblem.playerTextureRelease,
+      (false, true, true) => AudioFocusProblem.textureFocusRelease,
+      (false, true, false) => AudioFocusProblem.textureRelease,
+      (true, false, true) => AudioFocusProblem.playerFocusRelease,
+      (true, false, false) => AudioFocusProblem.playerRelease,
+      (false, false, true) => AudioFocusProblem.focusRelease,
+      (false, false, false) => AudioFocusProblem.cleanupFailed,
+    };
+  }
+  return AudioFocusProblem.cleanupFailed;
+}
+
+OnDemandPhase _blockedOnDemand(PlayerEngine engine, Tune? tune) {
+  final problem = _blockedGrant(engine, tune);
+  return OnDemandPhase.values.firstWhere(
+    (phase) => phase.audioFocusProblem == problem,
+  );
+}
 
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
@@ -64,6 +94,14 @@ final class _TrackBinding {
         PlayerFailure.cancelled => TrackResult.cancelled,
         PlayerFailure.closed => TrackResult.closed,
         PlayerFailure.unavailable => TrackResult.unavailable,
+        PlayerFailure.focusDenied => TrackResult.focusDenied,
+        PlayerFailure.focusService => TrackResult.focusService,
+        PlayerFailure.focusNative => TrackResult.focusNative,
+        PlayerFailure.focusChannel => TrackResult.focusChannel,
+        PlayerFailure.focusReply => TrackResult.focusReply,
+        PlayerFailure.focusTimeout => TrackResult.focusTimeout,
+        PlayerFailure.focusCleanupPending => TrackResult.focusCleanupPending,
+        PlayerFailure.focusCleanupFailed => TrackResult.focusCleanupFailed,
         PlayerFailure.unsupported => TrackResult.unsupported,
         PlayerFailure.refused => TrackResult.refused,
         PlayerFailure.redirectBlocked => TrackResult.redirectBlocked,
@@ -235,6 +273,14 @@ final class XtreamOnDemandSession
         PlayerFailure.videoDraw => OnDemandPhase.videoDraw,
         PlayerFailure.videoConversion => OnDemandPhase.videoConversion,
         PlayerFailure.videoOutput => OnDemandPhase.videoOutput,
+        PlayerFailure.focusDenied => OnDemandPhase.focusDenied,
+        PlayerFailure.focusService => OnDemandPhase.focusService,
+        PlayerFailure.focusNative => OnDemandPhase.focusNative,
+        PlayerFailure.focusChannel => OnDemandPhase.focusChannel,
+        PlayerFailure.focusReply => OnDemandPhase.focusReply,
+        PlayerFailure.focusTimeout => OnDemandPhase.focusTimeout,
+        PlayerFailure.focusCleanupPending => OnDemandPhase.focusCleanupPending,
+        PlayerFailure.focusCleanupFailed => _blockedOnDemand(_engine, _tune),
         PlayerFailure.authentication => OnDemandPhase.rejected,
         PlayerFailure.refused ||
         PlayerFailure.redirectBlocked => OnDemandPhase.redirectBlocked,
@@ -506,6 +552,7 @@ final class XtreamLive
     implements
         LiveTransport,
         VideoFailureSource,
+        AudioFocusFailureSource,
         LiveAccess,
         StreamFailureSource,
         LiveRecoverySource {
@@ -515,6 +562,9 @@ final class XtreamLive
   bool _providerHostChanged = false;
   @override
   bool get providerHostChanged => _providerHostChanged;
+  AudioFocusProblem? _audioFocusProblem;
+  @override
+  AudioFocusProblem? get audioFocusProblem => _audioFocusProblem;
   VideoProblem? _videoProblem;
   @override
   VideoProblem? get videoProblem => _videoProblem;
@@ -616,7 +666,7 @@ final class XtreamLive
     void failed(Object error, UnsupportedMedia? detail, InputProblem? issue) {
       if (events.isClosed) return;
       _streamProblem = _problem(issue);
-      final event = _failure(error);
+      final event = _failure(error, opening);
       _incompatibility = event == LiveEvent.incompatible
           ? _incompatible(format, detail, started)
           : null;
@@ -811,7 +861,18 @@ final class XtreamLive
     return LiveIncompatibility(format, operation, cause);
   }
 
-  LiveEvent _failure(Object error) {
+  LiveEvent _failure(Object error, Tune? opening) {
+    _audioFocusProblem = switch (error) {
+      PlayerFailure.focusDenied => AudioFocusProblem.denied,
+      PlayerFailure.focusService => AudioFocusProblem.service,
+      PlayerFailure.focusNative => AudioFocusProblem.native,
+      PlayerFailure.focusChannel => AudioFocusProblem.channel,
+      PlayerFailure.focusReply => AudioFocusProblem.reply,
+      PlayerFailure.focusTimeout => AudioFocusProblem.timeout,
+      PlayerFailure.focusCleanupPending => AudioFocusProblem.cleanupPending,
+      PlayerFailure.focusCleanupFailed => _blockedGrant(_engine, opening),
+      _ => null,
+    };
     _videoProblem = switch (error) {
       PlayerFailure.videoRegistry => VideoProblem.videoRegistry,
       PlayerFailure.videoContext => VideoProblem.videoContext,
@@ -847,6 +908,7 @@ final class XtreamLive
     _active = null;
     _saved = false;
     _tracks = null;
+    _audioFocusProblem = null;
     _videoProblem = null;
     _information = null;
     _incompatibility = null;
