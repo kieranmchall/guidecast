@@ -18,7 +18,27 @@ class _PlaybackGalleryState extends State<PlaybackGallery> {
   static Duration _elapsed(String time) =>
       DateTime.parse('2026-12-17 ${time}Z').difference(_start);
 
-  var _position = _elapsed('18:42:15');
+  late final _timeline = GcSeekController(
+    step: _elapsed('18:00:10'),
+    onSeek: _sample,
+  );
+
+  void _sample(Duration position) {
+    _timeline.report(position: position, total: _elapsed('20:00'));
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sample(_elapsed('18:42:15'));
+  }
+
+  @override
+  void dispose() {
+    _timeline.dispose();
+    super.dispose();
+  }
+
   var _paused = false;
 
   @override
@@ -29,17 +49,22 @@ class _PlaybackGalleryState extends State<PlaybackGallery> {
     label: 'Playback controls',
     onPressed: () {},
     controls: GcTransportBar(
-      timeline: GcSeekBar(
-        position: _position,
-        total: _elapsed('20:00'),
-        step: _elapsed('18:00:10'),
-        onSeek: (target) => setState(() => _position = target),
-      ),
+      timeline: GcSeekBar(controller: _timeline),
       actions: [
         GcButton(
           label: _paused ? 'Resume' : 'Pause',
           autofocus: true,
           onPressed: () => setState(() => _paused = !_paused),
+        ),
+        GcSeekButton(
+          label: 'Back 10 seconds',
+          controller: _timeline,
+          forward: false,
+        ),
+        GcSeekButton(
+          label: 'Forward 10 seconds',
+          controller: _timeline,
+          forward: true,
         ),
       ],
     ),

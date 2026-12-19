@@ -1,1 +1,1 @@
-class GcSeekBar { GcSeekBar(void Function(Duration, double) onSeek); }
+class GcSeekController { GcSeekController(void Function(Duration, double) onSeek); }

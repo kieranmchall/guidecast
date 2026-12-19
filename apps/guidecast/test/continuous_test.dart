@@ -485,7 +485,7 @@ void main() {
             await capture('episode_details');
             await press(choose);
             expect(player.commands, ['open']);
-            await tester.sendKeyEvent(choose);
+            await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
             await tester.pump();
             player.advance(
               Duration.zero,
@@ -683,7 +683,7 @@ void main() {
         final choose = tv
             ? LogicalKeyboardKey.select
             : LogicalKeyboardKey.enter;
-        await tester.sendKeyEvent(choose);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await tester.pump();
         player.advance(
           const Duration(minutes: 37, seconds: 18),
@@ -717,7 +717,7 @@ void main() {
         player.setPaused(false);
         await tester.pumpAndSettle();
         expect(find.text('Pause'), findsNothing);
-        await tester.sendKeyEvent(choose);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await tester.pumpAndSettle();
         expect(focused('Pause'), isTrue);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -734,7 +734,7 @@ void main() {
         expect(player.commands, ['open', 'stop', 'open']);
         expect(player.seeks, hasLength(beforeRetry + 1));
         expect(player.seeks.last, scene);
-        await tester.sendKeyEvent(choose);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await tester.pumpAndSettle();
         expect(focused('Pause'), isTrue);
         player.finish();
