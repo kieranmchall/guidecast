@@ -627,7 +627,7 @@ class GcPosterCard extends StatelessWidget {
   final GcPosterLoader poster;
 
   /// Resume information sits below the catalogue caption. Keep the time on
-  /// its own line so even an ellipsized episode never hides the checkpoint.
+  /// its own line. Long labels keep their distinguishing suffixes.
   final ({String item, String progress})? resume;
   final VoidCallback onPressed;
   final FocusNode? focusNode;
@@ -661,6 +661,48 @@ class GcPosterCard extends StatelessWidget {
     },
   );
 }
+
+// Two episodes can differ only at the end. If the label would displace the
+// checkpoint, shorten the middle at grapheme boundaries. Accessibility and
+// the details view retain the complete title.
+Widget _resumeLabel(String label, TextStyle? style) => LayoutBuilder(
+  builder: (context, constraints) {
+    final painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: browse.labelLines,
+    );
+    bool fits(String value) {
+      painter.text = TextSpan(text: value, style: style);
+      painter.layout(maxWidth: constraints.maxWidth);
+      return !painter.didExceedMaxLines;
+    }
+
+    var display = label;
+    try {
+      if (!fits(label)) {
+        final letters = label.characters;
+        var low = 0, high = letters.length;
+        display = '…';
+        while (low < high) {
+          final count = (low + high + 1) ~/ 2;
+          final head = count ~/ 2;
+          final candidate =
+              '${letters.take(head)}…${letters.takeLast(count - head)}';
+          if (fits(candidate)) {
+            display = candidate;
+            low = count;
+          } else {
+            high = count - 1;
+          }
+        }
+      }
+    } finally {
+      painter.dispose();
+    }
+    return Text(display, style: style, semanticsLabel: label);
+  },
+);
 
 Widget _posterPanel(
   BuildContext context, {
@@ -735,12 +777,7 @@ Widget _posterPanel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      resume.item,
-                      style: text.bodySmall,
-                      maxLines: browse.labelLines,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    _resumeLabel(resume.item, text.bodySmall),
                     Text(resume.progress, style: text.bodySmall),
                   ],
                 ),

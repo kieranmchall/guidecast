@@ -160,11 +160,16 @@ void main() {
         expect(find.text('Harbour lights'), findsOneWidget);
         expect(find.text('Resume from 12:00'), findsOneWidget);
         expect(launches, isEmpty);
-        await press(LogicalKeyboardKey.arrowDown);
-        await press(LogicalKeyboardKey.arrowRight);
         GcPosterCard poster(String title) => tester.widget<GcPosterCard>(
           find.widgetWithText(GcPosterCard, title),
         );
+        // Down from the centre of the full-width Home button reaches the
+        // nearer of the two aligned posters. Verify travel in both directions.
+        await press(LogicalKeyboardKey.arrowDown);
+        expect(poster('The estuary').focusNode!.hasFocus, isTrue);
+        await press(LogicalKeyboardKey.arrowLeft);
+        expect(poster('Journey').focusNode!.hasFocus, isTrue);
+        await press(LogicalKeyboardKey.arrowRight);
         expect(poster('The estuary').focusNode!.hasFocus, isTrue);
         await capture('shelves');
         await press(tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter);

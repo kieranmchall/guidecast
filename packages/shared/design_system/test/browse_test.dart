@@ -148,6 +148,11 @@ void main() {
           ('Movie', 1.0),
           (longTitle, 1.0),
           (longTitle, 1.6),
+          for (final suffix in ['S02E01', 'S02E02'])
+            (
+              'An unusually long shared series title repeated on every card · $suffix',
+              1.6,
+            ),
         ]) {
           tester.platformDispatcher.textScaleFactorTestValue = scale;
           await render(
@@ -157,12 +162,18 @@ void main() {
           );
           if (scale == 1) expect(tester.getSize(find.byType(Image)), size);
           expect(tester.widget<Text>(find.text('Item 0')).style, caption.style);
+          // Two episodes can share every word except their final identifier.
+          final label = find.byWidgetPredicate(
+            (widget) => widget is Text && widget.semanticsLabel == item,
+          );
+          final identifier = tester.widget<Text>(label);
+          if (item.contains('S02E')) {
+            expect(identifier.data, endsWith(item.split(' ').last));
+          }
+          expect(identifier.overflow, isNot(TextOverflow.ellipsis));
           expect(tester.widget<Text>(find.text(time)).maxLines, isNull);
           final progress = tester.getRect(find.text(time));
-          expect(
-            tester.getRect(find.text(item)).bottom,
-            lessThanOrEqualTo(progress.top),
-          );
+          expect(tester.getRect(label).bottom, lessThanOrEqualTo(progress.top));
           expect(
             tester
                 .getRect(find.byType(GcPosterCard))
