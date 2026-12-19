@@ -489,6 +489,10 @@ String _liveFailure(List<LiveIncompatibility> issues) {
       LiveCause.unknownFeature => 'has an unsupported playlist feature',
       LiveCause.trackLimit => 'has too many tracks',
       LiveCause.frameLimit => 'picture is too large',
+      LiveCause.emptyInput => 'received no media data',
+      LiveCause.playerError => 'player reported a startup error',
+      LiveCause.startupTimeout => 'timed out before playback',
+      LiveCause.earlyEnd => 'ended before playback began',
     };
     return '$subject $reason (${issue.code}).';
   }

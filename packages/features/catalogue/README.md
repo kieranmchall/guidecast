@@ -14,7 +14,7 @@ For display names, the importer turns a spaced ` // ` separator into ` / `. It p
 
 ## Poster diagnostics
 
-Home, Search and group libraries use the same poster loader. Focus a placeholder to see a failed request’s code. A missing or filtered reference shows the placeholder without a request. A library refresh can replace an outdated reference. It cannot make a blocked destination safe.
+Home, Search and group libraries use the same poster loader. Posters and thumbnails can follow up to two safe image redirects. Focus a placeholder to see a failed request’s code. A missing or filtered reference shows the placeholder without a request. A library refresh can replace an outdated reference. It cannot make a blocked destination safe.
 
 The prefix identifies the original poster (`AR1`), a thumbnail (`AR2`) or the original after a missing thumbnail (`AR3`). Before the split below, `AR104` could also indicate a malformed address or any of several safety checks on the original. That code alone cannot identify the cause on an older installation.
 
@@ -27,6 +27,10 @@ The prefix identifies the original poster (`AR1`), a thumbnail (`AR2`) or the or
 | AR122 | Redirect blocked |
 | AR123 | At least one network address failed the public address check |
 | AR124 | Address lookup returned no results |
+| AR125 | Redirect loop |
+| AR126 | Redirect limit exceeded |
+| AR127 | Redirect would downgrade HTTPS to HTTP |
+| AR128 | Missing or ambiguous redirect destination |
 
 A missing image response (AR101), failed download (AR106), TLS failure (AR109) and decoding error (AR105) retain separate codes. Quote only the code when asking for help.
 

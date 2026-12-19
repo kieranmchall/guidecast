@@ -76,6 +76,11 @@ void main() {
       'fallback',
       'bothIncompatible',
       'unknownFormats',
+      'unknownFeature',
+      'emptyInput',
+      'playerError',
+      'startupTimeout',
+      'earlyEnd',
       'refusalAfterSwitch',
       'refused',
       'authentication',
@@ -185,9 +190,35 @@ void main() {
           await tester.pumpAndSettle();
         }
 
+        final startup = switch (scenario) {
+          'unknownFeature' => (null, 'T100', 'could not start'),
+          'emptyInput' => (
+            UnsupportedCause.emptyInput,
+            'T122',
+            'received no media data',
+          ),
+          'playerError' => (
+            UnsupportedCause.playerError,
+            'T123',
+            'player reported a startup error',
+          ),
+          'startupTimeout' => (
+            UnsupportedCause.startupTimeout,
+            'T124',
+            'timed out before playback',
+          ),
+          'earlyEnd' => (
+            UnsupportedCause.earlyEnd,
+            'T125',
+            'ended before playback began',
+          ),
+          _ => null,
+        };
+
         Future<Uint8List?> capture(String stage) async {
           if (!scenario.startsWith('directClick') &&
-              scenario != 'bothIncompatible') {
+              scenario != 'bothIncompatible' &&
+              startup == null) {
             return null;
           }
           final pending = captureImage(tester.element(find.byType(GcApp)));
@@ -208,6 +239,7 @@ void main() {
         final overlay = find.byType(PlaybackOverlay);
         final switched = scenario.startsWith('directClick');
         final fallback =
+            startup != null ||
             scenario == 'fallback' ||
             scenario == 'bothIncompatible' ||
             scenario == 'unknownFormats' ||
@@ -231,10 +263,12 @@ void main() {
             PlayerFailure.unsupported,
             detail: scenario == 'unknownFormats'
                 ? null
-                : const UnsupportedMedia(
+                : UnsupportedMedia(
                     StreamFormat.hls,
                     UnsupportedOperation.open,
-                    UnsupportedCause.masterPlaylist,
+                    startup == null
+                        ? UnsupportedCause.masterPlaylist
+                        : UnsupportedCause.unknownFeature,
                   ),
           );
           await tester.pump();
@@ -245,18 +279,28 @@ void main() {
           expect(player.calls, [...before, 'release', 'transportStream']);
         }
         final incompatible =
-            scenario == 'bothIncompatible' || scenario == 'unknownFormats';
+            startup != null ||
+            scenario == 'bothIncompatible' ||
+            scenario == 'unknownFormats';
         if (incompatible ||
             scenario == 'refusalAfterSwitch' ||
             !fallback && !switched && scenario != 'hls') {
           final opened = [...player.calls];
           player.reject(
-            incompatible
+            startup != null
+                ? PlayerFailure.decode
+                : incompatible
                 ? PlayerFailure.unsupported
                 : scenario == 'refusalAfterSwitch'
                 ? PlayerFailure.refused
                 : PlayerFailure.values.byName(scenario),
-            detail: scenario == 'bothIncompatible'
+            detail: startup?.$1 != null
+                ? UnsupportedMedia(
+                    StreamFormat.transportStream,
+                    UnsupportedOperation.open,
+                    startup!.$1!,
+                  )
+                : scenario == 'bothIncompatible'
                 ? const UnsupportedMedia(
                     StreamFormat.transportStream,
                     UnsupportedOperation.open,
@@ -279,6 +323,28 @@ void main() {
             expect(player.calls, [...opened, 'release', 'hls']);
             player.play();
             await tester.pumpAndSettle();
+          }
+          if (startup != null) {
+            expect(
+              find.textContaining('unsupported playlist feature (H119)'),
+              findsOneWidget,
+            );
+            expect(
+              find.textContaining('MPEG-TS ${startup.$3} (${startup.$2})'),
+              findsOneWidget,
+            );
+            expect(find.textContaining('Try another channel'), findsOneWidget);
+            expect(find.text('Retry'), findsOneWidget);
+            await capture('failure');
+            await back();
+            expect(overlay, findsNothing);
+            await tap('Coast news');
+            expect(player.calls, [...opened, 'release', 'hls']);
+            player.play();
+            await tester.pumpAndSettle();
+            expect(session.playback.channelId, '2');
+            expect(find.textContaining('H119'), findsNothing);
+            expect(find.textContaining(startup.$2), findsNothing);
           }
           if (scenario == 'unknownFormats') {
             expect(find.textContaining('H100'), findsOneWidget);

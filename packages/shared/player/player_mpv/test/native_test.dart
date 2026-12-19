@@ -916,12 +916,59 @@ void main() {
       ('#EXTM3U\n#EXT-X-DISCONTINUITY', 'discontinuity'),
       ('#EXTM3U\n#EXT-X-MAP:marker', 'initMap'),
       ('#EXTM3U\n#EXTINF:2,\npart.ts\n#EXT-X-marker', 'unknownFeature'),
+      (
+        '#EXTM3U\n#EXTINF:2,\npart.ts\n#EXT-X-PROGRAM-DATE-TIME-X:marker',
+        'unknownFeature',
+      ),
+      (
+        '#EXTM3U\n#EXTINF:2,\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T19:40:00Z\n'
+            '# marker\npart.ts\n#EXT-X-KEY:URI="marker"',
+        'key',
+      ),
     ].indexed) {
       test('manifest $index $code', () async {
         reply = body;
         await check('hls.open.manifest.$code');
       });
     }
+  });
+
+  test('live deadline and native EOF retain distinct startup results', () {
+    final startup = LiveStartup(StreamFormat.transportStream);
+    expect(
+      startup.deadline()?.result,
+      'unsupported.ts.open.startup.startupTimeout',
+    );
+    startup.endOfInput(188);
+    expect(startup.event(3)?.result, 'unsupported.ts.open.startup.earlyEnd');
+    expect(
+      startup.event(-1)?.result,
+      'unsupported.ts.open.startup.playerError',
+    );
+    for (final event in [-2, 0, 1, 2, 4, 99]) {
+      expect(startup.event(event), isNull);
+    }
+    startup.started();
+    expect(startup.deadline(), isNull);
+    expect(startup.event(3), isNull);
+    expect(startup.event(-1), isNull);
+  });
+
+  test('confirmed empty live input takes precedence over native signals', () {
+    final startup = LiveStartup(StreamFormat.transportStream)..endOfInput(0);
+    for (final detail in [
+      startup.event(3),
+      startup.event(-1),
+      startup.deadline(),
+    ]) {
+      expect(detail?.result, 'unsupported.ts.open.startup.emptyInput');
+    }
+    final hls = LiveStartup(StreamFormat.hls);
+    expect(hls.event(3)?.result, 'unsupported.hls.open.startup.earlyEnd');
+    expect(
+      hls.deadline()?.result,
+      'unsupported.hls.open.startup.startupTimeout',
+    );
   });
 
   test('player limits report only fixed causes at unchanged boundaries', () {

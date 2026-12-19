@@ -638,7 +638,11 @@ final class ObservationCadence {
 }
 
 final class _Playback {
-  _Playback(this.engine, this.tune, this.input);
+  _Playback(this.engine, this.tune, this.input)
+    : _startup = tune.kind == MediaKind.live
+          ? LiveStartup(input.source.format)
+          : null;
+  final LiveStartup? _startup;
   final _Engine engine;
   final Tune tune;
   final _MediaInput input;
@@ -657,9 +661,11 @@ final class _Playback {
     engine.fail(tune, _output.failure);
   }
 
-  void _decodeFailed() {
+  void _startupFailed(UnsupportedMedia? detail) {
+    if (!tune.active) return;
     if (_recovery.waiting) return _outputFailed();
-    engine.fail(tune, PlayerFailure.decode);
+    if (detail != null) engine._diagnostics?._unsupported = detail;
+    engine.fail(tune, PlayerFailure.decode, unsupported: detail);
   }
 
   final _pictures = FrameSequence();
@@ -725,7 +731,7 @@ final class _Playback {
       }
       _readOutput();
       if (_retried) _recovery.begin(paused: true);
-      _deadline = Timer(_timeout, _decodeFailed);
+      _deadline = Timer(_timeout, () => _startupFailed(_startup?.deadline()));
       _clock = Timer.periodic(_poll, _tick);
     } catch (error) {
       _failure(error, MediaOperation.open);
@@ -829,6 +835,7 @@ final class _Playback {
           final bytes = await input.next();
           if (!tune.active) return;
           if (bytes == null) {
+            _startup?.endOfInput(_offset);
             _feed(handle, requested, _buffer, 0);
             return;
           }
@@ -886,6 +893,8 @@ final class _Playback {
             rejected: event == -3,
             pauseFailure: pauseFailure,
           );
+        } else if (_startup?.event(event) case final detail?) {
+          return _startupFailed(detail);
         } else if (event == 3) {
           if (_recovery.waiting) return _outputFailed();
           return engine.ended(tune);
@@ -1128,7 +1137,10 @@ final class _Playback {
       2 => PlaybackPhase.buffering,
       _ => PlaybackPhase.playing,
     };
-    if (phase == PlaybackPhase.playing) _deadline?.cancel();
+    if (phase == PlaybackPhase.playing) {
+      _startup?.started();
+      _deadline?.cancel();
+    }
     _recovery.pause(phase == PlaybackPhase.paused);
     // The pause flag and the last displayed frame can both change in the
     // same observation. Report that frame before acknowledging the pause.
