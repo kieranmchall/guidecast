@@ -10,6 +10,9 @@ import 'package:database_sqlite/src/guide_queries.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 const _size = 100000;
+const _cacheKiB = 16384;
+
+enum _Trial { controls, search, cached }
 
 Future<BatchLoad<LibraryRow>> _stage(LocalDatabase db, String suffix) async {
   final load = db.beginLoad(LibraryKind.movies);
@@ -83,7 +86,26 @@ void _transaction(Database db, List<int> marks, {bool memory = false}) {
   marks.add(Timeline.now);
 }
 
-// The second publication uses the adapter's actual visibility and search
+// Match Database.select, including its single-statement check and close on
+// failure. The caller marks the end of close and local result validation.
+ResultSet _select(
+  Database db,
+  List<int> marks,
+  String sql, [
+  List<Object?> parameters = const [],
+]) {
+  final statement = db.prepare(sql, checkNoTail: true);
+  try {
+    marks.add(Timeline.now);
+    final rows = statement.select(parameters);
+    marks.add(Timeline.now);
+    return rows;
+  } finally {
+    statement.close();
+  }
+}
+
+// Both protected publications use the adapter's actual visibility and search
 // statements, with the same four sections and page size as _search. Only
 // timestamps leave the isolate. The granted group and query are synthetic.
 void _searchTransaction(
@@ -103,17 +125,26 @@ void _searchTransaction(
     }
     marks.add(Timeline.now);
     if (abort) throw DatabaseFailure.invalid;
-    if (db
-        .select('SELECT 1 FROM channels c WHERE $allowedListing LIMIT 1')
-        .isEmpty) {
+    if (_select(
+      db,
+      marks,
+      'SELECT 1 FROM channels c WHERE $allowedListing LIMIT 1',
+    ).isEmpty) {
       throw StateError('Missing visible fixture');
     }
+    marks.add(Timeline.now);
     const term = 'movie $_size';
-    for (final section in SearchSection.values) {
+    // Keep the original trial order explicit for the timing decoder.
+    for (final section in const [
+      SearchSection.channels,
+      SearchSection.programmes,
+      SearchSection.movies,
+      SearchSection.series,
+    ]) {
       final kind = section.family;
       final rows = kind == null
-          ? db.select(programmeSearchSql, [term, 1, 0])
-          : db.select(titleSearchSql, [kind.name, term, 1, 0]);
+          ? _select(db, marks, programmeSearchSql, [term, 1, 0])
+          : _select(db, marks, titleSearchSql, [kind.name, term, 1, 0]);
       if (kind == LibraryKind.movies && granted) {
         final row = rows.single;
         final title = row['title'];
@@ -125,8 +156,8 @@ void _searchTransaction(
       } else if (rows.isNotEmpty) {
         throw StateError('Unexpected search result');
       }
+      marks.add(Timeline.now);
     }
-    marks.add(Timeline.now);
   } finally {
     // Roll back the temporary grant together with the read snapshot, even
     // on failure. The underlying file was opened read-only throughout.
@@ -156,12 +187,29 @@ void _checkSearch(Database db, String suffix) {
 Future<void> _persistent(
   String path,
   SendPort replies,
-  bool searches,
+  _Trial trial,
 ) => Isolate.run(() async {
+  final searches = trial != _Trial.controls;
   final db = sqlite3.open(path, mode: OpenMode.readOnly);
   final requests = ReceivePort();
   try {
+    var cacheKiB = 0;
     if (searches) {
+      if (trial == _Trial.cached) {
+        db.execute('PRAGMA main.cache_size=-$_cacheKiB');
+      }
+      // Negative values are KiB. Positive values count pages.
+      final size =
+          db.select('PRAGMA main.cache_size').single.values.single as int;
+      cacheKiB = size < 0
+          ? -size
+          : size *
+                (db.select('PRAGMA main.page_size').single.values.single
+                    as int) ~/
+                1024;
+      if (trial == _Trial.cached && cacheKiB != _cacheKiB) {
+        throw StateError('Unexpected cache setting');
+      }
       db.execute('PRAGMA temp_store=MEMORY');
       db.execute(
         'CREATE TEMP TABLE session_unlocks(kind TEXT,id TEXT,PRIMARY KEY(kind,id))',
@@ -186,7 +234,7 @@ Future<void> _persistent(
     }
 
     check('');
-    replies.send(requests.sendPort);
+    replies.send((requests.sendPort, cacheKiB));
     await for (final sample in requests) {
       if (sample == false) {
         check(' new');
@@ -214,7 +262,8 @@ Future<String> _search(LocalDatabase db) async {
   return result.title;
 }
 
-Future<String> _comparison({required bool searches}) async {
+Future<String> _comparison(_Trial trial) async {
+  final searches = trial != _Trial.controls;
   final root = Directory.systemTemp.createTempSync('close_control_');
   final path = '${root.path}/library.sqlite';
   final report = StringBuffer();
@@ -268,11 +317,13 @@ Future<String> _comparison({required bool searches}) async {
       }
 
       final replies = ReceivePort();
-      late final int origin;
+      late final int origin, cacheKiB;
       Future<void> compare() async {
         final messages = StreamIterator(replies);
         if (!await messages.moveNext()) throw StateError('Reader not ready');
-        final requests = messages.current as SendPort;
+        final ready = messages.current as (SendPort, int);
+        final requests = ready.$1;
+        cacheKiB = ready.$2;
         try {
           origin = Timeline.now;
           await Future.wait([
@@ -299,11 +350,7 @@ Future<String> _comparison({required bool searches}) async {
 
       // Closing replies also unblocks the caller on an early isolate failure.
       await Future.wait([
-        _persistent(
-          path,
-          replies.sendPort,
-          searches,
-        ).whenComplete(replies.close),
+        _persistent(path, replies.sendPort, trial).whenComplete(replies.close),
         compare(),
       ]);
       if (db.count(LibraryKind.movies) != _size ||
@@ -326,7 +373,8 @@ Future<String> _comparison({required bool searches}) async {
         }
       }
       report.writeln(
-        '$_size ${published - origin} ${Timeline.now - origin} $stale',
+        '$_size ${published - origin} ${Timeline.now - origin} $stale'
+        '${searches ? ' $cacheKiB' : ''}',
       );
       final readers = searches
           ? [standard, persistent]
@@ -347,8 +395,7 @@ Future<String> _comparison({required bool searches}) async {
 }
 
 Future<void> main() async {
-  final controls = await _comparison(searches: false);
-  final searches = await _comparison(searches: true);
-  stdout.write(controls);
-  stdout.write(searches);
+  for (final trial in _Trial.values) {
+    stdout.write(await _comparison(trial));
+  }
 }

@@ -2,7 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show min;
+import 'dart:math' show max, min;
 
 Future<void> main() async {
   stdout.writeln('Running the synthetic AOT library benchmark');
@@ -223,14 +223,19 @@ String verifyComparison(String report) {
   final lines = const LineSplitter().convert(report).iterator;
   final controls = _publication(lines, searches: false);
   final searches = _publication(lines, searches: true);
+  final cached = _publication(lines, searches: true, cached: true);
   if (lines.moveNext()) throw StateError('Unexpected comparison evidence');
-  return controls + searches;
+  return controls + searches + cached;
 }
 
-String _publication(Iterator<String> lines, {required bool searches}) {
+String _publication(
+  Iterator<String> lines, {
+  required bool searches,
+  bool cached = false,
+}) {
   Never reject() => throw StateError('Invalid SQLite comparison');
   List<int> row(int fields) {
-    if (!lines.moveNext() || lines.current.length > 80) reject();
+    if (!lines.moveNext() || lines.current.length >= 10 * fields) reject();
     final parts = lines.current.split(' ');
     if (parts.length != fields ||
         parts.any((n) => !RegExp(r'^\d{1,9}$').hasMatch(n)))
@@ -238,24 +243,50 @@ String _publication(Iterator<String> lines, {required bool searches}) {
     return parts.map(int.parse).toList();
   }
 
-  final [size, publication, end, stale] = row(4);
+  final [size, publication, end, stale, ...settings] = row(searches ? 5 : 4);
+  if (searches) {
+    final kib = settings.single;
+    if (cached ? kib != 16384 : kib == 0 || kib >= 16384) reject();
+  }
   if (size != 100000 || publication == 0 || end < publication || stale > 1)
     reject();
-  final label = searches ? 'Search' : 'Close';
+  final label = cached
+      ? 'Cache'
+      : searches
+      ? 'Search'
+      : 'Close';
   final output = StringBuffer()
     ..writeln(
-      '$label comparison movies=$size publication_us=$publication stale=$stale',
+      '$label comparison movies=$size publication_us=$publication stale=$stale'
+      '${searches ? ' warm_cache_kib=${settings.single}' : ''}',
     );
-  final roles = searches
+  final closes = <(int, int)>[];
+  final roles = cached
+      ? const ['fresh16', 'warm16']
+      : searches
       ? const ['fresh', 'warm']
       : const ['search', 'file', 'memory', 'persistent'];
   for (final (role, name) in roles.indexed) {
     final [tag, count] = row(2);
     if (tag != role || count < 1 || count > 512) reject();
     final persistent = name == 'persistent';
+    final warm = searches && role == 1;
+    final phases = {
+      if (warm)
+        for (final section in [
+          'visibility',
+          'channels',
+          'programmes',
+          'movies',
+          'series',
+        ])
+          for (final phase in ['prepare', 'select', 'finish'])
+            '$section $phase': _StageTime(),
+    };
+    final longestQuery = <(int, int)>[];
     final stages = switch (name) {
       'persistent' => const ['begin', 'query', 'end'],
-      'warm' => const ['setup', 'query', 'release'],
+      'warm' || 'warm16' => const ['setup', 'query', 'release'],
       _ => const ['open', 'setup', 'query', 'end', 'close'],
     };
     final worker = _StageTime();
@@ -270,9 +301,34 @@ String _publication(Iterator<String> lines, {required bool searches}) {
     for (var i = 0; i < count; i++) {
       final marks = row(switch (name) {
         'file' => 7,
-        'persistent' || 'warm' => 4,
+        'persistent' => 4,
+        'warm' || 'warm16' => 3 + phases.length,
         _ => 6,
       });
+      if (warm) {
+        // The fifteen nested intervals partition query. Fresh closes are
+        // ordered, disjoint and already clipped to this publication.
+        // Phase maxima may come from different reads. Retain the breakdown
+        // of one actual longest query, with the same first-tie rule as Stage.
+        final duration = marks[marks.length - 2] - marks[1];
+        final longest = i == 0 || duration > times['query']!.peak;
+        if (longest) longestQuery.clear();
+        var index = 1;
+        for (final phase in phases.values) {
+          final from = marks[index];
+          final to = marks[++index];
+          if (to < from) reject();
+          var shared = 0;
+          for (final (start, stop) in closes) {
+            if (start >= to) break;
+            shared += max(0, min(stop, to) - max(start, from));
+          }
+          if (longest) longestQuery.add((to - from, shared));
+          phase.add(from, to, publication, shared: shared);
+        }
+        // Preserve the original setup, query and release boundaries.
+        marks.removeRange(2, index);
+      }
       if (persistent || name == 'file') {
         // Retain the original file setup interval including BEGIN. Its extra
         // timestamp separately isolates BEGIN through END for both readers.
@@ -297,9 +353,12 @@ String _publication(Iterator<String> lines, {required bool searches}) {
         worker.add(marks.first, marks.last, publication);
         if (marks.first < publication) entered++;
       }
-      if (persistent || name == 'warm') continue;
+      if (persistent || warm) continue;
       final [_, _, _, _, ended, closed] = marks;
-      if (ended < publication) overlap++;
+      if (ended < publication) {
+        overlap++;
+        if (searches) closes.add((ended, min(closed, publication)));
+      }
       if (closed - ended > 500000) {
         output.writeln(
           'Slow close $name start_us=$ended close_us=${closed - ended}',
@@ -329,6 +388,20 @@ String _publication(Iterator<String> lines, {required bool searches}) {
         'max_end_us=${times['end']!.peak} max_close_us=${close.peak} peak_start_us=${close.start}',
       );
     }
+    if (warm) {
+      if (phases.values.fold<int>(0, (sum, t) => sum + t.during) !=
+          times['query']!.during)
+        reject();
+      var index = 0;
+      phases.forEach((phase, time) {
+        final (duration, overlap) = longestQuery[index++];
+        output.writeln(
+          'Query $name $phase during_us=${time.during} fresh_close_us=${time.sharedTotal} '
+          'max_us=${time.peak} peak_start_us=${time.start} peak_fresh_close_us=${time.sharedPeak} '
+          'longest_query_us=$duration longest_query_fresh_close_us=$overlap',
+        );
+      });
+    }
     times.forEach((stage, time) {
       output.writeln(
         'Stage $name $stage during_us=${time.during} '
@@ -343,14 +416,17 @@ String _publication(Iterator<String> lines, {required bool searches}) {
 // count only the intersection with the publication in the time breakdown.
 class _StageTime {
   int during = 0, peak = 0, start = 0;
+  int sharedTotal = 0, sharedPeak = 0;
   bool _seen = false;
 
-  void add(int from, int to, int publication) {
+  void add(int from, int to, int publication, {int shared = 0}) {
+    sharedTotal += shared;
     during += min(to, publication) - min(from, publication);
     if (!_seen || to - from > peak) {
       _seen = true;
       peak = to - from;
       start = from;
+      sharedPeak = shared;
     }
   }
 }

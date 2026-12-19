@@ -72,12 +72,19 @@ void main() {
 3 2
 100 110 130 150
 599900 599910 650000 650020
-100000 400000 950000 0
+100000 400000 950000 0 2000
 0 1
 10 100 200 300 310 800310
 1 2
-25 30 55 60
-399900 399910 420000 420006
+25 30 31 32 33 34 35 36 37 38 39 40 51 52 53 54 55 60
+399900 399910 399911 399912 399913 399914 399915 399916 399917 399918 399919 399920 419997 419998 419999 420000 420000 420006
+100000 100 230 0 16384
+0 3
+1 2 3 4 32 40
+40 41 42 43 45 56
+70 80 81 82 99 111
+1 1
+5 8 10 11 12 13 14 15 16 17 18 28 59 60 62 65 66 69
 ''';
   test('compares independent readers and keeps END out of close time', () {
     final report = verifyComparison(comparison.replaceAll('\n', '\r\n'));
@@ -285,6 +292,79 @@ void main() {
     },
   );
 
+  test('attributes protected work to statements and clips shared time to publication', () {
+    final report = verifyComparison(comparison);
+    expect(
+      report,
+      contains(
+        'Search comparison movies=100000 publication_us=400000 stale=0 warm_cache_kib=2000',
+      ),
+    );
+    expect(
+      report,
+      contains(
+        'Query warm visibility prepare during_us=2 fresh_close_us=1 max_us=1 peak_start_us=30 peak_fresh_close_us=0 '
+        'longest_query_us=1 longest_query_fresh_close_us=1',
+      ),
+    );
+    expect(
+      report,
+      contains(
+        'Query warm movies select during_us=91 fresh_close_us=80 max_us=20077 peak_start_us=399920 peak_fresh_close_us=80 '
+        'longest_query_us=20077 longest_query_fresh_close_us=80',
+      ),
+    );
+    expect(
+      report,
+      contains(
+        'Query warm movies finish during_us=1 fresh_close_us=0 max_us=1 peak_start_us=51 peak_fresh_close_us=0',
+      ),
+    );
+    for (final (name, query, shared, longest) in [
+      ('warm', 115, 90, 20090),
+      ('warm16', 58, 19, 58),
+    ]) {
+      final rows = RegExp(
+        'Query $name [a-z]+ [a-z]+ during_us=([0-9]+) fresh_close_us=([0-9]+) '
+        '.*longest_query_us=([0-9]+)',
+      ).allMatches(report);
+      expect(rows, hasLength(15));
+      expect(rows.fold<int>(0, (n, m) => n + int.parse(m[1]!)), query);
+      expect(rows.fold<int>(0, (n, m) => n + int.parse(m[2]!)), shared);
+      expect(rows.fold<int>(0, (n, m) => n + int.parse(m[3]!)), longest);
+    }
+  });
+
+  test('sums disjoint closes on the cache trial clock alone', () {
+    final report = verifyComparison(comparison);
+    expect(
+      report,
+      contains(
+        'Cache comparison movies=100000 publication_us=100 stale=0 warm_cache_kib=16384',
+      ),
+    );
+    expect(
+      report,
+      contains(
+        'Query warm16 movies select during_us=31 fresh_close_us=19 max_us=31 peak_start_us=28 peak_fresh_close_us=19',
+      ),
+    );
+    expect(
+      report,
+      contains('Stage fresh16 close during_us=20 max_us=12 peak_start_us=99'),
+    );
+    expect(
+      report,
+      contains('Stage warm16 query during_us=58 max_us=58 peak_start_us=8'),
+    );
+    expect(
+      () => verifyComparison(
+        comparison.substring(0, comparison.indexOf('100000 100 230')),
+      ),
+      throwsStateError,
+    );
+  });
+
   test('incomplete, mistimed or untrusted control rows fail closed', () {
     final second = comparison.indexOf('100000 400000');
     expect(
@@ -294,9 +374,23 @@ void main() {
     for (final (before, after) in [
       ('400000 950000 0', '400000 950000 2'),
       ('310 800310', '310 950001'),
-      ('25 30 55 60', '25 30 55 54'),
-      ('25 30 55 60', '25 25 25 25'),
-      ('25 30 55 60', '25 30 55'),
+      ('54 55 60', '54 55 54'),
+      (
+        '25 30 31 32 33 34 35 36 37 38 39 40 51 52 53 54 55 60',
+        List.filled(18, 25).join(' '),
+      ),
+      ('25 30 31', '25 30'),
+      ('399920 419997', '399920 399919'),
+      ('399920 419997', '399920 420001'),
+      ('399920 419997', '399920 private'),
+      ('399920 419997', '399920 0000419997'),
+      ('950000 0 2000', '950000 0 16384'),
+      ('950000 0 2000', '950000 0 0'),
+      ('230 0 16384', '230 0 2000'),
+      ('230 0 16384', '230 0'),
+      ('28 59 60', '28 59 58'),
+      ('28 59 60', '28 59 60 60'),
+      ('65 66 69', '65 66 private'),
       ('399900 399910', '59 399910'),
       ('420006', '950001'),
       ('420006', 'private'),

@@ -135,6 +135,50 @@ rows locally and never delivers results to the app. It also reuses the
 isolate, callback and cache. Use this trial to locate delays, and keep the
 500 ms target on the original 300 searches.
 
+#### Locating the wait
+
+Each **Query** line describes one part of the warm reader's **Stage query**.
+The probe checks visibility first, then channels, programmes, movies and
+series in the original trial order. Each statement has three phases.
+
+* **prepare** includes argument construction and statement preparation.
+* **select** binds parameters, executes the statement and materialises rows.
+* **finish** closes the statement and validates the result locally.
+
+These 15 intervals use the same monotonic clock as the fresh reader. Equal
+adjacent timestamps are valid. The verifier requires each warm row to have
+18 ordered timestamps, with up to nine decimal digits per timestamp. It
+reconciles the sum of the 15 `during_us` values with the query stage.
+Setup and grant release stay outside that sum.
+
+For each phase, `fresh_close_us` counts time shared with **all** fresh
+connection closes in that publication. `max_us` and `peak_start_us` locate
+the longest instance of that phase. `peak_fresh_close_us` counts its overlap.
+Different phases may peak on different attempts. To reconstruct one actual
+slow request, read `longest_query_us` and `longest_query_fresh_close_us`
+across the 15 lines. Those durations and overlaps refer to the phase within
+the same longest query, choosing the first in a tie. All overlap values stop
+at publication completion even when the query and close continue. Concurrent
+time alone cannot identify a lock or distinguish I/O from scheduling.
+
+#### Read-only page cache comparison
+
+A third disposable publication repeats the protected trial with a fresh
+adapter reader (**fresh16**) and a pre-opened reader (**warm16**). Only
+the latter requests a 16 MiB main database page cache. SQLite reports the
+setting in `warm_cache_kib` for both protected trials. The verifier requires
+a smaller positive default in the first trial and 16,384 KiB in the second.
+This is a suggested page cache size, not measured memory use. No writer,
+checkpoint or durability setting changes. Both trials perform the same
+old and new title checks, abort, rollback and relock checks.
+
+The larger cache tests whether retaining more pages across repeated title
+scans reduces time spent reading the file. Compare the same query phases
+and their fresh close overlap separately in each trial. A fast trial without
+a comparable long close provides little evidence about the original stall.
+Each trial has its own publication clock and CPU and storage contention can
+vary between trials. Neither trial changes the 300-input benchmark.
+
 Production still closes each search connection before returning its result.
 [LocalDatabase](../../../packages/shared/database/database_core/lib/database_core.dart)
 has synchronous `close` and `reset` methods. They cannot await shutdown of a
