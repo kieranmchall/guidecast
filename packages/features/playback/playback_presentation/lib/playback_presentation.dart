@@ -432,7 +432,16 @@ typedef _LiveState = ({
   PlaybackInformation? information,
 });
 
-String _liveFailure(List<LiveIncompatibility> issues) {
+String _liveFailure(PlaybackSession session) {
+  if (session.reconnectProblem case final problem?) {
+    final reason = switch (problem) {
+      LiveReconnectProblem.providerHostChanged => 'The provider changed media servers and the channel could not reconnect.',
+      LiveReconnectProblem.redirectBlocked =>
+        'Guidecast blocked a new stream redirect for your safety.',
+    };
+    return '$reason (${problem.code}) Retry or choose another channel.';
+  }
+  final issues = session.incompatibilities;
   if (issues.isEmpty)
     return 'Unable to play this channel. Playback requires a connection to your provider.';
   String explain(LiveIncompatibility issue) {
@@ -717,7 +726,7 @@ class _BrowserState extends State<LiveBrowser> {
                 LiveStatus.failed =>
                   session.videoProblem != null
                       ? _displayError(session.videoProblem!)
-                      : _liveFailure(session.incompatibilities),
+                      : _liveFailure(session),
               },
               terminal: _terminal(status),
               controls: (primary) => [

@@ -499,6 +499,9 @@ final class _Playback {
           : error is TlsException
           ? PlayerFailure.refused
           : PlayerFailure.transport,
+      liveRefresh: operation == MediaOperation.read && _pictures.decoded > 0
+          ? input.liveRefresh
+          : null,
       unsupported: error == PlayerFailure.unsupported
           ? input.unsupported
           : null,

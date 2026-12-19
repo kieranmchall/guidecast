@@ -389,7 +389,19 @@ final class LiveIncompatibility {
   }
 }
 
+/// Only a provider rotation during playback enters this recovery path.
+enum LiveReconnectProblem {
+  providerHostChanged(LiveOperation.refresh, LiveFailureStage.response, 'H226'),
+  redirectBlocked(LiveOperation.open, LiveFailureStage.unknown, 'H127');
+
+  const LiveReconnectProblem(this.operation, this.stage, this.code);
+  final LiveOperation operation;
+  final LiveFailureStage stage;
+  final String code;
+}
+
 enum LiveEvent {
+  providerHostChanged,
   playing,
   buffering,
   interrupted,

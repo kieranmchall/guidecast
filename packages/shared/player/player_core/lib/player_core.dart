@@ -90,13 +90,20 @@ final class PhaseChanged extends PlayerEvent {
 /// Only an explicit negative reply establishes that the command was rejected.
 enum SeekFailure { rejected }
 
+/// A refused live playlist refresh response, never a destination grant.
+/// A player may report this only for a direct, otherwise eligible provider
+/// handoff after a picture. The rejected address must not leave the adapter.
+enum LiveRefreshFailure { providerHostChanged }
+
 final class PlaybackFailed extends PlayerEvent {
   const PlaybackFailed(
     super.generation,
     this.failure, {
     this.unsupported,
     this.seekFailure,
+    this.liveRefresh,
   });
+  final LiveRefreshFailure? liveRefresh;
   final UnsupportedMedia? unsupported;
   final PlayerFailure failure;
   final SeekFailure? seekFailure;
@@ -252,6 +259,7 @@ abstract base class SessionPlayer implements PlayerEngine {
     PlayerFailure failure, {
     UnsupportedMedia? unsupported,
     SeekFailure? seekFailure,
+    LiveRefreshFailure? liveRefresh,
   }) {
     if (!identical(tune, _current)) return;
     if (tune.kind == MediaKind.live &&
@@ -265,6 +273,12 @@ abstract base class SessionPlayer implements PlayerEngine {
         failure,
         unsupported: tune.unsupported,
         seekFailure: seekFailure,
+        liveRefresh:
+            tune.kind == MediaKind.live &&
+                failure == PlayerFailure.redirectBlocked &&
+                _opening == null
+            ? liveRefresh
+            : null,
       ),
       failure,
     );

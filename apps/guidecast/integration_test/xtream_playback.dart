@@ -142,7 +142,8 @@ Future<String> _smoke(ProviderLogin login) async {
           switch (event) {
             case LiveEvent.playing || LiveEvent.buffering:
               break;
-            case LiveEvent.redirectBlocked ||
+            case LiveEvent.providerHostChanged ||
+                LiveEvent.redirectBlocked ||
                 LiveEvent.providerLimit ||
                 LiveEvent.blocked:
               final reason = switch (diagnostics.refusal) {

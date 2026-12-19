@@ -594,6 +594,12 @@ final class XtreamLive
     _subscription = _engine.events.listen((event) {
       if (events.isClosed || event.generation != generation) return;
       switch (event) {
+        case PlaybackFailed(
+              failure: PlayerFailure.redirectBlocked,
+              liveRefresh: LiveRefreshFailure.providerHostChanged,
+            )
+            when interactive && started && format == LiveFormat.hls:
+          events.add(LiveEvent.providerHostChanged);
         case PlaybackFailed(:final failure, :final unsupported):
           failed(failure, unsupported);
         case TracksChanged():

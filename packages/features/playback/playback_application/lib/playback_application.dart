@@ -112,6 +112,9 @@ final class PlaybackSession {
   LiveStatus _status = LiveStatus.idle;
   LiveStatus get status => _status;
   LiveChannel? _channel;
+  LiveReconnectProblem? _reconnectProblem;
+  LiveReconnectProblem? get reconnectProblem =>
+      _status == LiveStatus.failed ? _reconnectProblem : null;
   VideoProblem? _videoProblem;
   VideoProblem? get videoProblem =>
       _status == LiveStatus.failed ? _videoProblem : null;
@@ -202,6 +205,7 @@ final class PlaybackSession {
     if (_states.isClosed) return;
     _release();
     _videoProblem = null;
+    _reconnectProblem = null;
     _restriction = null;
     _issues.clear();
     _selection = Object();
@@ -231,10 +235,13 @@ final class PlaybackSession {
   void _start() {
     if (!_checkAccess()) return;
     final generation = _generation;
+    var established = false;
     void observe(LiveEvent event) {
       if (generation != _generation) return;
       switch (event) {
         case LiveEvent.playing:
+          established = true;
+          _reconnectProblem = null;
           _issues.clear();
           _timer?.cancel();
           _timer = null;
@@ -244,7 +251,15 @@ final class PlaybackSession {
           _timer ??= Timer(const Duration(seconds: 5), _reconnect);
         case LiveEvent.interrupted:
           _reconnect();
+        case LiveEvent.providerHostChanged:
+          if (!established || _format != LiveFormat.hls) {
+            _finish(LiveStatus.redirectBlocked);
+            return;
+          }
+          _reconnectProblem = LiveReconnectProblem.providerHostChanged;
+          _reconnect();
         case LiveEvent.incompatible:
+          _reconnectProblem = null;
           _issues.add(
             _transport.incompatibility ??
                 LiveIncompatibility(
@@ -262,7 +277,14 @@ final class PlaybackSession {
         case LiveEvent.rejected:
           _finish(LiveStatus.rejected);
         case LiveEvent.redirectBlocked:
-          _finish(LiveStatus.redirectBlocked);
+          if (_reconnectProblem == LiveReconnectProblem.providerHostChanged) {
+            // The fresh provider response was unsafe. Stop here. Only an
+            // explicit choice can start a new, independently checked tune.
+            _reconnectProblem = LiveReconnectProblem.redirectBlocked;
+            _finish(LiveStatus.failed);
+          } else {
+            _finish(LiveStatus.redirectBlocked);
+          }
         case LiveEvent.providerLimit:
           _finish(LiveStatus.providerLimit);
         case LiveEvent.blocked:
@@ -274,6 +296,7 @@ final class PlaybackSession {
         case LiveEvent.failed:
           if (_transport case VideoFailureSource(:final videoProblem)) {
             _videoProblem = videoProblem;
+            if (videoProblem != null) _reconnectProblem = null;
           }
           _finish(LiveStatus.failed);
       }

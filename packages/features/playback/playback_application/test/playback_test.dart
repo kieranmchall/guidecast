@@ -54,6 +54,7 @@ void main() {
   for (final event in [
     LiveEvent.failed,
     LiveEvent.interrupted,
+    LiveEvent.providerHostChanged,
     LiveEvent.incompatible,
   ]) {
     test('relock retires $event even after a later unlock', () {
@@ -61,7 +62,9 @@ void main() {
         final source = _Restricted();
         final live = PlaybackSession(source);
         live.tune(LiveChannel('1', label: 'Private station'));
-        source.attempts.single.add(event);
+        source.attempts.single
+          ..add(LiveEvent.playing)
+          ..add(event);
         time.flushMicrotasks();
         source.failure = LiveAccessFailure.unavailable;
         source.changes.add(null);
@@ -257,6 +260,90 @@ void main() {
       });
     });
   }
+  test('rotations replace the stall timer and share the retry budget', () {
+    fakeAsync((time) {
+      session.tune(channel);
+      final selection = session.selection;
+      for (final delay in [1, 2, 0]) {
+        final previous = transport.attempts.last;
+        previous
+          ..add(LiveEvent.playing)
+          ..add(LiveEvent.buffering);
+        time.elapse(const Duration(milliseconds: 4300));
+        previous
+          ..add(LiveEvent.providerHostChanged)
+          ..add(LiveEvent.interrupted)
+          ..add(LiveEvent.providerHostChanged);
+        time.flushMicrotasks();
+        expect(transport.active, isFalse);
+        if (delay == 0) break;
+        expect(session.status, LiveStatus.reconnecting);
+        expect(session.reconnectProblem, isNull);
+        time.elapse(Duration(milliseconds: delay * 1000 - 1));
+        expect(transport.active, isFalse);
+        time.elapse(const Duration(milliseconds: 1));
+        expect(transport.active, isTrue);
+        expect(session.selection, same(selection));
+      }
+      time.elapse(const Duration(minutes: 1));
+      expect(transport.calls, List.filled(3, LiveFormat.hls));
+      expect(session.status, LiveStatus.failed);
+      expect(session.reconnectProblem?.code, 'H226');
+      expect(session.incompatibilities, isEmpty);
+      session.retry();
+      expect(transport.calls, List.filled(4, LiveFormat.hls));
+      expect(session.reconnectProblem, isNull);
+    });
+  });
+
+  for (final (event, status) in [
+    (LiveEvent.providerLimit, LiveStatus.providerLimit),
+    (LiveEvent.rejected, LiveStatus.rejected),
+    (LiveEvent.blocked, LiveStatus.blocked),
+    (LiveEvent.redirectBlocked, LiveStatus.failed),
+  ]) {
+    test('a fresh provider refusal stops recovery immediately: $event', () {
+      fakeAsync((time) {
+        session.tune(channel);
+        transport.attempts.single
+          ..add(LiveEvent.playing)
+          ..add(LiveEvent.providerHostChanged);
+        time.elapse(const Duration(seconds: 1));
+        transport.attempts.last.add(event);
+        time.elapse(const Duration(minutes: 1));
+        expect(session.status, status);
+        final manual = event == LiveEvent.redirectBlocked;
+        expect(session.reconnectProblem?.code, manual ? 'H127' : null);
+        expect(transport.calls, hasLength(2));
+        session.retry();
+        expect(transport.calls, hasLength(manual ? 3 : 2));
+      });
+    });
+  }
+
+  test('switch and exit cancel rotation even with a delayed reply', () {
+    fakeAsync((time) {
+      session.tune(channel);
+      final first = transport.attempts.single;
+      first
+        ..add(LiveEvent.playing)
+        ..add(LiveEvent.providerHostChanged);
+      time.flushMicrotasks();
+      session.tune(LiveChannel('2'));
+      first.add(LiveEvent.providerHostChanged);
+      transport.attempts.last.add(LiveEvent.playing);
+      time.elapse(const Duration(minutes: 1));
+      expect(session.channelId, '2');
+      expect(session.status, LiveStatus.playing);
+      transport.attempts.last.add(LiveEvent.providerHostChanged);
+      time.flushMicrotasks();
+      session.stop();
+      time.elapse(const Duration(minutes: 1));
+      expect(session.status, LiveStatus.idle);
+      expect(transport.calls, hasLength(2));
+    });
+  });
+
   test('switch and Back invalidate late failures and scheduled retries', () {
     fakeAsync((time) {
       session.tune(channel);
@@ -279,6 +366,7 @@ void main() {
     LiveEvent.rejected,
     LiveEvent.blocked,
     LiveEvent.redirectBlocked,
+    LiveEvent.providerHostChanged,
     LiveEvent.providerLimit,
   ]) {
     test('never retries $failure', () {

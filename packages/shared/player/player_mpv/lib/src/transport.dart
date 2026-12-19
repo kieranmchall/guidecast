@@ -103,6 +103,7 @@ final class _MediaInput {
     String location,
     bool root, {
     required bool directRange,
+    required bool directRefresh,
   }) {
     if (location.trim().isEmpty) _refuse(MediaRefusal.emptyRedirect);
     refusal = MediaRefusal.invalidRedirect;
@@ -173,6 +174,19 @@ final class _MediaInput {
           : next.scheme != bound.scheme
           ? RedirectDetail.providerSchemeChange
           : RedirectDetail.providerPortChange;
+      // Never follow or look up the refused destination. A fresh tune may
+      // ask the original provider again, with its own validation and pin.
+      if (directRefresh &&
+          _interactive &&
+          next.host != bound.host &&
+          next.scheme == bound.scheme &&
+          next.port == bound.port &&
+          _candidate(next)) {
+        final literal = InternetAddress.tryParse(next.host);
+        if (literal == null || publicMediaAddress(literal)) {
+          liveRefresh = LiveRefreshFailure.providerHostChanged;
+        }
+      }
     }
     throw PlayerFailure.refused;
   }
@@ -183,6 +197,7 @@ final class _MediaInput {
   late final HttpClient _client;
   bool _closed = false;
   RedirectDetail? redirectDetail;
+  LiveRefreshFailure? liveRefresh;
   bool delegatedResponse = false;
   MediaStage stage = MediaStage.connection;
   int length = -1;
@@ -220,9 +235,10 @@ final class _MediaInput {
   }
 
   Future<({Uri uri, HttpClientResponse response})> _get(
-    Uri start, [
+    Uri start, {
     int offset = 0,
-  ]) async {
+    bool playlistRefresh = false,
+  }) async {
     if (_interactiveFile && _mediaOrigin != null) {
       // The previous response has been cancelled. Discard the pin and any
       // pooled connection before asking the provider for the next range.
@@ -297,6 +313,7 @@ final class _MediaInput {
             start == source.uri &&
                 (!fileRange || hop == 0 || _mediaOrigin != null),
             directRange: fileRange && hop == 0 && uri == source.uri,
+            directRefresh: playlistRefresh && hop == 0 && uri == source.uri,
           );
         } catch (_) {
           throw PlayerFailure.refused;
@@ -392,7 +409,7 @@ final class _MediaInput {
   Future<bool> reposition(int offset) async {
     if (length <= 0) throw PlayerFailure.unsupported;
     await _iterator?.cancel();
-    final reply = await _get(source.uri, offset);
+    final reply = await _get(source.uri, offset: offset);
     _iterator = StreamIterator(reply.response.timeout(_timeout));
     return reply.uri.origin != source.uri.origin;
   }
@@ -413,7 +430,10 @@ final class _MediaInput {
   // Fail closed on master playlists, keys, alternate renditions, byte ranges
   // and every unknown tag. No playlist syntax reaches the native demuxer.
   Future<_Page> _page() async {
-    final reply = await _get(source.uri);
+    final reply = await _get(
+      source.uri,
+      playlistRefresh: _operation == UnsupportedOperation.refresh,
+    );
     final bytes = BytesBuilder(copy: false);
     await for (final chunk in reply.response.timeout(_timeout)) {
       if (bytes.length + chunk.length > _manifestLimit)
