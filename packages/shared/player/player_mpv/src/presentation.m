@@ -61,7 +61,7 @@
     BOOL hasPicture, retry;
     uint64_t pressureStart;
     atomic_int completion;
-    atomic_bool stopped;
+    atomic_bool draining, stopped;
     atomic_bool notification;
     CGLContextObj gl;
     mpv_render_context *render;
@@ -139,7 +139,7 @@ static void publish_frame(GCPresenter *p, CVPixelBufferRef pixel) {
         __weak GCPresenter *weak = p;
         dispatch_async(dispatch_get_main_queue(), ^{
             GCPresenter *active = weak;
-            if (!active || atomic_load(&active->stopped)) return;
+            if (!active || atomic_load(&active->stopped) || atomic_load(&active->draining)) return;
             atomic_store(&active->notification, false);
             [active->registry textureFrameAvailable:active->name];
         });
@@ -246,9 +246,17 @@ static void finish_draw(GCPresenter *p, int result, BOOL fresh, uint64_t now) {
 
 static void render_next(GCPresenter *p) {
     @autoreleasepool {
+        if (atomic_load(&p->stopped)) return;
+        if (atomic_load(&p->draining)) {
+            // Keep servicing the video output on the current GL context,
+            // even before the host has supplied its first surface size.
+            p->retry = NO;
+            gc_discard_update(p->render);
+            return;
+        }
         BOOL resize = atomic_exchange(&p->resizeRequested, false);
         uint64_t size = atomic_load(&p->size);
-        if (!size || atomic_load(&p->stopped) || atomic_load(&p->completion) < 0) return;
+        if (!size || atomic_load(&p->completion) < 0) return;
         BOOL updated = (mpv_render_context_update(p->render) & MPV_RENDER_UPDATE_FRAME) != 0;
         if (needs_draw(p, updated, resize)) {
             mpv_render_frame_info frame = {0};
@@ -341,6 +349,13 @@ int gc_gpu_open(mpv_handle *mpv, void **state) {
         *state = (__bridge_retained void *)p;
         return GC_GPU;
     }
+}
+
+// Final stop only. A renderer handoff must keep the current input running.
+void gc_gpu_drain(void *state) {
+    GCPresenter *p = (__bridge GCPresenter *)state;
+    atomic_store(&p->draining, true);
+    request_frame(state);
 }
 
 void gc_gpu_close(void *state) {

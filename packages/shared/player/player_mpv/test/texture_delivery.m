@@ -1,7 +1,32 @@
 // Exercise the production IOSurface handoff without a window, GL or Flutter.
-// Only the producer's pixel writes and the registry are stand-ins.
-#import "../src/presentation.m"
+// The producer's pixel writes, final update and registry are stand-ins.
 #include <assert.h>
+#include <mpv/render.h>
+#import <Foundation/Foundation.h>
+
+static int skipped;
+static uint64_t final_update(mpv_render_context *context) {
+    assert(!NSThread.isMainThread);
+    return MPV_RENDER_UPDATE_FRAME;
+}
+
+static int final_draw(mpv_render_context *context, mpv_render_param *params) {
+    assert(!NSThread.isMainThread);
+    int skip = 0, block = 1;
+    for (; params->type; ++params) {
+        if (params->type == MPV_RENDER_PARAM_SKIP_RENDERING) skip = *(int *)params->data;
+        else if (params->type == MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME)
+            block = *(int *)params->data;
+        else assert(0);
+    }
+    assert(skip && !block);
+    skipped++;
+    return 0;
+}
+
+#define mpv_render_context_update final_update
+#define mpv_render_context_render final_draw
+#import "../src/presentation.m"
 
 @interface TestRegistry : NSObject <GCRegistry>
 @property(nonatomic, strong) NSObject *registered;
@@ -92,9 +117,36 @@ static void sustained_pressure(void) {
     assert(!fresh && !p->hasPicture);
 }
 
+// Stop can arrive before the first resize. The worker must still wake
+// and service the renderer, without notifying the registry or publishing.
+static void drain_before_resize(void) {
+    TestRegistry *registry = [TestRegistry new];
+    GCPresenter *p = [GCPresenter new];
+    p->registry = registry;
+    p->texture = [GCTexture new];
+    p->name = [registry registerTexture:p->texture];
+    p->wake = dispatch_semaphore_create(0);
+    produce(p, HD_WIDTH, 1);
+    gc_gpu_drain((__bridge void *)p);
+    assert(atomic_load(&p->draining) && !atomic_load(&p->stopped));
+    drain_notifications();
+    assert(registry.notifications == 0);
+    dispatch_semaphore_t served = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        assert(dispatch_semaphore_wait(p->wake, DISPATCH_TIME_NOW) == 0);
+        render_next(p);
+        dispatch_semaphore_signal(served);
+    });
+    assert(dispatch_semaphore_wait(served, dispatch_time(DISPATCH_TIME_NOW,
+        5 * NSEC_PER_SEC)) == 0);
+    assert(skipped == 1 && atomic_load(&p->completion) == 0);
+    [registry unregisterTexture:p->name];
+}
+
 int main(void) {
     @autoreleasepool {
         sustained_pressure();
+        drain_before_resize();
         TestRegistry *registry = [TestRegistry new];
         GCPresenter *p = [GCPresenter new];
         p->registry = registry;
