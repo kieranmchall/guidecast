@@ -1047,6 +1047,7 @@ final class _Playback {
     final audioLanguages = <int, TrackLanguage>{},
         subtitleLanguages = <int, TrackLanguage>{};
     final audio = <int>[], subtitles = <int>[];
+    final indices = <int, int>{};
     for (var i = 0; i < count; i++) {
       final track = _track(handle, i);
       if (track == 0) continue;
@@ -1054,6 +1055,10 @@ final class _Playback {
         // Never turn an unrecognised external track into an embedded one.
         final expectedOrigin = _attached.containsKey(-track) ? 1 : 0;
         if (_external(handle, i) != expectedOrigin) continue;
+      }
+      if (tune.kind == MediaKind.onDemand &&
+          (track > 0 || !_attached.containsKey(-track))) {
+        indices[track] = i;
       }
       final code = _language(handle, i);
       if (code > 0 && code <= languages.length) {
@@ -1078,6 +1083,12 @@ final class _Playback {
     if (fingerprint != _lastTracks) {
       delays.observe(sid);
       _lastTracks = fingerprint;
+      // Inspect metadata only on a changed snapshot, never on each tick.
+      final audioKeys = <int, int>{}, subtitleKeys = <int, int>{};
+      for (final entry in indices.entries) {
+        final keys = entry.key > 0 ? audioKeys : subtitleKeys;
+        keys[entry.key.abs()] = _trackIdentity(handle, entry.value);
+      }
       engine.publish(
         _tracks = TracksChanged(
           id,
@@ -1106,6 +1117,8 @@ final class _Playback {
               tune.kind == MediaKind.onDemand && subtitles.contains(sid)
               ? input.subtitles?.fingerprint(sid, external: _attached[sid])
               : null,
+          audioIdentities: Map.unmodifiable(audioKeys),
+          subtitleIdentities: Map.unmodifiable(subtitleKeys),
         ),
       );
       _submissionFailed = false;

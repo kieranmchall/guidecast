@@ -64,7 +64,12 @@ final class _SubtitleTransfer {
       expected: binding?.event,
       identify: identify,
     );
-    if (digest != null && identical(binding, session._tracks)) {
+    if (!identical(binding, session._tracks)) return;
+    session._selections?.attached(
+      binding!,
+      digest ?? sha256.convert(document.bytes).toString(),
+    );
+    if (digest != null) {
       session._saved?.selected(
         binding!,
         digest: digest,

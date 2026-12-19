@@ -130,18 +130,21 @@ abstract final class GcFocus {
 class ListFocus extends StatelessWidget {
   const ListFocus.row({super.key, required this.child})
     : _horizontal = true,
+      downToAction = false,
       formActions = false;
   const ListFocus.column({
     super.key,
     required this.child,
     this.formActions = false,
+    this.downToAction = false,
   }) : _horizontal = false;
   final bool _horizontal;
   final bool formActions;
+  final bool downToAction;
   final Widget child;
 
   // A picker in a full-width form has its secondary actions stacked
-  // underneath it. Right can reach these without overloading Down.
+  // underneath it. Right can reach these from any row.
   KeyEventResult _actions(FocusNode list) {
     final form = list.parent;
     if (form == null) return KeyEventResult.ignored;
@@ -208,6 +211,13 @@ class ListFocus extends StatelessWidget {
     if (target != null) {
       target.requestFocus();
       target.context?.findRenderObject()?.showOnScreen();
+    } else if (formActions &&
+        downToAction &&
+        !backward &&
+        event is KeyDownEvent) {
+      // A held key still stops on the last choice. Only a separate press
+      // can move to the action directly below the picker.
+      _actions(list);
     }
     return KeyEventResult.handled;
   }

@@ -28,6 +28,8 @@ final class _SavedSubtitles {
   final SessionSubtitleDirectory? _replay;
   final void Function() _report;
   bool _attempted = false;
+  bool _lookingUp = false;
+  bool get restoring => _lookingUp || _pending?.explicit == false;
   int revision = 0;
   _Request? _pending;
   // At most eight external loads per tune. A listed track can be chosen
@@ -53,6 +55,7 @@ final class _SavedSubtitles {
     _ReplayFile? download,
   }) {
     _attempted = true;
+    _lookingUp = false;
     revision++;
     _pending = null;
     final event = binding.event;
@@ -245,6 +248,7 @@ final class _SavedSubtitles {
       }
       if (choice == null) throw SubtitleSearchProblem.readChoiceDenied;
       if (!choice.selected) return;
+      session._selections?.preferSavedSubtitle();
       validate();
       final digest = choice.digest;
       if (digest == null) {
@@ -254,12 +258,12 @@ final class _SavedSubtitles {
         final replay = _replay;
         final file = replay?._files[(key, digest)];
         if (replay != null && file != null) {
-          deferred = true;
+          _lookingUp = deferred = true;
           pending = file;
           await replay._authorize(file, validate);
         } else if (choice.binding case final link?) {
           if (replay?._archive == null) throw SubtitleSearchProblem.fileMissing;
-          deferred = true;
+          _lookingUp = deferred = true;
           pending = await replay!._restoreArchive(key, digest, link, validate);
         } else if (replay?._archive != null) {
           throw SubtitleSearchProblem.fileMissing;
@@ -305,6 +309,7 @@ final class _SavedSubtitles {
     } catch (_) {
       problem = SubtitleSearchProblem.fileUnknown;
     } finally {
+      _lookingUp = false;
       if (deferred &&
           start == revision &&
           problem != null &&

@@ -499,6 +499,28 @@ API int gc_language(Player *p, int index) {
     return result;
 }
 
+// A stable, non-security FNV-1a fingerprint of embedded stream metadata.
+// Never return untrusted text. Exclude mutable selection/default flags,
+// player IDs and stream order. Bound each tag and separate adjacent fields.
+API int64_t gc_track_identity(Player *p, int index) {
+    static const char *const fields[] = {
+        "lang", "title", "codec", "demux-channel-count", "demux-samplerate",
+        "forced", "hearing-impaired", "visual-impaired"
+    };
+    uint64_t hash = UINT64_C(14695981039346656037);
+    const uint64_t prime = UINT64_C(1099511628211);
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        char name[64];
+        snprintf(name, sizeof(name), "track-list/%d/%s", index, fields[i]);
+        char *value = mpv_get_property_string(p->mpv, name);
+        for (size_t j = 0; value && j < 1024 && value[j]; ++j)
+            hash = (hash ^ (unsigned char)value[j]) * prime;
+        hash *= prime;
+        mpv_free(value);
+    }
+    return (int64_t)(hash & INT64_MAX);
+}
+
 API int gc_command(Player *p, int op, int64_t value) {
     char arg[48];
     if (op == 0) return mpv_set_property_string(p->mpv, "pause", value ? "yes" : "no");

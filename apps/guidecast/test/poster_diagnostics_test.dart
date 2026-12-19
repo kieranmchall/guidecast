@@ -8,7 +8,8 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show FocusNode, Size, ValueKey;
+import 'package:flutter/widgets.dart'
+    show FocusManager, FocusNode, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/local_poster.dart';
 import 'package:library_domain/home.dart';
@@ -33,7 +34,7 @@ void main() {
           message,
           contains(
             RegExp(
-              'Refresh|Try again|Check your connection|Reopen|Sign in|Allow access|Unlock',
+              'Refresh|Try again|Check your connection|Reopen|Sign in|Allow access|Unlock|Contact your provider|Ask your provider',
             ),
           ),
         );
@@ -60,7 +61,7 @@ void main() {
       });
     }
 
-    testWidgets('$platform poster storage failures offer specific recovery', (
+    testWidgets('$platform poster failures offer specific recovery', (
       tester,
     ) async {
       tester.view.devicePixelRatio = 1;
@@ -69,6 +70,48 @@ void main() {
           : const Size(1024, 768);
       addTearDown(tester.view.reset);
       const cases = [
+        (
+          PosterCause.unsafe,
+          'AR104',
+          'blocked for safety',
+          'Contact your provider',
+        ),
+        (
+          PosterCause.invalidReference,
+          'AR119',
+          'link is invalid',
+          'Refresh the library',
+        ),
+        (
+          PosterCause.privateReference,
+          'AR120',
+          'private data',
+          'Contact your provider',
+        ),
+        (
+          PosterCause.blockedOrigin,
+          'AR121',
+          'source is not allowed',
+          'Contact your provider',
+        ),
+        (
+          PosterCause.redirect,
+          'AR122',
+          'redirect was blocked',
+          'Ask your provider',
+        ),
+        (
+          PosterCause.nonPublicAddress,
+          'AR123',
+          'public address check',
+          'Contact your provider',
+        ),
+        (
+          PosterCause.noAddress,
+          'AR124',
+          'could not be found',
+          'Try again later',
+        ),
         (
           PosterCause.vaultInaccessible,
           'AR112',
@@ -146,11 +189,181 @@ void main() {
         expect(find.textContaining(reason), findsOneWidget);
         expect(find.textContaining(recovery), findsOneWidget);
         expect(nodes[i].hasPrimaryFocus, isTrue);
-        await tester.ensureVisible(message);
+        await tester.ensureVisible(
+          find.ancestor(of: message, matching: find.byType(GcPosterCard)),
+        );
         await tester.pumpAndSettle();
         await capture(tester, code);
       }
     });
+
+    testWidgets(
+      '$platform focused posters follow refresh across Home, groups and Search',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final db = MemoryDatabase();
+        db.beginSection(LibraryKind.live).commit(success: homeDate);
+        const families = {
+          LibraryKind.movies: 'Movies',
+          LibraryKind.series: 'Series',
+        };
+        void publish({required bool refreshed}) {
+          for (final entry in families.entries) {
+            db.beginSection(entry.key)
+              ..stage([
+                GroupRow('g', 'Highlights'),
+                ListingRow(
+                  '1',
+                  'Card A ${entry.value}',
+                  groups: ['g'],
+                  artwork: refreshed
+                      ? '/replaced.png'
+                      : 'http://static.example.org/private-marker.png',
+                ),
+                ListingRow(
+                  '2',
+                  'Card B ${entry.value}',
+                  groups: ['g'],
+                  artwork: '/allowed.png',
+                ),
+              ])
+              ..commit(success: homeDate);
+          }
+        }
+
+        publish(refreshed: false);
+        final paths = <String>{};
+        final player = await mountHome(
+          tester,
+          tv,
+          db,
+          FakeNetworkTransport((request, _) {
+            paths.add(request.uri.path);
+            return NetworkResponse(
+              200,
+              NetworkHeaders({}),
+              Stream.value(request.uri.path == '/allowed.png' ? coral : blue),
+            );
+          }),
+        );
+
+        Future<void> navigate(String section) async {
+          final target = find.byType(GcBrowseShell).evaluate().isEmpty
+              ? find.widgetWithText(GcNavigationItem, section)
+              : find.byTooltip(section);
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> check(
+          String section,
+          String family,
+          bool refreshed,
+        ) async {
+          final label = 'Card A $family';
+          final title = find.text(label);
+          await tester.ensureVisible(title);
+          await tester.pumpAndSettle();
+          if (section == 'group') {
+            await tester.tap(find.text('Highlights'));
+            await tester.pumpAndSettle();
+            await tester.sendKeyEvent(
+              LogicalKeyboardKey.arrowRight,
+              platform: tv ? 'android' : 'macos',
+            );
+          } else {
+            FocusManager.instance.rootScope.traversalDescendants
+                .firstWhere(
+                  (node) =>
+                      node.context
+                          ?.findAncestorWidgetOfExactType<GcPosterCard>()
+                          ?.label ==
+                      label,
+                )
+                .requestFocus();
+          }
+          await tester.pumpAndSettle();
+          expect(
+            FocusManager.instance.primaryFocus!.rect.contains(
+              tester.getCenter(title),
+            ),
+            isTrue,
+          );
+          expect(
+            find.textContaining(RegExp(r'AR[123][0-9]{2}')),
+            refreshed ? findsNothing : findsOneWidget,
+          );
+          if (!refreshed) {
+            expect(find.textContaining('(AR121)'), findsOneWidget);
+          }
+          expect(find.textContaining('private-marker'), findsNothing);
+          // Sample the rendered neighbour and replacement above each title.
+          final width = tester.view.physicalSize.width.toInt();
+          int offset(String text) {
+            final point = tester.getCenter(find.text(text));
+            return ((point.dy.round() - 60) * width + point.dx.round()) * 4;
+          }
+
+          for (var attempt = 0; attempt < 24; attempt++) {
+            final shot = captureImage(tester.element(find.byType(GcApp)));
+            final pixels = (await tester.runAsync(() async {
+              final image = await shot;
+              final bytes = (await image.toByteData())!.buffer.asUint8List();
+              image.dispose();
+              return bytes;
+            }))!;
+            int contrast(String text) {
+              final start = offset(text);
+              return pixels[start] - pixels[start + 2];
+            }
+
+            if (contrast('Card B $family') > 120 &&
+                (!refreshed || contrast(label) < -120)) {
+              await capture(
+                tester,
+                '$section-$family-${refreshed ? "after" : "before"}',
+              );
+              return;
+            }
+            await tester.pumpAndSettle();
+          }
+          fail('Expected decoded artwork on $section $family');
+        }
+
+        for (final refreshed in [false, true]) {
+          if (refreshed) {
+            publish(refreshed: true);
+            await tester.pumpAndSettle();
+            // The active Search must retire the old diagnostic in place.
+            await check('updated', 'Series', refreshed);
+            await navigate('Home');
+          }
+          for (final family in families.values) {
+            await check('home', family, refreshed);
+          }
+          for (final family in families.values) {
+            await navigate(family);
+            await check('group', family, refreshed);
+          }
+          await navigate('Search');
+          await tester.enterText(find.byType(GcTextField), 'Card');
+          await tester.pumpAndSettle();
+          for (final family in families.values) {
+            await check('search', family, refreshed);
+          }
+          expect(paths, {'/allowed.png', if (refreshed) '/replaced.png'});
+        }
+        expect(player.commands, isEmpty);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+        await tester.pumpAndSettle();
+      },
+    );
 
     testWidgets('$platform poster diagnostics stay on their own failed card', (
       tester,

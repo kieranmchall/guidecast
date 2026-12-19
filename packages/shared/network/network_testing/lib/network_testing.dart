@@ -75,6 +75,19 @@ void networkContract(FutureOr<NetworkFixture> Function() create) {
     });
   }
 
+  test('a blocked redirect retains only its fixed cause and stops', () async {
+    final call = fixture.client.send(
+      NetworkRequest(
+        fixture.origin.resolve('/redirect'),
+        allowRedirects: false,
+        headers: const {'X-Example': 'synthetic'},
+      ),
+    );
+    await expectLater(call.response, throwsA(NetworkFailure.refused));
+    expect(call.refusal, NetworkRefusal.redirectDisabled);
+    expect(fixture.count(), 1);
+  });
+
   test('never replays a POST', () async {
     final result = await send('/503', method: NetworkMethod.post).response;
     await result.bytes.drain<void>();

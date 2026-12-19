@@ -95,6 +95,8 @@ class DioTransport implements NetworkTransport {
       );
     } catch (error) {
       image?.close(force: true);
+      final cause = error is DioException ? error.error : error;
+      if (cause is NetworkRefusal) throw cause;
       throw _failure(error);
     }
   }

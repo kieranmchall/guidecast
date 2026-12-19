@@ -39,6 +39,38 @@ void main() {
   }
 
   group('file-backed SQLite', () => databaseContract(open));
+  test(
+    'v14 upgrades position in place and saves tracks together across reopen',
+    () {
+      final key = ProgressKey.movie('1');
+      final db = open();
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Movie')])
+        ..commit();
+      db.close();
+      final fixture = sqlite3.open(path)
+        ..execute('ALTER TABLE watch_progress DROP COLUMN audio_track')
+        ..execute('ALTER TABLE watch_progress DROP COLUMN subtitle_track')
+        ..execute(
+          "INSERT INTO watch_progress VALUES('movies','1','',5000000,10)",
+        )
+        ..userVersion = 14;
+      fixture.close();
+      final upgraded = open();
+      final old = upgraded.progress.read(key)!;
+      expect(old.position, const Duration(seconds: 5));
+      expect(old.tracks, (audio: null, subtitle: null));
+      const tracks = (audio: '25:2:1', subtitle: 'off');
+      upgraded.progress
+          .begin(key)
+          .save(
+            WatchProgress.resume(old.position!, old.updated, tracks: tracks),
+          );
+      upgraded.close();
+      expect(open().progress.read(key)!.tracks, tracks);
+    },
+  );
+
   test('v11 preserves catalogue and preferences, stores movie and episode across relaunch', () {
     final old = open();
     for (final kind in [LibraryKind.movies, LibraryKind.series]) {
@@ -183,7 +215,7 @@ void main() {
     fixture.close();
   }
 
-  void checkChannel(Database db, {int version = 14}) {
+  void checkChannel(Database db, {int version = 15}) {
     expect(db.userVersion, version);
     expect(db.select('SELECT * FROM channel_video').single.values, [
       '1',
@@ -439,7 +471,8 @@ void main() {
       seed.close();
       final fixture = sqlite3.open(path)
         ..execute('DROP TABLE channel_video')
-        ..execute('''CREATE TABLE IF NOT EXISTS watch_progress(
+        ..execute('DROP TABLE watch_progress')
+        ..execute('''CREATE TABLE watch_progress(
         kind TEXT NOT NULL, listing TEXT NOT NULL, episode TEXT NOT NULL,
         position_us INTEGER CHECK (position_us > 0), updated_us INTEGER NOT NULL,
         CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
@@ -459,13 +492,15 @@ void main() {
       upgraded.observeChannel('1', video);
       upgraded.close();
       final saved = sqlite3.open(path);
-      expect(saved.userVersion, 14);
+      expect(saved.userVersion, 15);
       expect(saved.select('SELECT * FROM watch_progress').single.values, [
         'movies',
         '1',
         '',
         5000000,
         10,
+        null,
+        null,
       ]);
       saved.close();
       expect(open().channelVideos({'1'})['1'], video);
@@ -553,7 +588,7 @@ void main() {
 
   for (final legacyShape in ['v9', 'v10 descriptions', 'v10 corrections']) {
     test(
-      '$legacyShape preserves stations and reopens mappings and descriptions at v14',
+      '$legacyShape preserves stations and reopens mappings and descriptions at v15',
       () {
         final labels = legacyShape == 'v10 corrections';
         final descriptions = legacyShape == 'v10 descriptions';
@@ -617,7 +652,7 @@ void main() {
         publish(db, 'Regional');
         db.close();
         final upgraded = sqlite3.open(path);
-        expect(upgraded.userVersion, 14);
+        expect(upgraded.userVersion, 15);
         upgraded.close();
         final restored = open();
         expect(restored.programmes(window).single.description, 'Summary');
@@ -1074,11 +1109,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 15;
+    final fixture = sqlite3.open(path)..userVersion = 16;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 15);
+    expect(original.userVersion, 16);
     original.close();
   });
 

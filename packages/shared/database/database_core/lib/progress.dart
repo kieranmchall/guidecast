@@ -29,14 +29,31 @@ final class ProgressKey {
 
 /// A completed item has no resume position. An absent record means unstarted.
 final class WatchProgress {
-  WatchProgress.watched(DateTime at) : updated = at.toUtc(), position = null;
+  WatchProgress.watched(DateTime at)
+    : tracks = (audio: null, subtitle: null),
+      updated = at.toUtc(),
+      position = null;
 
-  WatchProgress.resume(Duration offset, DateTime at)
-    : updated = at.toUtc(),
-      position = offset {
-    if (offset <= Duration.zero) throw DatabaseFailure.invalid;
+  WatchProgress.resume(
+    Duration offset,
+    DateTime at, {
+    this.tracks = (audio: null, subtitle: null),
+  }) : updated = at.toUtc(),
+       position = offset {
+    if (offset <= Duration.zero ||
+        !_valid(tracks.audio) ||
+        (tracks.subtitle != 'off' && !_valid(tracks.subtitle))) {
+      throw DatabaseFailure.invalid;
+    }
   }
 
+  // Only bounded numeric fingerprints, with an optional duplicate count
+  // and track ID. Never persist raw media tags, titles or addresses.
+  static final _fingerprint = RegExp(
+    r'^-?[0-9]{1,19}(:[1-9][0-9]{0,9}:[1-9][0-9]{0,9})?$',
+  );
+  static bool _valid(String? key) => key == null || _fingerprint.hasMatch(key);
+  final ({String? audio, String? subtitle}) tracks;
   final DateTime updated;
   final Duration? position;
   bool get watched => position == null;

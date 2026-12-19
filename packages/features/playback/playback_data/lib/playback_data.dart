@@ -13,6 +13,7 @@ part 'src/subtitle_archive.dart';
 part 'src/subtitle_offsets.dart';
 part 'src/prepared_subtitles.dart';
 part 'src/saved_subtitles.dart';
+part 'resume_tracks.dart';
 
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
@@ -71,6 +72,7 @@ final class _TrackBinding {
   final bool Function() allowed, active;
   final _ids = Map<PlaybackTrack, int?>.identity();
   late final List<PlaybackTrack> choices = List.unmodifiable(_ids.keys);
+  late final _resumeKeysByChoice = _resumeKeys(this);
 
   TrackResult send(PlayerEngine engine, PlaybackTrack choice) {
     if (!_ids.containsKey(choice)) return TrackResult.stale;
@@ -186,14 +188,16 @@ final class XtreamOnDemandSession
   StreamSubscription<PlayerEvent>? _events;
   StreamController<OnDemandProgress>? _output;
   _TrackBinding? _tracks;
+  _ResumeSelections? _selections;
+
   @override
   TrackResult selectTrack(PlaybackTrack choice) {
     final binding = _tracks;
     if (binding == null) return TrackResult.stale;
     final result = binding.send(_engine, choice);
-    if (choice.subtitle &&
-        result == TrackResult.accepted &&
-        identical(binding, _tracks)) {
+    if (result == TrackResult.accepted && identical(binding, _tracks)) {
+      _selections?.requested(binding, choice);
+      if (!choice.subtitle) return result;
       final id = binding._ids[choice];
       _saved?.selected(
         binding,
@@ -291,15 +295,24 @@ final class XtreamOnDemandSession
           phase == OnDemandPhase.playing || phase == OnDemandPhase.paused;
       if (active && resume != null) return;
       final binding = _tracks;
-      if (active && saved != null && binding != null) {
-        if (!saved._attempted) unawaited(saved.restore(this, binding));
+      if (active && binding != null) {
+        if (saved != null && !saved._attempted) {
+          unawaited(saved.restore(this, binding));
+          if (out.isClosed) return;
+        }
+        // An automatic audio change can invalidate the exact snapshot that
+        // a file lookup needs. Let that lookup and its command settle first.
+        if (saved?.restoring != true) _selections?.update(_engine, binding);
         if (out.isClosed) return;
-        if (information?.savedSubtitleProblem != saved.problem) {
+        final failures = _selections?.failures;
+        if (information?.savedSubtitleProblem != saved?.problem ||
+            information?.restoreFailures != failures) {
           information = information?.withTracks(
             binding.choices,
-            savedSubtitleProblem: saved.problem,
+            savedSubtitleProblem: saved?.problem,
             trackProblem: binding.problem,
             pauseProblem: binding.pauseProblem,
+            restoreFailures: failures,
           );
         }
       }
@@ -405,25 +418,26 @@ final class XtreamOnDemandSession
       switch (event) {
         case PlaybackFailed(failure: final reason, :final seekFailure):
           failure(reason, seekFailure);
-        case PhaseChanged(:final phase):
-          if (phase == PlaybackPhase.playing) {
+        case PhaseChanged(phase: final playerPhase):
+          if (playerPhase == PlaybackPhase.playing) {
             playing = true;
             resumeIfReady();
           }
           if (out.isClosed) return;
-          if (phase == PlaybackPhase.ended && resume != null) {
+          if (playerPhase == PlaybackPhase.ended && resume != null) {
             resumeFailed(const ResumeFailure(ResumeStep.ended));
             return;
           }
-          if (phase == PlaybackPhase.paused) _history?.flush();
-          report(switch (phase) {
+          if (playerPhase == PlaybackPhase.paused) _history?.flush();
+          phase = switch (playerPhase) {
             PlaybackPhase.playing => OnDemandPhase.playing,
             PlaybackPhase.paused => OnDemandPhase.paused,
             PlaybackPhase.buffering => OnDemandPhase.buffering,
             PlaybackPhase.opening => OnDemandPhase.loading,
             PlaybackPhase.ended => OnDemandPhase.ended,
             PlaybackPhase.stopped => OnDemandPhase.cancelled,
-          });
+          };
+          report(phase);
         case PositionChanged(position: final current, :final duration):
           final saved = resume;
           if (saved != null) {
@@ -487,6 +501,7 @@ final class XtreamOnDemandSession
           );
           seek = capabilities.seek;
           resumeIfReady();
+          if (!out.isClosed) _selections?.observe(tracks);
           if (!out.isClosed) report(phase);
       }
     });
@@ -507,6 +522,8 @@ final class XtreamOnDemandSession
           );
         }
         resume = _history?.resume;
+        if (_history case final history?)
+          _selections = _ResumeSelections(history, () => report(phase));
         await _engine.open(MediaKind.onDemand, (tune) async {
           if (out.isClosed || !tune.active) throw PlayerFailure.cancelled;
           _tune = tune;
@@ -610,6 +627,7 @@ final class XtreamOnDemandSession
     _corrections = null;
     _saved?.revokeDownload();
     _saved = null;
+    _selections = null;
     _clearManualSeek();
     _tracks = null;
     _output?.close();

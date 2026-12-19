@@ -230,6 +230,7 @@ void main() {
   }
 
   Future<void> start({
+    PlaybackHistory Function(OnDemandTarget)? history,
     String? fingerprint,
     bool weak = false,
     bool enabled = true,
@@ -255,6 +256,7 @@ void main() {
       database ?? db,
       reader ?? vault,
       OriginPolicy(),
+      beginHistory: history,
       resolveSubtitle: enabled
           ? (digest) {
               reads.add(digest);
@@ -289,7 +291,9 @@ void main() {
     );
   }
 
+  late ResumeTracks checkpoint;
   _Delayed delayed({Duration? resume, bool enabled = true}) {
+    checkpoint = (audio: null, subtitle: null);
     final driver = _Delayed(video, first);
     addTearDown(driver.dispose);
     session = XtreamOnDemandSession(
@@ -297,8 +301,14 @@ void main() {
       db,
       vault,
       OriginPolicy(),
-      beginHistory: (_) =>
-          (resume: resume, observe: (_, _) {}, flush: () {}, finish: (_) {}),
+      beginHistory: (_) => (
+        resume: resume,
+        tracks: checkpoint,
+        rememberTracks: (tracks) => checkpoint = tracks,
+        observe: (_, _) {},
+        flush: () {},
+        finish: (_) {},
+      ),
       resolveSubtitle: !enabled
           ? null
           : (digest) {
@@ -309,6 +319,106 @@ void main() {
     addTearDown(session.stop);
     return driver;
   }
+
+  test(
+    'external captions replace the embedded checkpoint without changing audio',
+    () async {
+      checkpoint = (audio: null, subtitle: null);
+      PlaybackHistory history(OnDemandTarget item) => (
+        resume: item.restart || checkpoint.audio == null
+            ? null
+            : const Duration(seconds: 12),
+        tracks: checkpoint,
+        rememberTracks: (tracks) => checkpoint = tracks,
+        observe: (_, _) {},
+        flush: () {},
+        finish: (_) {},
+      );
+      await start(history: history, initial: null);
+      await select('Audio 2');
+      await select('Subtitle 1');
+      final embedded = checkpoint;
+      expect(embedded.audio, isNotNull);
+      expect(embedded.subtitle, isNotNull);
+      choose(first);
+      await settle();
+      expect(checkpoint, (audio: embedded.audio, subtitle: null));
+      await select('Subtitles off');
+      expect(checkpoint.subtitle, 'off');
+      await select('Subtitle 2');
+      expect(checkpoint, (audio: embedded.audio, subtitle: null));
+      await play();
+      expect(track('Audio 2').selected, isTrue);
+      expect(selected(), 'Subtitle 2');
+      expect(reads, [first]);
+      await select('Subtitle 1');
+      expect(checkpoint, embedded);
+      expect(db.subtitleChoices.read(key)?.selected, isFalse);
+      await play();
+      expect(track('Audio 2').selected, isTrue);
+      expect(selected(), 'Subtitle 1');
+      await select('Subtitles off');
+      expect(checkpoint.subtitle, 'off');
+      await start(history: history);
+      expect(track('Audio 2').selected, isTrue);
+      expect(selected(), 'Subtitles off');
+      expect(info().savedSubtitleProblem, isNull);
+      await play(movie.fromStart());
+      expect(selected(), 'Subtitles off');
+      expect(reads, [first]);
+    },
+  );
+
+  for (final off in [true, false]) {
+    test(
+      'exact saved choice takes priority over a stale embedded checkpoint, off=$off',
+      () async {
+        checkpoint = (audio: '-1:2:2', subtitle: '-1');
+        db.subtitleChoices.save(
+          key,
+          off ? const SubtitleChoice.off() : SubtitleChoice.file(first),
+        );
+        await start(
+          history: (_) => (
+            resume: const Duration(seconds: 12),
+            tracks: checkpoint,
+            rememberTracks: (_) =>
+                fail('A restore never changes the checkpoint'),
+            observe: (_, _) {},
+            flush: () {},
+            finish: (_) {},
+          ),
+        );
+        expect(track('Audio 2').selected, isTrue);
+        expect(selected(), off ? 'Subtitles off' : 'Subtitle 2');
+        expect(reads, off ? isEmpty : [first]);
+        expect(info().savedSubtitleProblem, isNull);
+      },
+    );
+  }
+
+  test(
+    'a rejected switch cannot become a checkpoint on a later automatic change',
+    () async {
+      final driver = delayed();
+      await play();
+      driver.tracks(id: 2);
+      await settle();
+      await select('Subtitle 1');
+      driver.tracks(id: 1, issue: SubtitleSwitchFailure.rejected);
+      await settle();
+      expect(checkpoint.subtitle, isNull);
+      driver.tracks(id: 1);
+      await settle();
+      expect(checkpoint.subtitle, isNull);
+      await select('Subtitles off');
+      driver.tracks(id: 1);
+      await settle();
+      driver.tracks(id: null);
+      await settle();
+      expect(checkpoint.subtitle, isNull);
+    },
+  );
 
   test('wait for resume and known tracks, then confirm actual selection before changing the preference', () async {
     const position = Duration(seconds: 30);

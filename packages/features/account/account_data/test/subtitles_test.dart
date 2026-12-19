@@ -40,6 +40,9 @@ class _PendingReply implements NetworkCall {
   int cancels = 0;
 
   @override
+  NetworkRefusal? get refusal => null;
+
+  @override
   Future<NetworkResponse> get response => headers.future;
 
   @override

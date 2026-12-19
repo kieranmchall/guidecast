@@ -392,7 +392,15 @@ abstract final class GcDetails {
 
 /// A bounded keyboard/remote list that reveals the previous opener on Back.
 class GcChoices extends StatefulWidget {
-  const GcChoices({super.key, required this.entries, this.restore});
+  const GcChoices({
+    super.key,
+    required this.entries,
+    this.restore,
+    this.downToAction = false,
+  });
+
+  /// A fresh Down press on the last choice reaches the next form action.
+  final bool downToAction;
   final List<({String id, String label, VoidCallback choose})> entries;
   final String? restore;
   @override
@@ -437,6 +445,7 @@ class _ChoicesState extends State<GcChoices> {
     return SizedBox(
       height: extent * rows,
       child: ListFocus.column(
+        downToAction: widget.downToAction,
         formActions: context.findAncestorWidgetOfExactType<GcForm>() != null,
         child: ListViewport(
           child: ListView.builder(

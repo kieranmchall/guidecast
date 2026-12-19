@@ -193,6 +193,8 @@ void main() {
           vault,
           OriginPolicy(),
           beginHistory: (_) => (
+            tracks: (audio: null, subtitle: null),
+            rememberTracks: (_) {},
             resume: const Duration(seconds: 50),
             observe: (_, _) => fail('No confirmed position'),
             flush: () => fail('No confirmed position'),
@@ -228,6 +230,8 @@ void main() {
             if (step == ResumeStep.restart)
               throw const ResumeFailure(ResumeStep.restart, ProgressCause.busy);
             return (
+              tracks: (audio: null, subtitle: null),
+              rememberTracks: (_) {},
               resume: const Duration(seconds: 50),
               observe: (_, _) => fail('No confirmed position'),
               flush: () => fail('No confirmed position'),
@@ -317,6 +321,8 @@ void main() {
         vault,
         OriginPolicy(),
         beginHistory: (_) => (
+          tracks: (audio: null, subtitle: null),
+          rememberTracks: (_) {},
           resume: null,
           observe: (position, _) => stored.add(position),
           flush: () => flushed.add(stored.last),
@@ -410,6 +416,8 @@ void main() {
           vault,
           OriginPolicy(),
           beginHistory: (_) => (
+            tracks: (audio: null, subtitle: null),
+            rememberTracks: (_) {},
             resume: saved,
             observe: (position, duration) => stored.add(position),
             flush: () {},
@@ -540,7 +548,24 @@ void main() {
     ]);
     final player = ScriptedPlayer();
     addTearDown(player.dispose);
-    final session = XtreamOnDemandSession(player, db, vault, OriginPolicy());
+    final saved = <String, ResumeTracks>{};
+    final session = XtreamOnDemandSession(
+      player,
+      db,
+      vault,
+      OriginPolicy(),
+      beginHistory: (item) {
+        final id = item.episode!.id;
+        return (
+          resume: saved.containsKey(id) ? const Duration(seconds: 12) : null,
+          tracks: saved[id] ?? (audio: null, subtitle: null),
+          rememberTracks: (tracks) => saved[id] = tracks,
+          observe: (_, _) {},
+          flush: () {},
+          finish: (_) {},
+        );
+      },
+    );
     addTearDown(session.stop);
     final progress = <OnDemandProgress>[];
     var allowed = true;
@@ -594,6 +619,13 @@ void main() {
     allowed = false;
     expect(session.selectTrack(tracks().last), TrackResult.denied);
     expect(player.commands, ['open', 'stop', 'open']);
+    expect(saved.keys, ['1']);
+    expect(saved['1']!.subtitle, 'off');
+    allowed = true;
+    await open('1');
+    expect(tracks()[1].selected, isTrue);
+    expect(tracks()[2].selected, isTrue);
+    expect(progress.last.position, position);
   });
 
   for (final format in ['mp4', 'mkv']) {

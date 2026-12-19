@@ -15,11 +15,11 @@ Future<ConnectionTask<Socket>> connectArtwork(
   if (!active() || !OriginPolicy().allowsPublicArtwork(uri))
     throw NetworkFailure.refused;
   final answers = await resolve(uri.host);
-  if (answers.isEmpty ||
-      !answers.every((a) => publicNetworkAddress(a.rawAddress)) ||
-      !active()) {
-    throw NetworkFailure.refused;
+  if (answers.isEmpty) throw NetworkRefusal.noAddress;
+  if (!answers.every((a) => publicNetworkAddress(a.rawAddress))) {
+    throw NetworkRefusal.nonPublicAddress;
   }
+  if (!active()) throw NetworkFailure.refused;
   final pending = await connect(answers.first, uri.port);
   Socket? current;
   var cancelled = false;

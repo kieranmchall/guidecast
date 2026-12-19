@@ -37,6 +37,8 @@ external int _status(Pointer<Void> handle, int key);
 external int _track(Pointer<Void> handle, int index);
 @Native<Int Function(Pointer<Void>, Int)>(symbol: 'gc_language')
 external int _language(Pointer<Void> handle, int index);
+@Native<Int64 Function(Pointer<Void>, Int)>(symbol: 'gc_track_identity')
+external int _trackIdentity(Pointer<Void> handle, int index);
 @Native<Int Function(Pointer<Void>, Int, Int64)>(symbol: 'gc_command')
 external int _command(Pointer<Void> handle, int op, int value);
 @Native<Int Function(Pointer<Void>, Int, Int, Pointer<Uint8>, Int)>(

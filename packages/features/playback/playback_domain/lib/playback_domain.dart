@@ -231,6 +231,9 @@ abstract interface class TrackSelection {
   TrackResult selectTrack(PlaybackTrack choice);
 }
 
+/// Only failed automatic commands appear here. A missing match is normal.
+typedef TrackRestoreFailures = ({TrackResult? audio, TrackResult? subtitle});
+
 /// Public playback state. Identity comes from the authorised catalogue row,
 /// never from the player or its media tags. An update replaces all fields,
 /// including values which became unavailable during a quality change.
@@ -242,6 +245,7 @@ final class PlaybackInformation {
     this.savedSubtitleProblem,
     this.trackProblem,
     this.pauseProblem,
+    this.restoreFailures,
     this.codec,
     this.width,
     this.height,
@@ -250,6 +254,7 @@ final class PlaybackInformation {
   final int generation;
   final String identity;
   final List<PlaybackTrack>? tracks;
+  final TrackRestoreFailures? restoreFailures;
   final SubtitleSearchProblem? savedSubtitleProblem;
   final TrackResult? trackProblem, pauseProblem;
   PlaybackInformation withTracks(
@@ -257,6 +262,7 @@ final class PlaybackInformation {
     SubtitleSearchProblem? savedSubtitleProblem,
     TrackResult? trackProblem,
     TrackResult? pauseProblem,
+    TrackRestoreFailures? restoreFailures,
   }) => PlaybackInformation(
     generation,
     identity,
@@ -264,6 +270,7 @@ final class PlaybackInformation {
     savedSubtitleProblem: savedSubtitleProblem,
     trackProblem: trackProblem,
     pauseProblem: pauseProblem,
+    restoreFailures: restoreFailures,
     codec: codec,
     width: width,
     height: height,
@@ -346,9 +353,14 @@ extension OnDemandControls on OnDemandProgress {
   }
 }
 
+/// Opaque embedded track keys. Null means no explicit choice.
+typedef ResumeTracks = ({String? audio, String? subtitle});
+
 /// Bound by the host to a single authorised movie or episode.
 typedef PlaybackHistory = ({
   Duration? resume,
+  ResumeTracks tracks,
+  void Function(ResumeTracks tracks) rememberTracks,
   void Function(Duration position, Duration? duration) observe,
   void Function() flush,
   void Function(bool ended) finish,

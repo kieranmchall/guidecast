@@ -193,12 +193,18 @@ final class TracksChanged extends PlayerEvent {
     this.deferredPauseFailure,
     this.videoFingerprint,
     this.attachedSubtitles = const {},
+    this.audioIdentities = const {},
+    this.subtitleIdentities = const {},
   });
 
   /// Optional opaque SHA-256 digest of the active subtitle within this
   /// exact file. Never substitute the tune-local track number or language.
   final String? subtitleFingerprint;
   final Map<int, TrackLanguage> audioLanguages, subtitleLanguages;
+
+  /// Opaque non-negative metadata fingerprints, independent of stream order. Identical
+  /// tracks can have the same fingerprint. No raw tags leave the driver.
+  final Map<int, int> audioIdentities, subtitleIdentities;
   final PlayerCapabilities capabilities;
   final int? audio;
   final int? subtitle;

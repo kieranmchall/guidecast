@@ -5,9 +5,21 @@
 #import <Foundation/Foundation.h>
 
 static int skipped;
+static BOOL queued_update = YES, disconnected, freed;
+static void fake_disconnect(mpv_render_context *context, mpv_render_update_fn callback,
+                            void *cookie) {
+    assert(!NSThread.isMainThread && !callback && !cookie && !disconnected);
+    disconnected = YES;
+}
+static void release_context(mpv_render_context *context) {
+    assert(!NSThread.isMainThread && disconnected && !freed);
+    freed = YES;
+}
+
 static uint64_t final_update(mpv_render_context *context) {
     assert(!NSThread.isMainThread);
-    return MPV_RENDER_UPDATE_FRAME;
+    if (context) assert(disconnected && !freed);
+    return queued_update ? MPV_RENDER_UPDATE_FRAME : 0;
 }
 
 static int final_draw(mpv_render_context *context, mpv_render_param *params) {
@@ -19,11 +31,14 @@ static int final_draw(mpv_render_context *context, mpv_render_param *params) {
             block = *(int *)params->data;
         else assert(0);
     }
+    if (context) assert(disconnected && !freed);
     assert(skip && !block);
     skipped++;
     return 0;
 }
 
+#define mpv_render_context_set_update_callback fake_disconnect
+#define mpv_render_context_free release_context
 #define mpv_render_context_update final_update
 #define mpv_render_context_render final_draw
 #import "../src/presentation.m"
@@ -143,10 +158,36 @@ static void drain_before_resize(void) {
     [registry unregisterTexture:p->name];
 }
 
+// Inject an active output failure. Pending video must be acknowledged
+// exactly once before detach, with no publication or loss of the cause.
+static void check_detach(int completion, BOOL queued, int expectedSkips) {
+    GCPresenter *p = [GCPresenter new];
+    p->render = (mpv_render_context *)&skipped;
+    atomic_store(&p->completion, completion);
+    atomic_store(&p->stopped, true);
+    queued_update = queued;
+    disconnected = freed = NO;
+    int before = skipped;
+    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        detach_renderer(p);
+        dispatch_semaphore_signal(finished);
+    });
+    assert(dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW,
+        5 * NSEC_PER_SEC)) == 0);
+    assert(freed && !p->render && skipped == before + expectedSkips);
+    assert(atomic_load(&p->completion) == completion && !atomic_load(&p->notification));
+}
+
 int main(void) {
     @autoreleasepool {
         sustained_pressure();
         drain_before_resize();
+        check_detach(GC_NO_TARGET, YES, 1);
+        check_detach(GC_RENDER_FAILED, YES, 1);
+        check_detach(GC_RENDER_FAILED, NO, 0);
+        // Normal Stop has its own drain, never issue an extra skip.
+        check_detach(DRAWN, YES, 0);
         TestRegistry *registry = [TestRegistry new];
         GCPresenter *p = [GCPresenter new];
         p->registry = registry;

@@ -6,6 +6,9 @@ import 'origin_policy.dart';
 abstract interface class NetworkCall {
   Future<NetworkResponse> get response;
 
+  /// Present only when a specific reason for [NetworkFailure.refused] is known.
+  NetworkRefusal? get refusal;
+
   /// Cancels header waits, retry delays and an in-flight response stream.
   void cancel();
 }
@@ -72,6 +75,9 @@ class _Call implements NetworkCall {
   Future<NetworkResponse> get response => _response.future;
 
   @override
+  NetworkRefusal? refusal;
+
+  @override
   void cancel() => fail(NetworkFailure.cancelled);
 
   void start(NetworkRequest request) {
@@ -129,8 +135,8 @@ class _Call implements NetworkCall {
       if (const {301, 302, 303, 307, 308}.contains(reply.status)) {
         _stopHop();
         final locations = reply.headers['location'];
-        if (!request.allowRedirects ||
-            !request.safe ||
+        if (!request.allowRedirects) throw NetworkRefusal.redirectDisabled;
+        if (!request.safe ||
             locations.length != 1 ||
             ++_redirects > limits.maxRedirects) {
           throw NetworkFailure.refused;
@@ -150,6 +156,11 @@ class _Call implements NetworkCall {
       _expose(reply);
     } catch (error) {
       if (_finished) return;
+      if (error is NetworkRefusal) {
+        refusal = error;
+        fail(NetworkFailure.refused);
+        return;
+      }
       if ((error == NetworkFailure.offline ||
               error == NetworkFailure.timeout) &&
           _retry(request))
