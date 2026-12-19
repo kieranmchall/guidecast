@@ -147,7 +147,13 @@ enum PosterCause implements Exception {
   tls('09'),
   response('10'),
   invalidResponse('11'),
-  vault('12'),
+  vaultInaccessible('12'),
+  vaultMissing('13'),
+  vaultDenied('14'),
+  vaultInvalid('15'),
+  vaultFailed('16'),
+  vaultCleanupRequired('17'),
+  empty('18'),
   unknown('99');
 
   const PosterCause(this.suffix);

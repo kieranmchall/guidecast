@@ -191,7 +191,7 @@ void main() {
         (403, 'AR203'),
         (302, 'AR204'),
         (503, 'AR210'),
-        (200, 'AR205'),
+        (200, 'AR218'),
       ]) {
         reply = (_) =>
             _reply(status, status == 200 ? [] : utf8.encode('private-marker'));
@@ -241,12 +241,60 @@ void main() {
     },
   );
 
-  test('redacted unknown and vault failures keep the known stage', () async {
+  test(
+    'empty replies retain the requested stage and are never cached',
+    () async {
+      final item = await saved();
+      reply = (_) => _reply(200);
+      final empty = await titles.loadPoster(item);
+      expect(empty!.failure, PosterCause.empty);
+      expect(empty.failure!.code(empty.stage), 'AR218');
+      expect(empty.bytes, isNull);
+      reply = (request) => request.uri.toString() == _small
+          ? _reply(404)
+          : NetworkResponse(200, NetworkHeaders({}), const Stream.empty());
+      final fallback = await titles.loadPoster(item);
+      expect(fallback!.failure, PosterCause.empty);
+      expect(fallback.failure!.code(fallback.stage), 'AR318');
+      expect(fallback.bytes, isNull);
+      reply = (_) => _reply(200, [1]);
+      expect(await titles.poster(item), [1]);
+      expectAnonymous([_small, _small, _original, _small]);
+    },
+  );
+
+  test('vault failures preserve the cause without sending a request', () async {
     final item = await saved();
-    store.failure = VaultFailure.inaccessible;
-    final inaccessible = await titles.loadPoster(item);
-    expect(inaccessible!.failure!.code(inaccessible.stage), 'AR112');
-    store.failure = null;
+    for (final (failure, cause, code) in [
+      (VaultFailure.inaccessible, PosterCause.vaultInaccessible, 'AR112'),
+      (VaultFailure.missing, PosterCause.vaultMissing, 'AR113'),
+      (VaultFailure.denied, PosterCause.vaultDenied, 'AR114'),
+      (VaultFailure.invalid, PosterCause.vaultInvalid, 'AR115'),
+      (VaultFailure.failed, PosterCause.vaultFailed, 'AR116'),
+      (VaultFailure.cleanupRequired, PosterCause.vaultCleanupRequired, 'AR117'),
+    ]) {
+      store.failure = failure;
+      final result = await titles.loadPoster(item);
+      expect(result!.stage, PosterStage.original);
+      expect(result.failure, cause);
+      expect(result.failure!.code(result.stage), code);
+      expect(result.bytes, isNull);
+      for (final marker in [
+        login.username,
+        login.password,
+        login.server,
+        _original,
+      ]) {
+        expect(result.toString(), isNot(contains(marker)));
+      }
+    }
+    store.failure = VaultFailure.closed;
+    expect(await titles.loadPoster(item), isNull);
+    expect(requests, isEmpty);
+  });
+
+  test('redacted unknown failures keep the known stage', () async {
+    final item = await saved();
     final client = _UnexpectedClient();
     final unexpected = XtreamTitles(db, client, vault, OriginPolicy());
     addTearDown(unexpected.dispose);

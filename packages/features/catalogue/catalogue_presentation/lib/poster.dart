@@ -24,8 +24,18 @@ GcPosterArtwork? posterArtwork(PosterResult? result) {
         PosterCause.response => 'service was unavailable. Try again later.',
         PosterCause.invalidResponse =>
           'service sent an invalid response. Try again later.',
-        PosterCause.vault =>
-          'checks could not access secure storage. Reopen the app.',
+        PosterCause.vaultInaccessible =>
+          'checks could not access secure storage. Unlock it and try again.',
+        PosterCause.vaultMissing =>
+          'unavailable. No saved account. Sign in again.',
+        PosterCause.vaultDenied =>
+          'checks were denied. Allow access to secure storage.',
+        PosterCause.vaultInvalid => 'unavailable. Saved account data is invalid. Reopen the app for recovery.',
+        PosterCause.vaultFailed =>
+          'unavailable. Secure storage failed. Try again later.',
+        PosterCause.vaultCleanupRequired =>
+          'unavailable. Reopen the app to finish account cleanup.',
+        PosterCause.empty => 'service sent no image data. Try again later.',
         PosterCause.unknown => 'could not be loaded. Try again later.',
       };
       final prior = stage == PosterStage.originalAfterMissing

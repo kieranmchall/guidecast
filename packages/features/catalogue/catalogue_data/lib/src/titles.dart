@@ -362,15 +362,14 @@ final class XtreamTitles implements TitleRepository {
       if (load.result.isCompleted) return;
       final bytes = await _readPoster(load, login);
       result = bytes.isEmpty
-          ? PosterResult.failed(load.stage, PosterCause.corrupt)
+          ? PosterResult.failed(load.stage, PosterCause.empty)
           : PosterResult.loaded(load.stage, bytes);
     } catch (error) {
       // Do not expose references, responses or account errors to the view.
       final cause = switch (error) {
         ImportFailure.blocked ||
         NetworkFailure.closed ||
-        NetworkFailure.cancelled ||
-        VaultFailure.closed => null,
+        NetworkFailure.cancelled => null,
         PosterCause reason => reason,
         NetworkFailure.refused || FormatException() => PosterCause.unsafe,
         NetworkFailure.tls => PosterCause.tls,
@@ -378,7 +377,15 @@ final class XtreamTitles implements TitleRepository {
         NetworkFailure.timeout => PosterCause.timeout,
         NetworkFailure.interrupted => PosterCause.interrupted,
         NetworkFailure.invalidResponse => PosterCause.invalidResponse,
-        VaultFailure() => PosterCause.vault,
+        VaultFailure failure => switch (failure) {
+          VaultFailure.missing => PosterCause.vaultMissing,
+          VaultFailure.denied => PosterCause.vaultDenied,
+          VaultFailure.inaccessible => PosterCause.vaultInaccessible,
+          VaultFailure.invalid => PosterCause.vaultInvalid,
+          VaultFailure.failed => PosterCause.vaultFailed,
+          VaultFailure.cleanupRequired => PosterCause.vaultCleanupRequired,
+          VaultFailure.closed => null,
+        },
         _ => PosterCause.unknown,
       };
       if (cause != null) result = PosterResult.failed(load.stage, cause);
