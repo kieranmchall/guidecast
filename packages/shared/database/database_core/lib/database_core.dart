@@ -149,7 +149,8 @@ final class CatalogueTransaction {
 abstract interface class LocalDatabase {
   ProgressStore get progress;
 
-  /// Filter access and availability before applying the offset and limit.
+  /// In latest playback order. Filter access and availability, then group
+  /// episodes by series before applying the offset and limit.
   List<UnfinishedRow> unfinishedTitles(
     int limit, {
     int offset = 0,

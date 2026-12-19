@@ -137,8 +137,7 @@ void main() {
     network = FakeNetworkTransport((_, _) => throw NetworkFailure.offline);
   });
 
-  // The same series can appear at multiple positions. Use its typed listing
-  // and episode in the saved order, including positions beyond the preview.
+  // A series keeps one card no matter how many episodes have checkpoints.
   Finder cardFor(WidgetTester tester, ProgressKey key) {
     final rows = db.unfinishedTitles(ChannelPage.maximum);
     final index = rows.indexWhere(
@@ -146,8 +145,6 @@ void main() {
     );
     expect(index, isNonNegative);
     final shelf = find.byKey(const ValueKey(HomeShelf.unfinished));
-    // This fixture starts at the first card. Its original six positions
-    // must still be mounted, and TV also caches the seventh on relaunch.
     final cards = find.descendant(
       of: shelf,
       matching: find.byType(GcPosterCard),
@@ -156,7 +153,7 @@ void main() {
         .widgetList<GcPosterCard>(cards)
         .map((card) => card.label)
         .toList();
-    expect(labels.length, inInclusiveRange(6, rows.length));
+    expect(labels, hasLength(5));
     final mounted = rows.take(labels.length);
     expect(labels, mounted.map((row) => row.title));
     expect(
@@ -164,7 +161,7 @@ void main() {
         of: shelf,
         matching: find.widgetWithText(GcPosterCard, _show),
       ),
-      findsNWidgets(mounted.where((row) => row.title == _show).length),
+      findsOneWidget,
     );
     expect(labels[index], _show);
     return cards.at(index);
@@ -242,13 +239,15 @@ void main() {
     }
 
     Future<void> browse(WidgetTester tester, {bool capture = false}) async {
-      _focused('Resume from 05:15');
-      await press(tester, down, 3);
-      _focused('Back to episodes');
-      await press(tester, select);
-      _focused('Episode 10 · Safe haven');
+      _focused('Last watched · Episode 10 · Safe haven');
       if (capture) await _capture(tester, '$platform-episodes');
-      await back(tester);
+      await press(tester, up);
+      _focused('Episode 9 · Voyage 9');
+      expect(find.textContaining('Last watched').hitTestable(), findsOneWidget);
+      if (capture) await _capture(tester, '$platform-marker');
+      await press(tester, LogicalKeyboardKey.arrowRight);
+      _focused('Back to seasons');
+      await press(tester, select);
       _focused('Season 8');
       if (capture) await _capture(tester, '$platform-seasons');
       await press(tester, up, 7);
@@ -279,12 +278,17 @@ void main() {
           await tester.pumpAndSettle();
         }
         expect(find.text('Season 8'), findsOneWidget);
-        expect(find.text('Episode 10 · Safe haven'), findsOneWidget);
+        _focused('Last watched · Episode 10 · Safe haven');
+        expect(find.byType(ViewingActions), findsNothing);
+        expect(player.commands, isEmpty);
+        await press(tester, select);
+        _focused('Resume from 05:15');
         expect(find.textContaining('The crew shelters'), findsOneWidget);
         await _capture(tester, '$platform-resume');
         final stale = tester
             .widget<ViewingActions>(find.byType(ViewingActions))
             .play;
+        await back(tester);
         await browse(tester, capture: true);
         await press(tester, down, 2);
         await press(tester, select);
@@ -318,7 +322,7 @@ void main() {
         await tester.pumpAndSettle();
         await back(tester);
         if (player.commands.last != 'stop') await back(tester);
-        _focused('Episode 1 · Landfall');
+        _focused('Last watched · Episode 1 · Landfall');
         expect(
           db.progress.read(_watched)!.position,
           const Duration(seconds: 20),
@@ -335,7 +339,7 @@ void main() {
         await tester.pumpAndSettle();
         await back(tester);
         if (player.commands.last != 'stop') await back(tester);
-        _focused('Episode 2 · Harbour');
+        _focused('Last watched · Episode 2 · Harbour');
         expect(player.commands, ['open', 'stop', 'open', 'stop']);
         await close(tester);
 
@@ -349,20 +353,22 @@ void main() {
           const Duration(seconds: 74),
         );
         final savedRows = db.unfinishedTitles(ChannelPage.maximum);
-        expect(savedRows, hasLength(7));
+        expect(savedRows, hasLength(5));
         expect(
           savedRows
               .where((row) => row.listing == _earlier.listing)
               .map((row) => row.episodeId),
-          [_earlier.episodeId, _watched.episodeId, _last.episodeId],
+          [_earlier.episodeId],
         );
         final resumed = cardFor(tester, _earlier);
         await tester.tap(resumed);
         await tester.pumpAndSettle();
-        _focused('Resume from 01:14');
+        _focused('Last watched · Episode 2 · Harbour');
         expect(find.text('Season 1'), findsOneWidget);
-        expect(find.text('Episode 2 · Harbour'), findsOneWidget);
         await _capture(tester, '$platform-relaunch');
+        await press(tester, select);
+        _focused('Resume from 01:14');
+        await back(tester);
         await back(tester);
         expect(
           tester.widget<GcPosterCard>(resumed).focusNode!.hasPrimaryFocus,
@@ -372,11 +378,10 @@ void main() {
 
         // Return to the original episode from the most recent season.
         await press(tester, select);
-        await press(tester, down, 3);
-        _focused('Back to episodes');
+        _focused('Last watched · Episode 2 · Harbour');
+        await press(tester, LogicalKeyboardKey.arrowRight);
+        _focused('Back to seasons');
         await press(tester, select);
-        _focused('Episode 2 · Harbour');
-        await back(tester);
         _focused('Season 1');
         await press(tester, down, 7);
         _focused('Season 8');
@@ -390,9 +395,30 @@ void main() {
         await press(tester, select);
         expect(player.commands, ['open']);
         expect(player.seeks, [const Duration(seconds: 315)]);
+        now = now.add(const Duration(minutes: 1));
+        player.advance(
+          const Duration(seconds: 390),
+          duration: const Duration(seconds: 400),
+        );
+        await tester.pumpAndSettle();
         await back(tester);
         if (player.commands.last != 'stop') await back(tester);
-        _focused('Episode 10 · Safe haven');
+        _focused('Last watched · Episode 10 · Safe haven');
+        expect(db.progress.read(_last)!.watched, isTrue);
+        await close(tester);
+
+        db = openLocalDatabase(path);
+        await launch(tester);
+        final completed = cardFor(tester, _last);
+        expect(db.unfinishedTitles(1).single.position, isNull);
+        await tester.tap(completed);
+        await tester.pumpAndSettle();
+        _focused('Last watched · Episode 10 · Safe haven');
+        await _capture(tester, '$platform-completed');
+        await press(tester, select);
+        _focused('Play episode');
+        expect(find.textContaining('Resume from'), findsNothing);
+        expect(player.commands, isEmpty);
         expect(
           db.progress.read(_earlier)!.position,
           const Duration(seconds: 74),
@@ -441,12 +467,10 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(cardFor(tester, _last));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Back to episodes'));
-        await tester.pumpAndSettle();
-        _focused('Episode 10 · Safe haven');
+        _focused('Last watched · Episode 10 · Safe haven');
         db.cacheEpisodes('1', _show, []);
         await tester.pumpAndSettle();
-        expect(find.text('Episode 10 · Safe haven'), findsNothing);
+        expect(find.textContaining('Episode 10 · Safe haven'), findsNothing);
         expect(
           find.text('This episode is no longer available.'),
           findsOneWidget,

@@ -46,7 +46,12 @@ List<UnfinishedRow> _unfinished(
   if (offset < 0 || limit <= 0 || limit > ChannelPage.maximum)
     throw DatabaseFailure.invalid;
   final entries = db._progress.entries
-      .where((e) => !e.value.watched && db._progressAllowed(e.key))
+      .where(
+        (e) =>
+            (!e.value.watched ||
+                (e.key.episodeId != null && e.value.playbackCompletion)) &&
+            db._progressAllowed(e.key),
+      )
       .toList();
   entries.sort((a, b) {
     final time = b.value.updated.compareTo(a.value.updated);
@@ -57,31 +62,38 @@ List<UnfinishedRow> _unfinished(
     if (listing != 0) return listing;
     return (a.key.episodeId ?? '').compareTo(b.key.episodeId ?? '');
   });
+  final rows = entries
+      .map((entry) {
+        final key = entry.key.listing;
+        final row = db._rows[key.kind]!.singleWhere((r) => r.id == key.id);
+        final identity = (key.id, row.title);
+        final details = key.kind == LibraryKind.movies
+            ? db._extras[identity]
+            : db._episodes[identity]?.extras;
+        final episode = entry.key.episodeId == null
+            ? null
+            : db._episodes[identity]!.rows.singleWhere(
+                (e) => e.id == entry.key.episodeId,
+              );
+        return (
+          listing: key,
+          title: row.title,
+          rating: details?.rating ?? row.rating,
+          format: episode == null ? row.format : episode.format,
+          episodeId: episode?.id,
+          episodeTitle: episode?.title,
+          position: entry.value.position,
+        );
+      })
+      .where((row) => supported?.call(row) ?? true)
+      .toList();
+  final unfinished = {
+    for (final row in rows)
+      if (row.position != null) row.listing,
+  };
   return List.unmodifiable(
-    entries
-        .map((entry) {
-          final key = entry.key.listing;
-          final row = db._rows[key.kind]!.singleWhere((r) => r.id == key.id);
-          final identity = (key.id, row.title);
-          final details = key.kind == LibraryKind.movies
-              ? db._extras[identity]
-              : db._episodes[identity]?.extras;
-          final episode = entry.key.episodeId == null
-              ? null
-              : db._episodes[identity]!.rows.singleWhere(
-                  (e) => e.id == entry.key.episodeId,
-                );
-          return (
-            listing: key,
-            title: row.title,
-            rating: details?.rating ?? row.rating,
-            format: episode == null ? row.format : episode.format,
-            episodeId: episode?.id,
-            episodeTitle: episode?.title,
-            position: entry.value.position!,
-          );
-        })
-        .where((row) => supported?.call(row) ?? true)
+    rows
+        .where((row) => unfinished.remove(row.listing))
         .skip(offset)
         .take(limit),
   );
@@ -191,21 +203,12 @@ void _homeContract(LocalDatabase Function() open) {
       save(pilot, second);
       expect(db.unfinishedTitles(3).map((row) => row.episodeTitle), [
         'Pilot',
-        'Second',
         null,
       ]);
-      expect(db.unfinishedTitles(3).map((row) => row.rating), [
-        '7.5',
-        '7.5',
-        '8',
-      ]);
+      expect(db.unfinishedTitles(3).map((row) => row.rating), ['7.5', '8']);
       db.cacheMovie('1', 'Movie', TitleExtras(rating: '9'));
       expect(db.unfinishedTitles(3).last.rating, '9');
-      expect(db.unfinishedTitles(3).map((row) => row.format), [
-        'mkv',
-        null,
-        'mp4',
-      ]);
+      expect(db.unfinishedTitles(3).map((row) => row.format), ['mkv', 'mp4']);
       expect(
         db
             .unfinishedTitles(1, supported: (row) => row.format == 'mp4')
@@ -219,8 +222,8 @@ void _homeContract(LocalDatabase Function() open) {
         supported: (row) => row.format != null,
       );
       expect(playable.single.listing, movie.listing);
-      expect(db.unfinishedTitles(1, offset: 1).single.episodeId, '2');
-      expect(db.unfinishedTitles(1, offset: 3), isEmpty);
+      expect(db.unfinishedTitles(1, offset: 1).single.listing, movie.listing);
+      expect(db.unfinishedTitles(1, offset: 2), isEmpty);
       save(movie, second.add(const Duration(microseconds: 1)));
       expect(db.unfinishedTitles(1).single.listing, movie.listing);
       db.progress.markWatched(movie, second);
@@ -250,6 +253,63 @@ void _homeContract(LocalDatabase Function() open) {
       expect(db.unfinishedTitles(1), isEmpty);
     },
   );
+  test(
+    'one card per playable series pages by playback, including completion',
+    () {
+      final db = open();
+      final a = ProgressKey.episode('a', '1');
+      final b = ProgressKey.episode('b', '1');
+      final newer = ProgressKey.episode('a', '2');
+      final manual = ProgressKey.episode('a', '3');
+      db.beginSection(series)
+        ..stage([ListingRow('a', 'Same'), ListingRow('b', 'Same')])
+        ..commit();
+      for (final id in ['a', 'b']) {
+        db.cacheEpisodes(id, 'Same', [
+          EpisodeRow('1', 'First', format: 'mp4'),
+          EpisodeRow('2', 'Next', format: 'mkv'),
+          EpisodeRow('3', 'Other', format: 'mp4'),
+        ]);
+      }
+      void play(ProgressKey key, int tick) {
+        db.progress
+            .begin(key)
+            .save(
+              WatchProgress.resume(
+                Duration(seconds: tick),
+                first.add(Duration(seconds: tick)),
+              ),
+            );
+      }
+
+      play(a, 1);
+      play(b, 2);
+      play(newer, 3);
+      db.progress.markWatched(manual, second);
+      expect(db.unfinishedTitles(1).single.episodeId, '2');
+      expect(db.unfinishedTitles(1, offset: 1).single.listing, b.listing);
+      expect(db.unfinishedTitles(1, offset: 2), isEmpty);
+      expect(
+        db
+            .unfinishedTitles(2, supported: (row) => row.format == 'mp4')
+            .map((row) => row.listing),
+        [b.listing, a.listing],
+      );
+      db.progress.begin(newer).save(WatchProgress.watched(second));
+      final completed = db.unfinishedTitles(1).single;
+      expect(completed.listing, a.listing);
+      expect(completed.episodeId, newer.episodeId);
+      expect(completed.position, isNull);
+      expect(db.progress.read(a)!.position, const Duration(seconds: 1));
+      expect(
+        db.unfinishedTitles(1, supported: (row) => row.format == 'mkv'),
+        isEmpty,
+      );
+      db.progress.begin(a).save(WatchProgress.watched(second));
+      expect(db.unfinishedTitles(2).single.listing, b.listing);
+    },
+  );
+
   test('Home reads are bounded and reject closed sessions', () {
     final db = open();
     expect(

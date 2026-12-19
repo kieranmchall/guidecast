@@ -145,8 +145,9 @@ void _validateLegacyRows(Database db) {
 }
 
 const _upsertProgress = '''
-  INSERT INTO watch_progress(kind,listing,episode,position_us,updated_us,audio_track,subtitle_track)
-  VALUES(?,?,?,?,?,?,?) ON CONFLICT(kind,listing,episode) DO UPDATE SET
+  INSERT INTO watch_progress(kind,listing,episode,position_us,updated_us,audio_track,subtitle_track,playback_completion)
+  VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(kind,listing,episode) DO UPDATE SET
+  playback_completion=excluded.playback_completion,
   position_us=excluded.position_us, updated_us=excluded.updated_us,
   audio_track=excluded.audio_track, subtitle_track=excluded.subtitle_track''';
 const _upsertChannelVideo = '''
@@ -160,7 +161,7 @@ const _upsertChannelVideo = '''
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 15 || version < 0) throw DatabaseFailure.migration;
+    if (version > 16 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -286,6 +287,16 @@ void _migrate(Database db) {
         }
       }
     }
+    // Older watched records may be manual edits. Keep their status without
+    // promoting them above known playback checkpoints.
+    if (version < 16 &&
+        !db
+            .select('PRAGMA table_info(watch_progress)')
+            .any((row) => row['name'] == 'playback_completion')) {
+      db.execute(
+        'ALTER TABLE watch_progress ADD COLUMN playback_completion INTEGER NOT NULL DEFAULT 0',
+      );
+    }
     // Preparing the actual write validates both the columns and the unique
     // conflict target before the upgrade commits, without touching user data.
     db.prepare(_upsertProgress).close();
@@ -316,7 +327,19 @@ void _migrate(Database db) {
       }
       db.userVersion = 14;
     }
-    if (version < 15) db.userVersion = 15;
+    if (version < 16) {
+      db.execute(
+        '''CREATE INDEX IF NOT EXISTS playback_activity
+        ON watch_progress(updated_us DESC,kind,listing,episode)
+        WHERE position_us IS NOT NULL OR (kind='series' AND playback_completion=1)''',
+      );
+      db.execute('DROP INDEX IF EXISTS unfinished_titles');
+      db.execute(
+        '''CREATE INDEX IF NOT EXISTS unfinished_series
+        ON watch_progress(listing) WHERE kind='series' AND position_us IS NOT NULL''',
+      );
+      db.userVersion = 16;
+    }
     db.select('SELECT source,channel,block,folded FROM guide_search LIMIT 0');
     db.select('SELECT kind,id,first_ms FROM import_dates LIMIT 0');
     db.select('SELECT added_ms FROM channels LIMIT 0');
@@ -401,7 +424,7 @@ final class _SqliteStore implements LocalDatabase {
       _check();
       return _storage(() {
         final row = _db.select(
-          '''SELECT position_us,updated_us,audio_track,subtitle_track FROM watch_progress
+          '''SELECT position_us,updated_us,audio_track,subtitle_track,playback_completion FROM watch_progress
           WHERE kind=?1 AND listing=?2 AND episode=?3 AND EXISTS ($_progressListing)''',
           _progressIds(key),
         ).firstOrNull;
@@ -409,7 +432,10 @@ final class _SqliteStore implements LocalDatabase {
         final updated = _instant(row['updated_us']);
         final offset = row['position_us'] as int?;
         return offset == null
-            ? WatchProgress.watched(updated)
+            ? WatchProgress.watched(
+                updated,
+                playbackCompletion: row['playback_completion'] == 1,
+              )
             : WatchProgress.resume(
                 Duration(microseconds: offset),
                 updated,
@@ -442,6 +468,7 @@ final class _SqliteStore implements LocalDatabase {
               value.updated.microsecondsSinceEpoch,
               value.tracks.audio,
               value.tracks.subtitle,
+              value.playbackCompletion ? 1 : 0,
             ]);
           }
           changed = _db.updatedRows != 0;

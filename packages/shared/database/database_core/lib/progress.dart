@@ -29,7 +29,7 @@ final class ProgressKey {
 
 /// A completed item has no resume position. An absent record means unstarted.
 final class WatchProgress {
-  WatchProgress.watched(DateTime at)
+  WatchProgress.watched(DateTime at, {this.playbackCompletion = true})
     : tracks = (audio: null, subtitle: null),
       updated = at.toUtc(),
       position = null;
@@ -38,7 +38,8 @@ final class WatchProgress {
     Duration offset,
     DateTime at, {
     this.tracks = (audio: null, subtitle: null),
-  }) : updated = at.toUtc(),
+  }) : playbackCompletion = false,
+       updated = at.toUtc(),
        position = offset {
     if (offset <= Duration.zero ||
         !_valid(tracks.audio) ||
@@ -54,6 +55,9 @@ final class WatchProgress {
   );
   static bool _valid(String? key) => key == null || _fingerprint.hasMatch(key);
   final ({String? audio, String? subtitle}) tracks;
+
+  /// Only a checkpoint from playback can move a series' last watched marker.
+  final bool playbackCompletion;
   final DateTime updated;
   final Duration? position;
   bool get watched => position == null;
@@ -115,7 +119,10 @@ final class ProgressStore {
 
   /// A null time marks the item unwatched and clears its saved position.
   bool markWatched(ProgressKey key, DateTime? at) {
-    if (!_persist(key, at == null ? null : WatchProgress.watched(at))) {
+    if (!_persist(
+      key,
+      at == null ? null : WatchProgress.watched(at, playbackCompletion: false),
+    )) {
       return false;
     }
     if (_writer?._key == key) invalidate();

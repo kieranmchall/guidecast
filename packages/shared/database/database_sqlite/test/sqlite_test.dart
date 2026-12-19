@@ -39,6 +39,38 @@ void main() {
   }
 
   group('file-backed SQLite', () => databaseContract(open));
+  test('v15 keeps legacy watched edits and the last known resume position', () {
+    final db = open();
+    db.beginSection(LibraryKind.series)
+      ..stage([ListingRow('a', 'Show')])
+      ..commit();
+    db.cacheEpisodes('a', 'Show', [
+      EpisodeRow('1', 'First'),
+      EpisodeRow('2', 'Next'),
+    ]);
+    db.close();
+    final old = sqlite3.open(path)
+      ..execute('DROP INDEX playback_activity')
+      ..execute('ALTER TABLE watch_progress DROP COLUMN playback_completion')
+      ..execute(
+        "INSERT INTO watch_progress VALUES('series','a','1',5000000,10,'12','off'),('series','a','2',NULL,20,NULL,NULL)",
+      )
+      ..userVersion = 15;
+    old.close();
+    final upgraded = open();
+    final row = upgraded.unfinishedTitles(1).single;
+    expect(row.episodeId, '1');
+    expect(row.position, const Duration(seconds: 5));
+    expect(upgraded.progress.read(ProgressKey.episode('a', '1'))!.tracks, (
+      audio: '12',
+      subtitle: 'off',
+    ));
+    expect(
+      upgraded.progress.read(ProgressKey.episode('a', '2'))!.watched,
+      isTrue,
+    );
+  });
+
   test(
     'v14 upgrades position in place and saves tracks together across reopen',
     () {
@@ -49,6 +81,8 @@ void main() {
         ..commit();
       db.close();
       final fixture = sqlite3.open(path)
+        ..execute('DROP INDEX playback_activity')
+        ..execute('ALTER TABLE watch_progress DROP COLUMN playback_completion')
         ..execute('ALTER TABLE watch_progress DROP COLUMN audio_track')
         ..execute('ALTER TABLE watch_progress DROP COLUMN subtitle_track')
         ..execute(
@@ -134,7 +168,7 @@ void main() {
       db.close();
       final old = sqlite3.open(path)
         ..execute('DROP INDEX recent_titles')
-        ..execute('DROP INDEX unfinished_titles')
+        ..execute('DROP INDEX playback_activity')
         ..execute('DROP TABLE import_dates')
         ..execute('ALTER TABLE channels DROP COLUMN added_ms')
         ..execute('ALTER TABLE favourites RENAME TO missing')
@@ -215,7 +249,7 @@ void main() {
     fixture.close();
   }
 
-  void checkChannel(Database db, {int version = 15}) {
+  void checkChannel(Database db, {int version = 16}) {
     expect(db.userVersion, version);
     expect(db.select('SELECT * FROM channel_video').single.values, [
       '1',
@@ -492,7 +526,7 @@ void main() {
       upgraded.observeChannel('1', video);
       upgraded.close();
       final saved = sqlite3.open(path);
-      expect(saved.userVersion, 15);
+      expect(saved.userVersion, 16);
       expect(saved.select('SELECT * FROM watch_progress').single.values, [
         'movies',
         '1',
@@ -501,6 +535,7 @@ void main() {
         10,
         null,
         null,
+        0,
       ]);
       saved.close();
       expect(open().channelVideos({'1'})['1'], video);
@@ -588,7 +623,7 @@ void main() {
 
   for (final legacyShape in ['v9', 'v10 descriptions', 'v10 corrections']) {
     test(
-      '$legacyShape preserves stations and reopens mappings and descriptions at v15',
+      '$legacyShape preserves stations and reopens mappings and descriptions at v16',
       () {
         final labels = legacyShape == 'v10 corrections';
         final descriptions = legacyShape == 'v10 descriptions';
@@ -652,7 +687,7 @@ void main() {
         publish(db, 'Regional');
         db.close();
         final upgraded = sqlite3.open(path);
-        expect(upgraded.userVersion, 15);
+        expect(upgraded.userVersion, 16);
         upgraded.close();
         final restored = open();
         expect(restored.programmes(window).single.description, 'Summary');
@@ -1109,11 +1144,11 @@ void main() {
   });
 
   test('refuse a newer version without rewriting it', () {
-    final fixture = sqlite3.open(path)..userVersion = 16;
+    final fixture = sqlite3.open(path)..userVersion = 17;
     fixture.close();
     expect(open, throwsA(DatabaseFailure.migration));
     final original = sqlite3.open(path);
-    expect(original.userVersion, 16);
+    expect(original.userVersion, 17);
     original.close();
   });
 
