@@ -102,12 +102,20 @@ class _FocusRingState extends State<FocusRing> {
   }
 }
 
+/// Schedule work after the next layout, even when playback is paused.
+abstract final class GcFrame {
+  static void afterLayout(void Function() action) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => action());
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+}
+
 /// After a state change the target control may still be disabled until
 /// Flutter has built its next frame.
 abstract final class GcFocus {
   /// Recheck any transient condition immediately before dispatching focus.
   static void afterLayout(FocusNode node, {bool Function()? when}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    GcFrame.afterLayout(() {
       final target = node.context;
       if (target != null &&
           target.mounted &&
@@ -117,9 +125,6 @@ abstract final class GcFocus {
         target.findRenderObject()?.showOnScreen();
       }
     });
-    // Post-frame callbacks alone do not request a frame. A paused picture
-    // may have no other pending updates when the app regains focus.
-    WidgetsBinding.instance.ensureVisualUpdate();
   }
 }
 

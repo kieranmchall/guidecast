@@ -197,6 +197,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   CorrectSchedule? _corrections;
   final _navigation = ScheduleNavigation();
+  final _homeChannels = HomeChannelMemory();
   ExtraGuideBloc? _extra;
   ProtectionBloc? _protection;
   bool _resetting = false, _failed = false;
@@ -927,6 +928,17 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                       : null,
                   navigation: _navigation,
                   window: _window!,
+                  playFullScreen: (id, label) {
+                    if (_liveGroup != StoredFavourites.group ||
+                        _channels.inGroup(id)?.label != label)
+                      return;
+                    selection.activate(
+                      id,
+                      label,
+                      widget.onTune ??
+                          (id, label) => play(id, label, fullScreen: true),
+                    );
+                  },
                   corrections: _corrections,
                   favourite: (id, title, {required compact}) =>
                       favourite(Shelf.live, back, id, title, compact: compact),
@@ -950,7 +962,21 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           back: back,
           open: (context, hit) => openLocal(context, hit, field),
         ),
-        home: (fallback) => HomeShelves(
+        home: (fallback, openLive) => HomeShelves(
+          channels: (
+            memory: _homeChannels,
+            open: (id, title, index) {
+              if (!current() || !_available(id)) return;
+              const group = StoredFavourites.group;
+              _groups[Shelf.live]!.select(group);
+              // Set the first guide window before the group pane publishes
+              // the same selection to the catalogue.
+              _liveGroup = group;
+              _window!.selectGroup(group);
+              _navigation.openChannel(id, title, index, widget.now());
+              openLive();
+            },
+          ),
           feed: _home,
           poster: (card) => loadPoster(homeDestination(card)),
           fallback: fallback,

@@ -203,7 +203,7 @@ void main() {
           expect(tester.getTopLeft(first).dx, tester.getTopLeft(poster).dx);
           expect(find.bySemanticsLabel(RegExp(name)), findsOneWidget);
           expect(
-            find.descendant(of: first, matching: find.text('Preview')),
+            find.descendant(of: first, matching: find.text('Watch live')),
             findsOneWidget,
           );
           final left = tester.getTopLeft(first).dx;

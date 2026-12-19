@@ -549,7 +549,10 @@ class LiveBrowser extends StatefulWidget {
   final bool Function(String id, String label)? searchAccess;
   final DateTime Function() now;
   final GcVideoSurface surface;
-  final Widget Function(void Function(String, String), GcVideoSurface?)
+  final Widget Function(
+    void Function(String, String, {bool fullScreen}),
+    GcVideoSurface?,
+  )
   channels;
   final void Function() openSettings;
 
@@ -572,7 +575,7 @@ class _BrowserState extends State<LiveBrowser> {
     super.dispose();
   }
 
-  void _select(String id, String label) {
+  void _select(String id, String label, {bool fullScreen = false}) {
     if (_presenting || !mounted) return;
     _dismissedPending = false;
     final session = widget.session;
@@ -594,6 +597,7 @@ class _BrowserState extends State<LiveBrowser> {
                 current: () => mounted && access(id, label),
               ),
       );
+      if (fullScreen) unawaited(_expand());
     }
   }
 
