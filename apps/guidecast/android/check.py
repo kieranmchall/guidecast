@@ -155,8 +155,12 @@ def sources():
                         ANDROID / "test/VideoOutputTest.java", native / "VideoDecode.java",
                         native / "ProbeClose.java", native / "ProbeSource.java",
                         native / "ProbeAudio.java", ANDROID / "test/ProbeAudioTest.java",
+                        *sorted((ANDROID / "test/framework/android").rglob("*.java")),
+                        native / "AndroidAudioDecode.java", ANDROID / "test/AndroidAudioDecodeTest.java",
                         native / "PcmOutput.java", ANDROID / "test/PcmOutputTest.java",
                         ANDROID / "test/VideoDecodeTest.java"], check=True)
+        subprocess.run(["java", "-cp", work, APP + ".AndroidAudioDecodeTest"], check=True,
+                       timeout=10)
         subprocess.run(["java", "-cp", work, APP + ".PcmOutputTest"], check=True,
                        timeout=10)
         subprocess.run(["java", "-cp", work, APP + ".ProbeAudioTest"], check=True,

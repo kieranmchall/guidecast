@@ -102,8 +102,33 @@ query have separate codes. Both stop before opening a track.
 A stalled write or drain fails after two seconds of polling.
 JVM checks use a fake device for backpressure, cancellation, cleanup
 ordering and fixed failure codes. Neither the silent probe nor the setup
-player opens AudioTrack. Connecting the production decoder and surfacing
-its errors through the player remain part of the TV playback work.
+player opens AudioTrack.
+
+The native player can bind the output of one started synchronous audio
+MediaCodec to the original foreground grant. Capture `MediaFocus.output`
+on the platform thread before preparing the decoder. Pass that same grant
+and an `AndroidAudioDecode` to `MediaFocus.bind` on the platform thread.
+Only `STARTED` transfers responsibility for releasing the codec. The
+input owner must serialize input on the same background Handler, stop
+feeding on cancellation or completion and keep the worker running until
+the decoder reports its result. The owner must discard stale completions.
+
+Each turn polls without waiting or retries the unwritten suffix of one
+direct buffer. The decoder checks the format on each data buffer, rejects
+changes to sample rate or channel count and accepts at most 48,000 bytes
+per buffer. Two seconds without output ends the attempt. Either a final
+data buffer or an empty end marker can start the playback head check.
+Loss stops the track on the platform thread. The worker returns any held
+buffer and releases the codec before reporting completion. A pending or
+failed codec release also prevents a new grant. The result keeps decoder
+and device failure codes separate, even during cleanup.
+
+The JVM suite drives this adapter with simulated Android framework calls
+outside the app source set. It covers both end markers, partial writes,
+timeouts, concurrent loss, stale grants and independent release failures.
+The protected input path, codec startup and propagation of these native
+results through the player are still pending. This host exposes no new
+channel input. Native execution, audible output and sync remain unverified.
 
 The video output owns one Flutter texture across preview and full screen.
 It binds the renderer to a fresh surface after Android reclaims the previous

@@ -160,6 +160,10 @@ final class PcmOutput {
         return failures.clone();
     }
 
+    synchronized boolean stopped() {
+        return stopped;
+    }
+
     synchronized boolean released() {
         return stopped && !opening && !failures.contains(Failure.PCM_RELEASE);
     }
