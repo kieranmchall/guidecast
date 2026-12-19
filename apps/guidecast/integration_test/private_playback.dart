@@ -827,6 +827,9 @@ Outcome playbackFailure(
   PlayerFailure.videoRenderer => Outcome.videoRenderer,
   PlayerFailure.videoSurface => Outcome.videoSurface,
   PlayerFailure.videoDraw => Outcome.videoDraw,
+  // The headless verifier has no Flutter picture converter. Keep its
+  // fixed output vocabulary independent of widget-only failure details.
+  PlayerFailure.videoConversion ||
   PlayerFailure.videoOutput => Outcome.videoOutput,
   PlayerFailure.authentication => Outcome.playerAuthentication,
   // #101 adds a distinct refusal that is absent on standalone main.
