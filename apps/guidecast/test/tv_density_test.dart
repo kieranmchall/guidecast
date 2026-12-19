@@ -1,10 +1,13 @@
 import 'dart:io';
+import 'dart:math' show Random;
 
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show FocusManager, Size, ValueKey;
+import 'package:flutter/widgets.dart'
+    show FocusManager, FocusNode, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:library_domain/home.dart';
 import 'package:network_core/network_core.dart';
@@ -285,6 +288,152 @@ void main() {
         );
         visible(focus());
         await capture('channels');
+      }
+      await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      await tester.pumpAndSettle();
+    });
+  }
+
+  for (final scale in [1.0, 1.5]) {
+    testWidgets('seeded remote browsing at ${(100 * scale).round()}% text', (
+      tester,
+    ) async {
+      const seed = 255;
+      final random = Random(seed);
+      tester.view.devicePixelRatio = 2;
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await mountHome(
+        tester,
+        true,
+        _library(),
+        FakeNetworkTransport((_, _) => throw NetworkFailure.offline),
+      );
+
+      const right = LogicalKeyboardKey.arrowRight;
+      const down = LogicalKeyboardKey.arrowDown;
+      const select = LogicalKeyboardKey.select;
+      const directions = [
+        LogicalKeyboardKey.arrowUp,
+        down,
+        LogicalKeyboardKey.arrowLeft,
+        right,
+      ];
+      final home = find.widgetWithText(GcPage, 'Explore');
+      final viewport = tester.getRect(find.byType(GcApp));
+      final trace = <String>[];
+      var screen = 'Home';
+      Finder focused() => find.byElementPredicate(
+        (element) => element == FocusManager.instance.primaryFocus?.context,
+      );
+      bool hasFocus(Finder target) => find
+          .descendant(of: target, matching: focused(), matchRoot: true)
+          .evaluate()
+          .isNotEmpty;
+      String reason() {
+        final recent = trace.length > 20
+            ? trace.skip(trace.length - 20)
+            : trace;
+        return 'Seed $seed, text $scale, $screen\n${recent.join('\n')}';
+      }
+
+      Future<void> press(LogicalKeyboardKey? key) async {
+        final step = '${trace.length}: $screen · ${key?.keyLabel ?? 'Back'}';
+        trace.add(step);
+        if (key == null) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.sendKeyEvent(key);
+        }
+        await tester.pumpAndSettle();
+        final node = FocusManager.instance.primaryFocus;
+        trace[trace.length - 1] =
+            '$step · ${node?.debugLabel ?? node?.context?.widget.runtimeType}';
+        expect(tester.takeException(), isNull, reason: reason());
+        expect(node?.context?.mounted, isTrue, reason: reason());
+        expect(node!.rect.overlaps(viewport), isTrue, reason: reason());
+        if (hasFocus(find.byType(GcPosterCard)) ||
+            hasFocus(find.byType(GcButton)) ||
+            hasFocus(find.byType(GcNavigationItem))) {
+          expect(viewport.contains(node.rect.center), isTrue, reason: reason());
+        }
+      }
+
+      for (final (name, symbol) in [
+        ('Live TV', GcSymbol.live),
+        ('Movies', GcSymbol.movies),
+        ('Series', GcSymbol.series),
+        ('Search', GcSymbol.search),
+        ('Settings', GcSymbol.settings),
+        ('Home', GcSymbol.home),
+      ]) {
+        screen = name;
+        if (symbol != GcSymbol.home) {
+          final item = find.widgetWithText(GcNavigationItem, name);
+          for (var move = 0; move < 6 && !hasFocus(item); move++) {
+            await press(right);
+          }
+          expect(hasFocus(item), isTrue, reason: reason());
+          await press(select);
+          if (symbol == GcSymbol.search) {
+            final field = find.byType(GcTextField);
+            await tester.enterText(field, 'Coastal');
+            await tester.pump(const Duration(seconds: 1));
+            await tester.pumpAndSettle();
+            await press(down);
+          } else if (symbol == GcSymbol.live ||
+              symbol == GcSymbol.movies ||
+              symbol == GcSymbol.series) {
+            expect(
+              tester.widget<GcBrowseShell>(find.byType(GcBrowseShell)).section,
+              symbol,
+              reason: reason(),
+            );
+            await press(right);
+            if (symbol == GcSymbol.live) await press(select);
+          } else if (symbol == GcSymbol.settings) {
+            final manage = find.widgetWithText(GcButton, 'Manage groups');
+            final startedOnManage = hasFocus(manage);
+            await press(LogicalKeyboardKey.arrowUp);
+            debugPrint(
+              'Settings Up (seed $seed, text $scale): '
+              'started on Manage groups=$startedOnManage, '
+              'reached menu=${hasFocus(find.byType(GcNavigationItem))}, '
+              'still on Manage groups=${hasFocus(manage)}.',
+            );
+          }
+        } else {
+          await press(down);
+        }
+
+        final visited = <(FocusNode, String?)>{};
+        for (var move = 0; move < 28; move++) {
+          final poster = hasFocus(find.byType(GcPosterCard));
+          final reset = hasFocus(
+            find.widgetWithText(GcButton, 'Reset navigation'),
+          );
+          if (random.nextInt(5) == 0 && (poster || reset)) {
+            await press(select);
+            await press(null);
+          } else {
+            await press(directions[random.nextInt(directions.length)]);
+          }
+          final timeline = tester
+              .widgetList<GcTimeline>(find.byType(GcTimeline))
+              .where((timeline) => timeline.focusNode.hasPrimaryFocus)
+              .firstOrNull;
+          visited.add((
+            FocusManager.instance.primaryFocus!,
+            timeline?.description,
+          ));
+        }
+        expect(visited.length, greaterThan(1), reason: reason());
+        for (var backs = 0; backs < 6 && home.evaluate().isEmpty; backs++) {
+          await press(null);
+        }
+        expect(home, findsOneWidget, reason: reason());
       }
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       await tester.pumpAndSettle();
