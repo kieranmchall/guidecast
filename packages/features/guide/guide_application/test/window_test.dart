@@ -67,6 +67,27 @@ class _Source implements ScheduleSource {
 
 void main() {
   test(
+    'a reveal publishes one exact destination even within a group',
+    () async {
+      final source = _Source();
+      final window = WatchGuideWindow(source, now: () => start);
+      addTearDown(window.dispose);
+      final visits = <String?>[];
+      final sub = window.groupChanges.listen((_) {
+        visits.add(window.read().channel);
+      });
+      addTearDown(sub.cancel);
+      for (final index in [15000, 19999]) {
+        window.revealInGroup('coast', '$index', index, start);
+        expect(window.selectedChannel, '$index');
+        await Future<void>.delayed(Duration.zero);
+        expect(source.group, 'coast');
+      }
+      expect(visits, ['15000', '19999']);
+    },
+  );
+
+  test(
     'a shortcut starts in the selected group at the actual viewport size',
     () {
       final source = _Source();

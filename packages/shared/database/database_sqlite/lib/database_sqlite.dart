@@ -1426,6 +1426,20 @@ final class _SqliteStore implements LocalDatabase {
   late final LibrarySearchIndex search = _SqlSearch(this);
 
   @override
+  List<GroupRow> channelGroups(
+    String id, {
+    required int offset,
+    required int limit,
+  }) => _channelGroups(
+    this,
+    id,
+    LibraryPage(LibraryKind.live, offset: offset, limit: limit),
+  );
+
+  @override
+  int? channelIndex(String id, String group) => _channelIndex(this, id, group);
+
+  @override
   ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group}) =>
       _liveChannel(this, id, lookup, group);
 

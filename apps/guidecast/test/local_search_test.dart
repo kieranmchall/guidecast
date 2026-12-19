@@ -202,7 +202,7 @@ void main() {
             tv: tv,
             home: GuidecastNavigation(
               movies: (_) => const GcStatus(message: 'Local movies'),
-              search: (field, back) => LibrarySearch(
+              search: (field, back, _) => LibrarySearch(
                 loadPoster: (_) => LocalPoster(null, (_) async => null),
                 source: search,
                 field: field,
