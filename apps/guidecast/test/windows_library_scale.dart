@@ -217,7 +217,7 @@ String _summary(Iterable<int> values) {
   return 'median=${ms(0.5)} p95=${ms(0.95)} max=${ms(1)} ms';
 }
 
-// Keep the diagnostic separate from the search latency target. All three
+// Keep the diagnostic separate from the search latency target. All four
 // readers must enter during the same publication, but may finish after it.
 String verifyComparison(String report) {
   final lines = const LineSplitter().convert(report).iterator;
@@ -238,28 +238,48 @@ String verifyComparison(String report) {
     ..writeln(
       'Close comparison movies=$size publication_us=$publication stale=$stale',
     );
-  const roles = ['search', 'file', 'memory'];
+  const roles = ['search', 'file', 'memory', 'persistent'];
   for (final (role, name) in roles.indexed) {
     final [tag, count] = row(2);
     if (tag != role || count < 1 || count > 512) reject();
-    const stages = ['open', 'setup', 'query', 'end', 'close'];
+    final persistent = name == 'persistent';
+    final stages = persistent
+        ? const ['begin', 'query', 'end']
+        : const ['open', 'setup', 'query', 'end', 'close'];
+    final transaction = _StageTime();
+    var began = 0;
     final times = {
       for (final key in ['initial', ...stages, 'gap', 'tail'])
         key: _StageTime(),
     };
     var last = 0, overlap = 0;
     for (var i = 0; i < count; i++) {
-      final marks = row(6);
+      final marks = row(switch (name) {
+        'file' => 7,
+        'persistent' => 4,
+        _ => 6,
+      });
+      if (persistent || name == 'file') {
+        // Retain the original file setup interval including BEGIN. Its extra
+        // timestamp separately isolates BEGIN through END for both readers.
+        final begin = persistent ? marks.first : marks.removeAt(2);
+        if (!persistent && (begin < marks[1] || begin > marks[2])) reject();
+        final end = persistent ? marks.last : marks[4];
+        if (begin >= end) reject();
+        if (begin < publication) began++;
+        transaction.add(begin, end, publication);
+      }
       if (marks.first >= publication && (i == 0 || i != count - 1)) reject();
       for (final (index, mark) in marks.indexed) {
         if (mark < last || mark > end) reject();
-        // The first mark is worker entry, the previous row ends at close.
+        // The persistent worker starts at BEGIN and returns after END.
         final key = index == 0
             ? (i == 0 ? 'initial' : 'gap')
             : stages[index - 1];
         times[key]!.add(last, mark, publication);
         last = mark;
       }
+      if (persistent) continue;
       final [start, _, _, _, ended, closed] = marks;
       if (start == closed) reject();
       if (ended < publication) overlap++;
@@ -272,11 +292,19 @@ String verifyComparison(String report) {
     if (last < publication) times['tail']!.add(last, publication, publication);
     if (times.values.fold<int>(0, (sum, t) => sum + t.during) != publication)
       reject();
-    final close = times['close']!;
-    output.writeln(
-      'Close $name n=$count started_before_publish=$overlap '
-      'max_end_us=${times['end']!.peak} max_close_us=${close.peak} peak_start_us=${close.start}',
-    );
+    if (persistent || name == 'file') {
+      output.writeln(
+        'Transaction $name n=$count started_before_publish=$began '
+        'during_us=${transaction.during} max_us=${transaction.peak} '
+        'peak_start_us=${transaction.start}',
+      );
+    }
+    if (times['close'] case final close?) {
+      output.writeln(
+        'Close $name n=$count started_before_publish=$overlap '
+        'max_end_us=${times['end']!.peak} max_close_us=${close.peak} peak_start_us=${close.start}',
+      );
+    }
     times.forEach((stage, time) {
       output.writeln(
         'Stage $name $stage during_us=${time.during} '

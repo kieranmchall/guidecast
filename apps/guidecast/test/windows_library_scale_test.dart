@@ -66,9 +66,12 @@ void main() {
 10 20 30 40 50 500050
 500060 500070 500080 500090 500100 500125
 1 1
-5 10 15 30 45 500046
+5 10 12 15 30 45 500046
 2 1
 1 2 3 4 700000 700011
+3 2
+100 110 130 150
+599900 599910 650000 650020
 ''';
   test('compares independent readers and keeps END out of close time', () {
     final report = verifyComparison(comparison.replaceAll('\n', '\r\n'));
@@ -135,9 +138,9 @@ void main() {
   test('distinguishes a slow setup from gaps and a late final worker', () {
     final report = verifyComparison(
       comparison.replaceFirst(
-        '1 1\n5 10 15 30 45 500046',
-        '1 3\n5 10 15 30 45 65\n75 90 90000 90001 90003 90006\n'
-            '650006 650021 650040 650080 650100 800000',
+        '1 1\n5 10 12 15 30 45 500046',
+        '1 3\n5 10 12 15 30 45 65\n75 90 91 90000 90001 90003 90006\n'
+            '650006 650021 650030 650040 650080 650100 800000',
       ),
     );
     expect(
@@ -166,6 +169,65 @@ void main() {
     );
   });
 
+  test('compares BEGIN through END independently of open, setup and close', () {
+    final report = verifyComparison(comparison);
+    expect(
+      report,
+      contains(
+        'Transaction file n=1 started_before_publish=1 during_us=33 max_us=33 peak_start_us=12',
+      ),
+    );
+    expect(
+      report,
+      contains(
+        'Transaction persistent n=2 started_before_publish=2 during_us=150 max_us=50120 peak_start_us=599900',
+      ),
+    );
+    expect(
+      report,
+      contains('Stage file setup during_us=5 max_us=5 peak_start_us=10'),
+    );
+    expect(
+      report,
+      contains(
+        'Stage persistent begin during_us=20 max_us=10 peak_start_us=100',
+      ),
+    );
+    expect(
+      report,
+      contains(
+        'Stage persistent query during_us=110 max_us=50090 peak_start_us=599910',
+      ),
+    );
+    expect(
+      report,
+      contains('Stage persistent end during_us=20 max_us=20 peak_start_us=130'),
+    );
+    expect(report, isNot(contains('Close persistent')));
+    final rows = RegExp('Stage persistent [a-z]+ during_us=([0-9]+)')
+        .allMatches(report);
+    expect(rows, hasLength(6));
+    expect(rows.fold<int>(0, (n, m) => n + int.parse(m[1]!)), 600000);
+  });
+
+  test(
+    'a file open can overlap publication while its transaction misses it',
+    () {
+      final report = verifyComparison(
+        comparison.replaceFirst(
+          '5 10 12 15 30 45 500046',
+          '5 600000 600001 600002 600010 600016 600017',
+        ),
+      );
+      expect(
+        report,
+        contains(
+          'Transaction file n=1 started_before_publish=0 during_us=0 max_us=15 peak_start_us=600001',
+        ),
+      );
+    },
+  );
+
   test('incomplete, mistimed or untrusted control rows fail closed', () {
     for (final (before, after) in [
       ('100000 ', '10000 '),
@@ -178,9 +240,28 @@ void main() {
       ('\n2 1\n', '\n2 513\n'),
       ('10 20 30', '10 30 20'),
       ('500060 ', '500049 '),
-      ('5 10 15 30 45 500046', '600000 600001 600002 600003 600004 600005'),
+      (
+        '5 10 12 15 30 45 500046',
+        '600000 600001 600002 600003 600004 600005 600006',
+      ),
       ('700000 700011', '700000 900001'),
       ('700000 700011', '700011'),
+      ('10 12 15', '10 9 15'),
+      ('10 12 15', '10 16 15'),
+      ('10 12 15', '10 15'),
+      ('12 15 30 45', '45 45 45 45'),
+      ('\n3 2\n', '\n2 2\n'),
+      ('\n3 2\n', '\n3 0\n'),
+      ('\n3 2\n', '\n3 513\n'),
+      ('100 110 130 150', '100 110 130 120'),
+      ('100 110 130 150', '100 100 100 100'),
+      ('100 110 130 150', '100 110 130 150 160'),
+      ('3 2\n100 110 130 150\n599900 599910 650000 650020\n', ''),
+      ('3 2\n100 110 130 150\n599900 599910', '3 1\n600000 600001'),
+      ('599900 599910', '149 599910'),
+      ('650020', '900001'),
+      ('650020', 'private'),
+      ('650020', '650020\nunexpected'),
       ('700011', 'private'),
       ('700011', '700011\nunexpected'),
     ]) {

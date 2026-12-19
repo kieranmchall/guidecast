@@ -1,4 +1,5 @@
 // Standalone AOT comparison on a fresh file. No host or external inputs.
+import 'dart:async';
 import 'dart:developer' show Timeline;
 import 'dart:io';
 import 'dart:isolate';
@@ -45,33 +46,78 @@ Future<List<int>> _control(String? path) => Isolate.run(() {
   final marks = [start, Timeline.now];
   try {
     db.execute('PRAGMA query_only=ON');
-    db.execute('BEGIN');
-    if (path == null) {
-      db.createFunction(
-        functionName: 'fold_title',
-        deterministic: true,
-        function: (args) => (args.single as String).toLowerCase(),
-      );
-    }
-    marks.add(Timeline.now);
-    final value = path == null
-        ? db.select("SELECT fold_title('Movie')").single.values.single
-        : db
-              .select(
-                "SELECT id FROM channels WHERE kind='movies' AND id='$_size'",
-              )
-              .single
-              .values
-              .single;
-    if (value != (path == null ? 'movie' : '$_size'))
-      throw StateError('Invalid control');
-    marks.add(Timeline.now);
-    db.execute('END');
-    marks.add(Timeline.now);
+    _transaction(db, marks, memory: path == null);
   } finally {
     db.close();
   }
   return marks..add(Timeline.now);
+});
+
+// Both file controls perform the same lookup in a fresh transaction.
+// Keep query_only setup outside the BEGIN through END measurement.
+void _transaction(Database db, List<int> marks, {bool memory = false}) {
+  if (!memory) marks.add(Timeline.now);
+  db.execute('BEGIN');
+  if (memory) {
+    db.createFunction(
+      functionName: 'fold_title',
+      deterministic: true,
+      function: (args) => (args.single as String).toLowerCase(),
+    );
+  }
+  marks.add(Timeline.now);
+  final value = memory
+      ? db.select("SELECT fold_title('Movie')").single.values.single
+      : db
+            .select(
+              "SELECT id FROM channels WHERE kind='movies' AND id='$_size'",
+            )
+            .single
+            .values
+            .single;
+  if (value != (memory ? 'movie' : '$_size'))
+    throw StateError('Invalid control');
+  marks.add(Timeline.now);
+  db.execute('END');
+  marks.add(Timeline.now);
+}
+
+// Hold only a synthetic read-only handle between requests, never a snapshot.
+// Check the old and new titles on that same handle outside the sample window.
+Future<void> _persistent(
+  String path,
+  SendPort replies,
+) => Isolate.run(() async {
+  final db = sqlite3.open(path, mode: OpenMode.readOnly);
+  final requests = ReceivePort();
+  try {
+    db.execute('PRAGMA query_only=ON');
+    void check(String suffix) {
+      final value = db
+          .select(
+            "SELECT title FROM channels WHERE kind='movies' AND id='$_size'",
+          )
+          .single
+          .values
+          .single;
+      if (value != 'Movie $_size$suffix') throw StateError('Invalid snapshot');
+    }
+
+    check('');
+    replies.send(requests.sendPort);
+    await for (final sample in requests) {
+      if (sample == false) {
+        check(' new');
+        return;
+      }
+      final marks = <int>[];
+      _transaction(db, marks);
+      replies.send(marks);
+    }
+  } finally {
+    requests.close();
+    db.close();
+  }
 });
 
 Future<String> _search(LocalDatabase db) async {
@@ -97,7 +143,8 @@ Future<void> main() async {
       var published = 0, stale = 0;
       final standard = <List<int>>[],
           file = <List<int>>[],
-          memory = <List<int>>[];
+          memory = <List<int>>[],
+          persistent = <List<int>>[];
       Future<void> read() async {
         try {
           final title = await _search(db);
@@ -129,14 +176,40 @@ Future<void> main() async {
         }
       }
 
-      final origin = Timeline.now;
+      final replies = ReceivePort();
+      late final int origin;
+      Future<void> compare() async {
+        final messages = StreamIterator(replies);
+        if (!await messages.moveNext()) throw StateError('Reader not ready');
+        final requests = messages.current as SendPort;
+        try {
+          origin = Timeline.now;
+          await Future.wait([
+            replacement.finish(success: DateTime.utc(2027, 1, 2)).whenComplete(
+              () {
+                published = Timeline.now;
+              },
+            ),
+            sample(read),
+            sample(() async => file.add(await _control(path))),
+            sample(() async => memory.add(await _control(null))),
+            sample(() async {
+              requests.send(true);
+              if (!await messages.moveNext())
+                throw StateError('Missing sample');
+              persistent.add(messages.current as List<int>);
+            }),
+          ]);
+        } finally {
+          requests.send(false);
+          await messages.cancel();
+        }
+      }
+
+      // Closing replies also unblocks the caller on an early isolate failure.
       await Future.wait([
-        replacement.finish(success: DateTime.utc(2027, 1, 2)).whenComplete(() {
-          published = Timeline.now;
-        }),
-        sample(read),
-        sample(() async => file.add(await _control(path))),
-        sample(() async => memory.add(await _control(null))),
+        _persistent(path, replies.sendPort).whenComplete(replies.close),
+        compare(),
       ]);
       if (db.count(LibraryKind.movies) != _size ||
           await _search(db) != 'Movie $_size new') {
@@ -145,7 +218,7 @@ Future<void> main() async {
       report.writeln(
         '$_size ${published - origin} ${Timeline.now - origin} $stale',
       );
-      for (final (role, rows) in [standard, file, memory].indexed) {
+      for (final (role, rows) in [standard, file, memory, persistent].indexed) {
         report.writeln('$role ${rows.length}');
         for (final marks in rows) {
           report.writeln(marks.map((t) => t - origin).join(' '));

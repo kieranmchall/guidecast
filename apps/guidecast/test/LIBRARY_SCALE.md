@@ -53,7 +53,7 @@ their original output.
 After all 300 search inputs, `windows_library_scale.dart` builds and runs
 a separate [AOT probe](../../../packages/shared/database/database_sqlite/test/close_comparison.dart).
 It replaces 100,000 synthetic movies in a fresh database through the normal
-background writer. Three independent readers run from the start of publication
+background writer. Four independent readers run from the start of publication
 until it finishes, at most 512 attempts each, with 25 ms between attempts.
 
 * **search** uses the normal timed search, including the temporary grants
@@ -62,8 +62,13 @@ until it finishes, at most 512 attempts each, with 25 ms between attempts.
   registering a Dart callback.
 * **memory** exercises the same folding callback in a private in-memory
   database without opening the published file.
+* **persistent** opens a read-only connection in a dedicated isolate before
+  publication. It checks the old title, ends that read, and signals readiness.
+  Each timed lookup runs the same ID query as **file** in a fresh transaction.
+  No transaction stays open between requests. After publication and all
+  in-flight reads finish, the same handle must see the new title before close.
 
-For each reader the verifier checks ordered worker entry, open, setup,
+For the first three readers the verifier checks ordered worker entry, open, setup,
 query, transaction end and close timestamps. It reports the number of closes
 that began before publication finished, maximum transaction end and close
 durations, and the publication-relative start of the longest close. All
@@ -72,12 +77,27 @@ line. The readers have different workloads. This diagnostic measures overlap
 and cannot identify the cause of a stall on its own. It leaves the original
 search latency target and checks unchanged.
 
-Each reader also has a time breakdown. The eight `during_us` values sum
-to the publication duration for that reader. They cover the wait for the
+The two file controls also report **Transaction** time from the call to
+`BEGIN` through return from `END`. This excludes opening, setting query-only
+mode, closing and dispatch. It includes query preparation and result checking.
+`started_before_publish` on this line counts transactions that began before
+publication finished. A slow file open may leave no such transaction even
+when the worker started in time. Compare peaks and overlap counts separately.
+The persistent connection also reuses its isolate and SQLite cache, so the
+comparison cannot attribute a difference solely to connection lifetime.
+
+For each reader the **Stage** lines alone sum to the publication duration
+in `during_us`. The first three readers have eight stages covering the wait for the
 first worker, open, setup, query, transaction end, close, gaps from close
 to the next worker entry and the tail after the last close. A gap includes
 the planned 25 ms delay, delivery to the caller and scheduling. It cannot
 be attributed solely to SQLite.
+
+For **persistent**, the six stages cover time to the first `BEGIN`, the
+`BEGIN` call, query, `END`, gaps between transactions and the remaining
+tail. Its one open and close sit outside the publication window. The **file**
+setup stage still includes `BEGIN`. Transaction totals overlap these stages
+and must be kept out of the stage sum.
 
 Each `max_us` is the full longest interval for that stage, even if it ran
 past publication. `peak_start_us` locates it relative to publication start.
