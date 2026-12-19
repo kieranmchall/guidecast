@@ -853,7 +853,6 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       builder: (challenge) => GuidecastNavigation(
         challenge: challenge,
         protection: _settings(protection),
-        status: LibraryProgress(bloc: bloc),
         extraGuide: ExtraGuideSettings(bloc: _extra!),
         leaveGuide: () {
           if (_navigation.back()) return true;
@@ -911,11 +910,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           back: back,
           open: (context, hit) => openLocal(context, hit, field),
         ),
-        home: (fallback, shortcuts) => HomeShelves(
+        home: (fallback) => HomeShelves(
           feed: _home,
           poster: (card) => loadPoster(homeDestination(card)),
           fallback: fallback,
-          shortcuts: shortcuts,
+          status: LibraryProgress(bloc: bloc),
           open: (context, card) => openLocal(
             context,
             homeDestination(card),
