@@ -618,19 +618,33 @@ class CatalogueList extends StatelessWidget {
               }
 
               if (shelf == Shelf.series) {
+                bool supports(Episode episode) =>
+                    canPlayEpisode?.call(item, episode) == true;
+                // The Home shortcut and any subsequent selection use the
+                // same cached browser. A provider may reuse an episode ID.
+                bool permitted(Episode episode) {
+                  if (!dialog.mounted ||
+                      bloc._openDetails != info ||
+                      episode.id.series != item.id ||
+                      !allowed()) {
+                    return false;
+                  }
+                  if (resumeEpisode == null) return true;
+                  final seasons = titles.cached(item)?.seasons;
+                  return _locate(seasons, episode.id)?.episode == episode;
+                }
+
                 Future<void> playSelected(
                   Episode episode,
                   bool fromStart,
-                  void Function(String) advanced, {
-                  bool Function()? recheck,
-                }) async {
-                  final permitted = recheck ?? allowed;
-                  if (permitted() && episode.id.series == item.id) {
+                  void Function(String) advanced,
+                ) async {
+                  if (permitted(episode)) {
                     await playEpisode?.call(
                       dialog,
                       item,
                       episode,
-                      permitted,
+                      () => permitted(episode),
                       fromStart,
                       (id) {
                         if (!dialog.mounted || !allowed()) return null;
@@ -646,70 +660,26 @@ class CatalogueList extends StatelessWidget {
                   }
                 }
 
-                // A direct resume has no season pages to pop through. Use
-                // the same history actions and playback path as the browser.
+                _EpisodeLocation? shortcut;
                 if (resumeEpisode != null) {
-                  Episode? find(TitleDetails? details) => details?.seasons
-                      ?.expand((season) => season.episodes)
-                      .where(
-                        (e) =>
-                            e.id.series == item.id &&
-                            e.id.providerId == resumeEpisode,
-                      )
-                      .firstOrNull;
-                  final episode = find(state.details);
-                  final actions = viewingActions;
-                  // Revalidate the exact episode on rebuild and immediately
-                  // before dispatch. The same ID may now have another title.
-                  bool valid() =>
-                      dialog.mounted &&
-                      allowed() &&
-                      episode == find(titles.cached(item));
-                  if (episode == null ||
-                      actions == null ||
-                      !valid() ||
-                      canPlayEpisode?.call(item, episode) != true) {
-                    return GcForm(
-                      children: [
-                        const GcStatus(
-                          message: 'This episode is no longer available.',
-                        ),
-                        GcButton(
-                          label: 'Back to Home',
-                          autofocus: true,
-                          onPressed: () => GcTheatre.dismissDetails(dialog),
-                        ),
-                      ],
-                    );
+                  shortcut = _locate(state.details?.seasons, (
+                    series: item.id,
+                    providerId: resumeEpisode,
+                  ));
+                  if (shortcut == null ||
+                      viewingActions == null ||
+                      !supports(shortcut.episode)) {
+                    return _episodeUnavailable(dialog);
                   }
-                  return GcPanel(
-                    title: item.title,
-                    child: GcForm(
-                      children: [
-                        GcStatus(message: _episodeLabel(episode)),
-                        actions(item, episode, null, valid, (restart) async {
-                          if (requested || !valid()) return;
-                          requested = true;
-                          await playSelected(
-                            episode,
-                            restart,
-                            (_) {},
-                            recheck: valid,
-                          );
-                          if (dialog.mounted) GcTheatre.dismissDetails(dialog);
-                        }),
-                      ],
-                    ),
-                  );
                 }
                 return _SeriesView(
                   key: ValueKey(state.details?.seasons),
                   item: item,
+                  shortcut: shortcut,
                   favourite: save,
-                  supports: (episode) =>
-                      canPlayEpisode?.call(item, episode) == true,
+                  supports: supports,
                   viewingActions: viewingActions,
-                  allowed: allowed,
+                  allowed: permitted,
                   play: playSelected,
                   info: state,
                   refresh: () => info.add(_TitleAction.refresh),
