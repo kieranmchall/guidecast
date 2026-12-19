@@ -96,6 +96,45 @@ final class Fixtures {
       rate: '30000/1001',
       duration: 2,
     );
+    await _listen();
+  }
+
+  // Scale one moving pattern before encoding so both files exercise real
+  // source dimensions while keeping the synthetic CI workload bounded.
+  Future<void> startMotion() async {
+    directory = await Directory.systemTemp.createTemp('guidecast_motion_');
+    try {
+      for (final height in [1080, 2160]) {
+        await _generate(
+          [
+            '-vf',
+            'scale=-2:$height:flags=neighbor',
+            '-c:v',
+            'mpeg4',
+            '-threads',
+            '2',
+            '-q:v',
+            '5',
+            '-c:a',
+            'aac',
+            '-af',
+            'apad',
+            '-t',
+            '24',
+            'motion-$height.ts',
+          ],
+          rate: '4',
+          duration: 24,
+        );
+      }
+      await _listen();
+    } catch (_) {
+      await directory.delete(recursive: true);
+      rethrow;
+    }
+  }
+
+  Future<void> _listen() async {
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen(_serve);
   }
@@ -137,7 +176,7 @@ final class Fixtures {
       } else if (manifests[path] case final content?) {
         response.write(content);
       } else if (RegExp(
-        r'^/(index\.m3u8|part\d+\.ts|classic\.mp4|extended\.mp4|timed\.mp4|movie\.(mp4|mkv)|card-(square|wide)\.mkv)$',
+        r'^/(index\.m3u8|part\d+\.ts|classic\.mp4|extended\.mp4|timed\.mp4|motion-(1080|2160)\.ts|movie\.(mp4|mkv)|card-(square|wide)\.mkv)$',
       ).hasMatch(path)) {
         final file = File('${directory.path}$path');
         final length = await file.length();
