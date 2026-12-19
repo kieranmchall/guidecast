@@ -640,6 +640,7 @@ class GcPlaybackInput extends StatefulWidget {
     super.key,
     required this.child,
     required this.activity,
+    this.fullScreenPlaying = false,
     this.stepChannel,
     this.onDemand,
   });
@@ -654,6 +655,10 @@ class GcPlaybackInput extends StatefulWidget {
     bool systemMedia,
   })?
   onDemand;
+
+  /// The expanded player is actively playing. Its window may still occupy
+  /// only part of the display.
+  final bool fullScreenPlaying;
 
   /// Set only for a live picture without an open controls menu.
   final void Function(bool forward)? stepChannel;
@@ -764,6 +769,56 @@ class _PlaybackInputState extends State<GcPlaybackInput>
     return _playback(event) ? KeyEventResult.handled : KeyEventResult.ignored;
   }
 
+  late ui.FlutterView _view;
+  bool _viewFocused = true;
+  bool _inside = false;
+  bool _hidden = false;
+  Timer? _pointerTimer;
+
+  // Input inactivity is independent of the transport and position updates.
+  // An expanded theatre can also be running in a normal desktop window.
+  void _syncPointer({bool activity = false}) {
+    final eligible =
+        _inside &&
+        widget.fullScreenPlaying &&
+        _focus.hasFocus &&
+        _viewFocused &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+        !_view.physicalSize.isEmpty &&
+        _view.physicalSize == _view.display.size;
+    if (!activity && eligible == (_pointerTimer != null)) return;
+    _pointerTimer?.cancel();
+    _pointerTimer = null;
+    if (_hidden) setState(() => _hidden = false);
+    if (!eligible) return;
+    _pointerTimer = Timer(playbackPointerInactivity, () {
+      setState(() => _hidden = true);
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _view = View.of(context);
+    _syncPointer();
+  }
+
+  @override
+  void didUpdateWidget(GcPlaybackInput oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.fullScreenPlaying != oldWidget.fullScreenPlaying) _syncPointer();
+  }
+
+  @override
+  void didChangeMetrics() => _syncPointer();
+
+  @override
+  void didChangeViewFocus(ui.ViewFocusEvent event) {
+    if (event.viewId != _view.viewId) return;
+    _viewFocused = event.state == ui.ViewFocusState.focused;
+    _syncPointer();
+  }
+
   void _lostFocus() {
     if (widget.onDemand == null) return;
     widget.onDemand?.timeline?.cancel();
@@ -774,6 +829,7 @@ class _PlaybackInputState extends State<GcPlaybackInput>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncPointer();
     if (state != AppLifecycleState.resumed) _lostFocus();
   }
 
@@ -787,12 +843,14 @@ class _PlaybackInputState extends State<GcPlaybackInput>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _pointerTimer?.cancel();
     FocusManager.instance.removeEarlyKeyEventHandler(_key);
     _focus.dispose();
     super.dispose();
   }
 
   void _release(int id) {
+    _syncPointer(activity: true);
     _pointers.remove(id);
     _notify();
   }
@@ -802,18 +860,53 @@ class _PlaybackInputState extends State<GcPlaybackInput>
     focusNode: _focus,
     canRequestFocus: false,
     onFocusChange: (focused) {
-      if (!focused && mounted) _lostFocus();
+      if (!mounted) return;
+      _syncPointer();
+      if (!focused) _lostFocus();
     },
     child: Listener(
       onPointerDown: (event) {
+        _syncPointer(activity: true);
         _pointers.add(event.pointer);
         _notify();
       },
       onPointerUp: (event) => _release(event.pointer),
       onPointerCancel: (event) => _release(event.pointer),
-      onPointerHover: (_) => _notify(),
-      onPointerSignal: (_) => _notify(),
-      child: widget.child,
+      onPointerMove: (_) => _syncPointer(activity: true),
+      onPointerPanZoomStart: (_) => _syncPointer(activity: true),
+      onPointerPanZoomUpdate: (_) => _syncPointer(activity: true),
+      onPointerPanZoomEnd: (_) => _syncPointer(activity: true),
+      onPointerHover: (_) {
+        _syncPointer(activity: true);
+        _notify();
+      },
+      onPointerSignal: (_) {
+        _syncPointer(activity: true);
+        _notify();
+      },
+      child: Stack(
+        fit: StackFit.passthrough,
+        children: [
+          widget.child,
+          // Resolve the cursor before the picture and individual controls,
+          // while keeping their hover targets and gestures in the hit test.
+          Positioned.fill(
+            child: MouseRegion(
+              opaque: false,
+              hitTestBehavior: HitTestBehavior.translucent,
+              cursor: _hidden ? SystemMouseCursors.none : MouseCursor.defer,
+              onEnter: (_) {
+                _inside = true;
+                _syncPointer();
+              },
+              onExit: (_) {
+                _inside = false;
+                _syncPointer();
+              },
+            ),
+          ),
+        ],
+      ),
     ),
   );
 }

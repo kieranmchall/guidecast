@@ -70,6 +70,7 @@ class PlaybackOverlay extends StatefulWidget {
     this.message,
     this.timeline,
     this.playback,
+    this.playing = false,
     this.systemMedia = false,
     this.information,
     this.switching,
@@ -87,6 +88,7 @@ class PlaybackOverlay extends StatefulWidget {
   final String? message;
   final GcSeekBar? timeline;
   final void Function(bool? paused)? playback;
+  final bool playing;
   final bool systemMedia;
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
@@ -426,6 +428,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       return GcBack(
         onBack: _back,
         child: GcPlaybackInput(
+          fullScreenPlaying: widget.playing,
           onDemand: playback == null || _choosing || widget.submenu != null
               ? null
               : (
@@ -522,6 +525,7 @@ class AspectPlayback extends StatefulWidget {
     this.message,
     this.timeline,
     this.playback,
+    this.playing = false,
     this.systemMedia = false,
     this.information,
     this.switching,
@@ -536,6 +540,7 @@ class AspectPlayback extends StatefulWidget {
   final String? message;
   final GcSeekBar? timeline;
   final void Function(bool? paused)? playback;
+  final bool playing;
   final bool systemMedia;
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
@@ -580,6 +585,7 @@ class _AspectState extends State<AspectPlayback> {
           exit: widget.exit,
           message: widget.message,
           timeline: widget.timeline,
+          playing: widget.playing,
           playback: widget.playback,
           systemMedia: widget.systemMedia,
           information: widget.information,

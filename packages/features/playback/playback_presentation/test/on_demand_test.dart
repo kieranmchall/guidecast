@@ -190,6 +190,40 @@ void main() {
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     testWidgets(
+      '$platform pointer hiding follows playing, pause, buffering and end',
+      (tester) async {
+        final session = _Screening();
+        final closed = await _open(tester, session, tv);
+        bool playing() => tester
+            .widget<GcPlaybackInput>(find.byType(GcPlaybackInput))
+            .fullScreenPlaying;
+        expect(playing(), isTrue);
+        session.pause(true);
+        await tester.pumpAndSettle();
+        expect(playing(), isFalse);
+        for (final phase in [OnDemandPhase.buffering, OnDemandPhase.ended]) {
+          session.pause(false);
+          await tester.pumpAndSettle();
+          expect(playing(), isTrue);
+          session.events.add((
+            information: null,
+            resumeFailure: null,
+            phase: phase,
+            position: session.position,
+            duration: session.duration,
+            seek: false,
+          ));
+          await tester.pumpAndSettle();
+          expect(playing(), isFalse);
+        }
+        await tester.tap(find.text('Exit playback'));
+        await tester.pumpAndSettle();
+        await closed.done;
+        expect(find.byType(GcPlaybackInput), findsNothing);
+      },
+    );
+
+    testWidgets(
       '$platform restore guidance stays in the picker with the real selection',
       (tester) async {
         tester.view.devicePixelRatio = 1;
