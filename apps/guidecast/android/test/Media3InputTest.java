@@ -1,0 +1,192 @@
+package com.kieranmchall.guidecast;
+
+import android.net.Uri;
+import androidx.media3.datasource.DataSpec;
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+
+import static com.kieranmchall.guidecast.ControlledMedia.*;
+import static com.kieranmchall.guidecast.ControlledMedia.Cause.*;
+import static com.kieranmchall.guidecast.ControlledMediaTest.refused;
+
+public final class Media3InputTest {
+    private static final String KEY = "live.ts";
+    private static final Uri LIVE = Uri.parse(ROOT + KEY);
+
+    private static void check(boolean ok) {
+        if (!ok) throw new AssertionError();
+    }
+
+    private static void ranges() throws Exception {
+        long start = 1L << 33;
+        int[] calls = {0};
+        Resource movie = new Resource(Long.MAX_VALUE, (position, bytes, limit, stop) -> {
+            check(!stop.cancelled() && bytes.length == 65536);
+            check(position == start + calls[0] * 65536L);
+            check(limit == (calls[0]++ == 0 ? 65536 : 1));
+            Arrays.fill(bytes, 0, limit, (byte) calls[0]);
+            return limit;
+        });
+        Map<String, Resource> handles = new HashMap<>();
+        handles.put("movie.mp4", movie);
+        try (ControlledMedia scope = ControlledMedia.streaming(handles)) {
+            handles.clear();
+            Media3Input input = new Media3Input(scope);
+            Uri uri = Uri.parse(ROOT + "movie.mp4");
+            refused(DESTINATION, () -> input.open(new DataSpec(
+                    Uri.parse("https://private-marker.invalid/movie.mp4"), 0, -1)));
+            refused(DESTINATION, () -> input.open(new DataSpec(LIVE, 0, -1)));
+            refused(RANGE, () -> input.open(new DataSpec(uri, Long.MAX_VALUE - 1, 2)));
+            DataSpec request = new DataSpec(uri, start, 65537);
+            request.httpMethod = 2;
+            refused(METHOD, () -> input.open(request));
+            request.httpMethod = DataSpec.HTTP_METHOD_GET;
+            request.httpBody = new byte[] {1};
+            refused(METHOD, () -> input.open(request));
+            request.httpBody = null;
+            request.httpRequestHeaders = Map.of("key", "private-marker");
+            refused(HEADERS, () -> input.open(request));
+            check(input.starts == 0 && input.getUri() == null);
+            request.httpRequestHeaders = Map.of();
+            check(input.open(request) == 65537 && input.getUri() == uri);
+            refused(BUSY, () -> input.open(request));
+            byte[] out = new byte[65540];
+            check(input.read(out, 0, 0) == 0 && calls[0] == 0);
+            check(input.read(out, 1, 65538) == 65536);
+            check(input.read(out, 65537, 3) == 1);
+            check(out[0] == 0 && out[1] == 1 && out[65536] == 1 && out[65537] == 2 && out[65538] == 0);
+            check(input.read(out, 0, 1) == -1 && calls[0] == 2);
+            input.close();
+            input.close();
+            check(input.starts == 1 && input.ends == 1 && input.transferred == 65537);
+            check(input.getUri() == null && input.open(new DataSpec(uri, start, -1)) == Long.MAX_VALUE - start);
+            input.close();
+        }
+    }
+
+    private static void sequential() throws Exception {
+        int[] pulls = {0};
+        Resource live = new Resource(-1, (position, bytes, limit, stop) -> {
+            check(position == pulls[0] && limit == 4);
+            if (++pulls[0] == 4) return -1;
+            bytes[0] = (byte) pulls[0];
+            return 1;
+        });
+        try (ControlledMedia scope = ControlledMedia.streaming(Map.of(KEY, live))) {
+            Media3Input input = new Media3Input(scope);
+            refused(RANGE, () -> input.open(new DataSpec(LIVE, 1, -1)));
+            refused(RANGE, () -> input.open(new DataSpec(LIVE, 0, 5)));
+            check(input.open(new DataSpec(LIVE, 0, -1)) == -1);
+            byte[] out = new byte[4];
+            for (int i = 1; i <= 3; i++) {
+                check(input.read(out, 0, 4) == 1 && out[0] == i);
+            }
+            check(input.read(out, 0, 4) == -1 && input.read(out, 0, 4) == -1);
+            check(pulls[0] == 4 && input.transferred == 3);
+            input.close();
+        }
+    }
+
+    private static void failure(Cause cause, String code, Pull pull) throws Exception {
+        check(cause.code.equals(code));
+        Resource resource = new Resource(10, (position, buffer, limit, stop) -> {
+            buffer[0] = 1;
+            return pull.read(position, buffer, limit, stop);
+        });
+        try (ControlledMedia scope = ControlledMedia.streaming(Map.of(KEY, resource))) {
+            Media3Input input = new Media3Input(scope);
+            input.open(new DataSpec(LIVE, 0, -1));
+            byte[] out = {7};
+            refused(cause, () -> input.read(out, 0, 1));
+            check(Thread.interrupted() == (cause == INTERRUPTED));
+            refused(CLOSED, () -> input.read(out, 0, 1));
+            check(out[0] == 7 && input.transferred == 0);
+            input.close();
+        }
+    }
+
+    private static void cancellation(boolean revokeGrant) throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        Resource blocked = new Resource(-1, (position, buffer, limit, stop) -> {
+            started.countDown();
+            check(stop.await(2000) && finish.await(2, TimeUnit.SECONDS));
+            buffer[0] = 42;
+            return 1;
+        });
+        Resource other = new Resource(1, (position, buffer, limit, stop) -> {
+            buffer[0] = 9;
+            return 1;
+        });
+        try (ControlledMedia scope = ControlledMedia.streaming(Map.of(KEY, blocked, "part.ts", other))) {
+            PlaybackFocus focus = new PlaybackFocus(new ControlledMediaTest.Platform(), id -> {});
+            focus.setForeground(true);
+            check(focus.acquire(1) == PlaybackFocus.Result.GRANTED && focus.grant(1).bind(scope::close));
+            Media3Input input = new Media3Input(scope);
+            Media3Input sibling = new Media3Input(scope);
+            DataSpec part = new DataSpec(Uri.parse(ROOT + "part.ts"), 0, -1);
+            input.open(new DataSpec(LIVE, 0, -1));
+            byte[] out = {7};
+            FutureTask<Void> waiting = new FutureTask<>(() -> {
+                refused(CLOSED, () -> input.read(out, 0, 1));
+                return null;
+            });
+            new Thread(waiting).start();
+            check(started.await(2, TimeUnit.SECONDS));
+            refused(BUSY, () -> input.read(out, 0, 1));
+            check(sibling.open(part) == 1);
+            if (revokeGrant) {
+                focus.setForeground(false);
+                refused(CLOSED, () -> sibling.read(out, 0, 1));
+                refused(CLOSED, () -> new Media3Input(scope).open(part));
+            } else {
+                input.close();
+                check(input.open(part) == 1);
+                check(sibling.read(out, 0, 1) == 1 && out[0] == 9);
+                // The old pull still holds a slot alongside the two current loads.
+                for (int i = 3; i < 8; i++) scope.open(ROOT + KEY, true, false, 0, -1);
+                refused(BUSY, () -> scope.open(ROOT + KEY, true, false, 0, -1));
+            }
+            finish.countDown();
+            waiting.get(2, TimeUnit.SECONDS);
+            check(out[0] == (revokeGrant ? 7 : 9) && input.transferred == 0);
+            if (!revokeGrant) {
+                scope.open(ROOT + KEY, true, false, 0, -1).close();
+                check(input.read(out, 0, 1) == 1 && input.transferred == 1);
+            }
+            sibling.close();
+            input.close();
+            check(input.starts == input.ends && sibling.starts == sibling.ends);
+            focus.detach();
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Pull eof = (p, b, n, s) -> -1;
+        refused(INPUT, () -> ControlledMedia.streaming(Map.of("../bad.ts", new Resource(1, eof))));
+        refused(INPUT, () -> ControlledMedia.streaming(Map.of(KEY, new Resource(-2, eof))));
+        refused(INPUT, () -> ControlledMedia.streaming(Map.of(KEY, new Resource(1, null))));
+        ranges();
+        sequential();
+        failure(TRUNCATED, "TVM-SHORT", eof);
+        for (int invalid : new int[] {-2, 0, 2}) {
+            failure(COUNT, "TVM-COUNT", (p, b, n, s) -> invalid);
+        }
+        failure(PULL, "TVM-PULL", (p, b, n, s) -> { throw new IOException("private-marker"); });
+        failure(PULL, "TVM-PULL", (p, b, n, s) -> { throw new IllegalStateException("private-marker"); });
+        failure(RANGE, "TVM-RANGE", (p, b, n, s) -> {
+            Refused error = new Refused(RANGE);
+            error.initCause(new IOException("private-marker"));
+            throw error;
+        });
+        failure(INTERRUPTED, "TVM-INTERRUPTED", (p, b, n, s) -> { throw new InterruptedException(); });
+        cancellation(false);
+        cancellation(true);
+        System.out.println("Media3 bounded pulls, ranges, revocation and redaction passed.");
+    }
+}

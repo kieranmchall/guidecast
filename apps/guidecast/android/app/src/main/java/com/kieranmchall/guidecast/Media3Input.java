@@ -19,28 +19,42 @@ final class Media3Input extends BaseDataSource {
         this.scope = scope;
     }
 
-    @Override public long open(DataSpec request) throws Refused {
+    @Override public synchronized long open(DataSpec request) throws Refused {
         if (reader != null) throw new Refused(Cause.BUSY);
         ControlledMedia.Reader next = scope.open(request.uri.toString(),
                 request.httpMethod == DataSpec.HTTP_METHOD_GET && request.httpBody == null,
                 !request.httpRequestHeaders.isEmpty(), request.position, request.length);
-        transferInitializing(request);
+        try {
+            transferInitializing(request);
+        } catch (RuntimeException error) {
+            next.close();
+            throw new Refused(Cause.INPUT);
+        }
         current = request.uri;
         reader = next;
         transferStarted(request);
         return next.remaining();
     }
 
-    @Override public Uri getUri() { return current; }
+    @Override public synchronized Uri getUri() { return current; }
 
     @Override public int read(byte[] dest, int offset, int length) throws Refused {
-        if (reader == null) throw new Refused(Cause.CLOSED);
-        int count = reader.read(dest, offset, length);
-        if (count > 0) bytesTransferred(count);
-        return count;
+        ControlledMedia.Reader active;
+        synchronized (this) {
+            active = reader;
+            if (active == null) throw new Refused(Cause.CLOSED);
+        }
+        // Let close interrupt a blocked pull. A late read cannot be charged
+        // to a new transfer on this same DataSource.
+        int count = active.read(dest, offset, length);
+        synchronized (this) {
+            if (reader != active) throw new Refused(Cause.CLOSED);
+            if (count > 0) bytesTransferred(count);
+            return count;
+        }
     }
 
-    @Override public void close() {
+    @Override public synchronized void close() {
         if (reader == null) return;
         reader.close();
         reader = null;

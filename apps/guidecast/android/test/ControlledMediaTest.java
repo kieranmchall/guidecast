@@ -16,12 +16,13 @@ public final class ControlledMediaTest {
 
     interface Operation { void run() throws Exception; }
 
-    private static void refused(Cause cause, Operation op) throws Exception {
+    static void refused(Cause cause, Operation op) throws Exception {
         try {
             op.run();
             throw new AssertionError("Expected refusal");
         } catch (Refused error) {
             check(error.cause == cause && error.getMessage().equals(cause.code));
+            check(error.getCause() == null && error.getSuppressed().length == 0);
             check(!error.toString().contains("private-marker"));
         }
     }

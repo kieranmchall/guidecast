@@ -164,6 +164,7 @@ def sources():
                         "-d", work, native / "VaultStore.java",
                         native / "PlaybackFocus.java", native / "ControlledMedia.java",
                         ANDROID / "test/ControlledMediaTest.java",
+                        native / "Media3Input.java", ANDROID / "test/Media3InputTest.java",
                         native / "Media3Failure.java", ANDROID / "test/Media3FailureTest.java",
                         *sorted((ANDROID / "test/framework/androidx").rglob("*.java")),
                         ANDROID / "test/VaultStoreTest.java", ANDROID / "test/legacy/MediaFocus.java",
@@ -178,6 +179,8 @@ def sources():
         subprocess.run(["java", "-cp", work, APP + ".Media3FailureTest"], check=True,
                        timeout=10)
         subprocess.run(["java", "-cp", work, APP + ".ControlledMediaTest"], check=True,
+                       timeout=10)
+        subprocess.run(["java", "-cp", work, APP + ".Media3InputTest"], check=True,
                        timeout=10)
         subprocess.run(["java", "-cp", work, APP + ".AndroidAudioDecodeTest"], check=True,
                        timeout=10)

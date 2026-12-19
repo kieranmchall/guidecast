@@ -105,13 +105,27 @@ Media3Session prepares a muted, paused ExoPlayer. Switching the video
 surface keeps the player and media source. Both progressive and HLS
 factories receive only Media3Input. Every open, including child playlists,
 segments and byte ranges, must match an exact registered synthetic resource.
-ControlledMedia owns a private snapshot of up to 64 entries totalling at
-most 2 MiB. It refuses unknown destinations, headers, bodies, methods other
-than GET and invalid ranges. There is no delegate for network, files or
+ControlledMedia registers at most 64 handles per attempt. It refuses
+unknown destinations, headers, bodies, methods other than GET and invalid
+ranges before asking for bytes. There is no delegate for network, files or
 content providers. No redirect, license acquisition, fallback or automatic
-retry is enabled. Closing a scope clears its buffers and invalidates every
-reader. JVM tests exercise that policy and grant lifetime. The earlier
-custom PCM and audio decoder fixtures now live under test/legacy only.
+retry is enabled.
+
+A handle can supply a private snapshot (2 MiB total per attempt) or a
+callback that generates bytes on demand. Known sizes support bounded
+64-bit ranges. Unknown lengths allow only a sequential read from zero.
+Each of up to eight readers stages at most 64 KiB. A blocked pull holds
+no scope lock. Closing a reader signals its cancellation, and closing the
+scope cancels every reader and clears the snapshots. A cancelled pull
+keeps its slot until it returns. Its staged bytes are discarded. Callbacks
+must honour cancellation and thread interruption.
+
+The JVM tests drive Media3Input with simulated requests and transfer
+listeners. They check short reads, large offsets, cancellation during a
+blocked read, reuse of a data source and foreground grant loss. Invalid
+counts (TVM-COUNT), premature EOF (TVM-SHORT), interruption
+(TVM-INTERRUPTED) and unknown pull failures (TVM-PULL) stop that reader.
+The earlier custom PCM and audio decoder fixtures live under test/legacy.
 
 The native listener reports one terminal error for the current foreground
 grant. It closes all readers, releases ExoPlayer and abandons audio focus
