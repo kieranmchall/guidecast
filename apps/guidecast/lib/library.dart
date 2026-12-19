@@ -5,7 +5,8 @@ import 'package:catalogue_application/catalogue_application.dart';
 import 'package:catalogue_data/catalogue_data.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:catalogue_presentation/catalogue_presentation.dart';
-import 'package:database_core/database_core.dart' show DatabaseFailure;
+import 'package:database_core/database_core.dart'
+    show DatabaseFailure, LibraryKind;
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
     show
@@ -150,6 +151,8 @@ class SignedInLibrary extends StatefulWidget {
 class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuidecastSession? _session;
   CatalogueBloc? _bloc;
+  bool _firstDownload = false;
+  String? _openFailure;
   WatchOnDemand? _watch;
   ({Object token, EpisodeCheckpoint result})? _completedEpisode;
   GcVideoSurface? _video;
@@ -217,6 +220,9 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         _resetJob = _erase();
         return;
       }
+      _firstDownload = LibraryKind.values.every(
+        (kind) => session.database.count(kind) == null,
+      );
       _search = StoredSearch(session.database);
       _history = ManageHistory(StoredHistory(session.database), widget.now);
       _watch = WatchOnDemand(
@@ -313,6 +319,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         session.network,
         session.vault,
         titles: titles,
+        detailedImportErrors: true,
         now: widget.now,
       );
       final catalogue = _bloc = CatalogueBloc(
@@ -371,7 +378,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         () => _guide?.add(RecalculateListings()),
       );
       catalogue.add(OpenLibrary());
-    } catch (_) {
+    } catch (error) {
+      _openFailure = libraryOpenIssue(error).code;
       _shutdown();
       _bloc = null;
       _protection = null;
@@ -632,10 +640,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         title: 'Open your library',
         body: GcForm(
           children: [
-            const GcStatus(
+            GcStatus(
               kind: GcStatusKind.error,
               message:
-                  'Cannot open the library. Check access to local storage.',
+                  'Signed in on this device. Cannot open the library. Check local storage and retry. ($_openFailure)',
             ),
             GcButton(
               label: 'Try again',
@@ -644,6 +652,12 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             ),
           ],
         ),
+      );
+    }
+    if (_firstDownload) {
+      return FirstLibraryDownload(
+        bloc: bloc,
+        openHome: () => setState(() => _firstDownload = false),
       );
     }
     final protection = _protection!;

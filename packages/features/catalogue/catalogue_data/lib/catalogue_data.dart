@@ -51,11 +51,49 @@ ImportFailure _importFailure(Object error) => switch (error) {
   NetworkFailure.refused || NetworkFailure.tls => ImportFailure.blocked,
   NetworkFailure.closed || NetworkFailure.cancelled => ImportFailure.cancelled,
   NetworkFailure() => ImportFailure.unreachable,
-  VaultFailure() => ImportFailure.denied,
+  VaultFailure() => ImportFailure.storage,
   DatabaseFailure.invalid => ImportFailure.malformed,
   DatabaseFailure() => ImportFailure.storage,
   _ => ImportFailure.malformed,
 };
+
+ImportCause _cause(Object error) => switch (error) {
+  VaultFailure.missing => ImportCause.missing,
+  VaultFailure.inaccessible => ImportCause.inaccessible,
+  VaultFailure.denied => ImportCause.denied,
+  VaultFailure.invalid => ImportCause.invalidLogin,
+  VaultFailure.failed => ImportCause.secureStorage,
+  VaultFailure.cleanupRequired => ImportCause.cleanup,
+  VaultFailure.closed => ImportCause.vaultClosed,
+  NetworkRefusal.redirectDisabled => ImportCause.redirectDisabled,
+  NetworkRefusal.redirectLoop => ImportCause.redirectLoop,
+  NetworkRefusal.redirectLimit => ImportCause.redirectLimit,
+  NetworkRefusal.redirectDowngrade => ImportCause.redirectDowngrade,
+  NetworkRefusal.redirectAmbiguous => ImportCause.redirectAmbiguous,
+  NetworkRefusal.privateReference => ImportCause.privateReference,
+  NetworkRefusal.noAddress => ImportCause.noAddress,
+  NetworkRefusal.nonPublicAddress => ImportCause.nonPublicAddress,
+  NetworkFailure.offline => ImportCause.offline,
+  NetworkFailure.timeout => ImportCause.timeout,
+  NetworkFailure.interrupted => ImportCause.interrupted,
+  NetworkFailure.refused => ImportCause.refused,
+  NetworkFailure.tls => ImportCause.tls,
+  NetworkFailure.invalidResponse => ImportCause.invalidResponse,
+  NetworkFailure.cancelled => ImportCause.cancelled,
+  NetworkFailure.closed => ImportCause.clientClosed,
+  DatabaseFailure.busy => ImportCause.busy,
+  DatabaseFailure.storage => ImportCause.storage,
+  DatabaseFailure.migration => ImportCause.migration,
+  DatabaseFailure.invalid => ImportCause.invalidData,
+  DatabaseFailure.closed => ImportCause.closed,
+  DatabaseFailure.finished => ImportCause.finished,
+  ImportFailure.unexpectedEmpty => ImportCause.empty,
+  ImportFailure.malformed || FormatException() => ImportCause.malformed,
+  _ => ImportCause.unknown,
+};
+
+ImportIssue libraryOpenIssue(Object error) =>
+    ImportIssue(ImportStep.open, _cause(error), ImportFailure.storage);
 
 final class XtreamCatalogue implements CatalogueRepository {
   XtreamCatalogue(
@@ -63,8 +101,12 @@ final class XtreamCatalogue implements CatalogueRepository {
     this._network,
     this._vault, {
     this.titles,
+    this.detailedImportErrors = false,
     DateTime Function() now = DateTime.now,
   }) : _now = now;
+  // The host displays typed diagnostics. Headless consumers retain their
+  // existing ImportFailure and CatalogueStage verifier vocabulary.
+  final bool detailedImportErrors;
   final XtreamTitles? titles;
   final DateTime Function() _now;
   final LocalDatabase _database;
@@ -126,7 +168,14 @@ final class XtreamCatalogue implements CatalogueRepository {
         savedTotal: _database.count(kind),
         lastSuccess: _database.lastSuccess(kind),
       );
-    } on DatabaseFailure {
+    } on DatabaseFailure catch (error) {
+      if (detailedImportErrors) {
+        throw ImportIssue(
+          ImportStep.read,
+          _cause(error),
+          ImportFailure.storage,
+        );
+      }
       throw ImportFailure.storage;
     }
   }
@@ -141,7 +190,18 @@ final class XtreamCatalogue implements CatalogueRepository {
     void Function(CatalogueStage)? onStage,
   }) async* {
     _check();
-    if (_writing != null) throw ImportFailure.storage;
+    if (_writing != null) {
+      if (detailedImportErrors) {
+        throw const ImportIssue(
+          ImportStep.open,
+          ImportCause.busy,
+          ImportFailure.storage,
+        );
+      }
+      throw ImportFailure.storage;
+    }
+    var step = ImportStep.open;
+    ImportCause? refusal;
     SectionLoad? tx;
     try {
       final kind = _kind(shelf);
@@ -150,6 +210,7 @@ final class XtreamCatalogue implements CatalogueRepository {
           .groups(LibraryPage(kind, limit: 1, includeHidden: true))
           .isNotEmpty;
       tx = _writing = _database.beginLoad(kind);
+      step = ImportStep.login;
       final login = await _vault.read(VaultKey.login);
       final base = Uri.parse(login.server);
       final family = switch (shelf) {
@@ -161,6 +222,7 @@ final class XtreamCatalogue implements CatalogueRepository {
       var groups = 0;
       for (final categories in [true, false]) {
         _check();
+        step = categories ? ImportStep.groups : ImportStep.listings;
         onStage?.call(
           categories ? CatalogueStage.groups : CatalogueStage.listings,
         );
@@ -180,9 +242,16 @@ final class XtreamCatalogue implements CatalogueRepository {
         final call = _call = _network.send(NetworkRequest(uri));
         try {
           final response = await call.response;
-          if (response.status == 401 || response.status == 403)
-            throw ImportFailure.denied;
-          if (response.status != 200) throw ImportFailure.unreachable;
+          if (response.status != 200) {
+            refusal = switch (response.status) {
+              401 => ImportCause.unauthorized,
+              403 => ImportCause.forbidden,
+              _ => ImportCause.provider,
+            };
+            throw refusal == ImportCause.provider
+                ? ImportFailure.unreachable
+                : ImportFailure.denied;
+          }
           var decoder = ArrayDecoder(XtreamMapper(shelf, categories, login));
           await for (final chunk in _chunks(response.bytes)) {
             _check();
@@ -203,19 +272,29 @@ final class XtreamCatalogue implements CatalogueRepository {
             }
           }
           if (!decoder.complete) throw ImportFailure.malformed;
+        } on NetworkFailure catch (error) {
+          if (error == NetworkFailure.refused && call.refusal != null) {
+            refusal = _cause(call.refusal!);
+          }
+          rethrow;
         } finally {
           call.cancel();
           _call = null;
         }
       }
       _check();
+      step = ImportStep.publish;
       onStage?.call(CatalogueStage.publication);
       if ((hadListings && count == 0) || (hadGroups && groups == 0)) {
         throw ImportFailure.unexpectedEmpty;
       }
       await tx.finish(success: _now().toUtc());
     } catch (error) {
-      throw _importFailure(error);
+      final failure = _importFailure(error);
+      if (detailedImportErrors && !_closed) {
+        throw ImportIssue(step, refusal ?? _cause(error), failure);
+      }
+      throw failure;
     } finally {
       tx?.rollback();
       _writing = null;

@@ -373,11 +373,11 @@ void main() {
         expect(find.textContaining('Movies · 4 saved'), findsOneWidget);
         expect(
           find.textContaining(
-            'Series · Can’t use login. Check account access in Settings. (LI101)',
+            'Series · Reading your saved login failed. Login missing. Check your account in Settings. (LI301)',
           ),
           findsOneWidget,
         );
-        expect(find.text('Retry Series'), findsNothing);
+        expect(find.text('Retry Series'), findsOneWidget);
         await press(LogicalKeyboardKey.escape);
         await press(LogicalKeyboardKey.arrowRight);
         await press(LogicalKeyboardKey.arrowRight);
