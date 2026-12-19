@@ -10,6 +10,7 @@ abstract interface class SnapshotOwner {
 
 final class SnapshotReaders {
   final _active = <SnapshotRead>{};
+  bool get hasActive => _active.isNotEmpty;
 
   SnapshotRead begin() {
     final read = SnapshotRead._(this);

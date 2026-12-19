@@ -16,7 +16,8 @@ typedef SearchSnapshotTiming = ({
 });
 
 final class _SqlSearch implements LibrarySearchIndex {
-  _SqlSearch(this.store);
+  _SqlSearch(this.store, [this._session]);
+  final _SessionReader? _session;
   final _SqliteStore store;
   _ComparisonReader? _comparison;
 
@@ -28,6 +29,8 @@ final class _SqlSearch implements LibrarySearchIndex {
     Map<SearchSection, int>? offsets,
   }) async {
     store._check();
+    _session?.check();
+    if (store._sessionReader != _session) throw DatabaseFailure.busy;
     final observe = store._onSearchTiming;
     final start = observe == null ? 0 : Timeline.now;
     // Read-only work stays off the UI isolate. Grants live in an in-memory
@@ -57,10 +60,16 @@ final class _SqlSearch implements LibrarySearchIndex {
             {for (final section in SearchSection.values) section: offset},
       );
       final result = await store.readers.begin().run(() async {
-        if (observe == null) return _snapshot(request);
+        if (observe == null) {
+          if (_session case final session?)
+            return (await session.read(request)).$1;
+          return _snapshot(request);
+        }
         final sent = Timeline.now;
         final (matches, marks) =
-            await (_comparison?.read(request) ?? _timedSnapshot(request));
+            await (_session?.read(request) ??
+                _comparison?.read(request) ??
+                _timedSnapshot(request));
         observe((
           start: start,
           sent: sent,
@@ -75,6 +84,7 @@ final class _SqlSearch implements LibrarySearchIndex {
         return matches;
       });
       store._check();
+      _session?.check();
       if (stale) throw DatabaseFailure.finished;
       return result;
     } finally {
@@ -85,6 +95,7 @@ final class _SqlSearch implements LibrarySearchIndex {
   @override
   ListingRow? listing(LibraryKey key) {
     store._check();
+    _session?.check();
     return _storage(() {
       final rows = store._db.select(
         '''

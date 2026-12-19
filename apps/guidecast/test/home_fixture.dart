@@ -7,6 +7,7 @@ import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
+import 'package:library_data/search.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
 import 'package:player_testing/player_testing.dart';
@@ -32,8 +33,9 @@ Future<ScriptedPlayer> mountHome(
   WidgetTester tester,
   bool tv,
   LocalDatabase db,
-  FakeNetworkTransport network,
-) async {
+  FakeNetworkTransport network, {
+  StoredSearch Function(LocalDatabase) openSearch = StoredSearch.new,
+}) async {
   db.beginGuide(GuideSource.provider)
     ..stage([
       GuideStation('a'),
@@ -63,6 +65,7 @@ Future<ScriptedPlayer> mountHome(
           account: account,
           databasePath: 'unused',
           openDatabase: (_) => db,
+          openSearch: openSearch,
           createPlayer: (_) => player,
           openVault: vault.open,
           connect: (policy) => ScopedNetworkClient(

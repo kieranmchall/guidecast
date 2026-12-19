@@ -10,15 +10,22 @@ LibraryKind _section(SearchKind kind) => switch (kind) {
 };
 
 final class StoredSearch implements SearchSource {
-  StoredSearch(this._db);
+  StoredSearch(
+    this._db, {
+    ({LibrarySearchIndex index, Future<void> Function() close})? session,
+  }) : _session = session;
+  final ({LibrarySearchIndex index, Future<void> Function() close})? _session;
+  LibrarySearchIndex get _index => _session?.index ?? _db.search;
   final LocalDatabase _db;
   bool _retired = false;
 
   /// Seal this session immediately, then wait for its last database read.
-  /// The owner can then stop its reader before resetting or closing storage.
+  /// Join the optional reader before the owner resets or closes storage.
   /// View subscriptions remain caller-owned and may still be paused.
   Future<void> retire() {
+    if (_retired) return _tail;
     _retired = true;
+    if (_session case final session?) _tail = _tail.whenComplete(session.close);
     return _tail;
   }
 
@@ -40,9 +47,7 @@ final class StoredSearch implements SearchSource {
   ListingRow? resolve(SearchHit hit) {
     if (_retired) return null;
     try {
-      final listing = _db.search.listing(
-        LibraryKey(_section(hit.kind), hit.id),
-      );
+      final listing = _index.listing(LibraryKey(_section(hit.kind), hit.id));
       if (listing == null) return null;
       if (hit.kind != SearchKind.programme)
         return listing.title == hit.title ? listing : null;
@@ -50,7 +55,7 @@ final class StoredSearch implements SearchSource {
       return listing.title == hit.channel &&
               start != null &&
               slot != null &&
-              _db.search.contains(hit.id, hit.title, start, slot)
+              _index.contains(hit.id, hit.title, start, slot)
           ? listing
           : null;
     } on DatabaseFailure catch (error) {
@@ -103,7 +108,7 @@ final class StoredSearch implements SearchSource {
 
   Future<SearchPage> _page(SearchQuery query) async {
     try {
-      final window = await _db.search.read(
+      final window = await _index.read(
         query.text,
         offset: query.offset,
         limit: query.size + 1,

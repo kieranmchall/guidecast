@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
+import 'package:library_data/search.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_dio/network_dio.dart';
 import 'package:playback_application/playback_application.dart';
@@ -19,6 +20,7 @@ final class GuidecastSession {
     required VaultAccount account,
     required String databasePath,
     LocalDatabase Function(String) openDatabase = openLocalDatabase,
+    StoredSearch Function(LocalDatabase) openSearch = StoredSearch.new,
     CredentialVault Function(VaultAccount) openVault = createCredentialVault,
     PlayerEngine Function(OriginPolicy)? createPlayer,
     MpvDiagnostics? diagnostics,
@@ -36,6 +38,7 @@ final class GuidecastSession {
             network,
             vault,
             database,
+            openSearch,
             createPlayer?.call(origins) ??
                 createMpvPlayer(origins, diagnostics: video),
           );
@@ -62,6 +65,7 @@ final class GuidecastSession {
     this.network,
     this.vault,
     this.database,
+    this._openSearch,
     this.player,
   );
 
@@ -69,6 +73,8 @@ final class GuidecastSession {
   final NetworkClient network;
   final CredentialVault vault;
   final LocalDatabase database;
+  final StoredSearch Function(LocalDatabase) _openSearch;
+  StoredSearch openSearch() => _openSearch(database);
   final PlayerEngine player;
   late final playback = PlaybackSession(
     XtreamLive(player, vault, origins, database, interactive: true),

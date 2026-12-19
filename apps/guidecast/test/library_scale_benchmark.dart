@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:guidecast/home.dart';
+import 'package:guidecast/windows_search.dart';
 import 'package:library_data/search.dart';
 import 'package:library_domain/search.dart';
 
@@ -14,11 +15,15 @@ import 'library_scale_fixture.dart';
 /// use cases here. The release app supplies separate frame and input timings.
 Future<void> main(List<String> args) async {
   final cached = args.length == 1 && args.single == '--cached-search-samples';
-  final trace = cached || args.length == 1 && args.single == '--search-samples';
+  final windows = args.length == 1 && args.single == '--windows-search-samples';
+  final trace =
+      windows ||
+      cached ||
+      args.length == 1 && args.single == '--search-samples';
   if (args.isNotEmpty && !trace) {
     if (args.length != 1 || args.single != '--seed') {
       throw ArgumentError(
-        'Expected --seed, --search-samples or --cached-search-samples',
+        'Expected --seed, --search-samples, --windows-search-samples or --cached-search-samples',
       );
     }
     // The release process reopens this disposable database across launches.
@@ -43,7 +48,7 @@ Future<void> main(List<String> args) async {
     return;
   }
   try {
-    await _benchmark(cached: cached, trace: trace);
+    await _benchmark(cached: cached, windows: windows, trace: trace);
   } catch (error) {
     if (!trace) rethrow;
     stderr.writeln('scale-cause ${scaleCause(error)}');
@@ -51,7 +56,11 @@ Future<void> main(List<String> args) async {
   }
 }
 
-Future<void> _benchmark({required bool cached, required bool trace}) async {
+Future<void> _benchmark({
+  required bool cached,
+  required bool windows,
+  required bool trace,
+}) async {
   void stage(ScalePhase phase) {
     if (trace) stderr.writeln('scale-phase ${phase.name}');
   }
@@ -96,13 +105,21 @@ Future<void> _benchmark({required bool cached, required bool trace}) async {
       onPublicationTiming: writers?.add,
     );
     try {
+      // Production starts its worker lazily. The first input includes startup.
+      final session = windows ? windowsSearch(db) : null;
       Future<void> series() async {
         stage(ScalePhase.baseline);
-        await _measure(db, _Phase.baseline, snapshots: snapshots);
+        await _measure(
+          db,
+          _Phase.baseline,
+          session: session,
+          snapshots: snapshots,
+        );
         stage(ScalePhase.refresh);
         await _measure(
           db,
           _Phase.refresh,
+          session: session,
           snapshots: snapshots,
           writers: writers,
         );
@@ -111,7 +128,12 @@ Future<void> _benchmark({required bool cached, required bool trace}) async {
         if (trace) {
           stage(ScalePhase.postRefresh);
           stdout.writeln('Post-refresh search series');
-          await _measure(db, _Phase.postRefresh, snapshots: snapshots);
+          await _measure(
+            db,
+            _Phase.postRefresh,
+            session: session,
+            snapshots: snapshots,
+          );
         }
         if (cached) stage(ScalePhase.readerShutdown);
       }
@@ -123,6 +145,15 @@ Future<void> _benchmark({required bool cached, required bool trace}) async {
           'Cached reader kib=16384 attempts=${reader.attempts} '
           'startup_us=${reader.startupUs} shutdown_us=${reader.shutdownUs}',
         );
+      } else if (session != null) {
+        try {
+          await series();
+        } finally {
+          stage(ScalePhase.readerShutdown);
+          final start = Timeline.now;
+          await session.retire();
+          stdout.writeln('Windows reader shutdown_us=${Timeline.now - start}');
+        }
       } else {
         await series();
       }
@@ -178,11 +209,12 @@ enum _Phase { baseline, refresh, postRefresh }
 Future<void> _measure(
   LocalDatabase db,
   _Phase phase, {
+  required StoredSearch? session,
   required List<SearchSnapshotTiming>? snapshots,
   List<PublicationTiming>? writers,
 }) async {
   final refresh = phase == _Phase.refresh;
-  final search = StoredSearch(db);
+  final search = session ?? StoredSearch(db);
   final guideTimes = _Timings('Visible two-hour station window');
   final queryTimes = _Timings('First search page including access checks');
   final overlap = _Timings('Search started during refresh');

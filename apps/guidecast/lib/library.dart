@@ -212,6 +212,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   Future<void>? _resetJob;
   String? _interrupted;
   Future<void>? _draining;
+  DatabaseFailure? _readerFailure;
   @override
   void initState() {
     super.initState();
@@ -230,7 +231,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       _firstDownload = LibraryKind.values.every(
         (kind) => session.database.count(kind) == null,
       );
-      _search = StoredSearch(session.database);
+      _search = session.openSearch();
       _history = ManageHistory(StoredHistory(session.database), widget.now);
       _watch = WatchOnDemand(
         XtreamOnDemandSession(
@@ -464,6 +465,12 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       session.database.markResetPending();
       step = _ResetStep.drain;
       await _draining;
+      if (_readerFailure case final failure?) {
+        // The isolate has exited. Keep the marker and report the failed
+        // release once. A retry still needs the store's exclusive access.
+        _readerFailure = null;
+        throw failure;
+      }
       step = _ResetStep.erase;
       session.database.reset(keepPending: true);
       step = _ResetStep.vault;
@@ -524,7 +531,9 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   void _shutdown() {
     if (_draining != null) return;
-    final search = _search?.retire();
+    final search = _search?.retire().onError<DatabaseFailure>((failure, _) {
+      _readerFailure = failure;
+    });
     final pin = _protection;
     try {
       pin?.policy.close();

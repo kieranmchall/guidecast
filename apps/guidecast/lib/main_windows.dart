@@ -8,6 +8,7 @@ import 'package:vault_platform/windows_vault.dart';
 import 'account.dart';
 import 'guidecast.dart';
 import 'main.dart' show GuidecastRoot;
+import 'windows_search.dart';
 
 /// The runner supplies the locked profile directory from FOLDERID_LocalAppData.
 /// It never forwards command-line arguments or takes a path from the environment.
@@ -176,6 +177,7 @@ final class WindowsInstallation {
     account: host.account,
     databasePath: '${folder.path}/${host.libraryId}.sqlite',
     openVault: _openVault,
+    openSearch: windowsSearch,
   );
 
   Widget app() => GcApp(

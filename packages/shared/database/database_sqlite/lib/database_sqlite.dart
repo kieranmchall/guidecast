@@ -15,6 +15,7 @@ part 'channel_switching.dart';
 part 'src/load.dart';
 part 'search.dart';
 part 'search_comparison.dart';
+part 'search_session.dart';
 
 /// The host supplies one file in application-private storage.
 /// Only the synthetic benchmark opts into per-snapshot timing.
@@ -1457,6 +1458,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
     });
   }
 
+  _SessionReader? _sessionReader;
   @override
   late final LibrarySearchIndex search = _SqlSearch(this);
 
@@ -1627,6 +1629,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   @override
   void reset({bool keepPending = false}) {
     _check();
+    if (_sessionReader != null) throw DatabaseFailure.busy;
     _guide?.rollback();
     _pending?.rollback();
     if (_pending != null || _guide != null) throw DatabaseFailure.busy;
@@ -1668,6 +1671,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   @override
   void close() {
     if (_events.isClosed) return;
+    if (_sessionReader != null) throw DatabaseFailure.busy;
     try {
       _guide?.rollback();
       _pending?.rollback();

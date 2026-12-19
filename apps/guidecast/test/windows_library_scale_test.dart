@@ -507,6 +507,38 @@ void main() {
     }
   });
 
+  test(
+    'Windows session trial requires its own shutdown and all 300 inputs',
+    () {
+      final windows = _report(cached: true).replaceFirst(
+        'Cached reader kib=16384 attempts=302 startup_us=570 shutdown_us=240',
+        'Windows reader shutdown_us=210',
+      );
+      final result = verifyReport(windows, windows: true);
+      expect(result, contains('Windows reader shutdown_us=210'));
+      expect(
+        result,
+        contains('Windows storage search exceeded 500 ms during refresh'),
+      );
+      expect(result, contains('Searches over 500 ms baseline 1/100'));
+      expect(result, contains('Searches over 500 ms refresh 1/100'));
+      expect(result, contains('Searches over 500 ms post-refresh 0/100'));
+      expect(() => verifyReport(windows), throwsStateError);
+      expect(() => verifyReport(windows, cached: true), throwsStateError);
+      for (final invalid in [
+        _report(),
+        _report(cached: true),
+        windows.replaceFirst('shutdown_us=210', 'shutdown_us=0'),
+        windows.replaceFirst('1 4 10 10 31', '1 4 10 20 31'),
+        windows.replaceFirst('90038 90038', '90038 90051'),
+        windows.replaceFirst('Search us 2 ', 'Search us 3 '),
+      ]) {
+        expect(invalid, isNot(windows));
+        expect(() => verifyReport(invalid, windows: true), throwsStateError);
+      }
+    },
+  );
+
   test('cached trial counts every original input and both retries', () {
     final cached = _report(cached: true);
     final result = verifyReport(cached, cached: true);

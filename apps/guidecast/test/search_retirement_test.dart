@@ -2,13 +2,14 @@ import 'dart:io';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
+import 'package:guidecast/windows_search.dart';
 import 'package:library_data/search.dart';
 import 'package:library_domain/search.dart';
 import 'package:test/test.dart';
 
 void main() {
-  for (final retained in [false, true]) {
-    final mode = retained ? 'retained' : 'one-shot';
+  for (final mode in ['one-shot', 'comparison', 'Windows']) {
+    final windows = mode == 'Windows';
     test('$mode reader drains before reset and writable close', () async {
       final root = Directory.systemTemp.createTempSync('search_retirement_');
       addTearDown(() => root.deleteSync(recursive: true));
@@ -16,7 +17,8 @@ void main() {
       final samples = <SearchSnapshotTiming>[];
       final db = openLocalDatabase(path, onSearchTiming: samples.add);
       addTearDown(db.close);
-      final source = StoredSearch(db);
+      final source = windows ? windowsSearch(db) : StoredSearch(db);
+      addTearDown(source.retire);
       final query = SearchQuery('coast');
       final group = LibraryKey(LibraryKind.movies, 'a');
       void publish(String suffix) {
@@ -62,12 +64,14 @@ void main() {
             .listen((_) => fail('Cancelled page delivered'));
         final cancellation = cancelled.cancel();
         expect(samples, hasLength(4));
-        await source.retire();
+        final closing = source.retire();
+        expect(source.retire(), same(closing));
+        await closing;
         expect(samples, hasLength(5));
         await Future.wait([active, queued, cancellation]);
       }
 
-      if (retained) {
+      if (mode == 'comparison') {
         final scope = await compareCachedSearch(db, exercise);
         expect(scope.attempts, 5);
       } else {
@@ -89,7 +93,8 @@ void main() {
       final renamed = File(path).renameSync('${root.path}/reopened.sqlite');
       final reopened = openLocalDatabase(renamed.path);
       addTearDown(reopened.close);
-      final fresh = StoredSearch(reopened);
+      final fresh = windows ? windowsSearch(reopened) : StoredSearch(reopened);
+      addTearDown(fresh.retire);
       expect(
         (await fresh.read(query).single).hits.single.title,
         'Coast replacement',

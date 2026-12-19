@@ -70,15 +70,22 @@ work alone cannot identify a lock or prove a checkpoint succeeded.
 
 ### Windows comparison on all 300 inputs
 
-The Windows runner first verifies the existing `--search-samples` report.
-It then starts the same AOT binary with `--cached-search-samples` on a
-different disposable database. Each invocation has its own five-minute
-budget. Compare baseline, refresh and post-refresh separately across the
-two runs, including every miss, retry, overlap count and peak RSS. Scheduling
-and file cache state can differ between runs. Neither series includes paint.
+The Windows runner uses three fresh disposable databases and three
+invocations of the same AOT binary, each with its own five-minute budget.
 
-The second run reuses one isolate and one read-only connection for the
-three series. It requests a 16 MiB SQLite page cache and checks the setting
+1. `--search-samples` opens and closes a reader for every request.
+2. `--cached-search-samples` measures the original pre-opened control.
+3. `--windows-search-samples` uses the [Windows host factory](../lib/windows_search.dart)
+   and one signed-in search source. Its first input includes opening the
+   worker and connection in the dispatch time. The verifier requires a
+   separate `Windows reader shutdown_us` measurement after the final page.
+
+Compare baseline, refresh and post-refresh separately across the three
+runs, including every miss, retry, overlap count and peak RSS. Scheduling
+and file cache state can differ between runs. None includes paint.
+
+The second and third runs each reuse one isolate and one read-only connection
+across all three series. Each requests a 16 MiB SQLite page cache and checks the setting
 before accepting requests. This is a suggested cache size. It places no
 limit on total process memory. Each request uses the existing search SQL,
 publication coordination, access checks and stale snapshot handling.
@@ -93,12 +100,12 @@ microseconds, and the actual number of requests, including retries. The
 verifier rejects any mismatch with the full set of samples. Shutdown stops
 new requests, discards outstanding replies and waits for the isolate to
 close its handle before the benchmark verifies the final snapshot and
-removes the file. Only the explicitly timed comparison uses this path.
-The app still opens a fresh read-only connection per search.
+removes the file. The Windows host uses the same read transactions without
+a timing callback. Other hosts keep opening a fresh reader per search.
 
 ### Windows connection cleanup comparison
 
-After both 300-input trials, `windows_library_scale.dart` builds and runs
+After all three 300-input trials, `windows_library_scale.dart` builds and runs
 a separate [AOT probe](../../../packages/shared/database/database_sqlite/test/close_comparison.dart).
 It replaces 100,000 synthetic movies in a fresh database through the normal
 background writer. Four independent readers run from the start of publication
@@ -227,13 +234,25 @@ a comparable long close provides little evidence about the original stall.
 Each trial has its own publication clock and CPU and storage contention can
 vary between trials. Neither trial changes the 300-input benchmark.
 
-Production still closes each search connection before returning its result.
-[LocalDatabase](../../../packages/shared/database/database_core/lib/database_core.dart)
-has synchronous `close` and `reset` methods. They cannot await shutdown of a
-persistent isolate before account replacement or file removal. Blocking on
-SQLite cleanup there could stall the UI. Reuse in production needs an
-awaitable shutdown path that stops new work, discards pending pages and
-confirms the worker has released its handle before replacement.
+### Windows search lifetime
+
+The Windows host reserves a single SQLite search session at library open.
+It starts the worker only on the first read. Each request takes fresh grants
+and reads the current publication. Relocks and publications invalidate
+in-flight pages. The adapter refuses a second owner or overlapping read.
+
+`StoredSearch.retire()` immediately blocks new work and selections, drains
+the running request, discards queued results and joins the worker. The
+signed-in library waits for retirement before erasing storage or closing
+the writable handle. SQLite rejects synchronous reset or close while a
+reader is reserved. A failed reader release during reset preserves the
+pending marker and leaves the library locked for retry.
+
+The [SQLite tests](../../../packages/shared/database/database_sqlite/test/search_session_test.dart)
+exercise revocation, publication, worker failure, exclusive ownership and
+file replacement without timing hooks. The [Windows host tests](windows_viewing_test.dart)
+unmount the library during a real read with and without reset, then verify
+that the sidecars disappear and the renamed file reopens.
 
 ### Cloud storage sample
 

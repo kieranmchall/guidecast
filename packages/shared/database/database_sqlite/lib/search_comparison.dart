@@ -12,7 +12,9 @@ Future<({int startupUs, int shutdownUs, int attempts})> compareCachedSearch(
   }
   db._check();
   final index = db.search as _SqlSearch;
-  if (index._comparison != null) throw DatabaseFailure.busy;
+  if (index._comparison != null || db._sessionReader != null) {
+    throw DatabaseFailure.busy;
+  }
   final start = Timeline.now;
   final replies = ReceivePort();
   final reader = _ComparisonReader(replies);
@@ -20,7 +22,11 @@ Future<({int startupUs, int shutdownUs, int attempts})> compareCachedSearch(
   late int ready, stopping;
   try {
     await Future.wait([
-      _serveComparison(db._path, replies.sendPort).whenComplete(replies.close),
+      _serveSearch(
+        db._path,
+        replies.sendPort,
+        trace: true,
+      ).whenComplete(replies.close),
       () async {
         final requests = await reader.start();
         try {
@@ -83,72 +89,4 @@ final class _ComparisonReader {
       _busy = false;
     }
   }
-}
-
-// No caller database object or timing callback is captured in the isolate.
-Future<void> _serveComparison(String path, SendPort replies) =>
-    Isolate.run(() async {
-      final db = _storage(() => sqlite3.open(path, mode: OpenMode.readOnly));
-      final requests = ReceivePort();
-      try {
-        _storage(() {
-          db.execute('PRAGMA main.cache_size=-16384');
-          if (db.select('PRAGMA main.cache_size').single.values.single !=
-              -16384) {
-            throw DatabaseFailure.storage;
-          }
-          db.execute('PRAGMA temp_store=MEMORY');
-          db.execute(
-            'CREATE TEMP TABLE session_unlocks(kind TEXT,id TEXT,PRIMARY KEY(kind,id))',
-          );
-          db.createFunction(
-            functionName: 'fold_title',
-            deterministic: true,
-            function: (args) => (args.single as String).toLowerCase(),
-          );
-          db.execute('PRAGMA query_only=ON');
-        });
-        replies.send(requests.sendPort);
-        await for (final message in requests) {
-          if (message == null) return;
-          final request = message as _SearchRequest;
-          if (request.path != path) throw DatabaseFailure.invalid;
-          replies.send(_storage(() => _comparisonPage(db, request)));
-        }
-      } finally {
-        requests.close();
-        _storage(db.close);
-      }
-    });
-
-Object _comparisonPage(Database db, _SearchRequest request) {
-  final entered = Timeline.now;
-  db.execute('BEGIN');
-  late LibraryMatches page;
-  late int ready, queried;
-  try {
-    if (request.grants.isNotEmpty) {
-      db.execute('PRAGMA query_only=OFF');
-      for (final (kind, id) in request.grants) {
-        db.execute('INSERT INTO temp.session_unlocks VALUES(?,?)', [kind, id]);
-      }
-      db.execute('PRAGMA query_only=ON');
-    }
-    ready = Timeline.now;
-    page = _querySnapshot(db, request.query, request.offsets, request.limit);
-    queried = Timeline.now;
-  } on DatabaseFailure catch (failure) {
-    return failure;
-  } finally {
-    // The main file is read-only. Only temporary grants can be written.
-    // A failed teardown terminates the worker before any page can escape.
-    db.execute('ROLLBACK');
-    if (!db.autocommit ||
-        db.select('SELECT 1 FROM temp.session_unlocks LIMIT 1').isNotEmpty) {
-      throw DatabaseFailure.storage;
-    }
-  }
-  final released = Timeline.now;
-  // The actual open and close are charged once to the surrounding scope.
-  return (page, [entered, entered, ready, queried, released, released]);
 }

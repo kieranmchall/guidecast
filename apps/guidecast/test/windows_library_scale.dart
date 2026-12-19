@@ -10,16 +10,20 @@ Future<void> main() async {
   stdout.writeln('Running the synthetic AOT library benchmark');
   await _aot('apps/guidecast/test/library_scale_benchmark', (run) async {
     final report = await run(const ['--search-samples']);
-    stdout.writeln('Synthetic AOT SQLite storage and use cases only');
+    stdout.writeln('Synthetic AOT SQLite one-shot control');
     stdout.write(verifyReport(report));
 
     // Run separately on a fresh file. Do not pool samples or retry a miss.
     final cached = await run(const ['--cached-search-samples']);
     stdout.writeln('Synthetic AOT comparison with one pre-opened reader');
     stdout.write(verifyReport(cached, cached: true));
+
+    final windows = await run(const ['--windows-search-samples']);
+    stdout.writeln('Windows session reader including first request startup');
+    stdout.write(verifyReport(windows, windows: true));
   });
 
-  // Keep the original independent controls outside both full workloads.
+  // Keep the original independent controls outside all three full workloads.
   await _aot('packages/shared/database/database_sqlite/test/close_comparison', (
     run,
   ) async {
@@ -116,6 +120,7 @@ final class ScaleDiagnostics {
     if (!timedOut && status == 0) return;
     final operation = switch (args) {
       ['--cached-search-samples'] => 'cached',
+      ['--windows-search-samples'] => 'windows',
       ['--search-samples'] => 'standard',
       [] => 'comparison',
       _ => 'build',
@@ -128,12 +133,17 @@ final class ScaleDiagnostics {
 // The shared benchmark checks content, ordering, access and refresh. Also
 // require the full fixture, all three read series and actual refresh overlap here.
 // Release only the expected numeric measurements into the CI log.
-String verifyReport(String report, {bool cached = false}) {
+String verifyReport(
+  String report, {
+  bool cached = false,
+  bool windows = false,
+}) {
   var attempts = 0;
   final output = StringBuffer();
   final lines = const LineSplitter().convert(report).iterator;
   Never reject() =>
       throw StateError('Missing or unexpected library scale evidence');
+  if (cached && windows) reject();
   RegExpMatch take(String pattern, {bool show = true}) {
     if (!lines.moveNext() || lines.current.length > 180) reject();
     final match = RegExp('^$pattern\$').firstMatch(lines.current);
@@ -251,8 +261,9 @@ String verifyReport(String report, {bool cached = false}) {
             boundaries[k] - boundaries[k - 1],
         ];
         if (stages.any((value) => value < 0)) reject();
-        // The cached reader opens and closes only at the scope boundaries.
-        if (cached && (stages[3] != 0 || stages[7] != 0)) reject();
+        // Both persistent readers use a transaction per input. The Windows
+        // worker starts during the first dispatch, before its first BEGIN.
+        if ((cached || windows) && (stages[3] != 0 || stages[7] != 0)) reject();
         if (total > 500000) {
           output.writeln(
             'Slow snapshot $phase ordinal=${i + 1} attempt=${j + 1} '
@@ -282,9 +293,12 @@ String verifyReport(String report, {bool cached = false}) {
     }
     output.writeln('Searches over 500 ms $phase $misses/100');
     if (misses > 0) {
-      output.writeln(
-        "::warning::${cached ? 'Cached storage' : 'Storage'} search exceeded 500 ms during $phase",
-      );
+      final label = windows
+          ? 'Windows storage'
+          : cached
+          ? 'Cached storage'
+          : 'Storage';
+      output.writeln('::warning::$label search exceeded 500 ms during $phase');
     }
   }
 
@@ -301,6 +315,7 @@ String verifyReport(String report, {bool cached = false}) {
       r'startup_us=[1-9]\d{0,8} shutdown_us=[1-9]\d{0,8}',
     );
   }
+  if (windows) take(r'Windows reader shutdown_us=[1-9]\d{0,8}');
   counts();
   take(r'Process peak RSS bytes [1-9]\d*');
   if (lines.moveNext()) reject();
