@@ -184,12 +184,21 @@ void main() {
     ),
   );
 
-  GuidecastSession Function() libraryOpener(Directory temp) {
+  GuidecastSession Function() libraryOpener(
+    Directory temp, {
+    SubtitleArchive? archive,
+    _Service? service,
+  }) {
     final store = FakeVaultStore(), account = VaultAccount.generate();
     return () => GuidecastSession(
       OriginPolicy(),
       account: account,
       databasePath: '${temp.path}/library.sqlite',
+      subtitleArchive: archive,
+      subtitleAuthenticator: service,
+      subtitleSearch: service?.search,
+      subtitleDelivery: service?.deliver,
+      reuseSubtitleDownloads: service != null,
       openVault: store.open,
       createPlayer: (_) => ScriptedPlayer(),
       connect: (policy) => ScopedNetworkClient(
@@ -261,6 +270,99 @@ void main() {
       expect(archive.attempts, cleanup ? 2 : 0);
     });
   }
+
+  for (final active in [false, true]) {
+    test(
+      'restart retires a failed revocation and cleanup, directory=$active',
+      () {
+        final temp = Directory.systemTemp.createTempSync('subtitle-recovery-');
+        addTearDown(() => temp.deleteSync(recursive: true));
+        final archive = _CleanupFailure();
+        final service = _Service(
+          OpenSubtitlesSession('synthetic', DateTime.utc(2031)),
+        );
+        final open = libraryOpener(
+          temp,
+          archive: archive,
+          service: active ? service : null,
+        );
+        final first = open();
+        _seed(first.database, DateTime.utc(2030));
+        final key = (item: ProgressKey.movie('1'), fingerprint: 'a' * 64);
+        final link = (nonce: 'b' * 64, proof: 'c' * 64);
+        expect(
+          first.database.subtitleChoices.save(
+            key,
+            SubtitleChoice.file(_digest, binding: link),
+          ),
+          isTrue,
+        );
+        first.close();
+        final broken = open();
+        expect(broken.database.subtitleChoices.read(key)?.binding, link);
+        if (active) {
+          final onDemand = XtreamOnDemandSession(
+            broken.player,
+            broken.database,
+            broken.vault,
+            broken.origins,
+          );
+          expect(
+            broken.openSubtitleDirectory(onDemand, () => DateTime.utc(2030)),
+            isNotNull,
+          );
+        }
+        // No writes are possible on this handle, including at shutdown.
+        broken.database.close();
+        expect(broken.revokeSubtitleAccess, throwsA(DatabaseFailure.closed));
+        broken.close();
+        // A closed handle cannot prove ownership even for cleanup.
+        expect(archive.attempts, 0);
+        final attempts = archive.attempts;
+        final recovered = open();
+        expect(archive.attempts, attempts + 1);
+        expect(recovered.database.subtitleChoices.archiveSample(), isNull);
+        expect(recovered.database.subtitleChoices.read(key)?.binding, isNull);
+        expect(recovered.database.subtitleChoices.read(key)?.digest, _digest);
+        recovered.close();
+        // The cleanup callback failed even though the database recovered.
+        // An intervening host without an archive cannot acknowledge it.
+        libraryOpener(temp)().close();
+        final retry = open();
+        addTearDown(retry.close);
+        expect(archive.attempts, attempts + 2);
+        expect(service.queries, isEmpty);
+      },
+    );
+  }
+
+  test('a late relock and close cannot erase a new host archive', () {
+    final temp = Directory.systemTemp.createTempSync('subtitle-overlap-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final archive = OrderedSubtitleArchive();
+    final open = libraryOpener(temp, archive: archive);
+    final old = open();
+    _seed(old.database, DateTime.utc(2030));
+    final current = open();
+    final key = (item: ProgressKey.movie('1'), fingerprint: 'a' * 64);
+    final link = (nonce: 'b' * 64, proof: 'c' * 64);
+    expect(
+      current.database.subtitleChoices.save(
+        key,
+        SubtitleChoice.file(_digest, binding: link),
+      ),
+      isTrue,
+    );
+    archive.write(link.nonce, _caption.codeUnits);
+    expect(old.revokeSubtitleAccess, throwsA(DatabaseFailure.busy));
+    old.close();
+    expect(archive.read(link.nonce), _caption.codeUnits);
+    expect(current.database.subtitleChoices.read(key)?.binding, link);
+    current.close();
+    final next = open();
+    addTearDown(next.close);
+    expect(next.database.subtitleChoices.read(key)?.binding, link);
+  });
 
   test('archive evicts the same slot as SQLite after reopening', () {
     final temp = Directory.systemTemp.createTempSync('archive-order-');

@@ -25,6 +25,30 @@ abstract interface class PreparedSubtitleSource {
   void invalidate();
 }
 
+// A private snapshot can outlive its host. A late relock or shutdown from
+// that host must never clear the replacement session's approved snapshot.
+final class _OwnedSubtitleArchive implements SubtitleArchive {
+  _OwnedSubtitleArchive(this.database, this.archive);
+  final LocalDatabase database;
+  final SubtitleArchive archive;
+
+  bool cleanupPending = false;
+
+  @override
+  void clear() {
+    cleanupPending = true;
+    clearOwnedSubtitleArchive(database, archive.clear);
+    cleanupPending = false;
+  }
+
+  @override
+  List<int>? read(String slot) => archive.read(slot);
+  @override
+  void write(String slot, List<int> bytes) => archive.write(slot, bytes);
+  @override
+  void remove(String slot) => archive.remove(slot);
+}
+
 /// Composition root for the active session. A replacement disposes this scope
 /// before constructing another with the new account's consent.
 final class GuidecastSession {
@@ -46,6 +70,20 @@ final class GuidecastSession {
   }) {
     final database = openDatabase(databasePath);
     try {
+      final archiveSession = beginSubtitleArchiveSession(
+        database,
+        hasArchive: subtitleArchive != null,
+      );
+      final archive = subtitleArchive == null
+          ? null
+          : _OwnedSubtitleArchive(database, subtitleArchive);
+      if (archiveSession?.recovered == true) {
+        try {
+          archive?.clear();
+        } catch (_) {
+          // The previous links are already gone, even if cleanup fails again.
+        }
+      }
       final vault = openVault(account);
       try {
         final network = connect(origins);
@@ -59,7 +97,12 @@ final class GuidecastSession {
             preparedSubtitles,
             reuseSubtitleDownloads,
             account,
-            subtitleArchive,
+            archive,
+            // A host without access to private files cannot acknowledge
+            // pending cleanup on behalf of a future authorised adapter.
+            archive == null && archiveSession?.recovered == true
+                ? null
+                : archiveSession?.finish,
             network,
             vault,
             database,
@@ -93,6 +136,7 @@ final class GuidecastSession {
     this.reuseSubtitleDownloads,
     this._account,
     this._subtitleArchive,
+    this._finishArchive,
     this.network,
     this.vault,
     this.database,
@@ -105,7 +149,8 @@ final class GuidecastSession {
   final SubtitleDeliveryAdapter? subtitleDelivery;
   final bool reuseSubtitleDownloads;
   final VaultAccount _account;
-  final SubtitleArchive? _subtitleArchive;
+  final _OwnedSubtitleArchive? _subtitleArchive;
+  final void Function()? _finishArchive;
   SessionSubtitleDirectory? _directory;
   PreparedSubtitleSource? _preparedSubtitles;
   bool _changingSubtitles = false, _retiredSubtitles = false;
@@ -281,6 +326,13 @@ final class GuidecastSession {
     player.dispose();
     vault.close();
     network.close();
+    if (!_hostRevocationPending && _subtitleArchive?.cleanupPending != true) {
+      try {
+        _finishArchive?.call();
+      } on DatabaseFailure {
+        // Leaving the marker in place forces recovery on the next launch.
+      }
+    }
     database.close();
   }
 }

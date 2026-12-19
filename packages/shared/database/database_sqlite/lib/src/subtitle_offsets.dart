@@ -37,6 +37,10 @@ void _migrateOffsets(Database db) {
     proof TEXT NOT NULL CHECK(length(proof)=64 AND proof NOT GLOB '*[^0-9a-f]*'))''',
   );
   db.prepare(_bindChoice).close();
+  db.execute('''CREATE TABLE IF NOT EXISTS subtitle_archive_session(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    owner TEXT NOT NULL CHECK(length(owner)=32))''');
+  db.prepare(_claimArchive).close();
 }
 
 SubtitleOffsets _offsetStore(_SqliteStore store) {
@@ -97,6 +101,90 @@ const _saveChoice = '''
 const _bindChoice = '''
   INSERT INTO subtitle_archive(nonce,proof) VALUES(?,?)''';
 
+const _claimArchive = '''
+  INSERT OR REPLACE INTO subtitle_archive_session(singleton,owner)
+  VALUES(1,lower(hex(randomblob(16))))''';
+final _archiveOwners = Expando<String>();
+final _archiveFaults = Expando<DatabaseFailure>();
+
+String? _archiveOwner(Database db) {
+  final rows = db.select('SELECT owner FROM subtitle_archive_session LIMIT 2');
+  return rows.isEmpty ? null : rows.single['owner'] as String;
+}
+
+/// Arm a library-local marker before allowing reuse. If revocation and file
+/// cleanup both fail, even process exit cannot remove that marker. The next
+/// session retires old bindings and takes ownership in a single transaction.
+/// A failed recovery leaves the marker intact and only blocks archive access.
+///
+/// Only a clean shutdown may call finish. Concurrent sessions take over
+/// conservatively. An older handle cannot publish bindings or remove a newer
+/// marker. No subtitle data, provider details or paths enter the marker.
+({bool recovered, void Function() finish})? beginSubtitleArchiveSession(
+  LocalDatabase library, {
+  required bool hasArchive,
+}) {
+  if (library is! _SqliteStore) return null;
+  library._check();
+  final db = library._db;
+  return _storage(() {
+    final pending = _archiveOwner(db) != null;
+    final linked = db
+        .select('SELECT 1 FROM subtitle_archive LIMIT 1')
+        .isNotEmpty;
+    if (!hasArchive && !pending && !linked) return null;
+    late String owner;
+    late bool recovered;
+    try {
+      _storage(
+        () => _atomic(db, () {
+          recovered = _archiveOwner(db) != null;
+          if (recovered) db.execute('DELETE FROM subtitle_archive');
+          db.execute(_claimArchive);
+          owner = _archiveOwner(db)!;
+        }),
+      );
+    } on DatabaseFailure catch (failure) {
+      // Never use an unarmed, previously clean library containing links.
+      // With a durable marker or no links we can keep normal playback alive.
+      if (!db.autocommit || (!pending && linked)) rethrow;
+      _archiveFaults[library] = failure;
+      return null;
+    }
+    _archiveOwners[library] = owner;
+    void finish() {
+      library._check();
+      _storage(
+        () => db.execute('DELETE FROM subtitle_archive_session WHERE owner=?', [
+          owner,
+        ]),
+      );
+    }
+
+    return (recovered: recovered, finish: finish);
+  });
+}
+
+void _checkArchiveOwner(_SqliteStore store) {
+  if (_archiveFaults[store] case final failure?) throw failure;
+  if (_archiveOwner(store._db) != _archiveOwners[store]) {
+    throw DatabaseFailure.busy;
+  }
+}
+
+/// The callback acts only on the host's bounded, preloaded snapshot. Keep
+/// ownership stable until it returns, never across a private storage flush.
+void clearOwnedSubtitleArchive(LocalDatabase library, void Function() clear) {
+  if (library is! _SqliteStore) return clear();
+  library._check();
+  _storage(
+    () => _atomic(library._db, () {
+      _checkArchiveOwner(library);
+      clear();
+    }),
+  );
+}
+
 SubtitleChoices _choiceStore(_SqliteStore store) {
   final db = store._db;
   List<String> ids(SubtitleKey key) => [
@@ -105,15 +193,22 @@ SubtitleChoices _choiceStore(_SqliteStore store) {
   ];
   SubtitleBinding? binding(Row? row) {
     if (row == null || row['nonce'] == null) return null;
+    _checkArchiveOwner(store);
     return (nonce: row['nonce'] as String, proof: row['proof'] as String);
   }
 
   return SubtitleChoices(
     revokeArchive: () {
       store._check();
-      _storage(() => db.execute('DELETE FROM subtitle_archive'));
+      _storage(
+        () => _atomic(db, () {
+          _checkArchiveOwner(store);
+          db.execute('DELETE FROM subtitle_archive');
+        }),
+      );
     },
     archiveSample: () {
+      if (_archiveFaults[store] case final failure?) throw failure;
       if (store.resetPending) return null;
       return _storage(
         () => binding(
@@ -151,6 +246,9 @@ SubtitleChoices _choiceStore(_SqliteStore store) {
       _storage(
         () => _atomic(db, () {
           if (!store._progressAllowed(key.item)) return;
+          if (value.binding != null || _archiveOwners[store] != null) {
+            _checkArchiveOwner(store);
+          }
           db.execute('''DELETE FROM subtitle_archive WHERE nonce=(
             SELECT archive_nonce FROM subtitle_choices
             WHERE kind=? AND listing=? AND episode=? AND video=?)''', ids(key));
