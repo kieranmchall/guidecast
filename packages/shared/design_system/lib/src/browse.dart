@@ -665,8 +665,9 @@ class GcPosterCard extends StatelessWidget {
 // Two episodes can differ only at the end. If the label would displace the
 // checkpoint, shorten the middle at grapheme boundaries. Accessibility and
 // the details view retain the complete title.
-Widget _resumeLabel(String label, TextStyle? style) => LayoutBuilder(
+Widget _resumeLabel(String label) => LayoutBuilder(
   builder: (context, constraints) {
+    final style = Theme.of(context).textTheme.bodySmall;
     final painter = TextPainter(
       textDirection: Directionality.of(context),
       textScaler: MediaQuery.textScalerOf(context),
@@ -682,18 +683,18 @@ Widget _resumeLabel(String label, TextStyle? style) => LayoutBuilder(
     try {
       if (!fits(label)) {
         final letters = label.characters;
-        var low = 0, high = letters.length;
+        var low = browse.first, high = letters.length;
         display = '…';
         while (low < high) {
-          final count = (low + high + 1) ~/ 2;
-          final head = count ~/ 2;
+          final count = (low + high + browse.step) ~/ browse.labelParts;
+          final head = count ~/ browse.labelParts;
           final candidate =
               '${letters.take(head)}…${letters.takeLast(count - head)}';
           if (fits(candidate)) {
             display = candidate;
             low = count;
           } else {
-            high = count - 1;
+            high = count - browse.step;
           }
         }
       }
@@ -777,7 +778,7 @@ Widget _posterPanel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _resumeLabel(resume.item, text.bodySmall),
+                    _resumeLabel(resume.item),
                     Text(resume.progress, style: text.bodySmall),
                   ],
                 ),
