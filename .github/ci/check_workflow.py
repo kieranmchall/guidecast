@@ -61,6 +61,10 @@ def check_workflow():
         suite = "vault" if name == "interruption" else name
         require(conditions[name] == f"contains(needs.mac-plan.outputs.suites, '{suite}')",
                 "Unexpected native suite condition")
+    require(jobs["mac"]["timeout-minutes"] == "${{ " + conditions["host"] + " && 20 || 15 }}",
+            "Unexpected Mac job budget")
+    host = next(step for step in mac_steps if step.get("id") == "host")
+    require(host["timeout-minutes"] == "10", "Unexpected Mac host step budget")
     installs = {s["run"]: s["if"] for s in mac_steps if s.get("run", "").startswith("brew ")}
     require(installs == {
         "brew install mpv ffmpeg": conditions["player"],
@@ -185,6 +189,10 @@ def exercise(jobs):
             outcome(gate, False, PLAN=failure)
             outcome(gate, False, RESULT=failure)
             outcome(gate, False, SUITES="ci", RESULT="skipped", FOCUSED=failure)
+    # A timeout during the last suite must fail the nightly even when
+    # native playback, vault and SQLite all succeeded.
+    outcome(mac, False, GITHUB_EVENT_NAME="schedule", RESULT="cancelled", HOST="cancelled")
+    outcome(mac, False, GITHUB_EVENT_NAME="schedule", HOST="failure")
     outcome(mac, False, SUITES="none", RESULT="success")
     for key in ("HOST", "PLAYER", "VAULT", "SQLITE", "INTERRUPTION"):
         for failure in ("failure", "cancelled", "skipped", ""):
