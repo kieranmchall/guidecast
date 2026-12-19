@@ -223,15 +223,18 @@ API int gc_external(Player *p, int index) {
         '', 'Export Address Table -- Ordinal Base 1', '  Ordinal Address Type',
         '  [   0] +base[   1] 00001000 Export RVA', '  [   1] +base[   2] 00001001 Export RVA',
         '', '[Ordinal/Name Pointer] Table -- Ordinal Base 1', '  Ordinal Hint Name',
-        '  [   0] +base[   1] 0000 gc_attach', '  [   1] +base[   2] 0001 gc_external'
+        "`t[   0] +base[   1]  0000 gc_attach", "`t[   1] +base[   2]  0001 gc_external"
     )
     Invoke-GuidecastExports "$root/native.dart" "$root/bridge.c" $definition -Table $exports
-    foreach ($bad in 'missing', 'extra', 'wrong-case', 'suffix', 'unnamed', 'forwarder', 'malformed', 'alias') {
+    foreach ($bad in 'missing', 'extra', 'wrong-case', 'prefix', 'tab', 'suffix',
+             'unnamed', 'forwarder', 'malformed', 'alias') {
         $invalid = $exports.Clone()
         switch ($bad) {
             'missing' { $invalid[-1] = '' }
             'extra' { $invalid += '  [   2] +base[   3] 0002 gc_other' }
             'wrong-case' { $invalid[-1] = $invalid[-1].Replace('gc_external', 'gc_External') }
+            'prefix' { $invalid[-1] = $invalid[-1].Replace('gc_external', ' gc_external') }
+            'tab' { $invalid[-1] = $invalid[-1].Replace('gc_external', "`tgc_external") }
             'suffix' { $invalid[-1] += ' ' }
             'unnamed' { $invalid[1] = '  Export Address Table 00000003' }
             'forwarder' { $invalid[6] = '  [   0] +base[   1] 00001000 Forwarder RVA' }
@@ -246,30 +249,57 @@ API int gc_external(Player *p, int index) {
     # GNU objdump -p output from an inert x64 DLL pair. Only the decoder
     # module's own entries can satisfy the bridge's case-sensitive imports.
     $imports = @(
-        'DLL Name: libmpv-2.dll', 'vma: Ordinal Hint Member-Name Bound-To',
-        '00006040 <none> 0000 mpv_command_async', '00006048 <none> 0001 mpv_create',
-        '', 'DLL Name: KERNEL32.dll', 'vma: Ordinal Hint Member-Name Bound-To',
-        '00006050 <none> 0010 Sleep'
+        "`tDLL Name: libmpv-2.dll", "`tvma:     Ordinal  Hint  Member-Name  Bound-To",
+        "`t00006040  <none>  0000  mpv_command_async", "`t00006048  <none>  0001  mpv_create",
+        '', "`tDLL Name: KERNEL32.dll", "`tvma:     Ordinal  Hint  Member-Name  Bound-To",
+        "`t00006050  <none>  0010  Sleep"
     )
     $decoder = @(
         'Export Address Table -- Ordinal Base 1', 'Ordinal Address Type',
         '[0] +base[1] 00001000 Export RVA', '[1] +base[2] 00001010 Export RVA',
         '[2] +base[3] 00001020 Export RVA', '',
-        '[Ordinal/Name Pointer] Table -- Ordinal Base 1', 'Ordinal Hint Name',
-        '[0] +base[1] 0000 mpv_command_async', '[1] +base[2] 0001 mpv_create',
-        '[2] +base[3] 0002 mpv_set_option_string'
+        '[Ordinal/Name Pointer] Table -- Ordinal Base 1', "`t          Ordinal   Hint Name",
+        "`t[   0] +base[   1]  0000 mpv_command_async", "`t[   1] +base[   2]  0001 mpv_create",
+        "`t[   2] +base[   3]  0002 mpv_set_option_string"
     )
     Assert-GuidecastDecoderSymbols $imports $decoder
-    # Before binutils 2.44, named imports had no separate Ordinal column.
+    # Before binutils 2.43, named imports had no separate Ordinal column.
     $oldImports = @(
-        'DLL Name: libmpv-2.dll', 'vma: Hint/Ord Member-Name Bound-To',
-        '6040 1 mpv_command_async', '6048 2 mpv_create'
+        "`tDLL Name: libmpv-2.dll", "`tvma:  Hint/Ord Member-Name Bound-To",
+        "`t6040`t    1  mpv_command_async", "`t6048`t    2  mpv_create"
     )
     $oldExports = @(
         $decoder[0], $decoder[2], $decoder[3], $decoder[4], '',
-        '[Ordinal/Name Pointer] Table', '[0] mpv_command_async', '[1] mpv_create', '[2] mpv_set_option_string'
+        '[Ordinal/Name Pointer] Table', "`t[   0] mpv_command_async", "`t[   1] mpv_create", "`t[   2] mpv_set_option_string"
     )
     Assert-GuidecastDecoderSymbols $oldImports $oldExports
+    # Keep the real column delimiters. Only the PE name itself changes.
+    foreach ($prefix in ' ', "`t") {
+        $badModule = $imports.Clone()
+        $badModule[0] = "`tDLL Name: ${prefix}libmpv-2.dll"
+        Assert-Refused 'Windows decoder exports do not match the media bridge imports.' {
+            Assert-GuidecastDecoderSymbols $badModule $decoder
+        }
+        foreach ($legacy in $false, $true) {
+            $calls = $imports.Clone()
+            $symbols = $decoder.Clone()
+            $index = 9
+            if ($legacy) {
+                $calls = $oldImports.Clone()
+                $symbols = $oldExports.Clone()
+                $index = 7
+            }
+            $badCalls = $calls.Clone()
+            $badCalls[3] = $calls[3].Replace('mpv_create', "${prefix}mpv_create")
+            Assert-Refused 'Windows decoder exports do not match the media bridge imports.' {
+                Assert-GuidecastDecoderSymbols $badCalls $symbols
+            }
+            $symbols[$index] = $symbols[$index].Replace('mpv_create', "${prefix}mpv_create")
+            Assert-Refused 'Windows decoder exports do not match the media bridge imports.' {
+                Assert-GuidecastDecoderSymbols $calls $symbols
+            }
+        }
+    }
     # The final space or tab belongs to the symbol, even on a padded row.
     $oldSpaced = $oldExports.Clone()
     $oldSpaced[7] = '  [   1] mpv_create '
@@ -295,7 +325,7 @@ API int gc_external(Player *p, int index) {
         switch ($bad) {
             'wrong-dll' { $calls[0] = 'DLL Name: other.dll' }
             'ordinal' { $calls[2] = '00006040 1 <none> <none>' }
-            'no-create' { $calls[3] = '00006048 <none> 0002 mpv_set_option_string' }
+            'no-create' { $calls[3] = "`t00006048  <none>  0002  mpv_set_option_string" }
             'absent' { $symbols[8] = '[0] +base[1] 0000 mpv_unknown' }
             'case' { $symbols[9] = '[1] +base[2] 0001 MPV_Create' }
             'import-suffix' { $calls[3] += "`t" }
@@ -327,6 +357,11 @@ API int gc_external(Player *p, int index) {
     }
     Assert-Refused 'Invalid native import name.' {
         Assert-GuidecastImports 'test.dll' $stage ($table + 'DLL Name: KERNEL32.dll ')
+    }
+    foreach ($name in "`tDLL Name:  libmpv-2.dll", "`tDLL Name: `tlibmpv-2.dll") {
+        Assert-Refused 'Invalid native import name.' {
+            Assert-GuidecastImports 'guidecast_mpv.dll' $stage ($table + $name)
+        }
     }
     # MSVC is installed on the build PC. Its runtime still has to be staged.
     Remove-Item -LiteralPath "$stage/msvcp140.dll"
