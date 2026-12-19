@@ -1,9 +1,8 @@
 import 'dart:io';
-import 'dart:ui' show ImageByteFormat;
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Focus, Scrollable, Size;
+import 'package:flutter/widgets.dart' show FocusManager, Scrollable, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:navigation_presentation/navigation_presentation.dart';
 
@@ -20,9 +19,10 @@ Future<void> _capture(WidgetTester tester, String name) async {
   final shot = captureImage(tester.element(find.byType(GcApp)));
   await tester.runAsync(() async {
     final image = await shot;
-    final bytes = await image.toByteData(format: ImageByteFormat.png);
+    final bytes = await image.toByteData();
     image.dispose();
-    await File('$path/$name.png').writeAsBytes(bytes!.buffer.asUint8List());
+    await File('$path/$name.rgba.gz')
+        .writeAsBytes(gzip.encode(bytes!.buffer.asUint8List()));
   });
 }
 
@@ -88,8 +88,12 @@ void main() {
       final first = find.text('Manage groups');
       final viewport = find.byType(Scrollable).first;
       void focused(Finder text) {
-        final node = Focus.of(tester.element(text));
-        expect(node.hasPrimaryFocus, isTrue, reason: '$text');
+        final node = FocusManager.instance.primaryFocus!;
+        expect(
+          node.rect.contains(tester.getCenter(text)),
+          isTrue,
+          reason: '$text',
+        );
         final bounds = tester.getRect(viewport).inflate(0.01);
         expect(bounds.contains(node.rect.topLeft), isTrue, reason: '$text');
         expect(bounds.contains(node.rect.bottomRight), isTrue, reason: '$text');
