@@ -220,6 +220,7 @@ void main() {
               'subtitle-viewer',
               'synthetic-grant',
               'synthetic-corrupt',
+              'synthetic-expired-candidate',
             ]) {
               expect(find.textContaining(marker), findsNothing);
               expect(find.bySemanticsLabel(RegExp(marker)), findsNothing);
@@ -351,11 +352,60 @@ void main() {
             now = now.add(const Duration(minutes: 1));
             await tester.pump(const Duration(minutes: 1));
             await tester.pumpAndSettle();
-            expect(find.textContaining('OS108'), findsOneWidget);
+            final savedExpiry = find.text(
+              'The saved sign-in has expired. (OS108)',
+            );
+            expect(savedExpiry.hitTestable(), findsOneWidget);
             expect(find.text('Session saved on this device.'), findsNothing);
+            redacted();
+            await capture('saved-expired');
+
+            // A new grant can expire before it reaches secure storage.
+            final previous = await handle.read(VaultKey.openSubtitles);
+            await enter();
+            auth.pending = Completer<OpenSubtitlesSession>()
+              ..complete(
+                OpenSubtitlesSession('synthetic-expired-candidate', now),
+              );
+            await fill();
+            await tap('Connect');
+            auth.pending = null;
+            expect(
+              find
+                  .text(
+                    'The new session expired before it could be saved. Sign in again. (OS308)',
+                  )
+                  .hitTestable(),
+              findsOneWidget,
+            );
+            expect(savedExpiry, findsNothing);
+            expect(await handle.read(VaultKey.openSubtitles), same(previous));
+            expect(
+              tester
+                  .widget<GcTextField>(fields(GcTextField).first)
+                  .focusNode!
+                  .hasFocus,
+              isTrue,
+            );
+            redacted();
+            await capture('login-expired');
+            await fill();
+            await tap('Connect');
+            expect(find.textContaining('OS308'), findsNothing);
+            expect(find.text('Session saved on this device.'), findsOneWidget);
+            expect(
+              (await handle.read(VaultKey.openSubtitles)).isValidAt(now),
+              isTrue,
+            );
+            redacted();
+
+            now = now.add(const Duration(minutes: 1));
+            await tester.pump(const Duration(minutes: 1));
+            await tester.pumpAndSettle();
+            expect(savedExpiry, findsOneWidget);
             await tap('Disconnect');
             await tap('Cancel');
-            expect(find.textContaining('OS108'), findsOneWidget);
+            expect(savedExpiry, findsOneWidget);
             await tap('Disconnect');
             await handle.replace(verifier);
             await tap('Remove session');

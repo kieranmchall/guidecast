@@ -390,6 +390,8 @@ String _subtitleMessage(SubtitleFailure issue, {bool configured = false}) {
     SubtitleCause.rejected =>
       'Sign-in rejected. Check your OpenSubtitles login.',
     SubtitleCause.limited => 'Request limit reached. Try again later.',
+    SubtitleCause.expired when issue.step == SubtitleStep.login =>
+      'The new session expired before it could be saved. Sign in again.',
     SubtitleCause.expired => 'The saved sign-in has expired.',
     SubtitleCause.refused || SubtitleCause.tls =>
       'A secure connection could not be verified. Try again later.',
