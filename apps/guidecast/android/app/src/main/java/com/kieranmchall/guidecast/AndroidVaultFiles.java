@@ -36,8 +36,11 @@ final class AndroidVaultFiles implements VaultStore.FileOps {
     public void sync(File directory) throws IOException {
         try {
             FileDescriptor stream = Os.open(directory.getPath(),
-                    OsConstants.O_RDONLY | OsConstants.O_DIRECTORY | OsConstants.O_NOFOLLOW, 0);
+                    OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
             try {
+                // Check the opened object before syncing it. A path check alone
+                // cannot detect replacement between lookup and open.
+                if (!OsConstants.S_ISDIR(Os.fstat(stream).st_mode)) throw new IOException();
                 Os.fsync(stream);
             } finally {
                 Os.close(stream);
