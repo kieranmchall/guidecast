@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:network_core/network_core.dart';
+import 'package:playback_data/open_subtitles_search.dart';
 import 'package:playback_data/playback_data.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_domain/subtitle_matching.dart';
@@ -934,6 +935,53 @@ void main() {
       connect();
       await play();
     });
+
+    test(
+      'only the exact selected file reaches delivery after mapping',
+      () async {
+        final mapper = OpenSubtitlesSearchMapper();
+        final response = utf8.encode("""
+          {"data":[{"type":"subtitle","attributes":{
+            "feature_details":{"feature_type":"Movie","title":"Movie"},
+            "language":"en","files":[{"file_id":3},{"file_id":4}]
+          }}]}
+        """);
+        final selected = <int>[];
+        final mapped = SessionSubtitleDirectory(
+          session,
+          () => now,
+          (grant, query, {required cancelled}) async => mapper.decode(
+            200,
+            response,
+            query: query,
+            echoes: SecretEchoCheck([grant.token]),
+          ),
+          delivery: (_, file, {required cancelled}) {
+            selected.add(mapper.fileId(file));
+            return Stream.value(payload);
+          },
+        );
+        addTearDown(mapped.close);
+        final stop = Completer<void>();
+        final offers = await mapped.search(query, cancelled: stop.future);
+        expect(selected, isEmpty);
+        expect(
+          () => mapper.fileId(offers.last),
+          throwsA(SubtitleSearchProblem.stale),
+        );
+        final attach = await mapped.downloadSubtitle!(
+          offers.last,
+          selection: target.selectionToken,
+          generation: info().generation,
+          current: () => true,
+          cancelled: stop.future,
+        );
+        expect(selected, [4]);
+        attach();
+        await settle();
+        expect(inspected, isNotEmpty);
+      },
+    );
 
     test(
       'search without delivery checks the exact metadata it returns',
