@@ -14,7 +14,52 @@ class _Feed implements GcVideoFeed {
   Stream<_Frame?> get frames => controller.stream;
 }
 
+class _Composer extends _Feed implements GcVideoComposer {
+  double? bottom;
+  @override
+  void compose(GcPictureShape shape) {}
+  @override
+  void Function(double?) get positionCaptions =>
+      (value) => bottom = value;
+}
+
 void main() {
+  testWidgets('safe inset lifts captions only within the fitted picture', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.reset);
+    final feed = _Composer();
+    addTearDown(feed.controller.close);
+    await tester.pumpWidget(
+      GcApp(
+        home: GcVideoSlot(
+          surface: (_) => GcVideoPicture(feed: feed),
+          label: 'Show controls',
+          fullScreen: true,
+          onPressed: () {},
+        ),
+      ),
+    );
+    feed.controller.add((textureId: 23, columns: 1280, rows: 720, rgba: null));
+    await tester.pump();
+    expect(feed.bottom, isNull);
+    // Forty pixels of letterbox fit below the picture.
+    tester.view.padding = const FakeViewPadding(bottom: 40);
+    await tester.pumpAndSettle();
+    expect(feed.bottom, isNull);
+    tester.view.padding = const FakeViewPadding(bottom: 112);
+    await tester.pumpAndSettle();
+    expect(feed.bottom, closeTo(0.9, 0.001));
+    // Resize while paused. No new texture arrives to trigger placement.
+    tester.view.physicalSize = const Size(1280, 720);
+    await tester.pumpAndSettle();
+    expect(feed.bottom, closeTo(608 / 720, 0.001));
+    tester.view.resetPadding();
+    await tester.pumpAndSettle();
+    expect(feed.bottom, isNull);
+  });
   testWidgets(
     'resizing and returning preserves one centred texture without another frame',
     (tester) async {
