@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
 
 Future<void> main() async {
   stdout.writeln('Running the synthetic AOT library benchmark');
@@ -241,33 +242,64 @@ String verifyComparison(String report) {
   for (final (role, name) in roles.indexed) {
     final [tag, count] = row(2);
     if (tag != role || count < 1 || count > 512) reject();
-    var last = 0, overlap = 0, maxEnd = 0, maxClose = 0, peakAt = 0;
+    const stages = ['open', 'setup', 'query', 'end', 'close'];
+    final times = {
+      for (final key in ['initial', ...stages, 'gap', 'tail'])
+        key: _StageTime(),
+    };
+    var last = 0, overlap = 0;
     for (var i = 0; i < count; i++) {
       final marks = row(6);
       if (marks.first >= publication && (i == 0 || i != count - 1)) reject();
-      for (final mark in marks) {
+      for (final (index, mark) in marks.indexed) {
         if (mark < last || mark > end) reject();
+        // The first mark is worker entry, the previous row ends at close.
+        final key = index == 0
+            ? (i == 0 ? 'initial' : 'gap')
+            : stages[index - 1];
+        times[key]!.add(last, mark, publication);
         last = mark;
       }
-      final [start, _, _, queried, ended, closed] = marks;
+      final [start, _, _, _, ended, closed] = marks;
       if (start == closed) reject();
       if (ended < publication) overlap++;
-      if (ended - queried > maxEnd) maxEnd = ended - queried;
-      if (i == 0 || closed - ended > maxClose) {
-        maxClose = closed - ended;
-        peakAt = ended;
-      }
       if (closed - ended > 500000) {
         output.writeln(
           'Slow close $name start_us=$ended close_us=${closed - ended}',
         );
       }
     }
+    if (last < publication) times['tail']!.add(last, publication, publication);
+    if (times.values.fold<int>(0, (sum, t) => sum + t.during) != publication)
+      reject();
+    final close = times['close']!;
     output.writeln(
       'Close $name n=$count started_before_publish=$overlap '
-      'max_end_us=$maxEnd max_close_us=$maxClose peak_start_us=$peakAt',
+      'max_end_us=${times['end']!.peak} max_close_us=${close.peak} peak_start_us=${close.start}',
     );
+    times.forEach((stage, time) {
+      output.writeln(
+        'Stage $name $stage during_us=${time.during} '
+        'max_us=${time.peak} peak_start_us=${time.start}',
+      );
+    });
   }
   if (lines.moveNext()) reject();
   return output.toString();
+}
+
+// A worker can finish after publication. Keep its entire peak duration but
+// count only the intersection with the publication in the time breakdown.
+class _StageTime {
+  int during = 0, peak = 0, start = 0;
+  bool _seen = false;
+
+  void add(int from, int to, int publication) {
+    during += min(to, publication) - min(from, publication);
+    if (!_seen || to - from > peak) {
+      _seen = true;
+      peak = to - from;
+      start = from;
+    }
+  }
 }

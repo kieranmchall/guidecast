@@ -72,6 +72,18 @@ line. The readers have different workloads. This diagnostic measures overlap
 and cannot identify the cause of a stall on its own. It leaves the original
 search latency target and checks unchanged.
 
+Each reader also has a time breakdown. The eight `during_us` values sum
+to the publication duration for that reader. They cover the wait for the
+first worker, open, setup, query, transaction end, close, gaps from close
+to the next worker entry and the tail after the last close. A gap includes
+the planned 25 ms delay, delivery to the caller and scheduling. It cannot
+be attributed solely to SQLite.
+
+Each `max_us` is the full longest interval for that stage, even if it ran
+past publication. `peak_start_us` locates it relative to publication start.
+A missing gap or tail reports zero. Compare roles separately because they
+run concurrently. Their totals must never be added together.
+
 ### Cloud storage sample
 
 Guidecast `e1518963548043b075ffcb8f94cbb496662400fd` has no declared

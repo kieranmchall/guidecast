@@ -92,6 +92,80 @@ void main() {
     expect('Slow close'.allMatches(report), hasLength(1));
   });
 
+  test('accounts for the entire publication independently per reader', () {
+    final report = verifyComparison(comparison);
+    for (final role in ['search', 'file', 'memory']) {
+      final rows = RegExp('Stage $role [a-z]+ during_us=([0-9]+)')
+          .allMatches(report);
+      expect(rows, hasLength(8));
+      expect(rows.fold<int>(0, (n, m) => n + int.parse(m[1]!)), 600000);
+    }
+    expect(
+      report,
+      contains('Stage search initial during_us=10 max_us=10 peak_start_us=0'),
+    );
+    expect(
+      report,
+      contains(
+        'Stage search close during_us=500025 max_us=500000 peak_start_us=50',
+      ),
+    );
+    expect(
+      report,
+      contains(
+        'Stage search tail during_us=99875 max_us=99875 peak_start_us=500125',
+      ),
+    );
+    expect(
+      report,
+      contains(
+        'Stage memory end during_us=599996 max_us=699996 peak_start_us=4',
+      ),
+    );
+    expect(
+      report,
+      contains('Stage memory close during_us=0 max_us=11 peak_start_us=700000'),
+    );
+    expect(
+      report,
+      contains('Stage memory gap during_us=0 max_us=0 peak_start_us=0'),
+    );
+  });
+
+  test('distinguishes a slow setup from gaps and a late final worker', () {
+    final report = verifyComparison(
+      comparison.replaceFirst(
+        '1 1\n5 10 15 30 45 500046',
+        '1 3\n5 10 15 30 45 65\n75 90 90000 90001 90003 90006\n'
+            '650006 650021 650040 650080 650100 800000',
+      ),
+    );
+    expect(
+      report,
+      contains('Stage file open during_us=20 max_us=15 peak_start_us=75'),
+    );
+    expect(
+      report,
+      contains(
+        'Stage file setup during_us=89915 max_us=89910 peak_start_us=90',
+      ),
+    );
+    expect(
+      report,
+      contains('Stage file query during_us=16 max_us=40 peak_start_us=650040'),
+    );
+    expect(
+      report,
+      contains(
+        'Stage file gap during_us=510004 max_us=560000 peak_start_us=90006',
+      ),
+    );
+    expect(
+      report,
+      contains('Stage file tail during_us=0 max_us=0 peak_start_us=0'),
+    );
+  });
+
   test('incomplete, mistimed or untrusted control rows fail closed', () {
     for (final (before, after) in [
       ('100000 ', '10000 '),
