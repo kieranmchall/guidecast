@@ -456,6 +456,43 @@ void main() {
       committing: () {},
     );
 
+    test(
+      'relock during sign-in leaves the grant and other host generation intact',
+      () async {
+        // Establish an existing generation before a second host observes it.
+        await change(true);
+        await vault.replace(original);
+        changes.clear();
+        final other = open();
+        expect(await other.signIn.restore(), isA<SignedIn>());
+        final generation = File(
+          '${home.path}/${owner.account.id}.signout.completed',
+        );
+        final before = generation.readAsStringSync();
+        var current = true;
+        final pending = manager.change(
+          login: const SubtitleLogin('fixture', 'test-only'),
+          authorize: () async => null,
+          current: () => current,
+          committing: () => fail('stale commit'),
+        );
+        await auth.started.future;
+        current = false;
+        auth.grant.complete(replacement);
+        await expectLater(
+          pending,
+          throwsA(
+            isA<SubtitleFailure>().having((e) => e.code, 'cancelled', 'OS203'),
+          ),
+        );
+        expect(changes, isEmpty);
+        expect(await vault.read(VaultKey.openSubtitles), same(original));
+        expect(generation.readAsStringSync() == before, isTrue);
+        expect(await other.signIn.restore(), isA<SignedIn>());
+        expect(requests, 0);
+      },
+    );
+
     for (final remove in [false, true]) {
       final action = remove ? 'disconnect' : 'connect';
       final prefix = remove ? 'OS5' : 'OS4';

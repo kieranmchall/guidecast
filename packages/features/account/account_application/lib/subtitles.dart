@@ -111,7 +111,7 @@ final class ManageSubtitleAccount {
         await _account.disconnect(begin);
         return null;
       }
-      return await _account.connect(login, begin);
+      return await _account.connect(login, begin, checkCurrent: guard);
     } finally {
       if (_committing) _onCommit?.call(false);
     }

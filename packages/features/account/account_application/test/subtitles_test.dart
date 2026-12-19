@@ -18,9 +18,11 @@ final class _Account implements SubtitleAccount {
   @override
   Future<DateTime> connect(
     SubtitleLogin login,
-    void Function() committing,
-  ) async {
+    void Function() committing, {
+    required void Function() checkCurrent,
+  }) async {
     await auth.future;
+    checkCurrent();
     committing();
     saves++;
     await write.future;

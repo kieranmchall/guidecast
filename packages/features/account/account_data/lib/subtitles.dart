@@ -281,8 +281,9 @@ final class StoredSubtitleAccount implements SubtitleAccount {
   @override
   Future<DateTime> connect(
     SubtitleLogin login,
-    void Function() committing,
-  ) async {
+    void Function() committing, {
+    void Function()? checkCurrent,
+  }) async {
     final authenticator = _authenticator;
     if (authenticator == null) _fail(SubtitleCause.unavailable);
     if (!login.valid) _fail(SubtitleCause.invalidInput);
@@ -312,6 +313,9 @@ final class StoredSubtitleAccount implements SubtitleAccount {
     } finally {
       if (_active == attempt) _active = null;
     }
+    // Even entering the host commit advances its generation. A relock can
+    // invalidate the PIN guard without cancelling the authenticator.
+    checkCurrent?.call();
     await _mutate(SubtitleStep.save, committing, () => _vault.replace(session));
     return session.expiresAt;
   }

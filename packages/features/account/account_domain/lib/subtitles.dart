@@ -80,7 +80,14 @@ typedef SubtitleCommit = Future<void> Function(Future<void> Function() write);
 abstract interface class SubtitleAccount {
   bool get configured;
   Future<DateTime?> expiry();
-  Future<DateTime> connect(SubtitleLogin login, void Function() committing);
+
+  /// After authentication, check the request without side effects before
+  /// acquiring write authority. Recheck inside [committing] before mutation.
+  Future<DateTime> connect(
+    SubtitleLogin login,
+    void Function() committing, {
+    required void Function() checkCurrent,
+  });
   Future<void> disconnect([void Function()? committing]);
   void cancel();
 }
