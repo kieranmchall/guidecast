@@ -3,7 +3,7 @@ import 'package:navigation_presentation/src/routes.dart';
 
 void main() {
   test(
-    'group editors unwind to their chooser, Settings and the invoking shortcut',
+    'group editors unwind to their chooser, Settings and the Home menu',
     () async {
       final bloc = NavigationBloc();
       final focus = <Anchor>[];
@@ -12,7 +12,7 @@ void main() {
       bloc.stream.listen(states.add);
       bloc
         ..add(const OpenGroups())
-        ..add(const OpenSection(Section.settings, origin: Anchor.settings))
+        ..add(const OpenSection(Section.settings))
         ..add(const NavigationAction(ActionKind.toggleHints))
         ..add(const OpenGroups())
         ..add(const OpenGroups(GroupLibrary.series))
@@ -38,7 +38,7 @@ void main() {
         Anchor.live,
         Anchor.series,
         Anchor.manageGroups,
-        Anchor.settings,
+        Anchor.home,
       ]);
     },
   );
@@ -50,7 +50,7 @@ void main() {
       final states = <NavigationState>[];
       bloc.requests.listen(requests.add);
       bloc.stream.listen(states.add);
-      bloc.add(const OpenSection(Section.settings, origin: Anchor.settings));
+      bloc.add(const OpenSection(Section.settings));
       for (final action in [
         ActionKind.toggleHints,
         ActionKind.checkDisplay,
@@ -69,7 +69,7 @@ void main() {
       ]);
       expect(states.last.atRoot, isTrue);
       expect(states.last.hints, isTrue);
-      expect(requests, [Anchor.hints, Anchor.settingsDisplay, Anchor.settings]);
+      expect(requests, [Anchor.hints, Anchor.settingsDisplay, Anchor.home]);
     },
   );
 }

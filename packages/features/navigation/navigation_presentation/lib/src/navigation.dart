@@ -30,7 +30,6 @@ extension on Section {
 class GuidecastNavigation extends StatefulWidget {
   const GuidecastNavigation({
     super.key,
-    this.status,
     this.home,
     this.leaveGuide,
     this.extraGuide,
@@ -43,8 +42,7 @@ class GuidecastNavigation extends StatefulWidget {
     this.series,
     this.search,
   });
-  final Widget? status;
-  final Widget Function(FocusNode fallback, Widget shortcuts)? home;
+  final Widget Function(FocusNode fallback)? home;
   final bool Function()? leaveGuide;
   final Widget? extraGuide, protection, challenge, account;
   final Widget Function(GroupLibrary library, void Function() done)?
@@ -178,8 +176,10 @@ class _NavigationState extends State<GuidecastNavigation> {
                       : null,
                   body: switch (state.section) {
                     Section.home =>
-                      widget.home?.call(_focus[Anchor.home]!, _home()) ??
-                          _home(),
+                      widget.home?.call(_focus[Anchor.home]!) ??
+                          const GcStatus(
+                            message: 'Choose a section from the menu to get started.',
+                          ),
                     Section.settings => _settings(state),
                     Section.live => _status('No channels in your library yet.'),
                     Section.movies => _status('No movies in your library yet.'),
@@ -191,65 +191,6 @@ class _NavigationState extends State<GuidecastNavigation> {
                 ),
         ),
       );
-
-  Widget _shortcut(
-    Section target,
-    Anchor anchor,
-    String label, {
-    String? detail,
-  }) => GcTile(
-    key: ValueKey(anchor),
-    focusNode: _focus[anchor],
-    label: label,
-    detail: detail,
-    symbol: target.symbol,
-    onPressed: () => _bloc.add(OpenSection(target, origin: anchor)),
-  );
-
-  Widget _home() => GcSectionsList(
-    children: [
-      if (widget.status case final status?) status,
-      GcShelf(
-        title: 'Watch',
-        fallback: _focus[Anchor.home]!,
-        children: [
-          _shortcut(
-            Section.live,
-            Anchor.live,
-            'Live TV',
-            detail: 'Channels and TV guide',
-          ),
-          _shortcut(
-            Section.movies,
-            Anchor.movies,
-            'Movies',
-            detail: 'Films on demand',
-          ),
-          _shortcut(
-            Section.series,
-            Anchor.series,
-            'Series',
-            detail: 'Seasons and episodes',
-          ),
-        ],
-      ),
-      GcShelf(
-        title: 'Quick access',
-        fallback: _focus[Anchor.home]!,
-        children: [
-          _shortcut(Section.search, Anchor.search, 'Find a title'),
-          GcTile(
-            key: const ValueKey(Anchor.display),
-            label: 'Check full screen',
-            symbol: GcSymbol.display,
-            focusNode: _focus[Anchor.display],
-            onPressed: _check,
-          ),
-          _shortcut(Section.settings, Anchor.settings, 'Preferences'),
-        ],
-      ),
-    ],
-  );
 
   Widget _return() => GcButton(
     label: 'Back to Home',

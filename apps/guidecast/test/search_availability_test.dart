@@ -60,7 +60,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.widgetWithText(GcTile, 'Find a title'));
+        await tester.tap(find.widgetWithText(GcNavigationItem, 'Search'));
         await tester.pumpAndSettle();
         if (tv) {
           await tester.binding.handlePopRoute();
@@ -227,10 +227,10 @@ void main() {
             await tester.pumpAndSettle();
           }
 
-          final shortcut = find.widgetWithText(GcTile, 'Find a title');
+          final searchMenu = find.widgetWithText(GcNavigationItem, 'Search');
           for (final fromHome in [true, false]) {
             final before = player.commands.length;
-            await choose(fromHome ? shortcut : find.byTooltip('Search'));
+            await choose(fromHome ? searchMenu : find.byTooltip('Search'));
             final field = find.byType(GcTextField);
             expect(
               tester.widget<GcTextField>(field).focusNode!.hasFocus,
@@ -339,7 +339,12 @@ void main() {
             expect(find.text('Explore'), findsOneWidget);
             if (fromHome)
               expect(
-                tester.widget<GcTile>(shortcut).focusNode!.hasFocus,
+                tester
+                    .widget<GcNavigationItem>(
+                      find.widgetWithText(GcNavigationItem, 'Home'),
+                    )
+                    .focusNode!
+                    .hasPrimaryFocus,
                 isTrue,
               );
             await choose(find.text('Movies').first);
