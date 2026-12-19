@@ -21,10 +21,10 @@ import java.util.Arrays;
 public final class MainActivity extends FlutterActivity {
     private MethodChannel storage;
     private MethodChannel audio;
-    private MediaFocus focus;
+    private PlaybackFocus focus;
     private VideoProbe probe;
 
-    private static final class AudioService implements MediaFocus.Platform {
+    private static final class AudioService implements PlaybackFocus.Platform {
         private final Context app;
         private AudioManager manager;
         private Runnable release;
@@ -34,9 +34,9 @@ public final class MainActivity extends FlutterActivity {
         }
 
         @Override
-        public MediaFocus.Result acquire(Runnable lost) {
+        public PlaybackFocus.Result acquire(Runnable lost) {
             manager = app.getSystemService(AudioManager.class);
-            if (manager == null) return MediaFocus.Result.UNAVAILABLE;
+            if (manager == null) return PlaybackFocus.Result.UNAVAILABLE;
             AudioManager.OnAudioFocusChangeListener listener = change -> {
                 // Permanent, transient and duck requests all stop playback.
                 if (change < 0) lost.run();
@@ -59,7 +59,7 @@ public final class MainActivity extends FlutterActivity {
                         AudioManager.AUDIOFOCUS_GAIN);
             }
             return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-                    ? MediaFocus.Result.GRANTED : MediaFocus.Result.DENIED;
+                    ? PlaybackFocus.Result.GRANTED : PlaybackFocus.Result.DENIED;
         }
 
         @Override
@@ -94,8 +94,7 @@ public final class MainActivity extends FlutterActivity {
             probe = new VideoProbe(engine.getRenderer(), messenger);
         }
         audio = new MethodChannel(messenger, "guidecast.android/focus");
-        focus = new MediaFocus(new AudioService(app), id -> audio.invokeMethod("lost", id),
-                AndroidPcmTrack::new);
+        focus = new PlaybackFocus(new AudioService(app), id -> audio.invokeMethod("lost", id));
         audio.setMethodCallHandler((call, result) -> {
             if (!(call.arguments instanceof Number)) {
                 result.notImplemented();

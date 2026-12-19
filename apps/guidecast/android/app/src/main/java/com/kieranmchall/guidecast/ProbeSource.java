@@ -6,14 +6,14 @@ import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
-import java.util.Base64;
+import android.util.Base64;
 
 /** One binding, one private in-memory input. No file, URL or caller bytes. */
 final class ProbeSource {
     // Original VP8 pictures at 160x96, RGB (36,84,100) and (119,96,150).
     // Mux the two IVF keyframes at 2 fps with FFmpeg, stream copy, bitexact,
     // no metadata, WebM on stdout. Only this fixed 478-byte clip is readable.
-    private byte[] bytes = Base64.getDecoder().decode(
+    private byte[] bytes = Base64.decode(
             "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdJxNu4tTq4QVSalmU6yB" +
             "oU27i1OrhBZUrmtTrIG77AEAAAAAAAB3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
@@ -21,7 +21,7 @@ final class ProbeSource {
             "gQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QdzWUA4ImwgaC6gWCagQIfQ7Z1QKfngQCj0oEAAIDwBQCdASqgAGAA" +
             "AEcIhYWIhYSIAgICdaoD+AIGmhPghqqTXcQ6qk13EOqpNdxDqqTXcQ6qk13EGAD+/drQ/8lNf425av/rK/mV/Mr/" +
             "d2CjzoEB9ICwBQCdASqgAGAAAEcIhYWIhYSIAgICdaoCBnmWpOevRl4jnr0ZeI569GXiOevRl4jnr0ZeI5QA/vKp" +
-            "f/0JP/gk/+CT90/yKRYvAA==");
+            "f/0JP/gk/+CT90/yKRYvAA==", Base64.NO_WRAP);
 
     // The decoder may only receive the two original generated keyframes.
     private static final String[] PICTURES = {
@@ -129,7 +129,7 @@ final class ProbeSource {
                 cursor.rewind();
                 pictures[i] = new byte[n];
                 buffer.get(pictures[i]);
-                if (!Arrays.equals(digest.digest(pictures[i]), Base64.getDecoder().decode(PICTURES[i]))) {
+                if (!Arrays.equals(digest.digest(pictures[i]), Base64.decode(PICTURES[i], Base64.NO_WRAP))) {
                     return null;
                 }
                 checkOpen();

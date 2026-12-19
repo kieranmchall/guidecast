@@ -90,56 +90,35 @@ cover ownership and stale callbacks. The setup build refuses playback before
 resolving a source, so it never requests audio focus. Actual Android focus
 delivery and audible output remain unverified until engine integration.
 
-The native focus owner now holds one lazy PCM16 output per grant. Only
-the current granted request can hand that output to a decoder. Home or
-sleep stops the native output when the activity stops, even if Flutter
-has yet to send its own stop. Returning only permits a new request.
-Loss, replacement and explicit abandonment pause the track, discard queued
-sound and release before relinquishing focus. A pending open cannot start
-playing after cancellation. An unfinished or failed release blocks a
-replacement. While allocation is finishing, `FOCUS-CLOSING` asks the
-viewer to wait and retry. A failed release requires restarting Guidecast
-(`FOCUS-RELEASE`). Neither case reaches the system focus request.
+## Media3 preparation (not enabled in the setup host)
 
-The Android AudioTrack adapter requests 100 to 250 ms of streaming buffer
-for mono or stereo PCM16 at 8 to 48 kHz. A decoder can offer up to 20 ms
-per nonblocking write and keeps the remaining bytes until accepted.
-Natural completion waits for the playback head to reach the submitted
-frame count. Unsupported buffer parameters and a failed minimum-size
-query have separate codes. Both stop before opening a track.
-A stalled write or drain fails after two seconds of polling.
-JVM checks use a fake device for backpressure, cancellation, cleanup
-ordering and fixed failure codes. Neither the silent probe nor the setup
-player opens AudioTrack.
+Android TV and Fire TV use the same AndroidX Media3 1.6.1 ExoPlayer and HLS
+dependencies. Their published manifests require API 21. Keep Guidecast at
+API 25 and verify both ARM packages in CI. The app requests audio focus
+with the listener overload on API 25 and uses AudioFocusRequest from API
+26. Each grant can bind one session. Home, sleep, abandonment and focus
+loss revoke the grant before closing its input and releasing the player.
+A delayed callback cannot revoke a replacement with the same numeric ID.
+A failed release blocks another grant until restart.
 
-The native player can bind the output of one started synchronous audio
-MediaCodec to the original foreground grant. Capture `MediaFocus.output`
-on the platform thread before preparing the decoder. Pass that same grant
-and an `AndroidAudioDecode` to `MediaFocus.bind` on the platform thread.
-Only `STARTED` transfers responsibility for releasing the codec. The
-input owner must serialize input on the same background Handler, stop
-feeding on cancellation or completion and keep the worker running until
-the decoder reports its result. The owner must discard stale completions.
+Media3Session prepares a muted, paused ExoPlayer. Switching the video
+surface keeps the player and media source. Both progressive and HLS
+factories receive only Media3Input. Every open, including child playlists,
+segments and byte ranges, must match an exact registered synthetic resource.
+ControlledMedia owns a private snapshot of up to 64 entries totalling at
+most 2 MiB. It refuses unknown destinations, headers, bodies, methods other
+than GET and invalid ranges. There is no delegate for network, files or
+content providers. No redirect, license acquisition, fallback or automatic
+retry is enabled. Closing a scope clears its buffers and invalidates every
+reader. JVM tests exercise that policy and grant lifetime. The earlier
+custom PCM and audio decoder fixtures now live under test/legacy only.
 
-Each turn polls without waiting or retries the unwritten suffix of one
-direct buffer. The decoder checks the format on each data buffer, rejects
-changes to sample rate or channel count and accepts at most 48,000 bytes
-per buffer. Two seconds without output ends the attempt. Either a final
-data buffer or an empty end marker can start the playback head check.
-Loss stops the track on the platform thread. The worker returns any held
-buffer and releases the codec before reporting completion. A pending or
-failed codec release also prevents a new grant. The result keeps decoder
-and device failure codes separate, even during cleanup. Each native codec
-exception retains its operation, a fixed reclaimed, insufficient resource
-or unknown cause, and any transient or recoverable flags. These flags
-never trigger an automatic retry.
-
-The JVM suite drives this adapter with simulated Android framework calls
-outside the app source set. It covers both end markers, partial writes,
-timeouts, concurrent loss, stale grants and independent release failures.
-The protected input path, codec startup and propagation of these native
-results through the player are still pending. This host exposes no new
-channel input. Native execution, audible output and sync remain unverified.
+There is no Flutter entry point to this preparation path yet. Keep the
+setup player disabled until a protected source, origin consent, transport
+pinning, revocation, PlayerEngine binding and redacted asynchronous errors
+are integrated. The separate debug probe below exercises the existing
+surface and lifecycle tests. It does not establish Media3 playback,
+hardware rendering, speaker output or sync.
 
 The video output owns one Flutter texture across preview and full screen.
 It binds the renderer to a fresh surface after Android reclaims the previous

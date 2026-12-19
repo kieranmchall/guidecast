@@ -150,20 +150,31 @@ def sources():
                   'fatal += "NewApi"',
                   'target = "lib/main_android.dart"'):
         require(entry in script, "Android build configuration mismatch")
+    require('val media3 = "1.6.1"' in script and
+            all(f'implementation("androidx.media3:{name}:$media3")' in script
+                for name in ("media3-exoplayer", "media3-exoplayer-hls")),
+            "Expected pinned ExoPlayer and HLS")
     native = SOURCE / "java" / APP.replace(".", "/")
+    require(not any((native / name).exists() for name in
+                    ("AndroidAudioDecode.java", "PcmOutput.java", "AndroidPcmTrack.java")),
+            "Custom PCM path must remain outside production")
     with tempfile.TemporaryDirectory() as work:
         subprocess.run(["java", "-m", "jdk.compiler/com.sun.tools.javac.Main",
                         "-source", "17", "-target", "17", "-Xlint:-options",
                         "-d", work, native / "VaultStore.java",
-                        ANDROID / "test/VaultStoreTest.java", native / "MediaFocus.java",
+                        native / "PlaybackFocus.java", native / "ControlledMedia.java",
+                        ANDROID / "test/ControlledMediaTest.java",
+                        ANDROID / "test/VaultStoreTest.java", ANDROID / "test/legacy/MediaFocus.java",
                         ANDROID / "test/MediaFocusTest.java", native / "VideoOutput.java",
                         ANDROID / "test/VideoOutputTest.java", native / "VideoDecode.java",
                         native / "ProbeClose.java", native / "ProbeSource.java",
                         native / "ProbeAudio.java", ANDROID / "test/ProbeAudioTest.java",
                         *sorted((ANDROID / "test/framework/android").rglob("*.java")),
-                        native / "AndroidAudioDecode.java", ANDROID / "test/AndroidAudioDecodeTest.java",
-                        native / "PcmOutput.java", ANDROID / "test/PcmOutputTest.java",
+                        ANDROID / "test/legacy/AndroidAudioDecode.java", ANDROID / "test/AndroidAudioDecodeTest.java",
+                        ANDROID / "test/legacy/PcmOutput.java", ANDROID / "test/PcmOutputTest.java",
                         ANDROID / "test/VideoDecodeTest.java"], check=True)
+        subprocess.run(["java", "-cp", work, APP + ".ControlledMediaTest"], check=True,
+                       timeout=10)
         subprocess.run(["java", "-cp", work, APP + ".AndroidAudioDecodeTest"], check=True,
                        timeout=10)
         subprocess.run(["java", "-cp", work, APP + ".PcmOutputTest"], check=True,
