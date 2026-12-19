@@ -310,6 +310,63 @@ void _homeContract(LocalDatabase Function() open) {
     },
   );
 
+  test(
+    'mark watched keeps playback order until mark unwatched deletes the record',
+    () {
+      final db = open();
+      final firstEpisode = ProgressKey.episode('1', '1');
+      final latest = ProgressKey.episode('1', '2');
+      final unplayed = ProgressKey.episode('1', '3');
+      final movie = ProgressKey.movie('1');
+      db.beginSection(movies)
+        ..stage([ListingRow('1', 'Movie')])
+        ..commit();
+      db.beginSection(series)
+        ..stage([ListingRow('1', 'Show')])
+        ..commit();
+      db.cacheEpisodes('1', 'Show', [
+        EpisodeRow('1', 'Pilot'),
+        EpisodeRow('2', 'Second'),
+        EpisodeRow('3', 'Third'),
+      ]);
+      DateTime at(int tick) => first.add(Duration(seconds: tick));
+      void play(ProgressKey key, int tick) {
+        db.progress
+            .begin(key)
+            .save(WatchProgress.resume(Duration(seconds: tick), at(tick)));
+      }
+
+      play(firstEpisode, 1);
+      play(movie, 2);
+      play(latest, 3);
+      expect(db.progress.markWatched(latest, at(4)), isTrue);
+      final rows = db.unfinishedTitles(2);
+      expect(rows.map((row) => row.listing), [latest.listing, movie.listing]);
+      expect(rows.first.episodeId, latest.episodeId);
+      expect(rows.first.position, isNull);
+      expect(db.progress.read(latest)!.updated, at(3));
+      expect(
+        db.progress.read(firstEpisode)!.position,
+        const Duration(seconds: 1),
+      );
+
+      play(movie, 5);
+      db.progress.markWatched(latest, at(6));
+      db.progress.markWatched(unplayed, at(7));
+      expect(db.unfinishedTitles(2).map((row) => row.episodeId), [
+        null,
+        latest.episodeId,
+      ]);
+      expect(db.progress.read(latest)!.updated, at(3));
+      expect(db.progress.markWatched(latest, null), isTrue);
+      expect(db.progress.read(latest), isNull);
+      expect(db.unfinishedTitles(2).map((row) => row.episodeId), [
+        null,
+        firstEpisode.episodeId,
+      ]);
+    },
+  );
+
   test('Home reads are bounded and reject closed sessions', () {
     final db = open();
     expect(

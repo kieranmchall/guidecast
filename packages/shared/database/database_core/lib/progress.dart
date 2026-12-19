@@ -56,9 +56,11 @@ final class WatchProgress {
   static bool _valid(String? key) => key == null || _fingerprint.hasMatch(key);
   final ({String? audio, String? subtitle}) tracks;
 
-  /// Only a checkpoint from playback can move a series' last watched marker.
+  /// A watched record can retain a playback timestamp even when the viewer
+  /// cleared the resume point manually. Legacy and unplayed edits have none.
   final bool playbackCompletion;
   final DateTime updated;
+  DateTime? get _playedAt => !watched || playbackCompletion ? updated : null;
   final Duration? position;
   bool get watched => position == null;
 }
@@ -119,12 +121,18 @@ final class ProgressStore {
 
   /// A null time marks the item unwatched and clears its saved position.
   bool markWatched(ProgressKey key, DateTime? at) {
-    if (!_persist(
-      key,
-      at == null ? null : WatchProgress.watched(at, playbackCompletion: false),
-    )) {
-      return false;
-    }
+    // Changing an episode's status must neither erase its last playback nor
+    // promote it above content played since. A never-played edit stays inert.
+    final playedAt = at == null || key.episodeId == null
+        ? null
+        : _read(key)?._playedAt;
+    final value = at == null
+        ? null
+        : WatchProgress.watched(
+            playedAt ?? at,
+            playbackCompletion: playedAt != null,
+          );
+    if (!_persist(key, value)) return false;
     if (_writer?._key == key) invalidate();
     return true;
   }

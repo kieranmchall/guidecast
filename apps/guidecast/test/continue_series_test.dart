@@ -428,6 +428,51 @@ void main() {
     );
 
     testWidgets(
+      '$platform a manual completion retains the last playback across restart',
+      (tester) async {
+        _seed(db);
+        // Play another episode after the movies without changing the older
+        // episode's saved position. The manual edit happens later again.
+        final played = now.add(const Duration(minutes: 1));
+        db.progress
+            .begin(_earlier)
+            .save(WatchProgress.resume(const Duration(seconds: 71), played));
+        now = played.add(const Duration(minutes: 1));
+        await launch(tester);
+        await tester.tap(cardFor(tester, _earlier));
+        await tester.pumpAndSettle();
+        _focused('Last watched · Episode 2 · Harbour');
+        await press(tester, select);
+        _focused('Resume from 01:11');
+        await tester.tap(find.text('Mark watched'));
+        await tester.pumpAndSettle();
+        expect(find.text('Mark unwatched'), findsOneWidget);
+        await back(tester);
+        _focused('Last watched · Episode 2 · Harbour');
+        await back(tester);
+        expect(player.commands, isEmpty);
+        await close(tester);
+
+        db = openLocalDatabase(path);
+        await launch(tester);
+        final first = db.unfinishedTitles(1).single;
+        expect(first.episodeId, _earlier.episodeId);
+        expect(first.position, isNull);
+        expect(db.progress.read(_earlier)!.updated, played);
+        expect(db.progress.read(_last)!.position, const Duration(seconds: 315));
+        await tester.tap(cardFor(tester, _earlier));
+        await tester.pumpAndSettle();
+        _focused('Last watched · Episode 2 · Harbour');
+        await _capture(tester, '$platform-manual');
+        await press(tester, select);
+        _focused('Play episode');
+        expect(find.textContaining('Resume from'), findsNothing);
+        expect(player.commands, isEmpty);
+        await close(tester);
+      },
+    );
+
+    testWidgets(
       '$platform a replaced episode or a relock rejects stale actions',
       (tester) async {
         _seed(db, long: true);
