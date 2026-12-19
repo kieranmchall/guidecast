@@ -37,6 +37,9 @@ abstract interface class FavouriteRepository {
 typedef ViewingId = ({String listing, String? episode});
 typedef ViewingState = ({Duration? position, bool watched});
 
+typedef ViewingTracks = ({String? audio, String? subtitle});
+typedef ViewingCheckpoint = ({ViewingState state, ViewingTracks tracks});
+
 enum HistoryOperation {
   read('W1'),
   markWatched('W2'),
@@ -71,13 +74,13 @@ final class HistoryFailure implements Exception {
 }
 
 abstract interface class HistoryRepository {
-  ViewingState read(ViewingId id);
+  ViewingCheckpoint read(ViewingId id);
   void mark(ViewingId id, DateTime? watchedAt);
   HistoryWriter begin(ViewingId id, {required bool restart});
 }
 
 abstract interface class HistoryWriter {
   /// Null marks completion. A confirmed zero position clears a former save.
-  bool save(Duration? position, DateTime at);
+  bool save(Duration? position, DateTime at, ViewingTracks tracks);
   void close();
 }

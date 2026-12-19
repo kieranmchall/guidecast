@@ -145,9 +145,10 @@ void _validateLegacyRows(Database db) {
 }
 
 const _upsertProgress = '''
-  INSERT INTO watch_progress(kind,listing,episode,position_us,updated_us)
-  VALUES(?,?,?,?,?) ON CONFLICT(kind,listing,episode) DO UPDATE SET
-  position_us=excluded.position_us, updated_us=excluded.updated_us''';
+  INSERT INTO watch_progress(kind,listing,episode,position_us,updated_us,audio_track,subtitle_track)
+  VALUES(?,?,?,?,?,?,?) ON CONFLICT(kind,listing,episode) DO UPDATE SET
+  position_us=excluded.position_us, updated_us=excluded.updated_us,
+  audio_track=excluded.audio_track, subtitle_track=excluded.subtitle_track''';
 const _upsertChannelVideo = '''
   INSERT INTO channel_video(id,codec,width,height,fps) VALUES(?,?,?,?,?)
   ON CONFLICT(id) DO UPDATE SET codec=excluded.codec,width=excluded.width,
@@ -159,7 +160,7 @@ const _upsertChannelVideo = '''
 void _migrate(Database db) {
   _atomic(db, () {
     final version = db.userVersion;
-    if (version > 14 || version < 0) throw DatabaseFailure.migration;
+    if (version > 15 || version < 0) throw DatabaseFailure.migration;
     if (version < 2) {
       db.execute(
         'CREATE TABLE favourites (id INTEGER PRIMARY KEY CHECK (id > 0))',
@@ -274,6 +275,17 @@ void _migrate(Database db) {
       position_us INTEGER CHECK (position_us > 0), updated_us INTEGER NOT NULL,
       CHECK ((kind='movies' AND episode='') OR (kind='series' AND episode!='')),
       PRIMARY KEY(kind,listing,episode))''');
+    if (version < 15) {
+      final columns = db
+          .select('PRAGMA table_info(watch_progress)')
+          .map((row) => row['name'])
+          .toSet();
+      for (final name in ['audio_track', 'subtitle_track']) {
+        if (!columns.contains(name)) {
+          db.execute('ALTER TABLE watch_progress ADD COLUMN $name TEXT');
+        }
+      }
+    }
     // Preparing the actual write validates both the columns and the unique
     // conflict target before the upgrade commits, without touching user data.
     db.prepare(_upsertProgress).close();
@@ -304,6 +316,7 @@ void _migrate(Database db) {
       }
       db.userVersion = 14;
     }
+    if (version < 15) db.userVersion = 15;
     db.select('SELECT source,channel,block,folded FROM guide_search LIMIT 0');
     db.select('SELECT kind,id,first_ms FROM import_dates LIMIT 0');
     db.select('SELECT added_ms FROM channels LIMIT 0');
@@ -377,7 +390,7 @@ final class _SqliteStore implements LocalDatabase {
       _check();
       return _storage(() {
         final row = _db.select(
-          '''SELECT position_us,updated_us FROM watch_progress
+          '''SELECT position_us,updated_us,audio_track,subtitle_track FROM watch_progress
           WHERE kind=?1 AND listing=?2 AND episode=?3 AND EXISTS ($_progressListing)''',
           _progressIds(key),
         ).firstOrNull;
@@ -386,7 +399,14 @@ final class _SqliteStore implements LocalDatabase {
         final offset = row['position_us'] as int?;
         return offset == null
             ? WatchProgress.watched(updated)
-            : WatchProgress.resume(Duration(microseconds: offset), updated);
+            : WatchProgress.resume(
+                Duration(microseconds: offset),
+                updated,
+                tracks: (
+                  audio: row['audio_track'] as String?,
+                  subtitle: row['subtitle_track'] as String?,
+                ),
+              );
       });
     },
     persist: (key, value) {
@@ -409,6 +429,8 @@ final class _SqliteStore implements LocalDatabase {
               ...ids,
               value.position?.inMicroseconds,
               value.updated.microsecondsSinceEpoch,
+              value.tracks.audio,
+              value.tracks.subtitle,
             ]);
           }
           changed = _db.updatedRows != 0;

@@ -254,9 +254,14 @@ extension OnDemandControls on OnDemandProgress {
   }
 }
 
+/// Opaque embedded track keys. Null means no explicit choice.
+typedef ResumeTracks = ({String? audio, String? subtitle});
+
 /// Bound by the host to a single authorised movie or episode.
 typedef PlaybackHistory = ({
   Duration? resume,
+  ResumeTracks tracks,
+  void Function(ResumeTracks tracks) rememberTracks,
   void Function(Duration position, Duration? duration) observe,
   void Function() flush,
   void Function(bool ended) finish,

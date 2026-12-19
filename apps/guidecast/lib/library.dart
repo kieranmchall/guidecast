@@ -249,6 +249,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             );
             return (
               resume: recorder.resume,
+              tracks: recorder.tracks,
+              rememberTracks: recorder.rememberTracks,
               observe: recorder.observe,
               flush: recorder.flush,
               finish: (ended) {

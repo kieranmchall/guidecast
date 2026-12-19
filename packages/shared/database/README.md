@@ -17,6 +17,8 @@ The SQLite adapter uses `sqlite3` and its hash-checked native assets. Building r
 
 Schema 12 adds local watch positions and completed items. Use the database handle’s `progress` store with `ProgressKey.movie(movieId)` or `ProgressKey.episode(seriesId, episodeId)`. A single lookup returns a positive position with a UTC timestamp, a watched marker without a position, or null. Live channels have no progress key. Catalogue refreshes preserve dormant records. Reads and writes require an accessible listing and, for an episode, membership in its series cache. An account reset removes all progress.
 
+Schema 15 adds nullable embedded audio and subtitle keys to the same checkpoint. Only numeric fingerprints, duplicate disambiguators and an explicit subtitle off value are stored. Legacy positions have no preference. Restart, completion, clearing the position and account reset discard these choices.
+
 The playback repository should flush the previous item, call `begin(key)` once per tune, and keep the returned writer with that session. Pass `restart: true` to atomically clear an existing record before starting over. Save a `WatchProgress.resume(position, at)` checkpoint or finish with `WatchProgress.watched(at)`. The caller supplies its clock and decides when playback qualifies as complete. Close the writer after the final save. A later tune, completion, relock of the item or reset revokes the old writer. A stale save returns false. Manual `markWatched(key, at)` replaces a position with a watched marker. Supply null to clear the marker and the old position.
 
 ## Verification

@@ -14,10 +14,13 @@ final class _History implements HistoryRepository {
   final writes = <bool>[];
 
   @override
-  ViewingState read(ViewingId id) {
+  ViewingCheckpoint read(ViewingId id) {
     if (failRead)
       throw const HistoryFailure(HistoryOperation.read, HistoryCause.busy);
-    return (position: null, watched: watched);
+    return (
+      state: (position: null, watched: watched),
+      tracks: (audio: null, subtitle: null),
+    );
   }
 
   @override
