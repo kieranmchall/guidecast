@@ -16,6 +16,7 @@ import 'package:vault_testing/vault_testing.dart';
 const _service = 'https://image.tmdb.org/t/p';
 const _original = '$_service/original/Fixture.jpg';
 const _small = '$_service/w500/Fixture.jpg';
+const _smaller = '$_service/w342/Fixture.jpg';
 const _limit = 512 * 1024;
 
 NetworkResponse _reply(int status, [List<int> bytes = const []]) =>
@@ -313,7 +314,12 @@ void main() {
         : _redirect('/moved.jpg');
     final large = await titles.loadPoster(item);
     expect(large!.failure!.code(large.stage), 'AR202');
-    expectAnonymous([_small, 'https://image.tmdb.org/moved.jpg']);
+    expectAnonymous([
+      _small,
+      'https://image.tmdb.org/moved.jpg',
+      _smaller,
+      'https://image.tmdb.org/moved.jpg',
+    ]);
     requests.clear();
     final arrived = Completer<void>();
     final gate = Completer<void>();
@@ -323,7 +329,7 @@ void main() {
       await gate.future;
       return _redirect('/late.jpg');
     };
-    final load = titles.loadPoster(item, released: released.future);
+    final load = titles.loadPoster(await saved(), released: released.future);
     await arrived.future;
     released.complete();
     expect(await load, isNull);
@@ -367,9 +373,13 @@ void main() {
     },
   );
 
-  test('only original poster keys on the exact service get a width', () async {
+  test('only recognised large TMDB posters get a width', () async {
     const unchanged = [
       '$_service/w342/Fixture.jpg',
+      '$_service/w500/Fixture.jpg',
+      '$_service/w7800/Fixture.jpg',
+      '$_service/w780/nested/Fixture.jpg',
+      'https://image.tmdb.org.example.org/t/p/w780/Fixture.jpg',
       '$_service/original/nested/Fixture.jpg',
       '$_service/original/Fixture.other.jpg',
       '$_service/originals/Fixture.jpg',
@@ -387,7 +397,13 @@ void main() {
       '$_original#fragment',
     ];
     final mapper = XtreamMapper(Shelf.movies, false, login);
-    final references = [_original, ...unchanged, ...blocked];
+    const large = [
+      _original,
+      '$_service/w780/Fixture.jpg',
+      '$_service/w1280/Fixture.jpg',
+      '$_service/w600_and_h900_bestv2/Fixture.jpg',
+    ];
+    final references = [...large, ...unchanged, ...blocked];
     db.beginSection(LibraryKind.movies)
       ..stage([
         for (final (i, ref) in references.indexed)
@@ -399,9 +415,12 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     final items = catalogue.read(Shelf.movies, 0, references.length).items;
     for (final (i, item) in items.indexed) {
-      expect(await titles.poster(item), i <= unchanged.length ? [1] : isNull);
+      expect(
+        await titles.poster(item),
+        i < large.length + unchanged.length ? [1] : isNull,
+      );
     }
-    expectAnonymous([_small, ...unchanged]);
+    expectAnonymous([...List.filled(large.length, _small), ...unchanged]);
   });
 
   test(
@@ -509,17 +528,18 @@ void main() {
     'missing rendition and oversized original keep the placeholder',
     () async {
       final item = await saved();
-      reply = (request) => request.uri.toString() == _small
-          ? _reply(410)
-          : _reply(200, Uint8List(_limit + 1));
+      reply = (request) => request.uri.toString() == _original
+          ? _reply(200, Uint8List(_limit + 1))
+          : _reply(410);
       final large = await titles.loadPoster(item);
       expect(large!.failure, PosterCause.oversized);
       expect(large.failure!.code(large.stage), 'AR302');
       reply = (_) => _reply(404);
-      final absent = await titles.loadPoster(item);
+      expect((await titles.loadPoster(item))!.failure, PosterCause.oversized);
+      final absent = await titles.loadPoster(await saved());
       expect(absent!.failure, PosterCause.missing);
       expect(absent.failure!.code(absent.stage), 'AR301');
-      expectAnonymous([_small, _original, _small, _original]);
+      expectAnonymous([_small, _original, _smaller, _small, _original]);
     },
   );
 
@@ -567,7 +587,123 @@ void main() {
         ]),
       );
       await terminal('AR202');
-      expectAnonymous(List.filled(14, _small));
+      expectAnonymous([...List.filled(14, _small), _smaller]);
+    },
+  );
+
+  test(
+    'size recovery remembers the working width after byte eviction',
+    () async {
+      db.beginSection(LibraryKind.series)
+        ..stage([
+          ListingRow('1', 'Show', artwork: _small),
+          ListingRow('2', 'Other', artwork: '/other.jpg'),
+          for (var i = 3; i <= 50; i++)
+            ListingRow('$i', 'Card $i', artwork: '/card$i.jpg'),
+        ])
+        ..commit();
+      await Future<void>.delayed(Duration.zero);
+      final items = catalogue.read(Shelf.series, 0, 50).items;
+      reply = (request) => switch (request.uri.path) {
+        '/t/p/w500/Fixture.jpg' ||
+        '/other.jpg' => _reply(200, Uint8List(_limit + 1)),
+        '/t/p/w342/Fixture.jpg' => _reply(200, [42]),
+        _ => _reply(200, [1]),
+      };
+      final first = await titles.loadPoster(items.first);
+      expect(first!.stage, PosterStage.thumbnail);
+      expect(first.bytes, [42]);
+      final large = await titles.loadPoster(items[1]);
+      expect(large!.failure!.code(large.stage), 'AR102');
+      expectAnonymous([_small, _smaller, 'https://provider.invalid/other.jpg']);
+      for (final item in items.skip(2)) {
+        expect(await titles.poster(item), [1]);
+      }
+      requests.clear();
+      for (final item in items.take(2)) {
+        final shortcut = catalogue.resolvePoster(item.id, item.title)!;
+        final result = await titles.loadPoster(shortcut);
+        if (item == items.first) {
+          expect(result!.bytes, [42]);
+        } else {
+          expect(result!.failure, PosterCause.oversized);
+        }
+      }
+      expectAnonymous([_smaller]);
+    },
+  );
+
+  test(
+    'a smaller rendition rechecks credentials and never retries backoff',
+    () async {
+      final item = await saved();
+      for (final status in [429, 509, 404, 410, 503]) {
+        requests.clear();
+        reply = (_) => NetworkResponse(
+          status,
+          NetworkHeaders({
+            if (status != 429 && status != 509) 'Retry-After': ['30'],
+          }),
+          const Stream.empty(),
+        );
+        final result = await titles.loadPoster(item);
+        expect(result!.failure!.code(result.stage), 'AR243');
+        expectAnonymous([_small]);
+      }
+      requests.clear();
+      await vault.replace(
+        ProviderCredentials(login.server, 'w342', login.password),
+      );
+      reply = (_) => _reply(200, Uint8List(_limit + 1));
+      final result = await titles.loadPoster(item);
+      expect(result!.failure!.code(result.stage), 'AR220');
+      expectAnonymous([_small]);
+    },
+  );
+
+  test(
+    'a released descriptor check cannot request or retain a fallback',
+    () async {
+      final checking = Completer<void>();
+      final resume = Completer<PosterCause?>();
+      final release = Completer<void>();
+      final policy = OriginPolicy();
+      final client = ScopedNetworkClient(
+        FakeNetworkTransport((request, _) {
+          requests.add(request);
+          return _reply(200, [1]);
+        }),
+        policy,
+        NetworkLimits(),
+      );
+      addTearDown(client.close);
+      final reader = XtreamTitles(
+        db,
+        client,
+        vault,
+        policy,
+        checkPoster: (_) async {
+          if (checking.isCompleted) return null;
+          checking.complete();
+          return resume.future;
+        },
+      );
+      addTearDown(reader.dispose);
+      await saved();
+      final item = XtreamCatalogue(
+        db,
+        client,
+        vault,
+        titles: reader,
+      ).read(Shelf.movies, 0, 1).items.single;
+      final load = reader.loadPoster(item, released: release.future);
+      await checking.future;
+      release.complete();
+      expect(await load, isNull);
+      resume.complete(PosterCause.dimensionLimit);
+      await Future<void>.delayed(Duration.zero);
+      expect(await reader.poster(item), [1]);
+      expectAnonymous([_small, _small]);
     },
   );
 

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:catalogue_data/catalogue_data.dart';
 import 'package:catalogue_domain/catalogue_domain.dart';
+import 'package:catalogue_presentation/catalogue_presentation.dart';
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:design_system/design_system.dart';
@@ -97,7 +98,7 @@ void main() {
           ('/inert.jpgv', ascii.encode('MZ-inert'), 'AR139'),
           ('/truncated.jpgv', _jpeg.sublist(0, _jpeg.length - 3), 'AR105'),
           ('/bad.jpgv', [255, 216, 255, 217], 'AR105'),
-          ('/wide.jpgv', _large, 'AR102'),
+          ('/wide.jpgv', _large, 'AR141'),
           ('/huge.jpgv', Uint8List(512 * 1024 + 1), 'AR102'),
           ('/two.jpgv', _animated, 'AR140'),
           ('https://127.0.0.1/bad.jpgv', null, 'AR130'),
@@ -115,6 +116,13 @@ void main() {
           ('/bmp.jpgv', [..._bmp, ..._bmp], 'AR105'),
           ('/webp.jpgv', [..._webp, ..._webp], 'AR105'),
           ('/avif.jpgv', [..._avif, ..._avif], 'AR105'),
+          // A single GIF frame on a 4000 by 2001 logical screen.
+          (
+            '/pixels.gif',
+            [..._gif.take(6), 160, 15, 209, 7, ..._gif.skip(10)],
+            'AR142',
+          ),
+          ('https://image.tmdb.org/t/p/w780/Card.JPG', _jpeg, null),
         ];
         NetworkResponse reply(List<int> bytes) => NetworkResponse(
           200,
@@ -165,6 +173,8 @@ void main() {
             }
             if (request.uri.path == '/new%20art/moved%20card.jpgv')
               return reply(_jpeg);
+            if (request.uri.path == '/t/p/w500/Card.JPG') return reply(_large);
+            if (request.uri.path == '/t/p/w342/Card.JPG') return reply(_jpeg);
             final item = cases.singleWhere(
               (item) => item.$1 == request.uri.path,
             );
@@ -199,7 +209,13 @@ void main() {
         );
         final db = openLocalDatabase(path);
         addTearDown(db.close);
-        final titles = XtreamTitles(db, network, vault, policy);
+        final titles = XtreamTitles(
+          db,
+          network,
+          vault,
+          policy,
+          checkPoster: posterSizeFailure,
+        );
         addTearDown(titles.dispose);
         final repo = XtreamCatalogue(db, network, vault, titles: titles);
         for (final shelf in [Shelf.movies, Shelf.series]) {
@@ -307,7 +323,11 @@ void main() {
               findsNothing,
             );
             expect(requests, [
-              if (payload != null) saved,
+              if (input?.startsWith('https://image.tmdb.org/') ?? false) ...[
+                '/t/p/w500/Card.JPG',
+                '/t/p/w342/Card.JPG',
+              ] else if (payload != null)
+                saved,
               if (i == 0) '/new%20art/moved%20card.jpgv',
             ]);
           }

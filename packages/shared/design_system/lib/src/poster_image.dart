@@ -1,6 +1,36 @@
 part of 'navigation.dart';
 
-enum GcPosterFailure { animated, oversized, malformed }
+enum GcPosterFailure { animated, dimensionLimit, pixelLimit, malformed }
+
+GcPosterFailure? _checkDimensions(int width, int height) {
+  if (width < posterLimits.minimum || height < posterLimits.minimum)
+    return GcPosterFailure.malformed;
+  if (width > posterLimits.dimension || height > posterLimits.dimension)
+    return GcPosterFailure.dimensionLimit;
+  if (width * height > posterLimits.pixels) return GcPosterFailure.pixelLimit;
+  return null;
+}
+
+/// Inspect only the descriptor, before requesting a frame. The renderer
+/// independently enforces the same limits even without this preflight.
+extension GcPosterInspection on GcPosterArtwork {
+  Future<GcPosterFailure?> inspectSize() async {
+    final data = bytes;
+    if (data == null || data.isEmpty) return GcPosterFailure.malformed;
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
+    try {
+      buffer = await ui.ImmutableBuffer.fromUint8List(data);
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      return _checkDimensions(descriptor.width, descriptor.height);
+    } catch (_) {
+      return GcPosterFailure.malformed;
+    } finally {
+      descriptor?.dispose();
+      buffer?.dispose();
+    }
+  }
+}
 
 /// Do not share cache keys with unguarded images, even for the same buffer.
 final class _PosterBytes extends MemoryImage {
@@ -26,13 +56,8 @@ final class _StaticPoster extends ResizeImage {
     final codec = await decode(
       buffer,
       getTargetSize: (width, height) {
-        if (width < posterLimits.minimum || height < posterLimits.minimum)
-          throw GcPosterFailure.malformed;
-        if (width > posterLimits.dimension ||
-            height > posterLimits.dimension ||
-            width * height > posterLimits.pixels) {
-          throw GcPosterFailure.oversized;
-        }
+        final failure = _checkDimensions(width, height);
+        if (failure != null) throw failure;
         final size = getTargetSize!(width, height);
         return ui.TargetImageSize(
           width: size.width! < posterLimits.minimum
