@@ -206,6 +206,11 @@ API Player *gc_create(int format, int64_t length, int silent, int prior_failure,
         // The drawing target already has the selected display aspect. Fit
         // the complete picture first, then compose subtitles at square pixels.
         {"vo", "libmpv"}, {"hwdec", "auto-copy"}, {"keepaspect", "no"},
+#ifdef __APPLE__
+        // The focused host owns both idle requests. Decode can continue
+        // behind another app and must not independently keep the Mac awake.
+        {"stop-screensaver", "no"},
+#endif
         {"keep-open", "no"}, {"idle", "yes"}
     };
     for (size_t i = 0; i < sizeof(options)/sizeof(options[0]); i++)

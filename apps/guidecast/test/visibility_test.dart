@@ -13,8 +13,10 @@ import 'package:guide_presentation/guide_presentation.dart'
     show ScheduleBrowser;
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
+import 'package:guidecast/playback_activity.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:player_mpv/player_mpv.dart' show MpvDiagnostics;
 import 'package:player_testing/player_testing.dart';
 import 'package:protection_presentation/protection_presentation.dart';
 import 'package:vault_core/vault_core.dart';
@@ -179,6 +181,17 @@ void main() {
           late GuidecastSession session;
           var reset = false;
           final player = ScriptedPlayer();
+          final frames = MpvDiagnostics();
+          var awake = false;
+          void Function() acquire() {
+            expectSync(awake, isFalse);
+            awake = true;
+            return () {
+              expectSync(awake, isTrue);
+              awake = false;
+            };
+          }
+
           final trace = VisibilityTrace(player);
           addTearDown(trace.close);
           final network = FakeNetworkTransport(
@@ -199,6 +212,9 @@ void main() {
                   openDatabase: (_) => db,
                   openVault: vault.open,
                   createPlayer: (_) => player,
+                  diagnostics: frames,
+                  beginFocusedPlayback: (report) =>
+                      beginFocusedPlayback(report, acquire: acquire),
                   connect: (policy) => ScopedNetworkClient(
                     network,
                     policy,
@@ -232,6 +248,9 @@ void main() {
           Iterable<String> events() => trace.records.map((r) => r.event);
           expect(events(), ['player.opening', 'player.playing']);
           expect(trace.hasAudio, isTrue);
+          expect(awake, isFalse);
+          frames.onFirstFrame!(1);
+          expect(awake, isTrue);
           Future<void> transition(AppLifecycleState state) async {
             await _send(tester, state);
             await tester.pump();
@@ -276,6 +295,7 @@ void main() {
                       .toList();
                   Future<void> send(AppLifecycleState state) async {
                     await _send(tester, state);
+                    expect(awake, !paused && state == resumed);
                     if (!rapid) await tester.pump();
                   }
 
@@ -369,6 +389,7 @@ void main() {
                       'app.resumed',
                     ],
                   };
+                  expect(awake, !paused);
                   expect(events().skip(start), expected);
                   expect(
                     events().where((e) => e.startsWith('player.')),
@@ -466,6 +487,7 @@ void main() {
                 for (final step in steps) {
                   await tester.pump(step.elapsed - elapsed);
                   await transition(step.state);
+                  expect(awake, step.state == resumed);
                   elapsed = step.elapsed;
                   uninterrupted();
                 }
@@ -585,6 +607,8 @@ void main() {
                 .take(2),
             ['player.closed', 'player.stopped'],
           );
+          expect(awake, isFalse);
+          expect(session.activityFailure, isNull);
           expect(trace.truncated, isFalse);
         },
         variant: scenario == _Case.focus

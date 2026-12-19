@@ -18,6 +18,31 @@ On a hosted Mac runner, the [AppKit probe](visibility_macos.m) opens two tempora
 
 [Replay](visibility_macos.dart) maps the observed notifications using the pinned engine rules. This exercises the signed-in Flutter tests, separate from the probe windows. Neither event replay nor a player clock establishes continuity of a displayed picture or audible sound. A runner without a usable window session cannot establish native behaviour. On an isolated Mac desktop the probe can also be selected explicitly with `flutter test --no-pub --dart-define=GUIDECAST_TEST_WINDOWS=true test/visibility_test.dart`.
 
+## Idle sleep during focused playback
+
+The Mac entry point observes the shared engine through the signed-in session.
+A playing phase and a fresh picture from the same tune are both required.
+Only a resumed app holds the display and system idle activity. Losing focus
+or visibility releases it even when playback continues. Pause, buffering,
+failure, stop, end, replacement and session close also release it. This
+does not change power settings, simulate input or override explicit sleep
+or lock. The setup-only hosts do not install this binding.
+
+Run `flutter test --no-pub test/playback_activity_test.dart test/visibility_test.dart`
+from `apps/guidecast`. The signed-in tests check live preview, expanded
+playback, films and episodes, including the AppKit event replay above.
+From `packages/shared/player/player_mpv`, run
+`flutter test --no-pub test/playback_activity_test.dart` on macOS.
+The native checks resolve both production symbols and verify the exact
+options, refusal, ownership and release using a substitute process object.
+They do not make the runner sleep or establish physical display behaviour.
+
+A failed idle request leaves playback running. The session records only a
+fixed private diagnostic. For `AW101` check the installed player binding.
+For a refusal (`AW102`) or an unexpected acquisition failure (`AW100`),
+return focus to the playing window to retry. For `AW103` the activity could
+not be released. Quit the app before retrying. Report the code if it recurs.
+
 ## One-window playback check
 
 Use a disposable Flutter macOS debug runner with a window session, loopback access, libmpv and ffmpeg. Use [test/visibility_host.dart](visibility_host.dart) as the debug target instead of the installed app entry point. In an already configured runner the target argument is `--target=test/visibility_host.dart`. The repository's headless test shell alone cannot run this check. Do not modify signing, entitlements or network policy to run it.

@@ -636,6 +636,11 @@ class GcTransportBar extends StatelessWidget {
 /// Observe activity without competing with control gestures. The early
 /// handler is active only while this player's subtree owns primary focus.
 class GcPlaybackInput extends StatefulWidget {
+  /// Current foreground eligibility, including when an observer joins after
+  /// the app last changed focus. An unknown lifecycle is not active.
+  static bool get appIsActive =>
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
   const GcPlaybackInput({
     super.key,
     required this.child,
@@ -789,7 +794,7 @@ class _PlaybackInputState extends State<GcPlaybackInput>
         widget.fullScreenPlaying &&
         _focus.hasFocus &&
         _viewFocused &&
-        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+        GcPlaybackInput.appIsActive &&
         !_view.physicalSize.isEmpty &&
         _view.physicalSize == _view.display.size;
     if (!activity && eligible == (_pointerTimer != null)) return;

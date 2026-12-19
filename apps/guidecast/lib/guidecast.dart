@@ -7,6 +7,7 @@ import 'package:network_dio/network_dio.dart';
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_data/playback_data.dart';
 import 'package:player_core/player_core.dart';
+import 'package:player_mpv/playback_activity.dart' show IdleActivityFailure;
 import 'package:player_mpv/player_mpv.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_platform/vault_platform.dart';
@@ -21,6 +22,7 @@ final class GuidecastSession {
     LocalDatabase Function(String) openDatabase = openLocalDatabase,
     CredentialVault Function(VaultAccount) openVault = createCredentialVault,
     PlayerEngine Function(OriginPolicy)? createPlayer,
+    FocusedPlayback? beginFocusedPlayback,
     MpvDiagnostics? diagnostics,
     NetworkClient Function(OriginPolicy) connect = createNetworkClient,
   }) {
@@ -40,7 +42,11 @@ final class GuidecastSession {
                 createMpvPlayer(origins, diagnostics: video),
           );
           if (createPlayer == null || diagnostics != null) {
-            session._observations = _LiveObservations(session, video);
+            session._observations = _PlaybackObservations(
+              session,
+              video,
+              beginFocusedPlayback,
+            );
           }
           return session;
         } catch (_) {
@@ -74,7 +80,11 @@ final class GuidecastSession {
     XtreamLive(player, vault, origins, database, interactive: true),
   );
 
-  _LiveObservations? _observations;
+  // Optional, bounded support diagnostic. Never interrupt playback or
+  // expose system messages when the host declines the idle request.
+  IdleActivityFailure? _activityFailure;
+  IdleActivityFailure? get activityFailure => _activityFailure;
+  _PlaybackObservations? _observations;
   void close() {
     _observations?.close();
     playback.dispose();
@@ -85,14 +95,22 @@ final class GuidecastSession {
   }
 }
 
-/// Only the active live transport associates a channel with a player generation.
-/// The adapter clears its fresh-picture counter on each load. The playing
-/// notification itself (and a redraw or clock tick) never proves video.
-final class _LiveObservations {
-  _LiveObservations(this.session, this.diagnostics) {
+typedef FocusedPlayback = void Function() Function(
+  void Function(IdleActivityFailure) report,
+);
+
+/// One picture callback serves the shared engine, across live, movie and
+/// episode playback. Format observations still belong only to live channels.
+final class _PlaybackObservations {
+  _PlaybackObservations(
+    this.session,
+    this.diagnostics,
+    this.beginFocusedPlayback,
+  ) {
     diagnostics.onFirstFrame = (generation) {
       if (generation != _generation) return;
       _confirmed = true;
+      _activity();
       _record();
     };
     _player = session.player.events.listen((event) {
@@ -100,21 +118,47 @@ final class _LiveObservations {
         _generation = event.generation;
         _saved = null;
         _confirmed = false;
+        _playing = false;
       } else if (event.generation == _generation) {
         if (event is PlaybackFailed ||
             event is PhaseChanged &&
                 (event.phase == PlaybackPhase.stopped ||
                     event.phase == PlaybackPhase.ended)) {
           _generation = null;
+          _playing = false;
+        } else if (event is PhaseChanged) {
+          _playing = event.phase == PlaybackPhase.playing;
+        } else {
+          return;
         }
+      } else {
+        return;
       }
-    });
+      _activity();
+    }, onDone: close);
     _live = session.playback.states.listen((state) {
       if (state == LiveStatus.playing) _record();
     });
   }
   final GuidecastSession session;
   final MpvDiagnostics diagnostics;
+  final FocusedPlayback? beginFocusedPlayback;
+  void Function()? _endActivity;
+  bool _playing = false;
+
+  // Neither playing alone (including audio) nor a picture on pause is
+  // sufficient. The first fresh picture and playing may arrive in either order.
+  void _activity() {
+    if (_generation != null && _confirmed && _playing) {
+      _endActivity ??= beginFocusedPlayback?.call(
+        (failure) => session._activityFailure = failure,
+      );
+    } else {
+      _endActivity?.call();
+      _endActivity = null;
+    }
+  }
+
   bool _confirmed = false;
   late final StreamSubscription<PlayerEvent> _player;
   late final StreamSubscription<LiveStatus> _live;
@@ -145,6 +189,7 @@ final class _LiveObservations {
   void close() {
     diagnostics.onFirstFrame = null;
     _generation = null;
+    _activity();
     unawaited(_player.cancel());
     unawaited(_live.cancel());
   }

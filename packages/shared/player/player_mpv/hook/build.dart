@@ -24,7 +24,11 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
     assetName: 'src/engine.dart',
     sources: [
       'src/bridge.c',
-      if (os == OS.macOS) ...['src/presentation.m', 'src/media_controls.m'],
+      if (os == OS.macOS) ...[
+        'src/presentation.m',
+        'src/media_controls.m',
+        'src/playback_activity.m',
+      ],
     ],
     includes: ['src'],
     frameworks: [
