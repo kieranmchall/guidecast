@@ -5,6 +5,68 @@ import 'package:material_ui/material_ui.dart';
 
 void main() {
   for (final tv in [false, true]) {
+    testWidgets('preview has one icon and room for its action tv=$tv', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(480, 720);
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final node = FocusNode();
+      addTearDown(node.dispose);
+      const label = 'An unusually long channel name with a regional suffix';
+      for (final scale in [1.0, 2.0]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Channels',
+              body: Column(
+                children: [
+                  GcChannelCard(
+                    key: ValueKey(scale),
+                    focusNode: node,
+                    label: label,
+                    preview: true,
+                    detail: 'Preview',
+                    onPressed: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        if (scale == 1.0) {
+          node.requestFocus();
+          await tester.pumpAndSettle();
+        }
+        expect(node.hasPrimaryFocus, isTrue);
+        final ring = tester.widget<AnimatedContainer>(
+          find
+              .descendant(
+                of: find.byType(GcChannelCard),
+                matching: find.byType(AnimatedContainer),
+              )
+              .first,
+        );
+        expect((ring.foregroundDecoration! as BoxDecoration).border, isNotNull);
+        expect(find.byIcon(Icons.live_tv), findsOneWidget);
+        expect(find.byType(Icon), findsOneWidget);
+        expect(find.bySemanticsLabel(RegExp(label)), findsOneWidget);
+        final card = tester.getRect(find.byType(GcChannelCard));
+        final title = tester.getRect(find.text(label));
+        final action = tester.getRect(find.text('Preview'));
+        expect(card.height, greaterThanOrEqualTo(64));
+        expect(title.height, greaterThan(action.height));
+        expect(title.top, greaterThan(card.top));
+        expect(title.bottom, lessThan(action.top));
+        expect(action.bottom, lessThan(card.bottom));
+        expect(tester.takeException(), isNull);
+      }
+    });
+
     testWidgets('channel alignment, scale and focus tv=$tv', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = tv

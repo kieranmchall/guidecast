@@ -395,7 +395,7 @@ void main() {
         Finder tile(HomeShelf value, String title) => find.descendant(
           of: shelf(value),
           matching: find.widgetWithText(
-            value == HomeShelf.channels ? GcTile : GcPosterCard,
+            value == HomeShelf.channels ? GcChannelCard : GcPosterCard,
             title,
           ),
         );
@@ -406,7 +406,7 @@ void main() {
         Future<void> returnTo(Finder opener) async {
           await back();
           expect(switch (tester.widget(opener)) {
-            GcTile(:final focusNode) ||
+            GcChannelCard(:final focusNode) ||
             GcPosterCard(:final focusNode) => focusNode!.hasPrimaryFocus,
             _ => false,
           }, isTrue);

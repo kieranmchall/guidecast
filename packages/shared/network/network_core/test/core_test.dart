@@ -19,13 +19,85 @@ class _Unavailable implements NetworkTransport {
   void close() {}
 }
 
+class _SlowPosters implements NetworkTransport {
+  int count = 0;
+
+  @override
+  Future<NetworkResponse> dispatch(
+    NetworkRequest request,
+    Future<void> abort,
+  ) async {
+    count++;
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    return NetworkResponse(
+      307,
+      NetworkHeaders({
+        'location': ['/$count.jpg'],
+      }),
+      const Stream.empty(),
+    );
+  }
+
+  @override
+  void close() {}
+}
+
 void main() {
   final http = Uri.parse('http://provider.invalid:8080/base');
   final https = Uri.parse('https://provider.invalid');
   final policy = OriginPolicy(consentedHttp: [http]);
 
+  test('IP spelling and port changes cannot bypass provider consent', () {
+    final provider = Uri.parse('http://[2606:4700:4700::1111]:8181');
+    final consent = OriginPolicy(consentedHttp: [provider]);
+    final access = PosterAccess(
+      provider: provider,
+      active: () => true,
+      publicReference: (_) => true,
+      containsCredential: (_) => false,
+    );
+    final mapped = PosterAccess(
+      provider: Uri.parse('https://[::ffff:93.184.216.34]'),
+      active: () => true,
+      publicReference: (_) => true,
+      containsCredential: (_) => false,
+    );
+    expect(
+      policy.posterRefusal(mapped, Uri.parse('http://93.184.216.34/card.png')),
+      NetworkRefusal.providerMismatch,
+    );
+    expect(
+      consent.posterRefusal(
+        access,
+        Uri.parse('http://93.184.216.34:65536/card.png'),
+      ),
+      NetworkRefusal.posterPort,
+    );
+    final origin = provider.resolve('/card.png');
+    expect(policy.allowsPoster(access, origin), isFalse);
+    expect(consent.allowsPoster(access, origin), isTrue);
+    for (final host in [
+      '2606:4700:4700::1111',
+      '2606:4700:4700:0:0:0:0:1111',
+    ]) {
+      final target = Uri.parse('http://[$host]/card.png');
+      expect(
+        consent.posterRefusal(access, target),
+        NetworkRefusal.providerMismatch,
+      );
+      expect(
+        () => consent.posterRedirect(access, origin, target.toString()),
+        throwsA(NetworkRefusal.redirectProviderMismatch),
+      );
+      expect(
+        consent.allowsPublicArtwork(target.replace(scheme: 'https', port: 443)),
+        isFalse,
+      );
+    }
+  });
+
   test(
-    'only anonymous static HTTPS artwork leaves the provider origin',
+    'ordinary artwork still allows only anonymous external HTTPS images',
     () async {
       final image = Uri.parse('https://static.example.org/cards/item.jpg');
       final request = policy.artwork(https, image);
@@ -71,6 +143,47 @@ void main() {
       expect(transport.count, 0);
     },
   );
+  test('poster redirects share one deadline and honour stricter limits', () {
+    for (final maxHops in [0, 2]) {
+      fakeAsync((time) {
+        final transport = _SlowPosters();
+        final client = ScopedNetworkClient(
+          transport,
+          policy,
+          NetworkLimits(
+            budget: const Duration(milliseconds: 50),
+            maxRedirects: maxHops,
+          ),
+        );
+        final call = client.send(
+          NetworkRequest.anonymousArtwork(
+            http.resolve('/start.jpg'),
+            poster: PosterAccess(
+              provider: http,
+              active: () => true,
+              publicReference: (_) => true,
+              containsCredential: (_) => false,
+            ),
+          ),
+        );
+        Object? failure;
+        call.response.then<void>(
+          (_) => fail('unexpected success'),
+          onError: (Object e) {
+            failure = e;
+          },
+        );
+        time.elapse(const Duration(milliseconds: 100));
+        expect(
+          failure,
+          maxHops == 0 ? NetworkFailure.refused : NetworkFailure.timeout,
+        );
+        expect(transport.count, maxHops == 0 ? 1 : 2);
+        expect(time.nonPeriodicTimerCount, 0);
+        client.close();
+      });
+    }
+  });
   test('interactive media candidate never grants ordinary HTTP access', () {
     final media = Uri.parse('http://cdn.example.org:8888/live/part.ts');
     bool candidate(Uri target) =>
@@ -105,6 +218,22 @@ void main() {
     ]) {
       expect(candidate(invalid), isFalse);
     }
+  });
+
+  test('a trailing DNS dot never turns a provider into an external host', () {
+    final provider = Uri.parse('http://source.example.org.:8181');
+    final access = PosterAccess(
+      provider: provider,
+      active: () => true,
+      publicReference: (_) => true,
+      containsCredential: (_) => false,
+    );
+    final policy = OriginPolicy(consentedHttp: [provider]);
+    expect(policy.allowsPoster(access, provider.resolve('/a.png')), isTrue);
+    expect(
+      policy.allowsPoster(access, Uri.parse('http://source.example.org/a.png')),
+      isFalse,
+    );
   });
 
   test('consent is specific to the exact HTTP origin', () {

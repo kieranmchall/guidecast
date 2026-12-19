@@ -71,13 +71,14 @@ final class SelectProgramme {
 
   /// A preview belongs to the visible tune, regardless of guide focus.
   /// A delayed tap must never retune or expand a replacement channel.
-  ({Object generation, void Function() open})? preview(
+  ({String channelId, Object generation, void Function() open})? preview(
     void Function(String, String) select,
   ) {
     final channel = _session._channel;
     if (channel == null || _session.status != LiveStatus.playing) return null;
     final generation = _session._generation;
     return (
+      channelId: channel.id,
       generation: generation,
       open: () {
         if (_session._generation == generation &&

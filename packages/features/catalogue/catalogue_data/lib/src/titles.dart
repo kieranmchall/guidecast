@@ -91,6 +91,29 @@ final class XtreamTitles implements TitleRepository {
     }
   }
 
+  PosterCause _posterCause(NetworkRefusal? reason) => switch (reason) {
+    NetworkRefusal.redirectDisabled => PosterCause.redirect,
+    NetworkRefusal.redirectLoop => PosterCause.redirectLoop,
+    NetworkRefusal.redirectLimit => PosterCause.redirectLimit,
+    NetworkRefusal.redirectDowngrade => PosterCause.redirectDowngrade,
+    NetworkRefusal.redirectAmbiguous => PosterCause.redirectAmbiguous,
+    NetworkRefusal.privateReference => PosterCause.privateReference,
+    NetworkRefusal.nonPublicAddress => PosterCause.nonPublicAddress,
+    NetworkRefusal.noAddress => PosterCause.noAddress,
+    NetworkRefusal.posterOrigin => PosterCause.blockedOrigin,
+    NetworkRefusal.invalidLiteral => PosterCause.invalidLiteral,
+    NetworkRefusal.restrictedLiteral => PosterCause.restrictedLiteral,
+    NetworkRefusal.posterPort => PosterCause.posterPort,
+    NetworkRefusal.providerMismatch => PosterCause.providerMismatch,
+    NetworkRefusal.redirectInvalidLiteral => PosterCause.redirectInvalidLiteral,
+    NetworkRefusal.redirectRestrictedLiteral =>
+      PosterCause.redirectRestrictedLiteral,
+    NetworkRefusal.redirectPosterPort => PosterCause.redirectPosterPort,
+    NetworkRefusal.redirectProviderMismatch =>
+      PosterCause.redirectProviderMismatch,
+    null => PosterCause.unsafe,
+  };
+
   Future<Uint8List> _read(
     Listing item,
     NetworkRequest request, {
@@ -125,6 +148,9 @@ final class XtreamTitles implements TitleRepository {
       }
       if (!visible(item)) throw ImportFailure.blocked;
       return result.takeBytes();
+    } on NetworkFailure catch (failure) {
+      if (artwork == null || failure != NetworkFailure.refused) rethrow;
+      throw _posterCause(call.refusal);
     } finally {
       _active.remove(call);
       artwork?.call = null;
@@ -323,22 +349,37 @@ final class XtreamTitles implements TitleRepository {
     _PosterLoad load,
     ProviderCredentials login,
   ) async {
-    final base = Uri.parse(login.server);
+    final base = Uri.tryParse(login.server);
+    if (base == null) throw PosterCause.vaultInvalid;
+    final access = PosterAccess(
+      provider: base,
+      active: () => !load.result.isCompleted && visible(load.item),
+      publicReference: ListingRow.publicPoster,
+      containsCredential: login.containsCredential,
+    );
     NetworkRequest checked(String path) {
-      if (!ListingRow.publicArtwork(path) || login.containsCredential(path)) {
-        throw NetworkFailure.refused;
+      if (!ListingRow.publicPoster(path)) throw PosterCause.unsafe;
+      if (login.containsCredential(path)) throw PosterCause.privateReference;
+      try {
+        final target = base.resolve(path);
+        if (login.containsCredential(target.toString())) {
+          throw PosterCause.privateReference;
+        }
+        final reason = _policy.posterRefusal(access, target);
+        if (reason != null) throw _posterCause(reason);
+        return NetworkRequest.anonymousArtwork(target, poster: access);
+      } on FormatException {
+        // Port parsing can also fail lazily during the policy check.
+        throw PosterCause.invalidReference;
       }
-      final target = base.resolve(path);
-      if (login.containsCredential(target.toString()))
-        throw NetworkFailure.refused;
-      return _policy.artwork(base, target);
     }
 
     // Keep the saved path for identity and access. Only the anonymous request
     // for an exact TMDB original gets a width, without cropping the image.
     final original = checked(load.path);
     final uri = original.uri;
-    final key = original.publicArtwork && uri.origin == 'https://image.tmdb.org'
+    final key =
+        uri.origin != base.origin && uri.origin == 'https://image.tmdb.org'
         ? _tmdbOriginal.firstMatch(uri.path)?.group(1)
         : null;
     if (key != null) {
@@ -371,7 +412,7 @@ final class XtreamTitles implements TitleRepository {
         NetworkFailure.closed ||
         NetworkFailure.cancelled => null,
         PosterCause reason => reason,
-        NetworkFailure.refused || FormatException() => PosterCause.unsafe,
+        NetworkFailure.refused => PosterCause.unsafe,
         NetworkFailure.tls => PosterCause.tls,
         NetworkFailure.offline => PosterCause.offline,
         NetworkFailure.timeout => PosterCause.timeout,

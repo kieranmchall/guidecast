@@ -21,6 +21,15 @@ const _limit = 512 * 1024;
 NetworkResponse _reply(int status, [List<int> bytes = const []]) =>
     NetworkResponse(status, NetworkHeaders({}), Stream.value(bytes));
 
+NetworkResponse _redirect(String location) => NetworkResponse(
+  302,
+  NetworkHeaders({
+    'location': [location],
+    'set-cookie': ['synthetic=marker'],
+  }),
+  Stream.value([99]),
+);
+
 final class _UnexpectedClient implements NetworkClient {
   @override
   NetworkCall send(NetworkRequest request) =>
@@ -86,6 +95,169 @@ void main() {
     }
   }
 
+  test(
+    'a thumbnail follows relative and cross-host HTTPS hops only once',
+    () async {
+      final item = await saved();
+      const last = 'https://static.example.org/card.jpg';
+      reply = (request) => switch (request.uri.path) {
+        '/t/p/w500/Fixture.jpg' => _redirect('../new/Fixture.jpg'),
+        '/t/p/new/Fixture.jpg' => _redirect(last),
+        '/card.jpg' => _reply(200, [42]),
+        _ => throw NetworkFailure.invalidResponse,
+      };
+      final result = await titles.loadPoster(item);
+      expect(result!.stage, PosterStage.thumbnail);
+      expect(result.bytes, [42]);
+      expect(await titles.poster(item), [42]);
+      expectAnonymous([_small, '$_service/new/Fixture.jpg', last]);
+    },
+  );
+
+  test(
+    'a blocked thumbnail never reaches its target or tries the original',
+    () async {
+      final item = await saved();
+      for (final (location, code) in [
+        ('/image.jpg?token=private-marker', 'AR222'),
+        ('/image.jpg#private-marker', 'AR222'),
+        ('/movie/card.jpg', 'AR222'),
+        ('/live/test.jpg', 'AR222'),
+        ('/signed/signed.jpg', 'AR222'),
+        ('/auth-key.png', 'AR222'),
+        ('/example-user/card.jpg', 'AR220'),
+        ('/example-password.jpg', 'AR220'),
+        ('/path%2Fitem.png', 'AR222'),
+        ('/%61.jpg', 'AR222'),
+        ('/path//item.png', 'AR222'),
+        ('/bad.php', 'AR222'),
+        ('https://@static.example.org/card.jpg', 'AR222'),
+        ('https://user@static.example.org/card.jpg', 'AR222'),
+        ('https://static.example.org:/card.jpg', 'AR222'),
+        ('https://static.example.org:444/card.jpg', 'AR235'),
+        ('https://127.0.0.1/card.jpg', 'AR234'),
+        ('https://0x7f.0.0.1/card.jpg', 'AR233'),
+        ('https://[::1]/card.jpg', 'AR234'),
+        ('https://host.local/card.jpg', 'AR222'),
+        ('https://localhost/card.jpg', 'AR222'),
+        ('https://bad\\host.org/card.jpg', 'AR222'),
+        ('http://static.example.org/card.jpg', 'AR227'),
+        ('./Fixture.jpg', 'AR225'),
+        ('a.jpg,b.jpg', 'AR228'),
+        ('', 'AR222'),
+      ]) {
+        requests.clear();
+        reply = (_) => _redirect(location);
+        final result = await titles.loadPoster(item);
+        expect(result!.failure!.code(result.stage), code);
+        expect(result.toString(), isNot(contains('private-marker')));
+        expectAnonymous([_small]);
+      }
+      for (final headers in [
+        {
+          'Location': ['/a.png', '/b.png'],
+        },
+        {
+          'Location': ['/a.png'],
+          'location': ['/b.png'],
+        },
+      ]) {
+        requests.clear();
+        reply = (_) =>
+            NetworkResponse(308, NetworkHeaders(headers), const Stream.empty());
+        final result = await titles.loadPoster(item);
+        expect(result!.failure!.code(result.stage), 'AR228');
+        expectAnonymous([_small]);
+      }
+    },
+  );
+
+  test(
+    'refuse a cycle or third redirect before dispatch and keep stage',
+    () async {
+      final item = await saved();
+      for (final (location, code) in [
+        (_small, 'AR225'),
+        ('/next.png', 'AR226'),
+      ]) {
+        requests.clear();
+        reply = (request) => switch (request.uri.path) {
+          '/t/p/w500/Fixture.jpg' => _redirect('/moved.png'),
+          '/moved.png' when location != _small => _redirect('/another.png'),
+          _ => _redirect(location),
+        };
+        final result = await titles.loadPoster(item);
+        expect(result!.failure!.code(result.stage), code);
+        expectAnonymous([
+          _small,
+          'https://image.tmdb.org/moved.png',
+          if (location != _small) 'https://image.tmdb.org/another.png',
+        ]);
+      }
+    },
+  );
+
+  test('a redirect cannot escape a release or size limit', () async {
+    final item = await saved();
+    reply = (request) => request.uri.path == '/moved.jpg'
+        ? _reply(200, Uint8List(_limit + 1))
+        : _redirect('/moved.jpg');
+    final large = await titles.loadPoster(item);
+    expect(large!.failure!.code(large.stage), 'AR202');
+    expectAnonymous([_small, 'https://image.tmdb.org/moved.jpg']);
+    requests.clear();
+    final arrived = Completer<void>();
+    final gate = Completer<void>();
+    final released = Completer<void>();
+    reply = (_) async {
+      arrived.complete();
+      await gate.future;
+      return _redirect('/late.jpg');
+    };
+    final load = titles.loadPoster(item, released: released.future);
+    await arrived.future;
+    released.complete();
+    expect(await load, isNull);
+    gate.complete();
+    await Future<void>.delayed(Duration.zero);
+    expectAnonymous([_small]);
+  });
+
+  test(
+    'anonymous literals survive mapping and storage only as static posters',
+    () async {
+      const ipv6 = 'http://[2606:4700:4700::1111]/one.jpg';
+      const ipv4 = 'https://93.184.216.34/two.png';
+      expect(ListingRow.publicArtwork(ipv6), isFalse);
+      final mapper = XtreamMapper(Shelf.movies, false, login);
+      const refs = [
+        ipv6,
+        ipv4,
+        '$ipv6?token=marker',
+        'http://[:::]/a.jpg',
+        'https://[2606:4700:4700::1111]/example-password.jpg',
+      ];
+      db.beginSection(LibraryKind.movies)
+        ..stage([
+          for (final (i, ref) in refs.indexed)
+            mapper.parse(
+              jsonEncode({
+                'stream_id': i,
+                'name': 'Film $i',
+                'stream_icon': ref,
+              }),
+            ),
+        ])
+        ..commit();
+      await Future<void>.delayed(Duration.zero);
+      final items = catalogue.read(Shelf.movies, 0, refs.length).items;
+      for (final (i, item) in items.indexed) {
+        expect(await titles.poster(item), i < 2 ? [1] : isNull);
+      }
+      expectAnonymous([ipv6, ipv4]);
+    },
+  );
+
   test('only original poster keys on the exact service get a width', () async {
     const unchanged = [
       '$_service/w342/Fixture.jpg',
@@ -94,9 +266,10 @@ void main() {
       '$_service/originals/Fixture.jpg',
       'https://image.tmdb.org.example.org/t/p/original/Fixture.jpg',
       'https://cdn.example.org/t/p/original/Fixture.jpg',
+      'http://image.tmdb.org/t/p/original/Fixture.jpg',
     ];
     const blocked = [
-      'http://image.tmdb.org/t/p/original/Fixture.jpg',
+      'http://image.tmdb.org:8080/t/p/original/Fixture.jpg',
       'https://image.tmdb.org:9443/t/p/original/Fixture.jpg',
       'https://user@image.tmdb.org/t/p/original/Fixture.jpg',
       '$_service/%6Friginal/Fixture.jpg',
@@ -131,15 +304,81 @@ void main() {
           ProviderCredentials(login.server, marker, login.password),
         );
         final result = await titles.loadPoster(item);
-        expect(result!.failure, PosterCause.unsafe);
+        expect(result!.failure, PosterCause.privateReference);
         expect(
           result.failure!.code(result.stage),
-          marker == 'w500' ? 'AR204' : 'AR104',
+          marker == 'w500' ? 'AR220' : 'AR120',
         );
       }
       expect(requests, isEmpty);
     },
   );
+
+  test('missing, stale and rejected references never dispatch', () async {
+    const badPort = '9999999999999999999999999999999999999999';
+    const paths = [
+      (null, null),
+      ('http://static.example.org:81/img.jpg', 'AR131'),
+      ('https://static.example.org:9443/img.jpg', 'AR131'),
+      ('https://static.example.org:$badPort/img.jpg', 'AR119'),
+      ('https://0177.0.0.1/img.jpg', 'AR129'),
+      ('https://[::1]/img.jpg', 'AR130'),
+      ('https://127.0.0.1/img.jpg', 'AR130'),
+    ];
+    final stale = await saved();
+    db.beginSection(LibraryKind.movies)
+      ..stage([
+        for (final (i, row) in paths.indexed)
+          ListingRow('${i + 1}', 'Film', artwork: row.$1),
+      ])
+      ..commit();
+    await Future<void>.delayed(Duration.zero);
+    expect(await titles.loadPoster(stale), isNull);
+    final items = catalogue.read(Shelf.movies, 0, paths.length).items;
+    for (final (i, item) in items.indexed) {
+      final result = await titles.loadPoster(item);
+      if (paths[i].$2 == null) {
+        expect(result, isNull);
+      } else {
+        expect(result!.bytes, isNull);
+        expect(result.failure!.code(result.stage), paths[i].$2);
+      }
+    }
+    expect(requests, isEmpty);
+  });
+
+  test('only a policy refusal without detail keeps AR104', () async {
+    db.beginSection(LibraryKind.series)
+      ..stage([ListingRow('1', 'Show', artwork: '/art.png')])
+      ..commit();
+    await Future<void>.delayed(Duration.zero);
+    final item = catalogue.read(Shelf.series, 0, 1).items.single;
+    for (final (error, code) in [
+      (NetworkFailure.refused, 'AR104'),
+      (const FormatException('private-marker'), 'AR111'),
+      (NetworkFailure.offline, 'AR106'),
+      (NetworkFailure.tls, 'AR109'),
+    ]) {
+      reply = (_) => throw error;
+      final result = await titles.loadPoster(item);
+      expect(result!.failure!.code(result.stage), code);
+      expect(result.toString(), isNot(contains('private-marker')));
+    }
+    reply = (_) => NetworkResponse(
+      307,
+      NetworkHeaders({
+        'location': ['/private-marker.jpg?unsafe'],
+      }),
+      const Stream.empty(),
+    );
+    final redirect = await titles.loadPoster(item);
+    expect(redirect!.failure!.code(redirect.stage), 'AR122');
+    expect(requests, hasLength(5));
+    expect(
+      requests.every((r) => r.uri.path == '/art.png' && !r.allowRedirects),
+      isTrue,
+    );
+  });
 
   test(
     'a missing rendition can use a bounded original once and cache it',
@@ -189,7 +428,7 @@ void main() {
       for (final (status, code) in [
         (401, 'AR203'),
         (403, 'AR203'),
-        (302, 'AR204'),
+        (302, 'AR228'),
         (503, 'AR210'),
         (200, 'AR218'),
       ]) {
@@ -198,6 +437,9 @@ void main() {
         await terminal(code);
       }
       for (final (cause, code) in [
+        (NetworkFailure.refused, 'AR204'),
+        (NetworkRefusal.nonPublicAddress, 'AR223'),
+        (NetworkRefusal.noAddress, 'AR224'),
         (NetworkFailure.offline, 'AR206'),
         (NetworkFailure.timeout, 'AR207'),
         (NetworkFailure.interrupted, 'AR208'),
@@ -216,7 +458,7 @@ void main() {
         ]),
       );
       await terminal('AR202');
-      expectAnonymous(List.filled(11, _small));
+      expectAnonymous(List.filled(14, _small));
     },
   );
 

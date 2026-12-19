@@ -180,8 +180,14 @@ final class TracksChanged extends PlayerEvent {
     this.subtitle, {
     this.audioLanguages = const {},
     this.subtitleLanguages = const {},
+    this.audioIdentities = const {},
+    this.subtitleIdentities = const {},
   });
   final Map<int, TrackLanguage> audioLanguages, subtitleLanguages;
+
+  /// Opaque non-negative metadata fingerprints, independent of stream order. Identical
+  /// tracks can have the same fingerprint. No raw tags leave the driver.
+  final Map<int, int> audioIdentities, subtitleIdentities;
   final PlayerCapabilities capabilities;
   final int? audio;
   final int? subtitle;

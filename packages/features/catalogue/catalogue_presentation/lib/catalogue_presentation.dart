@@ -36,7 +36,8 @@ final class SelectGroup extends CatalogueIntent {
 final class _Changed extends CatalogueIntent {}
 
 final class _LocalFailure extends CatalogueIntent {
-  _LocalFailure(this.page);
+  _LocalFailure(this.page, [this.issue]);
+  final ImportIssue? issue;
   final ListingPage page;
 }
 
@@ -52,6 +53,7 @@ final class ResumeLibrary extends CatalogueIntent {}
 typedef SectionView = ({
   ListingPage? page,
   ImportFailure? failure,
+  ImportIssue? issue,
   int? staged,
 });
 typedef LibraryState = Map<Shelf, SectionView>;
@@ -76,6 +78,9 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   StreamSubscription<void>? _changes;
   StreamSubscription<ImportProgress>? _work;
 
+  // A later successful read clears only the read error. Another section
+  // publishing must not acknowledge a failed download for this one.
+  final _failedImports = <Shelf, ImportProgress>{};
   final _unreadable = <Shelf>{};
   final _windows = <(Shelf, String?, int), ListingPage>{};
 
@@ -96,6 +101,9 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
       if (window.offset != offset || index - offset >= window.items.length)
         return null;
       return window.items[index - offset];
+    } on ImportIssue catch (issue) {
+      if (_unreadable.add(page.shelf)) _send(_LocalFailure(page, issue));
+      return null;
     } on ImportFailure {
       if (_unreadable.add(page.shelf)) _send(_LocalFailure(page));
       return null;
@@ -110,20 +118,24 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
   }
 
   SectionView _read(Shelf shelf) {
-    final recovering = _unreadable.remove(shelf);
+    _unreadable.remove(shelf);
     _windows.removeWhere((key, _) => key.$1 == shelf);
     final old = state[shelf];
     try {
       final next = _import.first(shelf, _groups[shelf]);
       return (
         page: next,
-        failure: recovering ? null : old?.failure,
+        failure: _failedImports[shelf]?.failure,
+        issue: _failedImports[shelf]?.issue,
         staged: old?.staged,
       );
+    } on ImportIssue catch (issue) {
+      _unreadable.add(shelf);
+      return (page: null, failure: issue.failure, issue: issue, staged: null);
     } on ImportFailure catch (error) {
       _unreadable.add(shelf);
       // A failed re-read may follow a restriction change.
-      return (page: null, failure: error, staged: null);
+      return (page: null, failure: error, issue: null, staged: null);
     }
   }
 
@@ -151,31 +163,55 @@ final class CatalogueBloc extends Bloc<CatalogueIntent, LibraryState> {
         for (final shelf in Shelf.values) {
           next[shelf] = _read(shelf);
         }
-      case _LocalFailure(:final page):
+      case _LocalFailure(:final page, :final issue):
         if (state[page.shelf]?.page != page) return;
         next[page.shelf] = (
           page: null,
           failure: ImportFailure.storage,
+          issue: issue,
           staged: null,
         );
-      case RetrySection(:final shelf) when _unreadable.contains(shelf):
-        next[shelf] = _read(shelf);
       case RetrySection(:final shelf):
-        if (state[shelf]?.failure == null) return;
-        next[shelf] = (page: state[shelf]?.page, failure: null, staged: null);
+        if (_unreadable.contains(shelf)) {
+          final read = next[shelf] = _read(shelf);
+          if (read.page == null ||
+              (read.failure == null && read.page?.savedTotal != null)) {
+            break;
+          }
+        } else if (state[shelf]?.failure == null) {
+          return;
+        }
+        _failedImports.remove(shelf);
+        next[shelf] = (
+          page: next[shelf]?.page,
+          failure: null,
+          issue: null,
+          staged: null,
+        );
         _refresh.request(retry: shelf);
       case _Progress(:final progress):
         final shelf = progress.shelf;
+        if (progress.failure == null) {
+          _failedImports.remove(shelf);
+        } else {
+          _failedImports[shelf] = progress;
+        }
         next[shelf] = progress.complete
             ? _read(shelf)
             : (
                 page: state[shelf]?.page,
                 failure: progress.failure,
+                issue: progress.issue,
                 staged: progress.failure == null ? progress.staged : null,
               );
         if (progress.complete) {
           final view = next[shelf]!;
-          next[shelf] = (page: view.page, failure: view.failure, staged: null);
+          next[shelf] = (
+            page: view.page,
+            failure: view.failure,
+            issue: view.issue,
+            staged: null,
+          );
         }
       case SelectGroup(:final shelf, :final id):
         if (_groups[shelf] == id) return;
@@ -212,11 +248,172 @@ extension on Shelf {
   };
 }
 
+String _explain(ImportIssue issue) {
+  final step = switch (issue.step) {
+    ImportStep.open => 'Preparing local storage',
+    ImportStep.login => 'Reading your saved login',
+    ImportStep.groups => 'Downloading groups',
+    ImportStep.listings => 'Downloading listings',
+    ImportStep.publish => 'Saving the library',
+    ImportStep.read => 'Opening saved listings',
+  };
+  final guidance = switch (issue.cause) {
+    ImportCause.missing => 'Login missing. Check your account in Settings.',
+    ImportCause.inaccessible => 'Unlock the device and retry.',
+    ImportCause.denied => 'Allow secure storage access and retry.',
+    ImportCause.invalidLogin =>
+      'Login unreadable. Keep app data and request help.',
+    ImportCause.secureStorage => 'Check secure storage access and retry.',
+    ImportCause.cleanup => 'Reopen Guidecast to finish the reset.',
+    ImportCause.vaultClosed ||
+    ImportCause.closed ||
+    ImportCause.clientClosed ||
+    ImportCause.finished => 'Reopen Guidecast and retry.',
+    ImportCause.unauthorized =>
+      'Provider refused access. Check your account in Settings.',
+    ImportCause.forbidden =>
+      'Provider blocked access. Check your subscription.',
+    ImportCause.provider => 'Provider unavailable. Retry later.',
+    ImportCause.malformed => 'Unreadable response. Retry later.',
+    ImportCause.empty => 'Empty update. Check with your provider.',
+    ImportCause.offline => 'Provider unreachable. Check your connection.',
+    ImportCause.timeout => 'Connection timed out. Retry later.',
+    ImportCause.interrupted =>
+      'Connection interrupted. Check your network and retry.',
+    ImportCause.tls => 'Certificate check failed. Check the server address.',
+    ImportCause.noAddress => 'Server not found. Check the server address.',
+    ImportCause.redirectDisabled ||
+    ImportCause.redirectLoop ||
+    ImportCause.redirectLimit ||
+    ImportCause.redirectDowngrade ||
+    ImportCause.redirectAmbiguous ||
+    ImportCause.privateReference ||
+    ImportCause.nonPublicAddress ||
+    ImportCause.refused =>
+      'Unsafe connection blocked. Check the server address.',
+    ImportCause.invalidResponse => 'Invalid network response. Retry later.',
+    ImportCause.cancelled => 'Download cancelled. Retry when ready.',
+    ImportCause.busy => 'Local storage is busy. Wait and retry.',
+    ImportCause.storage => 'Check device storage and free space, then retry.',
+    ImportCause.migration =>
+      'Library upgrade failed. Keep app data and request help.',
+    ImportCause.invalidData => 'Invalid library data. Retry later.',
+    ImportCause.unknown => 'Retry or request help with this code.',
+  };
+  return '$step failed. $guidance (${issue.code})';
+}
+
+/// Only mounted by the signed-in host for a library with no publications.
+class FirstLibraryDownload extends StatelessWidget {
+  const FirstLibraryDownload({
+    super.key,
+    required this.bloc,
+    required this.openHome,
+  });
+  final CatalogueBloc bloc;
+  final void Function() openHome;
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocBuilder<CatalogueBloc, LibraryState>(
+        bloc: bloc,
+        builder: (_, state) {
+          final failed = [
+            for (final shelf in Shelf.values)
+              if (state[shelf]?.failure != null) shelf,
+          ];
+          final pending = Shelf.values.any((shelf) {
+            final view = state[shelf];
+            return view?.failure == null &&
+                (view?.page?.savedTotal == null || view?.staged != null);
+          });
+          final empty =
+              !pending &&
+              failed.isEmpty &&
+              state.values.every((view) => view.page?.publishedEmpty == true);
+          final errors = <String, List<String>>{};
+          for (final shelf in failed) {
+            final issue = state[shelf]?.issue;
+            final detail = issue == null
+                ? 'Download failed. Retry or check Settings. (LI199)'
+                : _explain(issue);
+            (errors[detail] ??= []).add(shelf.label);
+          }
+          Widget section(Shelf shelf) {
+            final view = state[shelf];
+            final total = view?.page?.savedTotal;
+            final count = view?.staged;
+            final status = count != null
+                ? 'Downloading ($count)'
+                : total == null
+                ? 'Waiting'
+                : view?.page?.publishedEmpty == true
+                ? 'No listings'
+                : '$total saved';
+            return GcStatus(
+              kind: count == null ? GcStatusKind.info : GcStatusKind.loading,
+              message: '${shelf.label} · $status',
+            );
+          }
+
+          final retry = failed.isNotEmpty && !pending;
+          return GcBack(
+            onBack: openHome,
+            child: GcPage(
+              title: 'Signed in on this device',
+              description: pending
+                  ? 'Downloading your library…'
+                  : retry
+                  ? 'Library download incomplete. Retry the failed sections.'
+                  : empty
+                  ? 'Your provider returned an empty library.'
+                  : 'Your library is ready.',
+              body: GcForm(
+                menu: true,
+                children: [
+                  // Keep the focused action mounted as sections finish or
+                  // identical errors collapse into one status.
+                  GcForm(
+                    children: [
+                      for (final shelf in Shelf.values)
+                        if (!failed.contains(shelf)) section(shelf),
+                      for (final entry in errors.entries)
+                        GcStatus(
+                          kind: GcStatusKind.error,
+                          message: '${entry.value.join(', ')} · ${entry.key}',
+                        ),
+                    ],
+                  ),
+                  GcButton(
+                    label: retry ? 'Retry download' : 'Open Home',
+                    autofocus: true,
+                    onPressed: retry
+                        ? () {
+                            for (final shelf in failed) {
+                              bloc.add(RetrySection(shelf));
+                            }
+                          }
+                        : openHome,
+                  ),
+                  if (retry)
+                    GcButton(
+                      label: 'Open Home',
+                      kind: GcButtonKind.secondary,
+                      onPressed: openHome,
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+}
+
 String _progress(Shelf shelf, SectionView? view) {
   final total = view?.page?.savedTotal;
   final count = view?.staged;
   final status = switch (view?.failure) {
-    // ImportFailure.denied can also mean that the vault was unavailable.
+    _ when view?.issue != null => _explain(view!.issue!),
     ImportFailure.denied =>
       'Can’t use login. Check account access in Settings. (LI101)',
     ImportFailure.unreachable =>
@@ -441,7 +638,8 @@ class CatalogueList extends StatelessWidget {
                 GcStatus(
                   kind: GcStatusKind.error,
                   message: switch (error) {
-                    ImportFailure.denied => 'Your provider login was not accepted. Check the account.',
+                    _ when view?.issue != null => _explain(view!.issue!),
+                    ImportFailure.denied => 'Your provider refused library access. Check your account in Settings. (LI101)',
                     ImportFailure.unreachable =>
                       'Provider unreachable. Check your connection.',
                     ImportFailure.blocked =>

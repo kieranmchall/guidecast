@@ -116,9 +116,11 @@ class GcBrowseShell extends StatelessWidget {
     final r = Roles.of(context);
     return Scaffold(
       body: SafeArea(
-        minimum: r.pageInsets,
+        // The panes own their internal spacing. Only the system can inset
+        // the whole rail, groups and guide or grid.
         child: LayoutBuilder(
           builder: (context, box) {
+            final buttons = r.railButtons(box.maxHeight, items.length);
             final shell = Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -132,7 +134,7 @@ class GcBrowseShell extends StatelessWidget {
                           child: SingleChildScrollView(
                             primary: false,
                             child: Column(
-                              spacing: r.controlGap,
+                              spacing: buttons.gap,
                               children: [
                                 for (final item in items)
                                   Focus(
@@ -150,7 +152,10 @@ class GcBrowseShell extends StatelessWidget {
                                             ? cinema.accent
                                             : cinema.muted,
                                         style: IconButton.styleFrom(
-                                          minimumSize: Size.square(r.target),
+                                          minimumSize: Size(
+                                            r.target,
+                                            buttons.height,
+                                          ),
                                           backgroundColor: item.icon == section
                                               ? cinema.active
                                               : null,
@@ -549,7 +554,7 @@ class GcGroupsPane extends StatelessWidget {
           ),
           Expanded(
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: r.cardGap),
+              padding: EdgeInsetsDirectional.only(start: r.cardGap),
               child: Focus(
                 canRequestFocus: false,
                 onFocusChange: (value) => memory?._inside = value,
@@ -675,9 +680,20 @@ int _posterColumns(double available, Roles roles) =>
 double _posterWidth(double available, Roles roles, int columns) =>
     (available - (columns - browse.step) * roles.cardGap) / columns;
 
-double _posterHeight(BuildContext context, double width) =>
-    width / browse.posterRatio +
-    MediaQuery.textScalerOf(context).scale(browse.posterCaption);
+double _posterHeight(
+  BuildContext context,
+  double width, {
+  double viewport = double.infinity,
+}) {
+  final caption = MediaQuery.textScalerOf(context).scale(browse.posterCaption);
+  final height = width / browse.posterRatio + caption;
+  // Fit a complete focus ring in a short grid without squeezing the label
+  // or losing the artwork. Very small viewports still scroll.
+  if (viewport < height && viewport >= caption + Roles.of(context).artExtent) {
+    return viewport;
+  }
+  return height;
+}
 
 /// The same poster surface, caption and focus treatment as [GcCollection].
 /// Keep the control stable across refreshes but change [artworkKey] when
@@ -876,7 +892,11 @@ class GcCollection extends StatelessWidget {
                   crossAxisCount: columns,
                   mainAxisSpacing: roles.cardGap,
                   crossAxisSpacing: roles.cardGap,
-                  mainAxisExtent: _posterHeight(context, width),
+                  mainAxisExtent: _posterHeight(
+                    context,
+                    width,
+                    viewport: box.viewportMainAxisExtent,
+                  ),
                 ),
                 itemBuilder: (context, index) {
                   final entry = posters.itemAt(index);

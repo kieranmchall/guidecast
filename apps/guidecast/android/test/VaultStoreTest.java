@@ -1,6 +1,14 @@
 package com.kieranmchall.guidecast;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
@@ -15,6 +23,36 @@ public final class VaultStoreTest {
     private static final String FIRST = "0123456789abcdef0123456789abcdef";
     private static final String OTHER = "11111111111111111111111111111111";
     private static final String MARKER = "synthetic-record-to-keep-private";
+
+    private static final class TestFiles implements VaultStore.FileOps {
+        boolean transientRead, failRename;
+
+        public boolean exists(File file, boolean directory) throws IOException {
+            if (transientRead && file.getName().equals("login")) throw new IOException(MARKER);
+            try {
+                var attributes = Files.readAttributes(file.toPath(), BasicFileAttributes.class,
+                        LinkOption.NOFOLLOW_LINKS);
+                if (!(directory ? attributes.isDirectory() : attributes.isRegularFile())) {
+                    throw new IOException(MARKER);
+                }
+                return true;
+            } catch (NoSuchFileException missing) {
+                return false;
+            }
+        }
+
+        public void rename(File stage, File target) throws IOException {
+            if (failRename) throw new IOException(MARKER);
+            Files.move(stage.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+        }
+
+        public void sync(File directory) throws IOException {
+            try (FileChannel channel = FileChannel.open(directory.toPath())) {
+                channel.force(true);
+            }
+        }
+    }
 
     private static final class TestKeys implements VaultStore.Keys {
         final Map<String, SecretKey> aliases = new HashMap<>();
@@ -72,8 +110,16 @@ public final class VaultStoreTest {
         Path guide = login.resolveSibling("guide");
         Path subtitles = login.resolveSibling("subtitles");
         Path staged = login.resolveSibling("subtitles.stage");
+        TestFiles files = new TestFiles();
         TestKeys keys = new TestKeys();
-        VaultStore store = new VaultStore(root, keys);
+        if (args.length == 2) {
+            // Only a disposable JVM key travels through the private input pipe.
+            keys.aliases.put("guidecast.v1." + FIRST, new SecretKeySpec(System.in.readAllBytes(), "AES"));
+            VaultStore fresh = new VaultStore(root.toFile(), keys, files);
+            require(Arrays.equals(record(), fresh.perform("read", FIRST, "login", null)));
+            return;
+        }
+        VaultStore store = new VaultStore(root.toFile(), keys, files);
         fails("invalid", () -> store.perform("read", "../", "login", null));
         fails("invalid", () -> store.perform("read", FIRST, "../outside", null));
         fails("invalid", () -> store.perform("replace", FIRST, "unknown", record()));
@@ -83,12 +129,20 @@ public final class VaultStoreTest {
         // A subtitle session alone must also prevent replacing a lost key.
         store.perform("replace", FIRST, "subtitles", record());
         TestKeys absent = new TestKeys();
-        VaultStore orphan = new VaultStore(root, absent);
-        fails("invalid", () -> orphan.perform("replace", FIRST, "login", record()));
+        VaultStore orphan = new VaultStore(root.toFile(), absent, files);
+        fails("keyMissing", () -> orphan.perform("replace", FIRST, "login", record()));
         require(absent.aliases.isEmpty());
         byte[] input = record();
         store.perform("replace", FIRST, "login", input);
         require(Arrays.equals(input, new byte[input.length]));
+        require(Arrays.equals(record(), store.perform("read", FIRST, "login", null)));
+        Process child = new ProcessBuilder(System.getProperty("java.home") + "/bin/java",
+                "-cp", System.getProperty("java.class.path"), VaultStoreTest.class.getName(),
+                args[0], "restart").start();
+        try (var pipe = child.getOutputStream()) {
+            pipe.write(keys.aliases.get("guidecast.v1." + FIRST).getEncoded());
+        }
+        require(child.waitFor(10, java.util.concurrent.TimeUnit.SECONDS) && child.exitValue() == 0);
         byte[] original = Files.readAllBytes(login);
         require(!new String(original, StandardCharsets.ISO_8859_1).contains(MARKER));
         store.perform("replace", FIRST, "login", record());
@@ -97,7 +151,7 @@ public final class VaultStoreTest {
         store.perform("replace", FIRST, "guide", record());
         store.perform("replace", OTHER, "guide", record());
         require(keys.aliases.size() == 2);
-        VaultStore reopened = new VaultStore(root, keys);
+        VaultStore reopened = new VaultStore(root.toFile(), keys, files);
         require(Arrays.equals(record(), reopened.perform("read", FIRST, "login", null)));
         // Authenticate the slot separately. Disconnecting this session must
         // leave the login and other account usable, even after reopening.
@@ -105,7 +159,7 @@ public final class VaultStoreTest {
         require(!new String(Files.readAllBytes(subtitles), StandardCharsets.ISO_8859_1).contains(MARKER));
         store.perform("replace", OTHER, "subtitles", record());
         Files.write(subtitles, next);
-        fails("invalid", () -> reopened.perform("read", FIRST, "subtitles", null));
+        fails("authentication", () -> reopened.perform("read", FIRST, "subtitles", null));
         Files.copy(subtitles, staged);
         reopened.perform("delete", FIRST, "subtitles", null);
         require(!Files.exists(subtitles) && !Files.exists(staged));
@@ -117,7 +171,16 @@ public final class VaultStoreTest {
 
         fails("invalid", () -> store.perform("replace", FIRST, "login", new byte[65537]));
         Files.createDirectory(login.resolveSibling("login.stage"));
-        fails("failed", () -> store.perform("replace", FIRST, "login", new byte[1]));
+        fails("fileWrite", () -> store.perform("replace", FIRST, "login", new byte[1]));
+        Files.delete(login.resolveSibling("login.stage"));
+        files.failRename = true;
+        fails("fileWrite", () -> store.perform("replace", FIRST, "login", new byte[1]));
+        files.failRename = false;
+        require(!Files.exists(login.resolveSibling("login.stage")));
+        files.transientRead = true;
+        fails("fileAccess", () -> store.perform("read", FIRST, "login", null));
+        files.transientRead = false;
+        require(Arrays.equals(record(), store.perform("read", FIRST, "login", null)));
         require(Arrays.equals(next, Files.readAllBytes(login)));
         // Corrupt lengths, envelope version, slot identity and tag are all
         // invalid records, never missing logins or transient access errors.
@@ -128,7 +191,8 @@ public final class VaultStoreTest {
         for (byte[] damaged : new byte[][]{new byte[0], new byte[29], new byte[65566],
                                            wrongVersion, next, wrongTag}) {
             Files.write(guide, damaged);
-            fails("invalid", () -> reopened.perform("read", FIRST, "guide", null));
+            fails(damaged == next || damaged == wrongTag ? "authentication" : "envelope",
+                    () -> reopened.perform("read", FIRST, "guide", null));
             require(Arrays.equals(damaged, Files.readAllBytes(guide)));
         }
         store.perform("delete", FIRST, "guide", null);
@@ -136,23 +200,23 @@ public final class VaultStoreTest {
         fails("missing", () -> reopened.perform("read", FIRST, "guide", null));
         // Do not generate another key over a library whose key cannot be found.
         TestKeys missing = new TestKeys();
-        VaultStore lost = new VaultStore(root, missing);
-        fails("invalid", () -> lost.perform("read", FIRST, "login", null));
-        fails("invalid", () -> lost.perform("replace", FIRST, "guide", record()));
-        fails("invalid", () -> lost.perform("replace", FIRST, "login", record()));
+        VaultStore lost = new VaultStore(root.toFile(), missing, files);
+        fails("keyMissing", () -> lost.perform("read", FIRST, "login", null));
+        fails("keyMissing", () -> lost.perform("replace", FIRST, "guide", record()));
+        fails("keyMissing", () -> lost.perform("replace", FIRST, "login", record()));
         require(missing.aliases.isEmpty());
         keys.unavailable = true;
-        fails("inaccessible", () -> store.perform("read", FIRST, "login", null));
-        fails("inaccessible", () -> store.perform("replace", FIRST, "login", record()));
+        fails("keyAccess", () -> store.perform("read", FIRST, "login", null));
+        fails("keyAccess", () -> store.perform("replace", FIRST, "login", record()));
         keys.unavailable = false;
         require(Arrays.equals(record(), store.perform("read", FIRST, "login", null)));
         keys.denied = true;
-        fails("denied", () -> store.perform("read", FIRST, "login", null));
-        fails("denied", () -> store.perform("replace", FIRST, "login", new byte[1]));
+        fails("keyDenied", () -> store.perform("read", FIRST, "login", null));
+        fails("keyDenied", () -> store.perform("replace", FIRST, "login", new byte[1]));
         require(Arrays.equals(next, Files.readAllBytes(login)));
         fails("cleanupRequired", () -> store.perform("clear", FIRST, "", null));
         keys.denied = false;
-        VaultStore afterInterruption = new VaultStore(root, keys);
+        VaultStore afterInterruption = new VaultStore(root.toFile(), keys, files);
         fails("cleanupRequired", () -> afterInterruption.perform("read", FIRST, "login", null));
         fails("cleanupRequired", () -> afterInterruption.perform("read", FIRST, "subtitles", null));
         fails("cleanupRequired", () -> afterInterruption.perform("replace", FIRST, "guide", record()));

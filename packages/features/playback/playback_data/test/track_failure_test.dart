@@ -9,8 +9,10 @@ import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
 final class _RejectingPlayer extends SessionPlayer {
-  late Object failure;
+  Object? failure;
   int submissions = 0;
+  bool captions = false;
+  final commands = <(TrackKind, int?)>[];
   int opens = 0;
 
   @override
@@ -24,10 +26,10 @@ final class _RejectingPlayer extends SessionPlayer {
           seek: true,
           hardwareDecoding: false,
           audio: const [1, 2],
-          subtitles: const [],
+          subtitles: captions ? const [1] : const [],
         ),
         1,
-        null,
+        captions ? 1 : null,
       ),
     );
     publish(PhaseChanged(id, PlaybackPhase.playing));
@@ -40,15 +42,108 @@ final class _RejectingPlayer extends SessionPlayer {
   @override
   void setPaused(bool paused) => throw StateError('Unexpected pause');
   @override
-  void setPosition(Duration position) => throw StateError('Unexpected seek');
+  void setPosition(Duration position) =>
+      expect(position, const Duration(seconds: 23));
   @override
   void setTrack(TrackKind kind, int? id) {
     submissions++;
-    throw failure;
+    commands.add((kind, id));
+    if (failure case final reason?) throw reason;
   }
 }
 
 void main() {
+  for (final (failure, expected) in [
+    (PlayerFailure.unsupported, TrackResult.unsupported),
+    (StateError('private-driver-marker'), TrackResult.unknown),
+  ]) {
+    test(
+      'rejected Off preserves selection and preference, reports ${expected.code} until confirmed',
+      () async {
+        final db = MemoryDatabase();
+        addTearDown(db.close);
+        db.beginSection(LibraryKind.movies)
+          ..stage([ListingRow('1', 'Movie')])
+          ..commit();
+        final vault = FakeVaultStore().open(VaultAccount.generate());
+        addTearDown(vault.close);
+        await vault.replace(
+          ProviderCredentials(
+            'https://example.invalid',
+            'synthetic',
+            'fixture',
+          ),
+        );
+        final player = _RejectingPlayer()
+          ..captions = true
+          ..failure = failure;
+        final saved = <ResumeTracks>[];
+        var subtitle = 'off';
+        addTearDown(player.dispose);
+        final session = XtreamOnDemandSession(
+          player,
+          db,
+          vault,
+          OriginPolicy(),
+          beginHistory: (_) => (
+            resume: const Duration(seconds: 23),
+            tracks: (audio: null, subtitle: subtitle),
+            rememberTracks: saved.add,
+            observe: (_, _) {},
+            flush: () {},
+            finish: (_) {},
+          ),
+        );
+        addTearDown(session.stop);
+        const item = OnDemandTarget('1', 'Movie', format: 'mp4');
+        final progress = <OnDemandProgress>[];
+        final events = session.play(item, () => true).listen(progress.add);
+        addTearDown(events.cancel);
+        await Future<void>.delayed(Duration.zero);
+        final paused = progress.last;
+        expect(paused.phase, OnDemandPhase.paused);
+        expect(paused.position, const Duration(seconds: 23));
+        expect(paused.resumeFailure, isNull);
+        expect(paused.information!.restoreFailures, (
+          audio: null,
+          subtitle: expected,
+        ));
+        expect(
+          paused.information!.restoreFailures.toString(),
+          isNot(contains('private-driver-marker')),
+        );
+        expect(saved, isEmpty);
+        expect(player.commands, [(TrackKind.subtitle, null)]);
+        final tracks = paused.information!.tracks!;
+        expect(tracks.last.selected, isTrue);
+        expect(
+          tracks
+              .singleWhere((choice) => choice.label == 'Subtitles off')
+              .selected,
+          isFalse,
+        );
+        player.failure = null;
+        // Confirming the current selection may produce no new driver event.
+        expect(session.selectTrack(tracks.last), TrackResult.accepted);
+        await Future<void>.delayed(Duration.zero);
+        expect(progress.last.information!.restoreFailures, isNull);
+        expect(saved.single.subtitle, isNot('off'));
+        // A missing match on the next tune is silent and sends no command.
+        subtitle = '987';
+        final next = await session
+            .play(item, () => true)
+            .firstWhere((e) => e.phase == OnDemandPhase.paused);
+        expect(next.information!.restoreFailures, isNull);
+        expect(next.information!.tracks!.last.selected, isTrue);
+        expect(player.commands, [
+          (TrackKind.subtitle, null),
+          (TrackKind.subtitle, 1),
+        ]);
+        expect(saved, hasLength(1));
+      },
+    );
+  }
+
   test('track failure codes preserve cause without exception text or optimistic progress', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);
@@ -62,7 +157,21 @@ void main() {
     );
     final player = _RejectingPlayer();
     addTearDown(player.dispose);
-    final session = XtreamOnDemandSession(player, db, vault, OriginPolicy());
+    final saved = <ResumeTracks>[];
+    final session = XtreamOnDemandSession(
+      player,
+      db,
+      vault,
+      OriginPolicy(),
+      beginHistory: (_) => (
+        resume: null,
+        tracks: (audio: null, subtitle: null),
+        rememberTracks: saved.add,
+        observe: (_, _) {},
+        flush: () {},
+        finish: (_) {},
+      ),
+    );
     addTearDown(session.stop);
     var allowed = true;
     final progress = <OnDemandProgress>[];
@@ -126,13 +235,41 @@ void main() {
     expect(player.opens, 1);
     expect(player.submissions, cases.length);
     allowed = true;
+    expect(saved, isEmpty);
+    player.failure = null;
     player.publish(
       PhaseChanged(before.information!.generation, PlaybackPhase.buffering),
     );
     await Future<void>.delayed(Duration.zero);
     expect(session.selectTrack(tracks.last).code, 'TRACK-103');
+    player.publish(
+      PhaseChanged(before.information!.generation, PlaybackPhase.paused),
+    );
+    await Future<void>.delayed(Duration.zero);
+    // Selecting the actual default is confirmed without a new event.
+    expect(session.selectTrack(tracks.first), TrackResult.accepted);
+    expect(saved.single.audio, isNotNull);
+    // An accepted command without a driver confirmation is not a success.
+    expect(session.selectTrack(tracks.last), TrackResult.accepted);
+    // Stop immediately, before the next observation. Even a queued
+    // confirmation must never overwrite the last successful choice.
+    player.publish(
+      TracksChanged(
+        before.information!.generation,
+        (
+          seek: true,
+          hardwareDecoding: false,
+          audio: const [1, 2],
+          subtitles: const [],
+        ),
+        2,
+        null,
+      ),
+    );
     session.stop();
+    await Future<void>.delayed(Duration.zero);
     expect(session.selectTrack(tracks.last).code, 'TRACK-101');
-    expect(player.submissions, cases.length);
+    expect(player.submissions, cases.length + 2);
+    expect(saved, hasLength(1));
   });
 }

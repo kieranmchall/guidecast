@@ -680,6 +680,44 @@ void databaseContract(LocalDatabase Function() open) {
     }
 
     test(
+      'track choices follow access, ownership, episode and account boundaries',
+      () {
+        final db = open();
+        seed(db);
+        final store = db.progress;
+        const tracks = (audio: '37', subtitle: 'off');
+        final value = WatchProgress.resume(
+          const Duration(seconds: 12),
+          now,
+          tracks: tracks,
+        );
+        final writer = store.begin(episode);
+        expect(writer.save(value), isTrue);
+        expect(store.read(episode)!.tracks, tracks);
+        expect(store.read(movie), isNull);
+        expect(store.read(ProgressKey.episode('1', '2')), isNull);
+        expect(store.read(ProgressKey.episode('2', '1')), isNull);
+        final group = LibraryKey(LibraryKind.series, 'g');
+        db.setProtected(group, enabled: true);
+        expect(store.read(episode), isNull);
+        db.unlockGroup(group);
+        expect(writer.save(value), isFalse);
+        expect(store.read(episode)!.tracks, tracks);
+        db.reset();
+        seed(db);
+        expect(store.read(episode), isNull);
+        expect(
+          () => WatchProgress.resume(
+            const Duration(seconds: 1),
+            now,
+            tracks: (audio: 'private-tag', subtitle: null),
+          ),
+          throwsA(DatabaseFailure.invalid),
+        );
+      },
+    );
+
+    test(
       'live IDs cannot satisfy movie access and saved items never bypass locks',
       () {
         final db = open();

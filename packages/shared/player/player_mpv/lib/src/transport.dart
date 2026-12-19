@@ -435,7 +435,18 @@ final class _MediaInput {
     var sequence = 0, target = 2;
     var end = false, pending = false;
     for (final line in lines.skip(1)) {
-      if (line.isEmpty) continue;
+      // RFC 8216 §4.1 comments and §4.3.2.6 wall-clock metadata
+      // carry no segment instructions. Never pass either to the decoder.
+      if (line.isEmpty ||
+          (line.startsWith('#') && !line.startsWith('#EXT')) ||
+          line.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) {
+        continue;
+      }
+      // Legacy HLS cache hints (removed in version 7) do not change
+      // segment loading. This reader never caches segments for replay.
+      if (line == '#EXT-X-ALLOW-CACHE:YES' || line == '#EXT-X-ALLOW-CACHE:NO') {
+        continue;
+      }
       if (line.startsWith('#EXTINF:')) {
         if (pending) _unsupported(UnsupportedCause.missingSegment);
         pending = true;

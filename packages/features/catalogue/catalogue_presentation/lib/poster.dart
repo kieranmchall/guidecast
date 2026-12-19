@@ -15,7 +15,36 @@ GcPosterArtwork? posterArtwork(PosterResult? result) {
         PosterCause.oversized => 'is too large. Refresh the library later.',
         PosterCause.denied =>
           'access was refused by the image service. Try again later.',
-        PosterCause.unsafe => 'was blocked for safety. Refresh the library.',
+        PosterCause.unsafe => 'was blocked for safety. Contact your provider.',
+        PosterCause.invalidReference => 'link is invalid. Refresh the library.',
+        PosterCause.privateReference =>
+          'link may contain private data. Contact your provider.',
+        PosterCause.blockedOrigin =>
+          'source is not allowed. Contact your provider.',
+        PosterCause.redirect =>
+          'redirect was blocked. Ask your provider for a direct link.',
+        PosterCause.redirectLoop =>
+          'redirects in a loop. Ask your provider for a direct link.',
+        PosterCause.redirectLimit =>
+          'redirects too many times. Ask your provider for a direct link.',
+        PosterCause.redirectDowngrade =>
+          'redirect would use HTTP. Ask your provider for a secure link.',
+        PosterCause.redirectAmbiguous => 'redirect has no clear destination. Ask your provider for a direct link.',
+        PosterCause.invalidLiteral =>
+          'uses an invalid IP address. Contact your provider.',
+        PosterCause.restrictedLiteral =>
+          'uses a non-public IP address. Contact your provider.',
+        PosterCause.posterPort =>
+          'uses a blocked web port. Contact your provider.',
+        PosterCause.providerMismatch =>
+          'does not match the approved provider. Contact your provider.',
+        PosterCause.redirectInvalidLiteral => 'redirect uses an invalid IP address. Ask your provider for a direct link.',
+        PosterCause.redirectRestrictedLiteral => 'redirect uses a non-public IP address. Ask your provider for a direct link.',
+        PosterCause.redirectPosterPort => 'redirect uses a blocked web port. Ask your provider for a direct link.',
+        PosterCause.redirectProviderMismatch => 'redirect conflicts with provider approval. Ask your provider for a direct link.',
+        PosterCause.nonPublicAddress =>
+          'server failed the public address check. Contact your provider.',
+        PosterCause.noAddress => 'server could not be found. Try again later.',
         PosterCause.corrupt => 'could not be decoded. Refresh the library.',
         PosterCause.offline => 'download failed. Check your connection.',
         PosterCause.timeout => 'download timed out. Try again later.',

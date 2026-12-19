@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
@@ -15,8 +16,6 @@ import io.flutter.plugin.common.MethodChannel;
 import io.flutter.plugin.common.StandardMethodCodec;
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Arrays;
 
 public final class MainActivity extends FlutterActivity {
@@ -28,7 +27,7 @@ public final class MainActivity extends FlutterActivity {
     private static final class AudioService implements MediaFocus.Platform {
         private final Context app;
         private AudioManager manager;
-        private AudioFocusRequest request;
+        private Runnable release;
 
         AudioService(Context app) {
             this.app = app;
@@ -38,26 +37,36 @@ public final class MainActivity extends FlutterActivity {
         public MediaFocus.Result acquire(Runnable lost) {
             manager = app.getSystemService(AudioManager.class);
             if (manager == null) return MediaFocus.Result.UNAVAILABLE;
-            request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                            .build())
-                    .setWillPauseWhenDucked(true)
-                    .setOnAudioFocusChangeListener(change -> {
-                        // Permanent, transient and duck requests all stop playback.
-                        if (change < 0) lost.run();
-                    })
-                    .build();
-            return manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            AudioManager.OnAudioFocusChangeListener listener = change -> {
+                // Permanent, transient and duck requests all stop playback.
+                if (change < 0) lost.run();
+            };
+            int result;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                .build())
+                        .setWillPauseWhenDucked(true)
+                        .setOnAudioFocusChangeListener(listener)
+                        .build();
+                release = () -> manager.abandonAudioFocusRequest(request);
+                result = manager.requestAudioFocus(request);
+            } else {
+                release = () -> manager.abandonAudioFocus(listener);
+                result = manager.requestAudioFocus(listener, AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN);
+            }
+            return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                     ? MediaFocus.Result.GRANTED : MediaFocus.Result.DENIED;
         }
 
         @Override
         public void abandon() {
-            AudioFocusRequest old = request;
-            request = null;
-            if (old != null) manager.abandonAudioFocusRequest(old);
+            Runnable current = release;
+            release = null;
+            if (current != null) current.run();
         }
     }
 
@@ -65,8 +74,10 @@ public final class MainActivity extends FlutterActivity {
     protected void onCreate(Bundle state) {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         super.onCreate(state);
-        getWindow().getDecorView().setImportantForAutofill(
-                View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getWindow().getDecorView().setImportantForAutofill(
+                    View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        }
     }
 
     @Override
@@ -107,12 +118,14 @@ public final class MainActivity extends FlutterActivity {
             try {
                 File root = app.getNoBackupFilesDir();
                 if (root == null) throw new IOException();
-                Path home = Files.createDirectories(root.toPath().resolve("guidecast"));
+                AndroidVaultFiles files = new AndroidVaultFiles();
+                File home = VaultStore.directory(files, root, "guidecast");
                 if ("directory".equals(call.method)) {
                     result.success(home.toString());
                     return;
                 }
-                VaultStore vault = new VaultStore(home.resolve("vault"), new AndroidKeys());
+                File vaultRoot = VaultStore.directory(files, home, "vault");
+                VaultStore vault = new VaultStore(vaultRoot, new AndroidKeys(), files);
                 output = vault.perform(call.method, call.argument("account"),
                         call.argument("slot"), call.argument("record"));
                 result.success(output);
@@ -121,7 +134,7 @@ public final class MainActivity extends FlutterActivity {
             } catch (SecurityException denied) {
                 result.error("denied", null, null);
             } catch (IOException | RuntimeException failure) {
-                result.error("inaccessible", null, null);
+                result.error("fileAccess", null, null);
             } finally {
                 if (output != null) Arrays.fill(output, (byte) 0);
             }

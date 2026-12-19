@@ -146,7 +146,7 @@ void main() {
         await settings();
         expect(
           find.textContaining(
-            'Movies · Provider unreachable. Check your connection. (LI102)',
+            'Movies · Downloading groups failed. Provider unreachable. Check your connection. (LI421)',
           ),
           findsOneWidget,
         );

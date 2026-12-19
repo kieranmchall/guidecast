@@ -6,6 +6,7 @@ typedef ImportProgress = ({
   Shelf shelf,
   int staged,
   ImportFailure? failure,
+  ImportIssue? issue,
   bool complete,
 });
 
@@ -34,19 +35,46 @@ final class ImportCatalogue {
     for (final shelf in retry == null ? Shelf.values : [retry]) {
       try {
         if (retry == null && read(shelf).savedTotal != null) continue;
-        yield (shelf: shelf, staged: 0, failure: null, complete: false);
+        yield (
+          shelf: shelf,
+          staged: 0,
+          failure: null,
+          issue: null,
+          complete: false,
+        );
         await for (final count in _repository.importSection(shelf)) {
-          yield (shelf: shelf, staged: count, failure: null, complete: false);
+          yield (
+            shelf: shelf,
+            staged: count,
+            failure: null,
+            issue: null,
+            complete: false,
+          );
         }
         yield (
           shelf: shelf,
           staged: read(shelf).savedTotal!,
           failure: null,
+          issue: null,
           complete: true,
+        );
+      } on ImportIssue catch (issue) {
+        yield (
+          shelf: shelf,
+          staged: 0,
+          failure: issue.failure,
+          issue: issue,
+          complete: false,
         );
       } on ImportFailure catch (reason) {
         if (reason == ImportFailure.cancelled) return;
-        yield (shelf: shelf, staged: 0, failure: reason, complete: false);
+        yield (
+          shelf: shelf,
+          staged: 0,
+          failure: reason,
+          issue: null,
+          complete: false,
+        );
       }
     }
   }
@@ -88,6 +116,8 @@ final class RefreshCatalogue {
     DateTime? success;
     try {
       success = library.read(shelf).lastSuccess;
+    } on ImportIssue {
+      // The section state carries the diagnostic.
     } on ImportFailure {
       // A storage failure is reported through the normal section state.
     }

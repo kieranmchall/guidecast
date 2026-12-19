@@ -75,6 +75,19 @@ void networkContract(FutureOr<NetworkFixture> Function() create) {
     });
   }
 
+  test('a blocked redirect retains only its fixed cause and stops', () async {
+    final call = fixture.client.send(
+      NetworkRequest(
+        fixture.origin.resolve('/redirect'),
+        allowRedirects: false,
+        headers: const {'X-Example': 'synthetic'},
+      ),
+    );
+    await expectLater(call.response, throwsA(NetworkFailure.refused));
+    expect(call.refusal, NetworkRefusal.redirectDisabled);
+    expect(fixture.count(), 1);
+  });
+
   test('never replays a POST', () async {
     final result = await send('/503', method: NetworkMethod.post).response;
     await result.bytes.drain<void>();
@@ -90,6 +103,27 @@ void networkContract(FutureOr<NetworkFixture> Function() create) {
       fixture.client.send(request).response,
       throwsA(NetworkFailure.refused),
     );
+    expect(fixture.count(), 0);
+  });
+
+  test('a poster checks current HTTP consent even for a public CDN', () async {
+    final provider = Uri.parse('http://source.example.org:8181');
+    final access = PosterAccess(
+      provider: provider,
+      active: () => true,
+      publicReference: (_) => true,
+      containsCredential: (_) => false,
+    );
+    for (final target in [
+      provider.resolve('/poster.jpg'),
+      Uri.parse('http://cdn.example.org/poster.jpg'),
+    ]) {
+      final request = NetworkRequest.anonymousArtwork(target, poster: access);
+      await expectLater(
+        fixture.client.send(request).response,
+        throwsA(NetworkFailure.refused),
+      );
+    }
     expect(fixture.count(), 0);
   });
 

@@ -6,6 +6,9 @@ import 'origin_policy.dart';
 abstract interface class NetworkCall {
   Future<NetworkResponse> get response;
 
+  /// Present only when a specific reason for [NetworkFailure.refused] is known.
+  NetworkRefusal? get refusal;
+
   /// Cancels header waits, retry delays and an in-flight response stream.
   void cancel();
 }
@@ -67,9 +70,13 @@ class _Call implements NetworkCall {
   bool _finished = false;
   int _retries = 0;
   int _redirects = 0;
+  Set<Uri>? _posterVisits;
 
   @override
   Future<NetworkResponse> get response => _response.future;
+
+  @override
+  NetworkRefusal? refusal;
 
   @override
   void cancel() => fail(NetworkFailure.cancelled);
@@ -119,18 +126,45 @@ class _Call implements NetworkCall {
   Future<void> _attempt(NetworkRequest request) async {
     if (_finished) return;
     try {
-      if (!client._policy.allows(request.uri) ||
+      final poster = request.poster;
+      if (poster != null) {
+        if (!poster.active()) throw NetworkFailure.cancelled;
+        if (poster.containsCredential(request.uri.toString())) {
+          throw NetworkRefusal.privateReference;
+        }
+        final reason = client._policy.posterRefusal(poster, request.uri);
+        if (reason != null) throw reason;
+        _posterVisits ??= {request.uri};
+      } else if (!client._policy.allows(request.uri) ||
           request.publicArtwork &&
-              !client._policy.allowsPublicArtwork(request.uri))
+              !client._policy.allowsPublicArtwork(request.uri)) {
         throw NetworkFailure.refused;
+      }
       final abort = _abort = Completer<void>();
       final reply = await client._transport.dispatch(request, abort.future);
       if (_finished) return;
       if (const {301, 302, 303, 307, 308}.contains(reply.status)) {
         _stopHop();
         final locations = reply.headers['location'];
-        if (!request.allowRedirects ||
-            !request.safe ||
+        if (poster != null) {
+          if (locations.length != 1 || locations.single.contains(',')) {
+            throw NetworkRefusal.redirectAmbiguous;
+          }
+          if (++_redirects > 2 || _redirects > limits.maxRedirects) {
+            throw NetworkRefusal.redirectLimit;
+          }
+          final target = client._policy.posterRedirect(
+            poster,
+            request.uri,
+            locations.single,
+          );
+          if (!_posterVisits!.add(target)) throw NetworkRefusal.redirectLoop;
+          return await _attempt(
+            NetworkRequest.anonymousArtwork(target, poster: poster),
+          );
+        }
+        if (!request.allowRedirects) throw NetworkRefusal.redirectDisabled;
+        if (!request.safe ||
             locations.length != 1 ||
             ++_redirects > limits.maxRedirects) {
           throw NetworkFailure.refused;
@@ -150,6 +184,11 @@ class _Call implements NetworkCall {
       _expose(reply);
     } catch (error) {
       if (_finished) return;
+      if (error is NetworkRefusal) {
+        refusal = error;
+        fail(NetworkFailure.refused);
+        return;
+      }
       if ((error == NetworkFailure.offline ||
               error == NetworkFailure.timeout) &&
           _retry(request))

@@ -13,10 +13,14 @@ android {
     }
     defaultConfig {
         applicationId = "com.kieranmchall.guidecast"
-        minSdk = 26
+        minSdk = 25
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+    // Reject unguarded platform calls above the TV minimum in release builds.
+    lint {
+        fatal += "NewApi"
     }
     // Every variant is unsigned. No developer or CI signing identity.
     buildTypes.configureEach {

@@ -2,7 +2,7 @@
 
 After sign-in the host opens the app-private SQLite file for the restored login. Settings reports the status of each section. Open Live TV, Movies or Series to browse a page, retry that section or see a valid empty result. Selecting a title explains the connection requirement. Streaming belongs to the playback stories.
 
-In **Settings → Library and navigation**, each section shows its last successful publication in UTC. Choose **Refresh library** to request all three sections immediately or use a section’s retry button when offered. If login access is unavailable, check the account in Settings. The LI101 message covers both login denial and inaccessible secure storage. You can leave Settings during a refresh and return to check progress. Launch and resume check the 24-hour deadline per section. A session timer handles the next deadline while the app stays open. Missing sections and older databases with unknown timestamps are due immediately. A failed scheduled attempt waits a day before the next timer retry. Returning to the app or explicitly retrying can check sooner.
+In **Settings → Library and navigation**, each section shows its last successful publication in UTC. Choose **Refresh library** to request all three sections immediately or use a section’s retry button when offered. Older builds could show LI101 for either provider rejection or inaccessible storage. Current imports identify saved login access separately. You can leave Settings during a refresh and return to check progress. Launch and resume check the 24-hour deadline per section. A session timer handles the next deadline while the app stays open. Missing sections and older databases with unknown timestamps are due immediately. A failed scheduled attempt waits a day before the next timer retry. Returning to the app or explicitly retrying can check sooner.
 
 The session queues one writer at a time and combines overlapping requests for the same work. A targeted retry can revisit a failed section while another finishes. If a previously populated list of groups or titles comes back empty, keep the saved section. An interrupted stream, malformed record or failed transaction also leaves the saved listings and date in place. A complete nonempty provider response can remove titles. The provider supplies no independent expected count, so a well-formed shorter response is treated as an updated catalogue.
 
@@ -11,6 +11,71 @@ The data adapter reads the saved login from the vault and uses the active origin
 Each identity combines the family and provider key. Decimal strings normalise to the corresponding integer spelling. Opaque keys retain their case. Repeated names, group memberships and provider order survive import. Only public static image references are retained. No images are fetched. An absent image or optional field is valid.
 
 For display names, the importer turns a spaced ` // ` separator into ` / `. It prefers a safe `name`, then a safe `title`. If a supplied label is blank, too long or contains sensitive text, the importer can keep the row as `Listing <id>`. A missing name and title, or a standalone address without a safe alternative, still fails the section.
+
+## First library download
+
+When no section has been published, the signed-in session shows the progress
+of Live TV, Movies and Series. First sign-in requires both provider validation
+and a successful secure save. Reopening the app can restore that login offline.
+“Signed in on this device” describes the local session. A later catalogue
+request may still be refused. Back or **Open Home** lets the viewer browse
+while the download continues. A previously published section, including a
+valid empty one, takes the viewer straight to Home on restart.
+
+**Retry download** requests just the failed sections through the same session.
+Each attempt reads the saved login again. A failed refresh leaves any previous
+publication in place. If every first response contains valid empty arrays,
+the screen reports an empty library. An interrupted, malformed or refused
+request cannot produce that result.
+
+The host opts into typed import diagnostics. The first digit after LI gives
+the stage. The last two digits identify the cause. Quote only the code when
+asking for help.
+
+| Prefix | Stage | Example |
+| --- | --- | --- |
+| LI2 | Open or prepare local storage | LI231 means the writer was busy |
+| LI3 | Read saved login | LI303 means secure access was denied |
+| LI4 | Download groups | LI411 means the provider refused access |
+| LI5 | Download listings | LI523 means the connection was interrupted |
+| LI6 | Publish the section | LI615 means an empty update would replace saved data |
+| LI7 | Read published listings | LI732 means local storage was unavailable |
+
+The [first-import fixture](../../../apps/guidecast/test/first_import_test.dart)
+uses a synthetic account, fake secure storage and scripted transport. It
+checks an offline SQLite restart separately from the desktop and TV remote
+flows. To capture the latter, set `GUIDECAST_EVIDENCE` to a private directory
+when running the fixture with Flutter. Only post-sign-in screens are captured.
+
+## Poster diagnostics
+
+Home, Search and group libraries use the same poster loader. Posters and thumbnails can follow up to two safe image redirects. Focus a placeholder to see a failed request’s code. A missing or filtered reference shows the placeholder without a request. A library refresh can replace an outdated reference. It cannot make a blocked destination safe.
+
+The prefix identifies the original poster (`AR1`), a thumbnail (`AR2`) or the original after a missing thumbnail (`AR3`). Before the split below, `AR104` could also indicate a malformed address or any of several safety checks on the original. That code alone cannot identify the cause on an older installation.
+
+| Original poster | Meaning |
+| --- | --- |
+| AR104 | Safety refusal with no more specific reason |
+| AR119 | Invalid image link |
+| AR120 | Link may contain private data |
+| AR121 | Origin policy refused the source |
+| AR122 | Redirect blocked |
+| AR123 | At least one network address failed the public address check |
+| AR124 | Address lookup returned no results |
+| AR125 | Redirect loop |
+| AR126 | Redirect limit exceeded |
+| AR127 | Redirect would downgrade HTTPS to HTTP |
+| AR128 | Missing or ambiguous redirect destination |
+| AR129 | Invalid numeric address |
+| AR130 | Non-public literal address |
+| AR131 | External image port blocked |
+| AR132 | Provider origin mismatch |
+| AR133 | Invalid numeric redirect address |
+| AR134 | Non-public redirect literal |
+| AR135 | External redirect port blocked |
+| AR136 | Redirect conflicts with provider approval |
+
+A missing image response (AR101), failed download (AR106), TLS failure (AR109) and decoding error (AR105) retain separate codes. Quote only the code when asking for help.
 
 ## Verification
 

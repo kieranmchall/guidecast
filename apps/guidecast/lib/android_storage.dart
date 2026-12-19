@@ -18,16 +18,34 @@ Future<T> _invoke<T extends Object>(
   } on PlatformException catch (error) {
     throw switch (error.code) {
       'missing' when action == 'read' => VaultFailure.missing,
+      'fileAccess' when action == 'directory' => VaultFailure.inaccessible,
+      'fileAccess' => LoginVaultIssue.fileAccess,
+      'fileDenied' => LoginVaultIssue.fileDenied,
+      'fileRead' => LoginVaultIssue.fileRead,
+      'fileWrite' => LoginVaultIssue.fileWrite,
+      'envelope' => LoginVaultIssue.envelope,
+      'keyMissing' => LoginVaultIssue.keyMissing,
+      'keyDenied' => LoginVaultIssue.keyDenied,
+      'keyAccess' => LoginVaultIssue.keyAccess,
+      'keyCreate' => LoginVaultIssue.keyCreate,
+      'authentication' => LoginVaultIssue.authentication,
+      'decrypt' => LoginVaultIssue.decrypt,
+      'encrypt' => LoginVaultIssue.encrypt,
       'denied' => VaultFailure.denied,
       'inaccessible' => VaultFailure.inaccessible,
       'invalid' => VaultFailure.invalid,
       'cleanupRequired' => VaultFailure.cleanupRequired,
       _ => VaultFailure.failed,
     };
+  } on TypeError {
+    if (action == 'directory') throw VaultFailure.failed;
+    throw LoginVaultIssue.reply;
   } catch (_) {
-    throw VaultFailure.inaccessible;
+    if (action == 'directory') throw VaultFailure.inaccessible;
+    throw LoginVaultIssue.channel;
   }
-  throw VaultFailure.failed;
+  if (action == 'directory') throw VaultFailure.failed;
+  throw LoginVaultIssue.reply;
 }
 
 /// Resolve the private, backup-excluded root before opening any account files.

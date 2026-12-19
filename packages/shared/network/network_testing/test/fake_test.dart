@@ -7,6 +7,24 @@ import 'package:test/test.dart';
 void main() {
   final origin = Uri.https('example.invalid', '/');
   final limits = NetworkLimits(initialDelay: const Duration(milliseconds: 1));
+  final provider = Uri.parse('http://source.example.org:8181');
+  final policy = OriginPolicy(consentedHttp: [provider]);
+  NetworkRequest poster(Uri uri) => NetworkRequest.anonymousArtwork(
+    uri,
+    poster: PosterAccess(
+      provider: provider,
+      active: () => true,
+      publicReference: (_) => true,
+      containsCredential: (_) => false,
+    ),
+  );
+  NetworkResponse moved(Uri target) => NetworkResponse(
+    303,
+    NetworkHeaders({
+      'Location': [target.toString()],
+    }),
+    const Stream.empty(),
+  );
   networkContract(() {
     final transport = FakeNetworkTransport((request, attempt) {
       final path = request.uri.path;
@@ -33,6 +51,76 @@ void main() {
       count: () => transport.requests,
     );
   });
+
+  test('provider port changes are never an external HTTP exception', () async {
+    final source = provider.resolve('/first.jpg');
+    final cdn = Uri.parse('http://static.example.org/cdn.jpg');
+    for (final port in [80, 8182]) {
+      final wrong = provider.replace(path: '/other.jpg', port: port);
+      final transport = FakeNetworkTransport((request, count) {
+        return moved(count == 1 ? cdn : wrong);
+      });
+      final client = ScopedNetworkClient(transport, policy, limits);
+      addTearDown(client.close);
+      await expectLater(
+        client.send(poster(wrong)).response,
+        throwsA(NetworkFailure.refused),
+      );
+      expect(transport.requests, 0);
+      final call = client.send(poster(source));
+      await expectLater(call.response, throwsA(NetworkFailure.refused));
+      expect(call.refusal, NetworkRefusal.redirectProviderMismatch);
+      expect(transport.requests, 2);
+    }
+  });
+
+  test(
+    'after an upgrade even the exact approved provider cannot downgrade',
+    () async {
+      final start = provider.resolve('/first.jpg');
+      for (final upgrade in [
+        Uri.parse('https://source.example.org/secure.png'),
+        Uri.parse('https://static.example.org/secure.png'),
+      ]) {
+        final transport = FakeNetworkTransport((request, count) {
+          return moved(count == 1 ? upgrade : provider.resolve('/last.png'));
+        });
+        final client = ScopedNetworkClient(transport, policy, limits);
+        addTearDown(client.close);
+        final call = client.send(poster(start));
+        await expectLater(call.response, throwsA(NetworkFailure.refused));
+        expect(call.refusal, NetworkRefusal.redirectDowngrade);
+        expect(transport.requests, 2);
+      }
+    },
+  );
+
+  test(
+    'revoking provider consent stops late redirects and stale requests',
+    () async {
+      final pending = Completer<NetworkResponse>();
+      final transport = FakeNetworkTransport((_, _) => pending.future);
+      final client = ScopedNetworkClient(transport, policy, limits);
+      final request = poster(provider.resolve('/first.jpg'));
+      final call = client.send(request);
+      expect(transport.requests, 1);
+      client.close();
+      pending.complete(moved(provider.resolve('/second.jpg')));
+      await expectLater(call.response, throwsA(NetworkFailure.closed));
+      await Future<void>.delayed(Duration.zero);
+      expect(transport.requests, 1);
+      final fresh = FakeNetworkTransport(
+        (_, _) => throw NetworkFailure.offline,
+      );
+      final replacement = ScopedNetworkClient(fresh, OriginPolicy(), limits);
+      addTearDown(replacement.close);
+      await expectLater(
+        replacement.send(request).response,
+        throwsA(NetworkFailure.refused),
+      );
+      expect(fresh.requests, 0);
+    },
+  );
 
   test(
     'cancellation during a body interrupts the consumer and aborts upstream',

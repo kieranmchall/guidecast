@@ -129,10 +129,14 @@ final class StoredHistory implements HistoryRepository {
       : ProgressKey.episode(id.listing, id.episode!);
 
   @override
-  ViewingState read(ViewingId id) => _historyAction(HistoryOperation.read, () {
-    final row = _store.read(_key(id));
-    return (position: row?.position, watched: row?.watched ?? false);
-  });
+  ViewingCheckpoint read(ViewingId id) =>
+      _historyAction(HistoryOperation.read, () {
+        final row = _store.read(_key(id));
+        return (
+          state: (position: row?.position, watched: row?.watched ?? false),
+          tracks: row?.tracks ?? (audio: null, subtitle: null),
+        );
+      });
 
   @override
   void mark(ViewingId id, DateTime? watchedAt) {
@@ -158,13 +162,13 @@ final class _StoredWriter implements HistoryWriter {
   final ProgressWriter _writer;
 
   @override
-  bool save(Duration? position, DateTime at) =>
+  bool save(Duration? position, DateTime at, ViewingTracks tracks) =>
       _historyAction(HistoryOperation.checkpoint, () {
         if (position == Duration.zero) return _writer.clearPosition();
         return _writer.save(
           position == null
               ? WatchProgress.watched(at)
-              : WatchProgress.resume(position, at),
+              : WatchProgress.resume(position, at, tracks: tracks),
         );
       });
 

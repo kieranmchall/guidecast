@@ -344,6 +344,8 @@ void main() {
           } else if (mode == 'live404' || mode == 'live415') {
             reply.statusCode = mode == 'live404' ? 404 : 415;
             reply.write('fixture-private');
+          } else if (mode == 'emptyTs') {
+            reply.contentLength = 0;
           } else if (mode == 'badHeader') {
             reply.write('fixture-private');
           } else if (mode == 'tooLarge') {
@@ -353,7 +355,7 @@ void main() {
             reply.write(
               mode == 'master'
                   ? '#EXT-X-STREAM-INF:fixture-private\n'
-                  : '#fixture-private\n',
+                  : '#EXT-X-FIXTURE:fixture-private\n',
             );
           } else if (path.endsWith('7.m3u8')) {
             reply.write(
@@ -905,6 +907,20 @@ void main() {
       expect(streams, 1);
     });
   }
+  test(
+    'isolated TS empty input preserves the fixed result and cleanup',
+    () async {
+      mode = 'emptyTs';
+      await verify(
+        await start(),
+        1,
+        Outcome.unsupported,
+        unsupported: 'unsupported.ts.open.startup.emptyInput',
+      );
+      expect(auth, 2);
+      expect(streams, 1);
+    },
+  );
   for (final scenario in ['limit', 'denied', 'failure']) {
     test('one attempt on $scenario', () async {
       mode = scenario;

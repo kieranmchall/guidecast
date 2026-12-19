@@ -319,7 +319,7 @@ void main() {
     );
 
     testWidgets(
-      '$platform a series picker keeps the dialog action accessible',
+      '$platform a default picker keeps Right as the exit to form actions',
       (tester) async {
         await mount(
           tester,
@@ -351,6 +351,45 @@ void main() {
         expect(node(tester, 'Season one').hasPrimaryFocus, isTrue);
         await press(tester, right, 'Add to favourites');
         await press(tester, up, 'Season one');
+      },
+    );
+
+    testWidgets(
+      '$platform only a fresh Down leaves the last choice for a form action',
+      (tester) async {
+        await mount(
+          tester,
+          GcPage(
+            title: 'Series',
+            body: GcForm(
+              children: [
+                GcChoices(
+                  downToAction: true,
+                  entries: [
+                    for (final name in ['First', 'Middle', 'Last'])
+                      (id: name, label: name, choose: () {}),
+                  ],
+                ),
+                button('Favourite'),
+                button('Retry'),
+              ],
+            ),
+          ),
+        );
+        await edge(tester, up, 'First');
+        await tester.sendKeyDownEvent(down, platform: device);
+        await tester.pumpAndSettle();
+        expect(node(tester, 'Middle').hasPrimaryFocus, isTrue);
+        for (var i = 0; i < 4; i++) {
+          await tester.sendKeyRepeatEvent(down, platform: device);
+          await tester.pumpAndSettle();
+          expect(node(tester, 'Last').hasPrimaryFocus, isTrue);
+        }
+        await tester.sendKeyUpEvent(down, platform: device);
+        await press(tester, down, 'Favourite');
+        await press(tester, up, 'Last');
+        await press(tester, up, 'Middle');
+        await press(tester, right, 'Favourite');
       },
     );
 
@@ -421,6 +460,152 @@ void main() {
         await press(tester, down, 'Second station');
         await edge(tester, down, 'Second station');
         await press(tester, right, 'More stations');
+      },
+    );
+
+    testWidgets(
+      '$platform browse rail and grid use the safe viewport on resize',
+      (tester) async {
+        final back = FocusNode();
+        addTearDown(back.dispose);
+        const actions = [
+          GcSymbol.home,
+          GcSymbol.live,
+          GcSymbol.movies,
+          GcSymbol.series,
+          GcSymbol.search,
+          GcSymbol.settings,
+        ];
+        final nodes = {for (final action in actions) action: FocusNode()};
+        for (final node in nodes.values) {
+          addTearDown(node.dispose);
+        }
+        final opened = <GcSymbol>[];
+        final feed = _Library();
+        await mount(
+          tester,
+          GcBrowseShell(
+            section: GcSymbol.series,
+            memory: GcBrowseMemory(),
+            items: [
+              for (final action in actions)
+                (
+                  label: action.name,
+                  icon: action,
+                  open: () => opened.add(action),
+                  focus: nodes[action],
+                ),
+            ],
+            child: GcGroupsPane(
+              title: 'Series',
+              selected: null,
+              back: back,
+              groups: feed,
+              select: (_) => fail('Unexpected group selection'),
+              child: GcCollection(section: GcSymbol.series, feed: feed),
+            ),
+          ),
+        );
+        void checkLayout(Rect safe) {
+          final groups = tester.getRect(find.byType(GcGroupsPane));
+          final grid = tester.getRect(find.byType(GcCollection));
+          final home = tester.getCenter(find.byTooltip('home'));
+          expect(home.dx, (safe.left + groups.left) / 2);
+          expect(groups.top, safe.top);
+          expect(groups.bottomRight, safe.bottomRight);
+          expect(grid.top, safe.top);
+          expect(grid.bottomRight, safe.bottomRight);
+        }
+
+        void checkAction(GcSymbol action, Rect safe) {
+          final target = find.byTooltip(action.name);
+          final rect = tester.getRect(target);
+          expect(target.hitTestable(), findsOneWidget);
+          expect(rect.intersect(safe), rect);
+          expect(rect.shortestSide, greaterThanOrEqualTo(48));
+        }
+
+        final normal = tester.view.physicalSize;
+        checkLayout(Offset.zero & normal);
+        expect(tester.getSize(find.byTooltip('settings')).height, tv ? 64 : 48);
+        const compact = Size(860, 360);
+        tester.view.physicalSize = compact;
+        nodes[GcSymbol.home]!.requestFocus();
+        await tester.pumpAndSettle();
+        checkLayout(Offset.zero & compact);
+        for (final action in actions) {
+          checkAction(action, Offset.zero & compact);
+        }
+        Future<void> key(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key, platform: device);
+          await tester.pumpAndSettle();
+        }
+
+        // Traverse the whole first row. The last poster meets the right
+        // edge and its complete focus outline must remain inside the grid.
+        back.requestFocus();
+        await tester.pumpAndSettle();
+        final grid = tester.getRect(find.byType(GcCollection));
+        for (var i = 0; i < 3; i++) {
+          await press(tester, right, 'Film $i');
+          final rect = node(tester, 'Film $i').rect;
+          expect(rect.intersect(grid), rect);
+          if (i == 2) expect(rect.right, closeTo(grid.right, .01));
+        }
+        await edge(tester, right, 'Film 2');
+        await capture(tester, '$platform-grid-end');
+        nodes[GcSymbol.home]!.requestFocus();
+        await tester.pumpAndSettle();
+
+        for (final action in actions) {
+          if (action != GcSymbol.home) await key(down);
+          expect(nodes[action]!.hasPrimaryFocus, isTrue);
+          await key(choose);
+        }
+        expect(opened, actions);
+        await key(down);
+        expect(nodes[GcSymbol.settings]!.hasPrimaryFocus, isTrue);
+        await capture(tester, '$platform-rail-settings');
+
+        // Short rails can reclaim space between buttons before scrolling.
+        tester.view.padding = const FakeViewPadding(
+          left: 12,
+          top: 20,
+          right: 8,
+          bottom: 24,
+        );
+        await tester.pumpAndSettle();
+        const safe = Rect.fromLTRB(12, 20, 852, 336);
+        checkLayout(safe);
+        for (final action in actions) {
+          checkAction(action, safe);
+        }
+        await capture(tester, '$platform-rail-safe-settings');
+        // When even the compact rail cannot fit, reveal either focused end.
+        tester.view.physicalSize = const Size(860, 320);
+        await tester.pumpAndSettle();
+        const short = Rect.fromLTRB(12, 20, 852, 296);
+        checkLayout(short);
+        checkAction(GcSymbol.settings, short);
+        await tester.tap(
+          find.byTooltip('settings'),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        expect(opened, [...actions, GcSymbol.settings]);
+        for (final action in actions.reversed.skip(1)) {
+          await key(up);
+          expect(nodes[action]!.hasPrimaryFocus, isTrue);
+          checkAction(action, short);
+        }
+        tester.view.physicalSize = compact;
+        await tester.pumpAndSettle();
+        await capture(tester, '$platform-rail-safe-home');
+        tester.view.resetPadding();
+        tester.view.physicalSize = normal;
+        await tester.pumpAndSettle();
+        checkLayout(Offset.zero & normal);
+        expect(nodes[GcSymbol.home]!.hasPrimaryFocus, isTrue);
       },
     );
 
