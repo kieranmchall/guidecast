@@ -24,18 +24,40 @@ PosterCause? _inspectPoster(Uint8List bytes) {
     return bad;
   }
   if (tag(0, 'GIF87a') || tag(0, 'GIF89a')) {
-    return n >= 14 && bytes.last == 59 ? null : bad;
+    return _gifEnvelope(bytes);
   }
   if (tag(0, 'RIFF') && tag(8, 'WEBP')) {
     if (data.getUint32(4, Endian.little) + 8 != n) return bad;
-    if (tag(12, 'VP8X') && n > 20 && bytes[20] & 2 != 0) {
-      return PosterCause.animatedImage;
+    var image = false;
+    var at = 12;
+    while (at + 8 <= n) {
+      final size = data.getUint32(at + 4, Endian.little);
+      if (tag(at, 'ANIM') ||
+          tag(at, 'ANMF') ||
+          (tag(at, 'VP8X') && at + 8 < n && bytes[at + 8] & 2 != 0)) {
+        return PosterCause.animatedImage;
+      }
+      if (tag(at, 'VP8 ') || tag(at, 'VP8L')) {
+        if (image) return bad;
+        image = true;
+      }
+      at += 8 + size + (size & 1);
     }
-    return null;
+    return image && at == n ? null : bad;
   }
   if (tag(4, 'ftypavif')) {
-    final length = data.getUint32(0);
-    return length >= 16 && length < n ? null : bad;
+    // Only a single AVIF file, with explicitly sized top-level boxes.
+    var at = 0;
+    while (at + 8 <= n) {
+      final size = data.getUint32(at);
+      if (size < 8 ||
+          (at == 0 && size < 16) ||
+          (at != 0 && tag(at + 4, 'ftyp')))
+        return bad;
+      if (tag(at + 4, 'moov')) return PosterCause.animatedImage;
+      at += size;
+    }
+    return at == n ? null : bad;
   }
   if (tag(0, 'BM')) {
     // Only uncompressed Windows RGB with a BITMAPINFOHEADER.
@@ -100,6 +122,50 @@ PosterCause? _jpegEnvelope(Uint8List bytes, ByteData data) {
     at += length;
     scanning = marker == scan;
     if (scanning) sawScan = true;
+  }
+  return bad;
+}
+
+// A trailer byte within a colour table or data sub-block isn't a terminator.
+// Walk each block once and reject extra frames before the platform decoder.
+PosterCause? _gifEnvelope(Uint8List bytes) {
+  const bad = PosterCause.corrupt;
+  const trailer = 59, descriptor = 44, extension = 33;
+  final n = bytes.length;
+  if (n < 14) return bad;
+  int palette(int flags) => flags & 128 == 0 ? 0 : 3 * (2 << (flags & 7));
+  var at = 13 + palette(bytes[10]);
+  var image = false;
+  while (at < n) {
+    final block = bytes[at++];
+    if (block == trailer) {
+      if (!image) return bad;
+      if (at == n) return null;
+      if (at + 6 <= n) {
+        final tail = String.fromCharCodes(bytes, at, at + 6);
+        if (tail == 'GIF87a' || tail == 'GIF89a')
+          return PosterCause.animatedImage;
+      }
+      return bad;
+    }
+    if (block == descriptor) {
+      if (image) return PosterCause.animatedImage;
+      if (at + 9 > n) return bad;
+      image = true;
+      at += 9 + palette(bytes[at + 8]);
+      if (at >= n || bytes[at] < 2 || bytes[at] > 8) return bad;
+      at++; // LZW minimum code size.
+      if (at >= n || bytes[at] == 0) return bad;
+    } else if (block == extension) {
+      at++; // Extension label.
+    } else {
+      return bad;
+    }
+    while (at < n && bytes[at] != 0) {
+      at += 1 + bytes[at];
+    }
+    if (at >= n) return bad;
+    at++;
   }
   return bad;
 }

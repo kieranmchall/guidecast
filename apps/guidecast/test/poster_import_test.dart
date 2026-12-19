@@ -47,6 +47,19 @@ final _thumbnail = [
   ..._progressive.skip(20),
 ];
 
+final _gif = base64Decode(
+  'R0lGODdhCAAMAIEAANwtHwAAAAAAAAAAACwAAAAACAAMAAAIEgABCBxIsKDBgwgTKlzIsGHBgAA7',
+);
+final _png = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAMCAIAAADQ/GvKAAAAFElEQVR4nGO8oyvPgA0wYRUd0RIAaJgBQCtodjAAAAAASUVORK5CYII=',
+);
+final _webp = base64Decode(
+  'UklGRjoAAABXRUJQVlA4IC4AAADQAQCdASoIAAwAAUAmJaACdLoB+AADsAD+71Ev/kF6t823b/76Ae9APegH9fAA',
+);
+final _avif = base64Decode(
+  'AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAKwAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAACAAAAAwAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAM21kYXQSAAoIGAj9tEBDQaEyHRTHh4ZlAgggnlAAAAC+s0J6iSNRjXgwpzr6ltEU',
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadHomeFonts);
@@ -95,6 +108,13 @@ void main() {
           ('/trailing.jpgv', [..._jpeg, 1, 255, 217], 'AR105'),
           ('/progressive.jpgv', _progressive, null),
           ('/embedded.jpgv', _thumbnail, null),
+          ('/static.jpgv', _gif, null),
+          ('/double.jpgv', [..._gif, ..._gif], 'AR140'),
+          ('/junk.jpgv', [..._gif, 1, 59], 'AR105'),
+          ('/png.jpgv', [..._png, ..._png], 'AR105'),
+          ('/bmp.jpgv', [..._bmp, ..._bmp], 'AR105'),
+          ('/webp.jpgv', [..._webp, ..._webp], 'AR105'),
+          ('/avif.jpgv', [..._avif, ..._avif], 'AR105'),
         ];
         NetworkResponse reply(List<int> bytes) => NetworkResponse(
           200,
