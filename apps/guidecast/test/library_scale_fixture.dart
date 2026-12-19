@@ -24,6 +24,7 @@ File? scaleFixture(Directory root, String? optIn) {
 }
 
 final scaleNow = DateTime.utc(2027, 1, 10, 12, 15);
+final scaleSeedTime = scaleNow.subtract(const Duration(minutes: 1));
 const scaleCounts = {
   LibraryKind.live: 20000,
   LibraryKind.movies: 100000,
@@ -42,9 +43,7 @@ Future<void> populateScale(
   void Function()? publicationBoundary,
 }) async {
   final suffix = refresh ? ' new' : '';
-  final time = refresh
-      ? scaleNow
-      : scaleNow.subtract(const Duration(minutes: 1));
+  final time = refresh ? scaleNow : scaleSeedTime;
   const groups = 100;
   for (final entry in scaleCounts.entries) {
     final kind = entry.key;

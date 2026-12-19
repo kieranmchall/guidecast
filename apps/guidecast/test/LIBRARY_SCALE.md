@@ -62,6 +62,22 @@ WAL while the writer copies pages. The writer waits up to 500 ms for those
 searches, attempts PASSIVE even on expiry and closes before `finish` returns.
 Later searches can still overlap I/O. All retries and access checks count.
 
+The Windows standard run reported a failed refresh page check without
+identifying which condition failed. A [two-connection test](library_scale_search_test.dart)
+reproduces one possible cause. A writer can commit after the search returns
+an immutable page but before its owner receives the change notification.
+The live access check then rejects the old title.
+
+The refresh clock includes reading the relevant publication times before
+each attempt. A denied page can be discarded only if the corresponding
+committed time changed from the seed to the refresh and every replacement
+passes access with the exact fixture suffix change, IDs and programme slots.
+Programme titles and channel names have separate publications. The benchmark
+waits for any outstanding publication acknowledgement in this case to avoid
+counting the same change twice. The rejected page, checks and wait count in
+the same input, with the original four-invalidation cap for the whole series.
+Unexplained denials, malformed pages and stale results after refresh fail.
+
 The verifier enforces ordered marks inside each publication. For a slow
 refresh input, `Writer overlap` gives each nonzero intersection of a writer
 stage with that attempt's reader close and post-reply time. These intervals

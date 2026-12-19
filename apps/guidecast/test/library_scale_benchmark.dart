@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:developer' show Timeline;
 import 'dart:io';
 
@@ -224,6 +225,79 @@ void _verify(LocalDatabase db, {required bool refresh}) {
 
 enum _Phase { baseline, refresh, postRefresh }
 
+/// Only the synthetic refresh replaces an entire section at a known time,
+/// keeping IDs and slots fixed. Read the committed marker before dispatch.
+final class ScalePageCheck {
+  ScalePageCheck(this._db, this._index, {required bool refresh}) {
+    if (refresh) _before = _generation();
+  }
+
+  final LocalDatabase _db;
+  final int _index;
+  (DateTime?, DateTime?)? _before;
+
+  // A programme depends on both the guide title and the channel title.
+  (DateTime?, DateTime?) _generation() => switch (_index % 5) {
+    0 || 2 => (
+      _db.guideSuccess(GuideSource.provider),
+      _db.lastSuccess(LibraryKind.live),
+    ),
+    1 => (_db.lastSuccess(LibraryKind.movies), null),
+    3 => (null, null),
+    _ => (_db.lastSuccess(LibraryKind.live), null),
+  };
+
+  /// False discards a proven superseded page. A malformed page or an
+  /// unexplained denial still fails the series, even during publication.
+  bool validate(
+    SearchPage page,
+    SearchSource search, {
+    required bool postRefresh,
+  }) {
+    final group = _index % 5;
+    if (!page.visible ||
+        page.hits.length != [1, 1, SearchQuery.limit, 0, 1][group] ||
+        (postRefresh &&
+            !page.hits.every((hit) => hit.title.endsWith(' new'))) ||
+        (group == 2 &&
+            (!page.more ||
+                !page.hits.first.title.startsWith('Programme 000007')))) {
+      throw ScaleCheck.searchPage;
+    }
+    if (page.hits.every(search.allows)) return true;
+    final before = _before;
+    if (before == null || postRefresh) throw ScaleCheck.searchPage;
+
+    // A writer can commit before its notification reaches this isolate.
+    // Require the precise seed-to-refresh transition for the rejected hits.
+    // Recheck every replacement with unchanged identity and programme slot.
+    final after = _generation();
+    final title = before.$1 == scaleSeedTime && after.$1 == scaleNow;
+    final channel = before.$2 == scaleSeedTime && after.$2 == scaleNow;
+    if (!title && !channel) throw ScaleCheck.searchPage;
+    final kind = switch (group) {
+      0 || 2 => SearchKind.programme,
+      1 => SearchKind.movie,
+      _ => SearchKind.channel,
+    };
+    for (final hit in page.hits) {
+      if (hit.kind != kind ||
+          (channel && hit.channel == null) ||
+          !search.allows((
+            kind: hit.kind,
+            id: hit.id,
+            title: title ? '${hit.title} new' : hit.title,
+            channel: channel ? '${hit.channel} new' : hit.channel,
+            start: hit.start,
+            slot: hit.slot,
+          ))) {
+        throw ScaleCheck.searchPage;
+      }
+    }
+    return false;
+  }
+}
+
 Future<void> _measure(
   LocalDatabase db,
   _Phase phase, {
@@ -244,12 +318,24 @@ Future<void> _measure(
   final samples = <List<int>>[];
   var running = refresh;
   var invalidations = 0;
+  Completer<void>? publishing;
+  void publicationBoundary() {
+    publications.add(elapsed());
+    if (publishing case final pending?) {
+      pending.complete();
+      publishing = null;
+    } else {
+      publishing = Completer<void>();
+    }
+  }
+
   final update = refresh
       ? populateScale(
           db,
           refresh: true,
-          publicationBoundary: () => publications.add(elapsed()),
+          publicationBoundary: publicationBoundary,
         ).whenComplete(() {
+          publishing?.complete();
           running = false;
           stdout.writeln('Refresh ${elapsed() ~/ 1000} ms');
         })
@@ -288,19 +374,18 @@ Future<void> _measure(
         late int received;
         while (true) {
           try {
+            final check = ScalePageCheck(db, i, refresh: refresh);
             final page = await search.read(query).first;
             received = elapsed();
-            if (!page.visible ||
-                page.hits.length != [1, 1, SearchQuery.limit, 0, 1][i % 5] ||
-                !page.hits.every(search.allows) ||
-                (phase == _Phase.postRefresh &&
-                    !page.hits.every((hit) => hit.title.endsWith(' new'))) ||
-                (i % 5 == 2 &&
-                    (!page.more ||
-                        !page.hits.first.title.startsWith(
-                          'Programme 000007',
-                        )))) {
-              throw ScaleCheck.searchPage;
+            if (!check.validate(
+              page,
+              search,
+              postRefresh: phase == _Phase.postRefresh,
+            )) {
+              // Don't let the same writer's delayed drain invalidate the retry.
+              // Charge its acknowledgement and the rejected checks to this input.
+              await publishing?.future;
+              throw SearchFailure.finished;
             }
             break;
           } on SearchFailure catch (error) {
