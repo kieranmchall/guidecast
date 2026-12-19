@@ -933,6 +933,44 @@ void main() {
     }
   });
 
+  test('live deadline and native EOF retain distinct startup results', () {
+    final startup = LiveStartup(StreamFormat.transportStream);
+    expect(
+      startup.deadline()?.result,
+      'unsupported.ts.open.startup.startupTimeout',
+    );
+    startup.endOfInput(188);
+    expect(startup.event(3)?.result, 'unsupported.ts.open.startup.earlyEnd');
+    expect(
+      startup.event(-1)?.result,
+      'unsupported.ts.open.startup.playerError',
+    );
+    for (final event in [-2, 0, 1, 2, 4, 99]) {
+      expect(startup.event(event), isNull);
+    }
+    startup.started();
+    expect(startup.deadline(), isNull);
+    expect(startup.event(3), isNull);
+    expect(startup.event(-1), isNull);
+  });
+
+  test('confirmed empty live input takes precedence over native signals', () {
+    final startup = LiveStartup(StreamFormat.transportStream)..endOfInput(0);
+    for (final detail in [
+      startup.event(3),
+      startup.event(-1),
+      startup.deadline(),
+    ]) {
+      expect(detail?.result, 'unsupported.ts.open.startup.emptyInput');
+    }
+    final hls = LiveStartup(StreamFormat.hls);
+    expect(hls.event(3)?.result, 'unsupported.hls.open.startup.earlyEnd');
+    expect(
+      hls.deadline()?.result,
+      'unsupported.hls.open.startup.startupTimeout',
+    );
+  });
+
   test('player limits report only fixed causes at unchanged boundaries', () {
     String? result(UnsupportedCause? cause) => cause == null
         ? null
