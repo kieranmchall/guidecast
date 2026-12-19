@@ -560,7 +560,17 @@ void main() {
           expect(events.skip(started).whereType<PhaseChanged>(), isEmpty);
           // Explicit pause comes after the uninterrupted switching checks.
           // A stopped frame must redraw even without a decoder update.
-          player.pause(true);
+          // The adapter samples phase before position. Pausing at an
+          // arbitrary point after the expensive image readback can leave a
+          // queued 8 fps frame straddling those two observations. Pause on
+          // the next position notification, in the real playback zone,
+          // before another pump or screenshot can stall the test isolate.
+          await tester.runAsync(() async {
+            await player.events
+                .firstWhere((e) => e is PositionChanged && e.generation == id)
+                .timeout(const Duration(seconds: 4));
+            player.pause(true);
+          });
           Future<void> waitFor(bool Function() condition) async {
             for (var i = 0; i < 80 && !condition(); i++) {
               await tester.runAsync(
@@ -577,6 +587,9 @@ void main() {
                 PlaybackPhase.paused,
           );
           final position = events.whereType<PositionChanged>().last.position;
+          final decoded = diagnostics.decodedFrames;
+          expect(decoded, greaterThan(0));
+          final paused = events.length;
           // Check the initial unoccluded position as well as repeated
           // dismissals. The native startup option and Dart's restored value
           // must agree, including when no new decoder frame is arriving.
@@ -630,8 +643,6 @@ void main() {
             inExclusiveRange(controls, tester.view.physicalSize.height - 180),
           );
           expect(await pausedBottom(false), initialBottom);
-          final decoded = diagnostics.decodedFrames;
-          expect(decoded, greaterThan(0));
           await show(GcPictureShape.cinema);
           await waitFor(
             () => (last!.columns / last!.rows - 2.39).abs() < 0.005,
@@ -639,6 +650,10 @@ void main() {
           expect(premature, isFalse);
           expect(diagnostics.decodedFrames, decoded);
           expect(events.whereType<PositionChanged>().last.position, position);
+          // Catch even a temporary resume or movement during the redraws.
+          expect(events.skip(paused).whereType<PositionChanged>(), isEmpty);
+          expect(events.skip(paused).whereType<PhaseChanged>(), isEmpty);
+          expect(events.whereType<PlaybackFailed>(), isEmpty);
           expect(
             events.whereType<PhaseChanged>().last.phase,
             PlaybackPhase.paused,

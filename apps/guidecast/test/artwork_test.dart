@@ -14,8 +14,8 @@ import 'package:flutter/widgets.dart'
     show FocusNode, Offset, Scrollable, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
-import 'package:guidecast/home.dart';
 import 'package:guidecast/library.dart';
+import 'package:guidecast/local_poster.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
 import 'package:player_testing/player_testing.dart';

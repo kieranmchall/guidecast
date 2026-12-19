@@ -6,7 +6,7 @@ import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show FocusNode, Size, Offset;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:guidecast/home.dart';
+import 'package:guidecast/local_poster.dart';
 import 'package:library_data/search.dart';
 import 'package:library_domain/search.dart';
 import 'package:library_presentation/search.dart';
