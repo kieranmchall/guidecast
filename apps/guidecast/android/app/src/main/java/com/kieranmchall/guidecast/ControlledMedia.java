@@ -27,6 +27,9 @@ final class ControlledMedia implements AutoCloseable {
         ROLE("TVM-ROLE"), KEY_REQUEST("TVM-KEY"), LOAD_TYPE("TVM-LOAD"),
         DESTINATION("TVM-SOURCE"), RANGE("TVM-RANGE"), READ("TVM-READ"),
         BUSY("TVM-BUSY"), INPUT("TVM-INPUT"), PULL("TVM-PULL"),
+        POST_REJECTED("TVM-POST"), POST_FAILED("TVM-DISPATCH"), SEND("TVM-SEND"),
+        CHANNEL_ERROR("TVM-CHANNEL"), NO_HANDLER("TVM-HANDLER"), PROTOCOL("TVM-REPLY"),
+        DRAIN_TIMEOUT("TVM-DRAIN"),
         COUNT("TVM-COUNT"), TRUNCATED("TVM-SHORT"), INTERRUPTED("TVM-INTERRUPTED");
         final String code;
         Cause(String code) { this.code = code; }
@@ -88,7 +91,7 @@ final class ControlledMedia implements AutoCloseable {
     private final Map<String, Resource> content = new HashMap<>();
     private final Set<Reader> readers = new HashSet<>();
     private final Set<byte[]> snapshots = new HashSet<>();
-    private int maxReaders = MAX_READERS;
+    private Handoff handoff;
     private boolean closed;
 
     private ControlledMedia() {}
@@ -112,32 +115,73 @@ final class ControlledMedia implements AutoCloseable {
                                     Predicate<Runnable> post, Channel channel) throws Refused {
         if (grant == null || grant.activeId() <= 0) throw new Refused(Cause.CLOSED);
         ControlledMedia scope = new ControlledMedia();
-        scope.maxReaders = 1;
+        scope.handoff = new Handoff();
         scope.register(name, new Resource(Role.PROGRESSIVE, size, (position, buffer, limit, stop) -> {
-            Delivery delivery = new Delivery(stop);
-            if (!post.test(() -> {
-                try {
-                    long id = grant.activeId();
-                    if (id <= 0 || stop.cancelled()) delivery.accept("CLOSED");
-                    else channel.read(id, position, limit, delivery);
-                } catch (RuntimeException failure) {
-                    delivery.accept("PULL");
-                }
-            })) throw new Refused(Cause.PULL);
+            Delivery delivery = scope.handoff.begin(stop);
+            try {
+                if (!post.test(() -> {
+                    try {
+                        long id = grant.activeId();
+                        if (id <= 0 || stop.cancelled()) delivery.accept("CLOSED");
+                        else channel.read(id, position, limit, delivery);
+                    } catch (RuntimeException failure) {
+                        delivery.accept(Cause.SEND);
+                    }
+                })) delivery.accept(Cause.POST_REJECTED);
+            } catch (RuntimeException failure) {
+                delivery.accept(Cause.POST_FAILED);
+            }
             return delivery.receive(buffer, limit);
         }));
         return scope;
     }
 
+    // Closing or interrupting a loader releases its Java reader, but Dart
+    // still owns the cursor until it replies. Never overlap two Dart reads.
+    // Only the replacement loader waits, for at most one transport timeout.
+    private static final class Handoff {
+        private Delivery pending;
+        private boolean failed;
+
+        synchronized Delivery begin(Cancellation stop) throws Refused, InterruptedException {
+            long start = System.nanoTime();
+            while (pending != null) {
+                if (stop.cancelled()) throw new Refused(Cause.CLOSED);
+                long left = TimeUnit.SECONDS.toNanos(15) - (System.nanoTime() - start);
+                if (left <= 0) throw new Refused(Cause.DRAIN_TIMEOUT);
+                TimeUnit.NANOSECONDS.timedWait(this, left);
+            }
+            if (stop.cancelled()) throw new Refused(Cause.CLOSED);
+            if (failed) throw new Refused(Cause.PULL);
+            pending = new Delivery(stop, this);
+            return pending;
+        }
+
+        synchronized void wake() { notifyAll(); }
+
+        synchronized void finish(Delivery delivery, boolean transportFailed) {
+            if (pending != delivery) return;
+            // A Dart transport refusal closes the tune. Never seek past it.
+            failed = transportFailed;
+            pending = null;
+            notifyAll();
+        }
+    }
+
     private static final class Delivery implements Consumer<Object> {
         private final Cancellation stop;
+        private final Handoff handoff;
         private boolean complete;
         private Object value;
 
-        Delivery(Cancellation stop) { this.stop = stop; }
+        Delivery(Cancellation stop, Handoff handoff) {
+            this.stop = stop;
+            this.handoff = handoff;
+        }
 
         @Override public void accept(Object response) {
             synchronized (stop) {
+                handoff.finish(this, "PULL".equals(response));
                 if (complete || stop.cancelled()) {
                     if (response instanceof byte[] late) Arrays.fill(late, (byte) 0);
                     return;
@@ -153,10 +197,12 @@ final class ControlledMedia implements AutoCloseable {
                 try {
                     while (!complete && !stop.cancelled()) stop.wait();
                     if (stop.cancelled() || "CLOSED".equals(value)) throw new Refused(Cause.CLOSED);
+                    if (value instanceof Cause cause) throw new Refused(cause);
                     if ("BUSY".equals(value)) throw new Refused(Cause.BUSY);
                     if ("INPUT".equals(value)) throw new Refused(Cause.INPUT);
+                    if ("PULL".equals(value)) throw new Refused(Cause.PULL);
                     if ("EOF".equals(value)) return -1;
-                    if (!(value instanceof byte[] bytes)) throw new Refused(Cause.PULL);
+                    if (!(value instanceof byte[] bytes)) throw new Refused(Cause.PROTOCOL);
                     if (bytes.length == 0 || bytes.length > limit) throw new Refused(Cause.COUNT);
                     System.arraycopy(bytes, 0, buffer, 0, bytes.length);
                     return bytes.length;
@@ -225,7 +271,7 @@ final class ControlledMedia implements AutoCloseable {
                 || length > resource.size - position) {
             throw new Refused(Cause.RANGE);
         }
-        if (readers.size() >= maxReaders) throw new Refused(Cause.BUSY);
+        if (readers.size() >= (handoff == null ? MAX_READERS : 1)) throw new Refused(Cause.BUSY);
         Reader reader = new Reader(resource.pull, position, length < 0 ? resource.size : position + length);
         readers.add(reader);
         return reader;
@@ -315,8 +361,10 @@ final class ControlledMedia implements AutoCloseable {
             synchronized (ControlledMedia.this) {
                 stop.cancel();
                 pull = null;
-                // A slow cancelled pull still occupies its bounded slot.
-                if (!reading) readers.remove(this);
+                // The protected channel tracks its outstanding pull separately
+                // so a replacement can open immediately and drain before reading.
+                if (handoff != null) handoff.wake();
+                if (!reading || handoff != null) readers.remove(this);
             }
         }
     }

@@ -67,9 +67,9 @@ final class Media3Session {
                         Arrays.asList(id, position, limit), new MethodChannel.Result() {
                             @Override public void success(Object value) { reply.accept(value); }
                             @Override public void error(String code, String message, Object details) {
-                                reply.accept("PULL");
+                                reply.accept(ControlledMedia.Cause.CHANNEL_ERROR);
                             }
-                            @Override public void notImplemented() { reply.accept("PULL"); }
+                            @Override public void notImplemented() { reply.accept(ControlledMedia.Cause.NO_HANDLER); }
                         }));
         Media3Session session = new Media3Session(input, failure);
         session.inputOwner = grant;

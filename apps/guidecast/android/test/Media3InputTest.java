@@ -19,6 +19,7 @@ import static com.kieranmchall.guidecast.ControlledMediaTest.refused;
 
 public final class Media3InputTest {
     private static final String KEY = "live.ts";
+    private static final Map<String, String> ICY = Map.of("Icy-MetaData", "1");
     private static final Uri LIVE = Uri.parse(ROOT + KEY);
 
     private static void check(boolean ok) {
@@ -48,6 +49,12 @@ public final class Media3InputTest {
             Media3Input segment = new Media3Input(scope, C.DATA_TYPE_MEDIA);
             Media3Input progressive = new Media3Input(scope);
             Media3Input key = new Media3Input(scope, C.DATA_TYPE_DRM);
+            index.httpRequestHeaders = ICY;
+            part.httpRequestHeaders = ICY;
+            refused(HEADERS, () -> playlist.open(index));
+            refused(HEADERS, () -> segment.open(part));
+            index.httpRequestHeaders = Map.of();
+            part.httpRequestHeaders = Map.of();
             refused(KEY_REQUEST, () -> key.open(part));
             refused(KEY_REQUEST, () -> key.open(index));
             for (int type : new int[] {-1, 0, 2, 5, 6, 7, 10000, Integer.MAX_VALUE}) {
@@ -110,10 +117,16 @@ public final class Media3InputTest {
             request.httpBody = new byte[] {1};
             refused(METHOD, () -> input.open(request));
             request.httpBody = null;
-            request.httpRequestHeaders = Map.of("key", "private-marker");
-            refused(HEADERS, () -> input.open(request));
+            for (Map<String, String> headers : Arrays.asList(
+                    Map.of("key", "private-marker"), Map.of("Icy-MetaData", "0"),
+                    Map.of("icy-metadata", "1"), Map.of("Icy-MetaData", "1 "),
+                    Map.of("Icy-MetaData", "1", "Range", "bytes=1-"),
+                    Map.of("Icy-MetaData", "1", "Authorization", "private-marker"))) {
+                request.httpRequestHeaders = headers;
+                refused(HEADERS, () -> input.open(request));
+            }
             check(input.starts == 0 && input.getUri() == null);
-            request.httpRequestHeaders = Map.of();
+            request.httpRequestHeaders = ICY;
             check(input.open(request) == 65537 && input.getUri() == uri);
             refused(BUSY, () -> input.open(request));
             byte[] out = new byte[65540];
@@ -142,7 +155,9 @@ public final class Media3InputTest {
             Media3Input input = new Media3Input(scope);
             refused(RANGE, () -> input.open(new DataSpec(LIVE, 1, -1)));
             refused(RANGE, () -> input.open(new DataSpec(LIVE, 0, 5)));
-            check(input.open(new DataSpec(LIVE, 0, -1)) == -1);
+            DataSpec initial = new DataSpec(LIVE, 0, -1);
+            initial.httpRequestHeaders = ICY;
+            check(input.open(initial) == -1);
             byte[] out = new byte[4];
             for (int i = 1; i <= 3; i++) {
                 check(input.read(out, 0, 4) == 1 && out[0] == i);
@@ -283,27 +298,127 @@ public final class Media3InputTest {
                         reply.accept(bytes);
                     } else if (position == offset + 2) reply.accept("PULL");
                     else if (position == 1) reply.accept(new byte[5]);
+                    else if (position == 4) reply.accept(CHANNEL_ERROR);
+                    else if (position == 5) reply.accept(NO_HANDLER);
+                    else if (position == 6) reply.accept(null);
                     else if (position == 2) reply.accept("private-marker");
                     else throw new IllegalStateException("private-marker");
                 });
         check(grant.bind(scope::close));
         Media3Input input = new Media3Input(scope);
         byte[] out = new byte[4];
+        Cause[] expected = {COUNT, PROTOCOL, SEND, CHANNEL_ERROR, NO_HANDLER, PROTOCOL};
+        for (int i = 0; i < expected.length; i++) {
+            input.open(new DataSpec(LIVE, i + 1, 4));
+            Cause reason = expected[i];
+            refused(reason, () -> input.read(out, 0, 4));
+            input.close();
+        }
         check(input.open(new DataSpec(LIVE, offset, -1)) == 4);
         check(input.read(out, 0, 4) == 2 && Arrays.equals(out, new byte[] {4, 5, 0, 0}));
         check(Arrays.equals(bytes, new byte[2]));
         refused(PULL, () -> input.read(out, 0, 4));
         input.close();
-        for (int i = 1; i <= 3; i++) {
-            input.open(new DataSpec(LIVE, i, 4));
-            refused(i == 1 ? COUNT : PULL, () -> input.read(out, 0, 4));
-            input.close();
-        }
         focus.setForeground(false);
         refused(CLOSED, () -> input.open(new DataSpec(LIVE, 0, -1)));
     }
 
+    private static void postFailure(boolean rejected) throws Exception {
+        PlaybackFocus focus = new PlaybackFocus(new ControlledMediaTest.Platform(), id -> {});
+        focus.setForeground(true);
+        check(focus.acquire(5) == PlaybackFocus.Result.GRANTED);
+        PlaybackFocus.Grant grant = focus.grant(5);
+        ControlledMedia scope = ControlledMedia.forGrant(grant, KEY, -1, command -> {
+            if (rejected) return false;
+            throw new IllegalStateException("private-marker");
+        }, (id, position, limit, reply) -> { throw new AssertionError(); });
+        check(grant.bind(scope::close));
+        Media3Input input = new Media3Input(scope);
+        input.open(new DataSpec(LIVE, 0, -1));
+        refused(rejected ? POST_REJECTED : POST_FAILED, () -> input.read(new byte[1], 0, 1));
+        input.close();
+        focus.detach();
+    }
+
+    private static void sameGrantSeek(boolean interrupt, boolean terminal, boolean revoke) throws Exception {
+        PlaybackFocus focus = new PlaybackFocus(new ControlledMediaTest.Platform(), id -> {});
+        focus.setForeground(true);
+        check(focus.acquire(9) == PlaybackFocus.Result.GRANTED);
+        PlaybackFocus.Grant grant = focus.grant(9);
+        String key = interrupt ? "movie.mp4" : "movie.mkv";
+        Uri address = Uri.parse(ROOT + key);
+        LinkedBlockingQueue<Consumer<Object>> replies = new LinkedBlockingQueue<>();
+        LinkedBlockingQueue<Long> positions = new LinkedBlockingQueue<>();
+        ControlledMedia scope = ControlledMedia.forGrant(grant, key, 100,
+                command -> { command.run(); return true; },
+                (id, position, limit, reply) -> {
+                    check(id == 9 && limit == 1);
+                    positions.add(position);
+                    replies.add(reply);
+                });
+        check(grant.bind(scope::close));
+        Media3Input input = new Media3Input(scope);
+        DataSpec first = new DataSpec(address, 0, -1);
+        DataSpec seek = new DataSpec(address, 80, -1);
+        first.httpRequestHeaders = seek.httpRequestHeaders = ICY;
+        byte[] out = {8};
+        check(input.open(first) == 100);
+        FutureTask<Void> old = new FutureTask<>(() -> {
+            refused(interrupt ? INTERRUPTED : CLOSED, () -> input.read(out, 0, 1));
+            return null;
+        });
+        Thread loader = new Thread(old);
+        loader.start();
+        Consumer<Object> previous = replies.poll(2, TimeUnit.SECONDS);
+        check(previous != null && positions.remove() == 0);
+        if (interrupt) {
+            loader.interrupt();
+            old.get(2, TimeUnit.SECONDS);
+        }
+        input.close();
+        check(input.open(seek) == 20);
+        old.get(2, TimeUnit.SECONDS);
+        CountDownLatch reading = new CountDownLatch(1);
+        FutureTask<Void> next = new FutureTask<>(() -> {
+            reading.countDown();
+            if (revoke) refused(CLOSED, () -> input.read(out, 0, 1));
+            else if (terminal) refused(PULL, () -> input.read(out, 0, 1));
+            else check(input.read(out, 0, 1) == 1);
+            return null;
+        });
+        new Thread(next).start();
+        check(reading.await(2, TimeUnit.SECONDS));
+        check(replies.poll(50, TimeUnit.MILLISECONDS) == null && out[0] == 8);
+        if (revoke) {
+            focus.setForeground(false);
+            next.get(2, TimeUnit.SECONDS);
+        }
+        byte[] late = {3};
+        previous.accept(terminal ? "PULL" : late);
+        if (revoke) check(late[0] == 0);
+        else if (!terminal) {
+            Consumer<Object> current = replies.poll(2, TimeUnit.SECONDS);
+            check(current != null && positions.remove() == 80 && late[0] == 0);
+            previous.accept("PULL"); // A duplicate reply cannot retire the current request.
+            current.accept(new byte[] {5});
+        }
+        next.get(2, TimeUnit.SECONDS);
+        check(out[0] == (terminal || revoke ? 8 : 5) && replies.isEmpty() && positions.isEmpty());
+        input.close();
+        focus.detach();
+    }
+
     public static void main(String[] args) throws Exception {
+        check(POST_REJECTED.code.equals("TVM-POST") && POST_FAILED.code.equals("TVM-DISPATCH")
+                && SEND.code.equals("TVM-SEND") && CHANNEL_ERROR.code.equals("TVM-CHANNEL")
+                && NO_HANDLER.code.equals("TVM-HANDLER") && PROTOCOL.code.equals("TVM-REPLY")
+                && DRAIN_TIMEOUT.code.equals("TVM-DRAIN"));
+        for (boolean interrupt : new boolean[] {true, false}) {
+            postFailure(interrupt);
+            sameGrantSeek(interrupt, false, false);
+            sameGrantSeek(interrupt, false, true);
+            sameGrantSeek(interrupt, true, false);
+        }
         grantedPull(false);
         grantedPull(true);
         grantedBytes();

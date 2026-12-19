@@ -114,8 +114,12 @@ comes from Media3, independently of the filename. A mismatched role
 (TVM-LOAD) fails before a transfer starts. Media3 can create its key
 data source for clear HLS without ever opening it.
 
+Media3 1.6.1 supplies only the Icy-MetaData hint with value 1 for
+progressive opens and seeks. Media3Input discards that exact hint locally.
+No header crosses the channel. Other headers, altered hints and HLS
+requests carrying the hint are refused (TVM-HEADERS).
 ControlledMedia also refuses
-unknown destinations, headers, bodies, methods other than GET and invalid
+unknown destinations, bodies, methods other than GET and invalid
 ranges before asking for bytes. There is no delegate for network, files or
 content providers. No redirect, license acquisition, fallback or automatic
 retry is enabled.
@@ -164,9 +168,16 @@ EOF or a fixed refusal. A failed transport pull returns PULL and retains
 the typed cause on the reader for the Dart driver.
 
 Media3Session.protectedInput restricts that path to one reader. A seek
-closes the earlier reader before reopening the same source. Revocation
-wakes the loader without waiting for the platform thread and discards
-late replies. The Flutter loopback and JVM channel tests exercise the
+closes the earlier reader before reopening the same source. If a Dart
+read is still in flight, the new loader waits up to 15 seconds for its reply
+(TVM-DRAIN on timeout). It discards late bytes and preserves a terminal
+refusal. Revocation wakes the loader without waiting for the platform thread.
+
+TVM-POST means the platform queue rejected a task. TVM-DISPATCH means
+posting threw. TVM-SEND identifies a failed channel invocation, TVM-CHANNEL
+an error reply, TVM-HANDLER an absent handler and TVM-REPLY an unexpected
+reply. These codes never include platform exception text or reply contents.
+The Flutter loopback and JVM channel tests exercise the
 two sides separately. There is no native start command or setup host
 activation yet. Keep the setup player disabled until the PlayerEngine
 binding, integrated runtime checks and user-facing recovery are ready.
