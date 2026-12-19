@@ -64,6 +64,16 @@ void main() {
     },
   );
 
+  test('explicit commands target the requested state on active streams', () {
+    final session = _Session();
+    final use = WatchOnDemand(session);
+    use.toggle(progress(), paused: false);
+    use.toggle(progress(phase: OnDemandPhase.paused), paused: true);
+    use.toggle(progress(phase: OnDemandPhase.denied), paused: false);
+    use.toggle(progress(phase: OnDemandPhase.ended), paused: true);
+    expect(session.actions, [false, true]);
+  });
+
   test('no seek without an active, bounded seekable stream', () {
     final session = _Session();
     final use = WatchOnDemand(session);

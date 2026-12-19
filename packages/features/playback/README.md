@@ -13,6 +13,32 @@ budget, including fallback. A buffering event gets five seconds to recover.
 A refusal or authentication error ends the attempt immediately. Account
 settings displays the local account status. Credential changes belong to #23.
 
+## Movie and episode commands
+
+With the picture focused, press Enter, OK, Select, Space or Play/Pause to
+toggle playback. Left, Right, Rewind and Fast Forward preview a ten-second
+skip. Tap to jump or hold to move the target, then release to seek once.
+Keyboard and D-pad holds follow the device's existing repeat events. The
+elapsed time follows player samples, including while paused. Down opens
+the options row. Click the picture to reveal controls, or click or drag the
+timeline to seek. Back cancels a menu or overlay before leaving playback.
+
+The macOS host registers Play, Pause, Toggle, ten-second skips and held
+seeking through MediaPlayer for the current permitted screening. Available
+buttons depend on the device. Now Playing shows only Guidecast and playback
+state. It receives no titles or artwork. The registration continues while
+paused and ends when the session stops or access changes. No keyboard
+monitor is installed. The window lifecycle policy determines when a hidden
+window stops playback.
+
+Run the playback presentation tests on desktop and TV with synthetic events.
+The host's `seek_commands_test.dart` checks actual timestamps and saved
+positions with generated MP4 and MKV video. The Mac player suite compiles
+the native registration and exercises it against local command doubles.
+For device verification, switch to another app with the player visible,
+then covered, while playing and paused. Check one response per command,
+ordinary typing in the foreground app, and release on exit or relock.
+
 ## Audio and subtitles
 
 Open the full-screen controls and select **Audio and subtitles**. The

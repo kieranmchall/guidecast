@@ -1,69 +1,245 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'controls.dart';
 import 'focus.dart';
 import 'foundations.dart';
 
-/// A seek preview never moves the playhead. Only samples from the player
-/// advance [position], including after an imprecise or rejected seek.
-class GcSeekBar extends StatefulWidget {
-  const GcSeekBar({
-    super.key,
-    required this.position,
-    required this.total,
-    required this.step,
-    required this.onSeek,
-  });
+/// A release can finish only its own gesture, even when another input has
+/// taken over the timeline in the meantime.
+enum GcSeekSource { keyboard, button, system }
 
-  final Duration position;
-  final Duration total;
+/// Owned by one screening, including when its overlay isn't mounted.
+/// A proposed time never advances the playhead or a playback checkpoint.
+final class GcSeekController extends ChangeNotifier {
+  GcSeekController({required this.step, required this.onSeek});
+
   final Duration step;
   final ValueChanged<Duration> onSeek;
+  final focus = FocusNode();
+  Duration _position = Duration.zero, _total = Duration.zero;
+  Duration? _pending, _preview;
+  ({GcSeekSource source, bool forward})? _held;
+  Timer? _feedback, _repeat;
+  LogicalKeyboardKey? _key;
+  int? _pointer;
+  bool get _enabled => _total > Duration.zero && step > Duration.zero;
+  bool get holding => _held != null;
+  bool get repeatingActivation => holding && activationKeys.contains(_key);
+
+  Duration _clamp(Duration value) => value.isNegative
+      ? Duration.zero
+      : value > _total
+      ? _total
+      : value;
+
+  void report({required Duration position, required Duration total}) {
+    if (total != _total) {
+      _clear();
+      _pending = null;
+      _total = total;
+    }
+    _position = _enabled ? _clamp(position) : Duration.zero;
+    if (_pending?.inSeconds == _position.inSeconds) _pending = null;
+    if (_pending == null) _feedback?.cancel();
+    notifyListeners();
+  }
+
+  // Several separate taps can arrive before even the first player sample.
+  Duration _next(bool forward) {
+    final start = (holding ? _preview : null) ?? _pending ?? _position;
+    return _clamp(forward ? start + step : start - step);
+  }
+
+  void _commit(Duration target) {
+    _clear();
+    if (target == (_pending ?? _position)) {
+      notifyListeners();
+      return;
+    }
+    _pending = target;
+    _feedback?.cancel();
+    _feedback = Timer(seekFeedback, () {
+      _pending = null;
+      notifyListeners();
+    });
+    notifyListeners();
+    onSeek(target);
+  }
+
+  void _clear() {
+    _repeat?.cancel();
+    _held = null;
+    _key = null;
+    _pointer = null;
+    _preview = null;
+  }
+
+  void cancel() {
+    if (_preview == null && _pointer == null) return;
+    _clear();
+    notifyListeners();
+  }
+
+  void tap(bool forward) {
+    if (!_enabled) return;
+    _clear();
+    // A discrete remote skip has the same preview and release path.
+    begin(GcSeekSource.button, forward);
+    end(GcSeekSource.button, forward);
+  }
+
+  void begin(GcSeekSource source, bool forward) {
+    if (!_enabled || _held == (source: source, forward: forward)) return;
+    _clear();
+    _held = (source: source, forward: forward);
+    _advance(forward);
+    // Keyboard and D-pad events advance once per hardware repeat. Only
+    // pointer and system holds lack that stream and need their own clock.
+    if (source == GcSeekSource.keyboard) return;
+    _repeat = Timer(seekHold, () {
+      _repeat = Timer.periodic(seekRepeat, (_) => _advance(forward));
+      _advance(forward);
+    });
+  }
+
+  void _advance(bool forward) => _previewAt(_next(forward));
+
+  void _previewAt(Duration value) {
+    _preview = value;
+    notifyListeners();
+  }
+
+  void repeatKey(bool forward) {
+    if (_held != (source: GcSeekSource.keyboard, forward: forward)) return;
+    _advance(forward);
+  }
+
+  void end(GcSeekSource source, bool forward) {
+    if (_held == (source: source, forward: forward)) _commit(_preview!);
+  }
+
+  @override
+  void dispose() {
+    _feedback?.cancel();
+    _clear();
+    _total = Duration.zero;
+    focus.dispose();
+    super.dispose();
+  }
+}
+
+extension TimelineKey on KeyEvent {
+  void seek(GcSeekController controller, bool forward) {
+    const source = GcSeekSource.keyboard;
+    if (synthesized) {
+      controller.cancel();
+    } else if (this is KeyDownEvent) {
+      controller.begin(source, forward);
+      controller._key = logicalKey;
+    } else if (logicalKey != controller._key) {
+      return;
+    } else if (this is KeyRepeatEvent) {
+      controller.repeatKey(forward);
+    } else if (this is KeyUpEvent) {
+      controller.end(source, forward);
+    }
+  }
+}
+
+/// An accessible skip action. Keep the button's normal tap recognizer so a
+/// cancelled pointer or a drag into a scroll view can never commit a seek.
+class GcSeekButton extends StatefulWidget {
+  const GcSeekButton({
+    super.key,
+    required this.label,
+    required this.controller,
+    required this.forward,
+  });
+  final String label;
+  final GcSeekController controller;
+  final bool forward;
+
+  @override
+  State<GcSeekButton> createState() => _SeekButtonState();
+}
+
+class _SeekButtonState extends State<GcSeekButton> {
+  int? _pointer;
+
+  void _cancel(int pointer) {
+    if (_pointer != pointer) return;
+    _pointer = null;
+    widget.controller.cancel();
+  }
+
+  KeyEventResult _key(FocusNode node, KeyEvent event) {
+    if (!activationKeys.contains(event.logicalKey))
+      return KeyEventResult.ignored;
+    event.seek(widget.controller, widget.forward);
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    onFocusChange: (focused) {
+      if (!focused) widget.controller.cancel();
+    },
+    onKeyEvent: _key,
+    child: Listener(
+      onPointerDown: (event) {
+        if (_pointer != null || event.buttons != kPrimaryButton) return;
+        _pointer = event.pointer;
+        widget.controller.begin(GcSeekSource.button, widget.forward);
+      },
+      onPointerCancel: (event) => _cancel(event.pointer),
+      onPointerUp: (event) {
+        // Let the tap recognizer win first. A rejected tap has no onPressed.
+        scheduleMicrotask(() {
+          if (mounted) _cancel(event.pointer);
+        });
+      },
+      child: GcButton(
+        label: widget.label,
+        onPressed: () {
+          if (_pointer == null) {
+            widget.controller.tap(widget.forward);
+          } else {
+            _pointer = null;
+            widget.controller.end(GcSeekSource.button, widget.forward);
+          }
+        },
+      ),
+    ),
+  );
+}
+
+const activationKeys = [
+  LogicalKeyboardKey.enter,
+  LogicalKeyboardKey.numpadEnter,
+  LogicalKeyboardKey.space,
+  LogicalKeyboardKey.select,
+];
+
+class GcSeekBar extends StatefulWidget {
+  const GcSeekBar({super.key, required this.controller});
+  final GcSeekController controller;
 
   @override
   State<GcSeekBar> createState() => _SeekBarState();
 }
 
 class _SeekBarState extends State<GcSeekBar> {
-  final _focus = FocusNode();
-  LogicalKeyboardKey? _held;
-  Duration? _preview;
-  Duration? _pending;
-  Timer? _feedback;
-
-  Duration _clamp(Duration value) => value.isNegative
-      ? Duration.zero
-      : value > widget.total
-      ? widget.total
-      : value;
-
-  Duration get _position => _clamp(widget.position);
-
-  // Several short presses may arrive before even the first player sample.
-  // Continue from the last request until confirmed or the feedback expires.
-  Duration _next(bool forward) {
-    final start = (_held == null ? null : _preview) ?? _pending ?? _position;
-    return _clamp(forward ? start + widget.step : start - widget.step);
-  }
+  GcSeekController get _seek => widget.controller;
 
   void _commit(Duration target) {
-    _focus.requestFocus();
-    if (target == (_pending ?? _position)) return _cancel();
-    setState(() {
-      _held = null;
-      _preview = null;
-      _pending = target;
-    });
-    _feedback?.cancel();
-    _feedback = Timer(seekFeedback, () => setState(() => _pending = null));
-    widget.onSeek(target);
-  }
-
-  void _cancel() {
-    _held = null;
-    if (_preview != null) setState(() => _preview = null);
+    if (!_seek._enabled) return;
+    _seek.focus.requestFocus();
+    _seek._commit(target);
   }
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
@@ -72,44 +248,19 @@ class _SeekBarState extends State<GcSeekBar> {
     if (!forward && key != LogicalKeyboardKey.arrowLeft) {
       return KeyEventResult.ignored;
     }
-    // Commit once on release so a held D-pad does not flood the player.
-    if (event is KeyUpEvent) {
-      if (key == _held) {
-        _held = null;
-        if (_preview case final target?) _commit(target);
-      }
-    } else if (event is KeyDownEvent || key == _held) {
-      final target = _next(forward);
-      _held = key;
-      setState(() => _preview = target);
-    }
+    event.seek(_seek, forward);
     return KeyEventResult.handled;
   }
 
   @override
-  void didUpdateWidget(GcSeekBar oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.total != oldWidget.total) {
-      _held = null;
-      _preview = null;
-      _pending = null;
-    }
-    if (_pending?.inSeconds == _position.inSeconds) _pending = null;
-    if (_pending == null) _feedback?.cancel();
-  }
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _seek,
+    builder: (context, _) => _timeline(context),
+  );
 
-  @override
-  void dispose() {
-    _feedback?.cancel();
-    _focus.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (widget.total <= Duration.zero || widget.step <= Duration.zero) {
-      return const SizedBox.shrink();
-    }
+  Widget _timeline(BuildContext context) {
+    if (!_seek._enabled) return const SizedBox.shrink();
+    final position = _seek._position;
     final roles = Roles.of(context);
     String clock(Duration time) {
       String pair(int value) =>
@@ -122,22 +273,22 @@ class _SeekBarState extends State<GcSeekBar> {
       return '$prefix:${pair(seconds)}';
     }
 
-    final target = _preview ?? _pending;
-    final total = clock(widget.total);
+    final target = _seek._preview ?? _seek._pending;
+    final total = clock(_seek._total);
     String value(Duration time) => '${clock(time)} of $total';
     final label = roles.seekLabel(context);
-    final up = _next(true), down = _next(false);
+    final up = _seek._next(true), down = _seek._next(false);
     return FocusRing(
       child: Focus(
-        focusNode: _focus,
+        focusNode: _seek.focus,
         onKeyEvent: _key,
         onFocusChange: (focused) {
-          if (!focused) _cancel();
+          if (!focused) _seek.cancel();
         },
         child: Semantics(
           slider: true,
           label: 'Playback position',
-          value: value(_position),
+          value: value(position),
           increasedValue: value(up),
           decreasedValue: value(down),
           onIncrease: () => _commit(up),
@@ -158,7 +309,7 @@ class _SeekBarState extends State<GcSeekBar> {
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
-                        child: Text(clock(_position), style: label),
+                        child: Text(clock(position), style: label),
                       ),
                     ),
                     if (target != null)
@@ -185,41 +336,70 @@ class _SeekBarState extends State<GcSeekBar> {
                   width: double.infinity,
                   child: LayoutBuilder(
                     builder: (context, bounds) {
-                      Duration at(Offset point) =>
-                          _clamp(widget.total * (point.dx / bounds.maxWidth));
+                      Duration at(Offset point) => _seek._clamp(
+                        _seek._total * (point.dx / bounds.maxWidth),
+                      );
                       void preview(Offset point) {
-                        if (_held == null) setState(() => _preview = at(point));
+                        if (!_seek.holding && _seek._pointer != null) {
+                          _seek._previewAt(at(point));
+                        }
                       }
 
                       return MouseRegion(
                         cursor: SystemMouseCursors.click,
-                        onHover: (event) => preview(event.localPosition),
-                        onExit: (_) {
-                          if (_held == null) _cancel();
+                        onHover: (event) {
+                          if (!_seek.holding)
+                            _seek._previewAt(at(event.localPosition));
                         },
-                        child: GestureDetector(
-                          key: const ValueKey('seek-track'),
-                          behavior: HitTestBehavior.opaque,
-                          onTapDown: (event) => preview(event.localPosition),
-                          onTapUp: (event) => _commit(at(event.localPosition)),
-                          onTapCancel: _cancel,
-                          onHorizontalDragStart: (event) =>
-                              preview(event.localPosition),
-                          onHorizontalDragUpdate: (event) =>
-                              preview(event.localPosition),
-                          onHorizontalDragEnd: (_) {
-                            if (_preview case final target?) _commit(target);
+                        onExit: (_) {
+                          if (!_seek.holding && _seek._pointer == null)
+                            _seek.cancel();
+                        },
+                        child: Listener(
+                          onPointerDown: (event) {
+                            if (_seek._pointer != null ||
+                                event.buttons != kPrimaryButton)
+                              return;
+                            _seek.cancel();
+                            _seek._pointer = event.pointer;
                           },
-                          onHorizontalDragCancel: _cancel,
-                          child: CustomPaint(
-                            painter: _SeekTrack(
-                              roles,
-                              _position.inMicroseconds /
-                                  widget.total.inMicroseconds,
-                              target == null
-                                  ? null
-                                  : target.inMicroseconds /
-                                        widget.total.inMicroseconds,
+                          onPointerCancel: (event) {
+                            if (_seek._pointer == event.pointer) _seek.cancel();
+                          },
+                          onPointerUp: (event) {
+                            scheduleMicrotask(() {
+                              if (mounted && _seek._pointer == event.pointer)
+                                _seek.cancel();
+                            });
+                          },
+                          child: GestureDetector(
+                            key: const ValueKey('seek-track'),
+                            behavior: HitTestBehavior.opaque,
+                            onTapDown: (event) => preview(event.localPosition),
+                            onTapUp: (event) {
+                              if (_seek._pointer != null)
+                                _commit(at(event.localPosition));
+                            },
+                            onHorizontalDragStart: (event) =>
+                                preview(event.localPosition),
+                            onHorizontalDragUpdate: (event) =>
+                                preview(event.localPosition),
+                            onHorizontalDragEnd: (_) {
+                              if (_seek._pointer != null &&
+                                  _seek._preview != null) {
+                                _commit(_seek._preview!);
+                              }
+                            },
+                            child: CustomPaint(
+                              painter: _SeekTrack(
+                                roles,
+                                position.inMicroseconds /
+                                    _seek._total.inMicroseconds,
+                                target == null
+                                    ? null
+                                    : target.inMicroseconds /
+                                          _seek._total.inMicroseconds,
+                              ),
                             ),
                           ),
                         ),

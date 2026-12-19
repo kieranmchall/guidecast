@@ -13,6 +13,9 @@ import 'package:flutter/widgets.dart'
         VoidCallback,
         runApp;
 import 'package:navigation_presentation/navigation_presentation.dart';
+import 'package:playback_presentation/playback_presentation.dart'
+    show PlaybackMediaScope;
+import 'package:player_mpv/media_controls.dart';
 
 import 'account.dart';
 import 'guidecast.dart';
@@ -27,15 +30,18 @@ void main() {
     final folder = Directory('$home/Library/Application Support/Guidecast');
     final host = AccountHost(folder);
     runApp(
-      GcApp(
-        home: GuidecastRoot(
-          signIn: host.signIn,
-          editor: host.editor,
-          onClose: host.close,
-          openSession: () => GuidecastSession(
-            host.activePolicy,
-            account: host.account,
-            databasePath: '${folder.path}/${host.libraryId}.sqlite',
+      PlaybackMediaScope(
+        connect: connectMediaControls,
+        child: GcApp(
+          home: GuidecastRoot(
+            signIn: host.signIn,
+            editor: host.editor,
+            onClose: host.close,
+            openSession: () => GuidecastSession(
+              host.activePolicy,
+              account: host.account,
+              databasePath: '${folder.path}/${host.libraryId}.sqlite',
+            ),
           ),
         ),
       ),

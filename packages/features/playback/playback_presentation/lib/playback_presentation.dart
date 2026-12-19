@@ -3,32 +3,39 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart'
-    show BuildContext, FocusNode, State, StatefulWidget, ValueKey, Widget;
+    show
+        BuildContext,
+        FocusNode,
+        State,
+        StatefulWidget,
+        StatelessWidget,
+        ValueKey,
+        Widget;
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder, BlocConsumer;
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 
 part 'overlay.dart';
 part 'next_episode.dart';
+part 'media_controls.dart';
 
 String _displayError(VideoProblem problem) =>
     'Video output failed (${problem.code}). Retry playback or exit.';
 
 sealed class _PlayerCommand {}
 
-enum _Control implements _PlayerCommand {
-  play,
-  advance,
-  startOver,
-  toggle,
-  rewind,
-  forward,
-}
+enum _Control implements _PlayerCommand { play, advance, startOver }
 
 final class _Seek implements _PlayerCommand {
-  _Seek(this.target, this.generation);
+  _Seek(this.target, this.owner);
   final Duration target;
-  final int? generation;
+  final Object owner;
+}
+
+final class _Playback implements _PlayerCommand {
+  _Playback(this.paused, this.owner);
+  final bool? paused;
+  final Object owner;
 }
 
 const _opening = (
@@ -41,8 +48,13 @@ const _opening = (
 );
 
 final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
-  _OnDemandPlayer(this.watch, this.item, this.allowed, this._restart)
-    : _session = watch.episodes.session,
+  _OnDemandPlayer(
+    this.watch,
+    this.item,
+    this.allowed,
+    this._restart,
+    this._media,
+  ) : _session = watch.episodes.session,
       super(_opening) {
     on<OnDemandProgress>((progress, emit) {
       // A host stop can precede the database notification, or the relock
@@ -51,7 +63,10 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
           !_revoked &&
           progress.phase != OnDemandPhase.cancelled)
         return;
-      if (!_revoked || progress.phase == OnDemandPhase.denied) emit(progress);
+      if (!_revoked || progress.phase == OnDemandPhase.denied) {
+        _syncControls(progress);
+        emit(progress);
+      }
     });
     on<_PlayerCommand>((event, emit) {
       if (!_validate()) return;
@@ -67,6 +82,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
               if (next == null || !currentSession) return;
               item = next;
             }
+            _releaseControls();
             _subscription?.cancel();
             emit(_opening);
             final restart =
@@ -81,19 +97,24 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
               allowed,
             );
             _session = watch.episodes.session;
-            _subscription = stream.listen((value) {
-              if (!isClosed) add(value);
-            });
-          case _Control.toggle:
-            watch.toggle(current);
-          case _Seek(:final target, :final generation):
-            if (generation == current.information?.generation)
-              watch.seek(current, target);
-          case _Control.rewind:
-          case _Control.forward:
-            watch.jump(current, event == _Control.forward);
+            final session = _session;
+            _subscription = stream.listen(
+              (value) {
+                if (!isClosed && session == _session) add(value);
+              },
+              onDone: () {
+                if (!isClosed && session == _session && !currentSession) {
+                  _releaseControls();
+                }
+              },
+            );
+          case _Playback(:final paused, :final owner):
+            if (owner == _owner) watch.toggle(current, paused: paused);
+          case _Seek(:final target, :final owner):
+            if (owner == _owner) watch.seek(current, target);
         }
       } catch (_) {
+        _releaseControls();
         watch.stop();
         emit((
           phase: OnDemandPhase.failed,
@@ -106,6 +127,67 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
       }
     });
     _access = watch.accessChanges.listen((_) => _validate());
+  }
+
+  final MediaControlsFactory? _media;
+  MediaControls? _binding;
+  Object? _owner;
+  int? _generation;
+  GcSeekController? _timeline;
+
+  void _releaseControls() {
+    if (_owner == null) return;
+    _owner = null;
+    _generation = null;
+    _binding?.close();
+    _binding = null;
+    _timeline?.dispose();
+    _timeline = null;
+  }
+
+  void _syncControls(OnDemandProgress progress) {
+    final phase = progress.phase;
+    if (phase != OnDemandPhase.playing && phase != OnDemandPhase.paused) {
+      _releaseControls();
+      return;
+    }
+    final generation = progress.information?.generation;
+    if (generation != _generation) _releaseControls();
+    if (_owner == null) {
+      if (!_validate()) return;
+      _generation = generation;
+      final owner = _owner = Object();
+      final timeline = _timeline = GcSeekController(
+        step: WatchOnDemand.skip,
+        onSeek: (target) {
+          if (owner == _owner && !isClosed) add(_Seek(target, owner));
+        },
+      );
+      // A late platform callback must fail closed, even when a replacement
+      // episode happens to have the same duration, track IDs or title.
+      bool active() => owner == _owner && _validate();
+      _binding = _media?.call((
+        playback: (paused) {
+          if (active()) add(_Playback(paused, owner));
+        },
+        skip: (forward) {
+          if (active()) timeline.tap(forward);
+        },
+        seek: (forward, pressed) {
+          if (!active()) return;
+          if (pressed) {
+            timeline.begin(GcSeekSource.system, forward);
+          } else {
+            timeline.end(GcSeekSource.system, forward);
+          }
+        },
+      ));
+    }
+    _timeline!.report(
+      position: progress.position,
+      total: progress.seekLimit ?? Duration.zero,
+    );
+    _binding?.update(phase == OnDemandPhase.paused, progress.seekLimit != null);
   }
 
   late final StreamSubscription<void> _access;
@@ -121,6 +203,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
       // An unreadable selection cannot grant access.
     }
     _revoked = true;
+    _releaseControls();
     _pending = null;
     if (currentSession) watch.stop();
     add((
@@ -150,6 +233,7 @@ final class _OnDemandPlayer extends Bloc<Object, OnDemandProgress> {
   StreamSubscription<OnDemandProgress>? _subscription;
   @override
   Future<void> close() async {
+    _releaseControls();
     unawaited(_access.cancel());
     _subscription?.cancel();
     if (currentSession) watch.stop();
@@ -195,7 +279,8 @@ Future<void> showOnDemand(
   bool restart = false,
   EpisodeSequence? episodes,
 }) async {
-  final player = _OnDemandPlayer(watch, item, allowed, restart);
+  final media = context.findAncestorWidgetOfExactType<PlaybackMediaScope>();
+  final player = _OnDemandPlayer(watch, item, allowed, restart, media?.connect);
   final aspect = PlaybackAspect();
   try {
     player.add(_Control.play);
@@ -244,19 +329,20 @@ Future<void> showOnDemand(
                     item.episode == null ? 'Movie ended.' : 'Episode ended.',
                   _ => null,
                 };
-          final limit = progress.seekLimit;
-          final generation = progress.information?.generation;
+          final timeline = progress.seekLimit == null ? null : player._timeline;
+          final owner = player._owner;
+          void playback(bool? paused) {
+            if (owner != null && !player.isClosed)
+              player.add(_Playback(paused, owner));
+          }
+
           return AspectPlayback(
+            playback: message == null ? playback : null,
+            systemMedia: player._binding != null,
             aspect: aspect,
-            timeline: limit == null
+            timeline: timeline == null
                 ? null
-                : GcSeekBar(
-                    key: ValueKey(generation),
-                    position: progress.position,
-                    total: limit,
-                    step: WatchOnDemand.skip,
-                    onSeek: (target) => player.add(_Seek(target, generation)),
-                  ),
+                : GcSeekBar(key: ValueKey(owner), controller: timeline),
             surface: surface,
             exit: close,
             message: message,
@@ -284,17 +370,16 @@ Future<void> showOnDemand(
                   key: const ValueKey('pause-playback'),
                   label: phase == OnDemandPhase.paused ? 'Resume' : 'Pause',
                   focusNode: primary,
-                  onPressed: () => player.add(_Control.toggle),
+                  onPressed: () => playback(null),
                 ),
-                if (limit != null) ...[
-                  GcButton(
-                    label: 'Back 10 seconds',
-                    onPressed: () => player.add(_Control.rewind),
-                  ),
-                  GcButton(
-                    label: 'Forward 10 seconds',
-                    onPressed: () => player.add(_Control.forward),
-                  ),
+                if (timeline != null) ...[
+                  for (final forward in [false, true])
+                    GcSeekButton(
+                      key: ValueKey((owner, forward)),
+                      label: forward ? 'Forward 10 seconds' : 'Back 10 seconds',
+                      controller: timeline,
+                      forward: forward,
+                    ),
                 ],
               ],
             ],

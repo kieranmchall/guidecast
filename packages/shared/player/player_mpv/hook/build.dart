@@ -9,10 +9,19 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
   await CBuilder.library(
     name: 'guidecast_mpv',
     assetName: 'src/engine.dart',
-    sources: ['src/bridge.c', if (os == OS.macOS) 'src/presentation.m'],
+    sources: [
+      'src/bridge.c',
+      if (os == OS.macOS) ...['src/presentation.m', 'src/media_controls.m'],
+    ],
     includes: ['src'],
     frameworks: [
-      if (os == OS.macOS) ...['AppKit', 'CoreVideo', 'OpenGL', 'IOSurface'],
+      if (os == OS.macOS) ...[
+        'AppKit',
+        'CoreVideo',
+        'OpenGL',
+        'IOSurface',
+        'MediaPlayer',
+      ],
     ],
     flags: [
       if (os == OS.macOS) ...[
