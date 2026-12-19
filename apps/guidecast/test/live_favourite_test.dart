@@ -17,6 +17,100 @@ void main() {
   setUpAll(loadHomeFonts);
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    for (final hidden in [false, true]) {
+      testWidgets(
+        '$platform the final favourite keeps a reachable preview, hidden=$hidden',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = tv
+              ? const Size(1280, 720)
+              : const Size(1024, 768);
+          addTearDown(tester.view.reset);
+          final home = Directory.systemTemp.createTempSync('hidden-favourite-');
+          addTearDown(() => home.deleteSync(recursive: true));
+          final db = openLocalDatabase('${home.path}/library.sqlite');
+          const live = LibraryKind.live;
+          final group = LibraryKey(live, 'g'), channel = LibraryKey(live, '1');
+          for (final kind in LibraryKind.values) {
+            db.beginSection(kind)
+              ..stage([
+                GroupRow('g', 'News'),
+                if (kind == live)
+                  ListingRow('1', 'Coast TV', groups: ['g'], guideId: 'a'),
+              ])
+              ..commit(success: homeDate);
+          }
+          db.save(channel, enabled: true);
+          if (hidden) db.changeGroup(group, GroupChange.hide);
+          final player = await mountHome(
+            tester,
+            tv,
+            db,
+            FakeNetworkTransport((_, _) => throw NetworkFailure.offline),
+          );
+          Future<void> tap(String label) async {
+            await tester.tap(find.text(label).hitTestable().first);
+            await tester.pumpAndSettle();
+          }
+
+          Future<void> press(LogicalKeyboardKey key) async {
+            await tester.sendKeyEvent(key);
+            await tester.pumpAndSettle();
+          }
+
+          final choose = tv
+              ? LogicalKeyboardKey.select
+              : LogicalKeyboardKey.enter;
+          await tap('Live TV');
+          await tap('Favourites');
+          await tap('Coastal news');
+          await tap('Coastal news');
+          await press(choose);
+          await tap('Remove from favourites');
+          expect(db.containsListing(channel), !hidden);
+          expect(player.commands, ['open']);
+          expect(find.text('Add to favourites').hitTestable(), findsOneWidget);
+          await tap('Add to favourites');
+          expect(db.isSaved(channel), isTrue);
+          expect(db.containsListing(channel), isTrue);
+          await tap('Remove from favourites');
+          expect(db.isSaved(channel), isFalse);
+          expect(player.commands, ['open']);
+          await tap('Channel down');
+          await tester.pump(ChannelSwitching.settle);
+          await tester.pumpAndSettle();
+          expect(player.commands, ['open']);
+          await press(LogicalKeyboardKey.escape);
+          await press(LogicalKeyboardKey.escape);
+          expect(find.text('Synthetic picture'), findsOneWidget);
+          expect(find.text('Expand live preview'), findsOneWidget);
+          final grid = tester.widget<GcTimeline>(find.byType(GcTimeline));
+          expect(grid.focusNode.hasPrimaryFocus, isTrue);
+          final evidence = Platform.environment['GUIDECAST_EVIDENCE'];
+          if (hidden && evidence != null) {
+            final shot = captureImage(tester.element(find.byType(GcApp)));
+            await tester.runAsync(() async {
+              final image = await shot;
+              final bytes = (await image.toByteData())!.buffer.asUint8List();
+              image.dispose();
+              await File('$evidence/$platform-empty.rgba').writeAsBytes(bytes);
+            });
+          }
+          await press(choose);
+          await press(choose);
+          await tap('Exit playback');
+          expect(find.text('Synthetic picture'), findsOneWidget);
+          expect(player.commands, ['open']);
+          db.setProtected(group, enabled: true);
+          await tester.pumpAndSettle();
+          expect(player.commands, ['open', 'stop']);
+          expect(find.text('Synthetic picture'), findsNothing);
+          expect(find.text('Coast TV'), findsNothing);
+          await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Done')));
+          await tester.pumpAndSettle();
+        },
+      );
+    }
     testWidgets(
       '$platform Live TV favourites follow the tune, retain focus and persist',
       (tester) async {
