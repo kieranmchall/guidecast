@@ -800,7 +800,8 @@ void main() {
         await tester.pumpAndSettle();
         await tester.scrollUntilVisible(
           find.text('Movie 440'),
-          420,
+          // A wider grid has taller posters. Page by the visible area.
+          tester.getSize(find.byType(GcCollection)).height * .75,
           maxScrolls: 90,
           scrollable: find
               .descendant(

@@ -128,6 +128,17 @@ class Roles extends ThemeExtension<Roles> {
   double get dialogLimit => _dialogLimit;
   double get pageMargin => tv ? _wide : _large;
   double get target => tv ? _jumbo : _wide;
+
+  // Fit short rails in grid steps. Tighten the gaps before scrolling,
+  // but keep at least a desktop-sized hit target for every action.
+  ({double height, double gap}) railButtons(double height, int count) {
+    if (count <= browse.step) return (height: target, gap: controlGap);
+    final gaps = count - browse.step;
+    final gap = height < count * _wide + gaps * controlGap ? _unit : controlGap;
+    final units = ((height - gap * gaps) / count / _unit).floor();
+    return (height: (units * _unit).clamp(_wide, target), gap: gap);
+  }
+
   double get sectionGap => _section;
   double get controlGap => _small;
   double get cardGap => _regular;
