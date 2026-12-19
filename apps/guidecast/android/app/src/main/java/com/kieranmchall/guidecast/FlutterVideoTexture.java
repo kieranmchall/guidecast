@@ -29,6 +29,10 @@ final class FlutterVideoTexture implements VideoOutput.Producer<Surface> {
         });
     }
 
+    void resize(int width, int height) {
+        producer.setSize(width, height);
+    }
+
     public Surface surface() {
         Surface current = producer.getSurface();
         return current != null && current.isValid() ? current : null;

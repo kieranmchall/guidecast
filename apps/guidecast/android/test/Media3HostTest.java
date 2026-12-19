@@ -7,6 +7,8 @@ import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
+import io.flutter.view.TextureRegistry;
+import io.flutter.view.TextureRegistry.SurfaceProducer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -16,12 +18,53 @@ import static com.kieranmchall.guidecast.PlaybackFocus.Result.*;
 public final class Media3HostTest extends MethodChannel implements PlaybackFocus.Platform {
     private final Context context = new Context();
     private final List<Object> events = new ArrayList<>();
-    private final Media3Host host = Media3Host.playback(this, this, context, grant -> {
-        if (grant.activeId() <= 0) throw new AssertionError();
+    private final Media3Host host = Media3Host.playback(this, this, context, lifecycle -> {
+        check(lifecycle == TextureRegistry.SurfaceLifecycle.resetInBackground);
         this.targets++;
         if (this.broken) throw new IllegalStateException("private-marker");
-        return new Surface();
+        return this.texture = new Texture(this.targets);
     });
+    private Texture texture;
+    private boolean configureFails, releaseFails, abandonFails;
+
+    private final class Texture implements SurfaceProducer {
+        final long id;
+        Surface surface;
+        Callback callback;
+        boolean resizeFails, cycle, inside;
+        int width, height, sizes, closed, gets;
+        ExoPlayer engine;
+
+        Texture(long id) { this.id = id; }
+        public long id() { return id; }
+        public void setSize(int width, int height) {
+            check(closed == 0);
+            if (configureFails || resizeFails) throw new IllegalStateException("private-marker");
+            if (cycle) cleanup();
+            sizes++;
+            this.width = width;
+            this.height = height;
+            surface = new Surface();
+            if (cycle) callback.onSurfaceAvailable();
+        }
+        public void setCallback(Callback callback) { this.callback = callback; }
+        public Surface getSurface() {
+            check(closed == 0);
+            gets++;
+            return surface;
+        }
+        void cleanup() {
+            inside = true;
+            callback.onSurfaceCleanup();
+            inside = false;
+        }
+        public void release() {
+            check(!inside && callback == null && closed++ == 0);
+            if (engine != null) check(engine.calls.contains("release"));
+            if (releaseFails) throw new IllegalStateException("private-marker");
+        }
+    }
+
     private Runnable interrupt;
     private boolean deny, broken;
     private int targets, releases;
@@ -40,7 +83,10 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
         return deny ? DENIED : GRANTED;
     }
 
-    @Override public void abandon() { releases++; }
+    @Override public void abandon() {
+        releases++;
+        if (abandonFails) throw new IllegalStateException("private-marker");
+    }
 
     private static Object send(Media3Host host, String method, Object args) {
         List<Object> replies = new ArrayList<>();
@@ -126,7 +172,7 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
         command("TVM-SEQUENTIAL", "seek", 8, 1);
         check(send(host, "stop", List.of(8)).equals(Arrays.asList("ACCEPTED", "CLEAN", null)));
         command("TVM-CLOSED", "stop", 8);
-        check(releases == 2);
+        check(releases == 2 && texture.closed == 1);
     }
 
     private void lifecycle(int action) {
@@ -141,7 +187,7 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
         }
         host.setForeground(true);
         player.transition(Player.STATE_ENDED);
-        check(player.calls.contains("release") && releases == 1);
+        check(player.calls.contains("release") && releases == 1 && texture.closed == 1);
         check(context.getMainLooper().isEmpty());
         if (action == 2) check(send(host, "play", List.of(1)).equals("unhandled"));
         else command("TVM-CLOSED", "play", 1);
@@ -165,7 +211,7 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
         if (action == 3) host.setForeground(false);
         if (action == 4) host.detach();
         context.getMainLooper().remove().run();
-        check(releases == 1 && context.getMainLooper().isEmpty());
+        check(releases == 1 && texture.closed == 1 && context.getMainLooper().isEmpty());
         if (action == 0) check(events.equals(List.of(List.of("terminal",
                 Arrays.asList(9L, null, null, "CLEAN")))));
         else if (action == 1) check(events.equals(List.of(List.of("terminal",
@@ -174,9 +220,140 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
         else check(events.equals(List.of(List.of("lost", 9L))));
     }
 
+    private ExoPlayer openTexture() {
+        acquire(1);
+        command("ACCEPTED", "start", 1, "mp4", 65536);
+        ExoPlayer player = texture.engine = ExoPlayer.current;
+        check(player.surface == texture.surface && texture.gets == 1);
+        check(texture.width == 1 && texture.height == 1 && targets == 1);
+        return player;
+    }
+
+    private void continuity() {
+        ExoPlayer player = openTexture();
+        Texture original = texture;
+        SurfaceProducer.Callback callbacks = texture.callback;
+        player.transition(Player.STATE_READY);
+        player.resize(0, 0);
+        check(texture.sizes == 1);
+        for (int[] size : new int[][] {{720, 576}, {1280, 720}, {1920, 1080}, {3840, 2160}}) {
+            Surface old = player.surface;
+            player.resize(size[0], size[1]);
+            check(texture.width == size[0] && texture.height == size[1]);
+            check(player.surface != old && player.surface == texture.surface);
+            check(player.intent && ExoPlayer.current == player && targets == 1);
+            int sizes = texture.sizes;
+            player.resize(size[0], size[1]);
+            check(texture.sizes == sizes);
+        }
+        int sizes = texture.sizes;
+        texture.cleanup();
+        texture.surface = new Surface();
+        callbacks.onSurfaceAvailable();
+        check(player.surface == texture.surface && !player.intent && sizes == texture.sizes);
+        command("ACCEPTED", "play", 1);
+        command("ACCEPTED", "seek", 1, 3500);
+        texture.cleanup();
+        check(!player.intent && player.surface == null);
+        command("TVM-NOSURFACE", "play", 1);
+        int gets = texture.gets;
+        player.resize(1080, 1920);
+        check(texture.gets == gets && texture.width == 3840);
+        callbacks.onSurfaceAvailable();
+        check(player.surface == original.surface && texture.width == 1080 && !player.intent);
+        command("ACCEPTED", "play", 1);
+        texture.cycle = true;
+        player.resize(4096, 2160);
+        check(!player.intent && player.surface == texture.surface && player.position == 3500);
+        check(original == texture && targets == 1 && java.util.Collections.frequency(player.calls, "prepare") == 1);
+        acquire(2);
+        check(original.closed == 1);
+        command("ACCEPTED", "start", 2, "ts", -1);
+        callbacks.onSurfaceCleanup();
+        callbacks.onSurfaceAvailable();
+        player.resize(1280, 720);
+        check(ExoPlayer.current.intent && ExoPlayer.current.surface == texture.surface);
+        check(events.isEmpty() && original.closed == 1 && texture.closed == 0);
+        host.detach();
+        check(texture.closed == 1 && releases == 2);
+    }
+
+    private void surfaceFailure(int code) {
+        ExoPlayer player = openTexture();
+        player.transition(Player.STATE_READY);
+        SurfaceProducer.Callback callbacks = texture.callback;
+        switch (code) {
+            case 73 -> {
+                player.detachTimeout = true;
+                texture.cleanup();
+            }
+            case 74 -> player.resize(Integer.MAX_VALUE, Integer.MAX_VALUE);
+            case 75 -> {
+                texture.resizeFails = true;
+                player.resize(1280, 720);
+            }
+            case 76 -> {
+                texture.cleanup();
+                texture.surface.valid = false;
+                callbacks.onSurfaceAvailable();
+            }
+            case 77 -> {
+                texture.cleanup();
+                ExoPlayer.fail = "surface";
+                callbacks.onSurfaceAvailable();
+            }
+            case 78, 79 -> {
+                ExoPlayer.fail = code == 78 ? "pause" : "surface";
+                texture.cleanup();
+            }
+        }
+        ExoPlayer.fail = null;
+        command("PENDING", "status", 1);
+        check(releases == 0 && texture.closed == 0 && events.isEmpty());
+        callbacks.onSurfaceAvailable();
+        player.transition(Player.STATE_ENDED);
+        context.getMainLooper().remove().run();
+        check(texture.closed == 1 && releases == 1 && context.getMainLooper().isEmpty());
+        check(events.equals(List.of(List.of("terminal", Arrays.asList(1L, "TVR" + code, null, "CLEAN")))));
+    }
+
+    private void cleanupFailure(boolean playerFails, boolean focusFails, String expected) {
+        ExoPlayer player = openTexture();
+        releaseFails = true;
+        player.releaseFails = playerFails;
+        abandonFails = focusFails;
+        player.resize(4096, 4096);
+        context.getMainLooper().remove().run();
+        check(events.equals(List.of(List.of("terminal", Arrays.asList(1L, "TVP74", null, expected)))));
+        check(texture.closed == 1 && releases == 1);
+        check(send(host, "acquire", 2).equals("CLEANUP_FAILED"));
+    }
+
+    private void startupFailure() {
+        acquire(1);
+        configureFails = true;
+        check(send(host, "start", List.of(1, "mkv", 9)).equals(
+                Arrays.asList("TVM-TEXTURE", "CLEAN", null)));
+        check(texture.closed == 1 && releases == 1);
+        configureFails = false;
+        acquire(2);
+        ExoPlayer.fail = "prepare";
+        check(send(host, "start", List.of(2, "mkv", 9)).equals(
+                Arrays.asList("TVM-PREPARE", "CLEAN", null)));
+        ExoPlayer.fail = null;
+        check(texture.closed == 1 && releases == 2 && ExoPlayer.current.calls.contains("release"));
+    }
+
     public static void main(String[] args) {
         new Media3HostTest().denial();
         new Media3HostTest().controls();
+        new Media3HostTest().continuity();
+        new Media3HostTest().startupFailure();
+        for (int code = 73; code <= 79; code++) new Media3HostTest().surfaceFailure(code);
+        new Media3HostTest().cleanupFailure(false, false, "TEXTURE");
+        new Media3HostTest().cleanupFailure(true, false, "PLAYER_TEXTURE");
+        new Media3HostTest().cleanupFailure(false, true, "PLATFORM_TEXTURE");
+        new Media3HostTest().cleanupFailure(true, true, "ALL");
         for (int i = 0; i < 4; i++) new Media3HostTest().lifecycle(i);
         for (int i = 0; i < 5; i++) new Media3HostTest().terminal(i);
         System.out.println("Media3 command gating, cleanup and redacted channel events passed.");

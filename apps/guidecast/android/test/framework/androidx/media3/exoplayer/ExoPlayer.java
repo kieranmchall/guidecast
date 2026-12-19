@@ -5,6 +5,7 @@ import android.view.Surface;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
 import androidx.media3.exoplayer.source.MediaSource;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.ArrayList;
@@ -33,7 +34,7 @@ public final class ExoPlayer implements Player {
 
     public final MediaSource.Factory source;
     public final List<String> calls = new ArrayList<>();
-    public Listener listener;
+    public Listener listener, video;
     public boolean intent, seekable = true, command = true, releaseFails;
     public long duration = 12000, position;
     public int state = STATE_IDLE;
@@ -48,7 +49,14 @@ public final class ExoPlayer implements Player {
         calls.add(step);
         if (step.equals(fail)) throw new IllegalStateException("private-marker");
     }
-    public void addListener(Listener value) { call("listen"); listener = value; }
+    public void addListener(Listener value) {
+        call("listen");
+        if (listener == null) listener = value;
+        else video = value;
+    }
+    public void resize(int width, int height) {
+        video.onVideoSizeChanged(new VideoSize(width, height));
+    }
     public void setPlayWhenReady(boolean value) { call("intent"); intent = value; }
     public void setVideoSurface(Surface value) {
         call("surface");

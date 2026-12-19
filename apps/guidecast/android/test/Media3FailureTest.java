@@ -165,6 +165,24 @@ public final class Media3FailureTest {
         }
         check(new Trial().fail(4001, new ExoTimeoutException(
                 ExoTimeoutException.TIMEOUT_OPERATION_DETACH_SURFACE)).code().equals("TVP41"));
+        Map<Media3Failure.Cause, String> output = Map.of(
+                Media3Failure.Cause.VIDEO_SIZE_INVALID, "74",
+                Media3Failure.Cause.TEXTURE_RESIZE_FAILED, "75",
+                Media3Failure.Cause.SURFACE_UNAVAILABLE, "76",
+                Media3Failure.Cause.SURFACE_REBIND_FAILED, "77",
+                Media3Failure.Cause.SURFACE_PAUSE_FAILED, "78",
+                Media3Failure.Cause.SURFACE_DETACH_FAILED, "79");
+        for (var item : output.entrySet()) {
+            for (boolean ready : new boolean[] {false, true}) {
+                Trial trial = new Trial();
+                if (ready) trial.listener.onPlaybackStateChanged(Player.STATE_READY);
+                trial.listener.fail(item.getKey(), null);
+                trial.queued.run();
+                Media3Failure failure = trial.reports.get(0);
+                check(failure.code().equals((ready ? "TVR" : "TVP") + item.getValue()));
+                check(seen.add(failure.code()));
+            }
+        }
         check(seen.size() == (Media3Failure.Cause.values().length - 1) * 2);
         check(new Trial().fail(3002, null).code().equals("TVP32"));
         check(new Trial().fail(4001, null).code().equals("TVP41"));

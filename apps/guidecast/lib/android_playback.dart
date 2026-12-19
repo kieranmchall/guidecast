@@ -369,15 +369,30 @@ enum AndroidMediaCleanup {
   clean('CLEAN'),
   player('PLAYER'),
   platform('PLATFORM'),
-  both('BOTH');
+  both('BOTH'),
+  texture('TEXTURE'),
+  playerTexture('PLAYER_TEXTURE'),
+  platformTexture('PLATFORM_TEXTURE'),
+  all('ALL');
 
   const AndroidMediaCleanup(this._wire);
   final String _wire;
 
   String? get playerCode =>
-      this == player || this == both ? 'TVM-RELEASE' : null;
+      this == player || this == both || this == playerTexture || this == all
+      ? 'TVM-RELEASE'
+      : null;
   String? get focusCode =>
-      this == platform || this == both ? 'TVM-ABANDON' : null;
+      this == platform || this == both || this == platformTexture || this == all
+      ? 'TVM-ABANDON'
+      : null;
+  String? get textureCode =>
+      this == texture ||
+          this == playerTexture ||
+          this == platformTexture ||
+          this == all
+      ? 'TVM-TEXTURE-RELEASE'
+      : null;
 
   static AndroidMediaCleanup? _decode(Object? raw) {
     for (final value in values) {
@@ -402,6 +417,7 @@ enum AndroidMediaResult {
   sequential('TVM-SEQUENTIAL'),
   detached('TVM-NOSURFACE'),
   target('TVM-TARGET', fatal: true),
+  configure('TVM-TEXTURE', fatal: true),
   source('TVM-FACTORY', fatal: true),
   engine('TVM-ENGINE', fatal: true),
   surface('TVM-SURFACE', fatal: true),
@@ -429,6 +445,7 @@ enum AndroidMediaResult {
     sequential => !released && method == 'seek',
     detached => !released && method == 'play',
     target ||
+    configure ||
     source ||
     engine ||
     surface ||
@@ -531,7 +548,7 @@ final class AndroidMediaEnd {
   };
 
   static final _failure = RegExp(
-    r'^TV[PR](0[1-9]|1[0-9]|2[0-8]|3[1-4]|4[1-6]|5[1-4]|6[0-8]|7[1-3]|99)$',
+    r'^TV[PR](0[1-9]|1[0-9]|2[0-8]|3[1-4]|4[1-6]|5[1-4]|6[0-8]|7[1-9]|99)$',
   );
 
   static AndroidMediaEnd _decode(Object? raw) {

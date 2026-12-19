@@ -2,14 +2,13 @@ package com.kieranmchall.guidecast;
 
 import android.content.Context;
 import android.os.Handler;
-import android.view.Surface;
 import androidx.media3.common.util.UnstableApi;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
+import io.flutter.view.TextureRegistry;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
-import java.util.function.Function;
 
 /** One platform-thread channel per engine. Only the host may supply a video target. */
 @UnstableApi
@@ -17,7 +16,7 @@ final class Media3Host implements MethodChannel.MethodCallHandler {
     private final PlaybackFocus focus;
     private final MethodChannel channel;
     private final Context context;
-    private final Function<PlaybackFocus.Grant, Surface> target;
+    private final TextureRegistry registry;
     private Attempt current;
     private long lastRequest;
     private boolean detached;
@@ -28,16 +27,16 @@ final class Media3Host implements MethodChannel.MethodCallHandler {
     }
 
     static Media3Host playback(PlaybackFocus.Platform platform, MethodChannel channel,
-                               Context context, Function<PlaybackFocus.Grant, Surface> target) {
+                               Context context, TextureRegistry registry) {
         return new Media3Host(platform, channel, Objects.requireNonNull(context),
-                Objects.requireNonNull(target));
+                Objects.requireNonNull(registry));
     }
 
     private Media3Host(PlaybackFocus.Platform platform, MethodChannel channel,
-                       Context context, Function<PlaybackFocus.Grant, Surface> target) {
+                       Context context, TextureRegistry registry) {
         this.context = context;
         this.channel = channel;
-        this.target = target;
+        this.registry = registry;
         focus = new PlaybackFocus(platform, id -> {
             current = null;
             notifyDart("lost", id);
@@ -87,7 +86,7 @@ final class Media3Host implements MethodChannel.MethodCallHandler {
             if ("acquire".equals(call.method)) {
                 // AudioFocusLease assigns increasing IDs across accounts. A
                 // replayed start or stop must never target a recycled number.
-                if (target != null && id <= lastRequest) {
+                if (registry != null && id <= lastRequest) {
                     result.success(PlaybackFocus.Result.NATIVE_FAILURE.name());
                     return;
                 }
@@ -102,7 +101,7 @@ final class Media3Host implements MethodChannel.MethodCallHandler {
             }
             return;
         }
-        if (target == null) {
+        if (registry == null) {
             result.notImplemented();
             return;
         }
@@ -175,14 +174,7 @@ final class Media3Host implements MethodChannel.MethodCallHandler {
             return response(refusal.cause.code, null, null);
         }
         current = attempt;
-        Surface surface;
-        try {
-            surface = target.apply(grant);
-        } catch (RuntimeException failure) {
-            if (current == attempt) current = null;
-            return response("TVM-TARGET", grant.finish(), null);
-        }
-        return reply(attempt.session.start(context, surface));
+        return reply(attempt.session.startTexture(context, registry));
     }
 
     private List<?> reply(Media3Session.Reply reply) {

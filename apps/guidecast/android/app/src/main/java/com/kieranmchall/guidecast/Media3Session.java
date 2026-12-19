@@ -6,6 +6,7 @@ import android.view.Surface;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
@@ -14,13 +15,14 @@ import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import io.flutter.plugin.common.MethodChannel;
+import io.flutter.view.TextureRegistry;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
  * One platform-thread session. The setup host registers no start command.
- * The caller owns the texture, the foreground grant owns this session.
+ * One foreground grant owns the player and its optional Flutter texture.
  */
 @UnstableApi
 final class Media3Session {
@@ -45,6 +47,7 @@ final class Media3Session {
         INVALID_POSITION("TVM-POSITION"), NOT_SEEKABLE("TVM-UNSEEKABLE"),
         SEQUENTIAL("TVM-SEQUENTIAL"), NOT_STARTED("TVM-NOTSTARTED"),
         NO_SURFACE("TVM-NOSURFACE"), INVALID_SURFACE("TVM-INVALIDSURFACE"),
+        TARGET_FAILED("TVM-TARGET"), CONFIGURE_FAILED("TVM-TEXTURE"),
         STATUS_FAILED("TVM-STATUS");
 
         final String code;
@@ -66,6 +69,7 @@ final class Media3Session {
     private ExoPlayer player;
     private Media3Failure.Listener listener;
     private boolean closed, attached;
+    private Output output;
 
     Media3Session(ControlledMedia scope, PlaybackFocus.Grant grant, Format format, long length,
                   Consumer<Media3Failure> failure, Consumer<PlaybackFocus.Cleanup> ended)
@@ -77,7 +81,7 @@ final class Media3Session {
         this.failure = Objects.requireNonNull(failure);
         this.ended = Objects.requireNonNull(ended);
         boolean missing = grant == null || grant.activeId() <= 0;
-        if (missing || !grant.bind(this::release)) {
+        if (missing || !grant.bind(this::release, this::releaseOutput)) {
             scope.close();
             throw new ControlledMedia.Refused(missing ? ControlledMedia.Cause.CLOSED : ControlledMedia.Cause.BUSY);
         }
@@ -115,6 +119,35 @@ final class Media3Session {
         return new Reply(cleanup == null ? Result.CLOSED : result, cleanup, null);
     }
 
+    Reply startTexture(Context context, TextureRegistry registry) {
+        if (!active()) return reply(Result.CLOSED);
+        if (player != null || output != null) return reply(Result.ALREADY_STARTED);
+        Result stage = Result.TARGET_FAILED;
+        try {
+            FlutterVideoTexture texture = new FlutterVideoTexture(registry);
+            if (!active()) {
+                texture.release();
+                return reply(Result.CLOSED);
+            }
+            output = new Output(texture);
+            stage = Result.CONFIGURE_FAILED;
+            // A decoder needs a surface before it can report video dimensions.
+            // Allocate only a placeholder buffer until that first size event.
+            texture.configure(1, 1, output::available, output::cleanup);
+            if (!active()) return reply(Result.CLOSED);
+            stage = Result.TARGET_FAILED;
+            return start(context, output.available ? output.texture.surface() : null);
+        } catch (RuntimeException failure) {
+            return finish(stage);
+        }
+    }
+
+    private void releaseOutput() {
+        Output old = output;
+        output = null;
+        if (old != null) old.texture.release();
+    }
+
     // Never accept a URL, caller-created MediaItem, sidecar, DRM configuration
     // or alternate player factory. Set play intent only after binding video.
     Reply start(Context context, Surface surface) {
@@ -134,6 +167,7 @@ final class Media3Session {
             listener = new Media3Failure.Listener(grant, scope::close, handler::post, failure, ended);
             player = new ExoPlayer.Builder(context, source).setLooper(handler.getLooper()).build();
             player.addListener(listener);
+            if (output != null) player.addListener(output);
             player.setPlayWhenReady(false);
             if (!active()) return reply(Result.CLOSED);
             stage = Result.SURFACE_FAILED;
@@ -226,6 +260,81 @@ final class Media3Session {
             return reply(Result.ACCEPTED);
         } catch (RuntimeException failure) {
             return finish(Result.SURFACE_FAILED);
+        }
+    }
+
+    // The producer owns every Surface. Re-fetch it after setSize and on
+    // restoration, including when a replacement has the same dimensions.
+    private final class Output implements Player.Listener {
+        final FlutterVideoTexture texture;
+        private int width, height;
+        private boolean available = true, resizing, sizeChanged;
+
+        Output(FlutterVideoTexture texture) { this.texture = texture; }
+
+        @Override public void onVideoSizeChanged(VideoSize size) {
+            if (!active() || (size.width == 0 && size.height == 0)) return;
+            // Bound allocations even for malformed stream metadata. Include
+            // landscape and portrait cinema 4K as well as UHD.
+            if (size.width <= 0 || size.height <= 0 || size.width > 4096 || size.height > 4096
+                    || (long) size.width * size.height > 4096L * 2160) {
+                listener.fail(Media3Failure.Cause.VIDEO_SIZE_INVALID, null);
+                return;
+            }
+            if (width == size.width && height == size.height) return;
+            width = size.width;
+            height = size.height;
+            sizeChanged = true;
+            if (available) bind();
+        }
+
+        void available() {
+            if (!active()) return;
+            available = true;
+            if (player != null && !resizing) bind();
+        }
+
+        private void bind() {
+            Media3Failure.Cause stage = Media3Failure.Cause.TEXTURE_RESIZE_FAILED;
+            try {
+                if (sizeChanged) {
+                    sizeChanged = false;
+                    resizing = true;
+                    try {
+                        texture.resize(width, height);
+                    } finally {
+                        resizing = false;
+                    }
+                }
+                if (!active() || !available) return;
+                stage = Media3Failure.Cause.SURFACE_UNAVAILABLE;
+                Surface target = texture.surface();
+                if (!active() || !available) return;
+                if (target == null) {
+                    listener.fail(stage, null);
+                    return;
+                }
+                stage = Media3Failure.Cause.SURFACE_REBIND_FAILED;
+                player.setVideoSurface(target);
+                if (active()) attached = true;
+            } catch (RuntimeException failure) {
+                listener.fail(stage, null);
+            }
+        }
+
+        void cleanup() {
+            if (!active()) return;
+            available = false;
+            if (!attached) return;
+            attached = false;
+            Media3Failure.Cause stage = Media3Failure.Cause.SURFACE_PAUSE_FAILED;
+            try {
+                player.pause();
+                stage = Media3Failure.Cause.SURFACE_DETACH_FAILED;
+                if (active()) player.setVideoSurface(null);
+            } catch (RuntimeException failure) {
+                listener.fail(stage, null);
+            }
         }
     }
 

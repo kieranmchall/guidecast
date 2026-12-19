@@ -18,15 +18,22 @@ final class PlaybackFocus {
     }
 
     enum Cleanup {
-        CLEAN, PLAYER, PLATFORM, BOTH;
+        CLEAN, PLAYER, PLATFORM, BOTH, TEXTURE, PLAYER_TEXTURE, PLATFORM_TEXTURE, ALL;
 
-        boolean playerFailed() { return this == PLAYER || this == BOTH; }
-        boolean platformFailed() { return this == PLATFORM || this == BOTH; }
+        boolean playerFailed() {
+            return this == PLAYER || this == BOTH || this == PLAYER_TEXTURE || this == ALL;
+        }
+        boolean platformFailed() {
+            return this == PLATFORM || this == BOTH || this == PLATFORM_TEXTURE || this == ALL;
+        }
+        boolean textureFailed() {
+            return this == TEXTURE || this == PLAYER_TEXTURE || this == PLATFORM_TEXTURE || this == ALL;
+        }
     }
 
     final class Grant {
         private final long id;
-        private Runnable release;
+        private Runnable release, releaseOutput;
         private boolean active;
 
         private Grant(long id) { this.id = id; }
@@ -35,9 +42,12 @@ final class PlaybackFocus {
         // an earlier attempt used the same wire id.
         long activeId() { return active && current == this && foreground ? id : -1; }
 
-        boolean bind(Runnable action) {
+        boolean bind(Runnable action) { return bind(action, null); }
+
+        boolean bind(Runnable action, Runnable output) {
             if (!active || release != null || action == null) return false;
             release = action;
+            releaseOutput = output;
             return true;
         }
 
@@ -127,13 +137,25 @@ final class PlaybackFocus {
         } catch (RuntimeException error) {
             player = true;
         }
+        // The producer must outlive the player's use of its surface. Still
+        // release it and abandon focus after a player shutdown failure.
+        boolean texture = false;
+        try {
+            if (old.releaseOutput != null) old.releaseOutput.run();
+        } catch (RuntimeException error) {
+            texture = true;
+        }
         try {
             platform.abandon();
         } catch (RuntimeException error) {
             audio = true;
         }
-        failed |= player || audio;
+        failed |= player || audio || texture;
         releasing = false;
+        if (texture) {
+            if (player) return audio ? Cleanup.ALL : Cleanup.PLAYER_TEXTURE;
+            return audio ? Cleanup.PLATFORM_TEXTURE : Cleanup.TEXTURE;
+        }
         if (player) return audio ? Cleanup.BOTH : Cleanup.PLAYER;
         return audio ? Cleanup.PLATFORM : Cleanup.CLEAN;
     }

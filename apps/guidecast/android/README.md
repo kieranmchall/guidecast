@@ -110,6 +110,26 @@ seeks. A missing duration never overrides the Media3 capability check.
 Changing surfaces keeps the player and media source. Detaching pauses
 audio too. Reattaching after a detach requires an explicit play request.
 
+The playback host creates one FlutterVideoTexture per foreground grant.
+It uses a 1 × 1 buffer until Media3 reports a video size. The allocation
+limit is 4096 pixels per side and 4096 × 2160 pixels in total. Zero by zero
+means unknown. A changed size resizes the same producer and fetches its
+current surface. Cleanup detaches immediately. While detached the session
+remembers the latest size and applies it when a surface is available.
+A replacement surface never takes ownership of the stream or player.
+Texture allocation, attachment and size callbacks do not prove frame
+submission or display. A future player binding still needs to relay frame
+delivery and the texture ID to Flutter.
+
+TVM-TEXTURE means initial producer configuration failed. After startup,
+TVP and TVR suffixes 74 through 79 identify unsafe dimensions, resize
+failure, unavailable surface, rebind failure, pause failure on surface
+loss and detach failure respectively. Release happens outside callback
+dispatch on these failures. Teardown closes input and releases ExoPlayer
+before releasing the producer and abandoning focus. A producer release
+failure (TVM-TEXTURE-RELEASE) survives alongside player and audio cleanup
+failures and blocks another grant until restart.
+
 Stop and failed commands report cleanup independently of the operation.
 Natural end and player error revoke the input immediately, defer release
 until listener dispatch completes and deliver just one terminal event.
@@ -210,8 +230,8 @@ two sides separately. The JVM session suite uses scripted Media3,
 Android and Flutter interfaces to check native commands and lifecycle.
 MainActivity installs the setup-only Media3Host. It accepts focus requests
 and rejects every media command. The separate playback constructor needs
-a host-supplied surface for the grant. No Flutter message can enable this
-constructor or supply a surface. Keep the setup player disabled until the
+a Flutter TextureRegistry. No Flutter message can enable this constructor
+or supply a surface. Keep the setup player disabled until the
 PlayerEngine binding, rendering, integrated runtime checks and user-facing
 recovery are ready.
 

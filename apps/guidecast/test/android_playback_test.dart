@@ -366,6 +366,33 @@ void main() {
       expect(hits, 1);
     });
 
+    test(
+      'texture failures retain stage and independent cleanup outcomes',
+      () async {
+        for (final stage in ['TVP', 'TVR']) {
+          for (final suffix in ['74', '75', '76', '77', '78', '79']) {
+            command = (_) async => ['ACCEPTED', null, null];
+            final reader = await ready();
+            await reader.startSession(deadline: deadline);
+            await terminal([reader.grantId, stage + suffix, null, 'ALL']);
+            final failure = (await reader.terminal)!;
+            expect(failure.code, stage + suffix);
+            expect(failure.cleanup?.textureCode, 'TVM-TEXTURE-RELEASE');
+            expect(failure.cleanup?.playerCode, 'TVM-RELEASE');
+            expect(failure.cleanup?.focusCode, 'TVM-ABANDON');
+          }
+        }
+        command = (_) async => ['TVM-TEXTURE', 'TEXTURE', null];
+        final reader = await ready();
+        final reply = await reader.startSession(deadline: deadline);
+        expect(reply.result, AndroidMediaResult.configure);
+        expect(reply.cleanup?.textureCode, 'TVM-TEXTURE-RELEASE');
+        expect(reply.cleanup?.playerCode, isNull);
+        expect(reply.cleanup?.focusCode, isNull);
+        expect(releases, requests);
+      },
+    );
+
     test('unknown duration is a valid live status', () async {
       command = (call) async => [
         'ACCEPTED',

@@ -74,6 +74,12 @@ final class Media3Failure {
         VIDEO_FRAME_PROCESSOR_INIT_FAILED(ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED, "71"),
         VIDEO_FRAME_PROCESSING_FAILED(ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED, "72"),
         DETACH_SURFACE_TIMEOUT(null, "73"),
+        VIDEO_SIZE_INVALID(null, "74"),
+        TEXTURE_RESIZE_FAILED(null, "75"),
+        SURFACE_UNAVAILABLE(null, "76"),
+        SURFACE_REBIND_FAILED(null, "77"),
+        SURFACE_PAUSE_FAILED(null, "78"),
+        SURFACE_DETACH_FAILED(null, "79"),
         UNKNOWN(null, "99");
 
         private final Integer nativeCode;
@@ -115,6 +121,7 @@ final class Media3Failure {
     String code() { return stage.prefix + cause.suffix; }
 
     String playerCleanupCode() { return cleanup.playerFailed() ? "TVM-RELEASE" : null; }
+    String textureCleanupCode() { return cleanup.textureFailed() ? "TVM-TEXTURE-RELEASE" : null; }
     String focusCleanupCode() { return cleanup.platformFailed() ? "TVM-ABANDON" : null; }
 
     // Preserve the specific policy decision alongside a generic Media3 IO
@@ -174,10 +181,14 @@ final class Media3Failure {
                     && reason.timeoutOperation == ExoTimeoutException.TIMEOUT_OPERATION_RELEASE) {
                 timeout = true;
             }
+            if (!terminal) fail(Cause.from(error), sourceCause(error));
+        }
+
+        // SurfaceProducer callbacks can run during a registry iteration.
+        // Revoke now and defer teardown as for a nested Media3 error.
+        void fail(Cause cause, ControlledMedia.Cause refusal) {
             if (terminal) return;
             terminal = true;
-            Cause cause = Cause.from(error);
-            ControlledMedia.Cause refusal = sourceCause(error);
             grant.finishLater(cancel, post, cleanup ->
                     report.accept(new Media3Failure(stage, cause, refusal, cleanup)));
         }

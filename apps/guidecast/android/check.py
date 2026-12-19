@@ -166,6 +166,7 @@ def sources():
                         ANDROID / "test/ControlledMediaTest.java",
                         native / "Media3Input.java", ANDROID / "test/Media3InputTest.java",
                         native / "Media3Failure.java", ANDROID / "test/Media3FailureTest.java",
+                        native / "FlutterVideoTexture.java",
                         native / "Media3Host.java", ANDROID / "test/Media3HostTest.java",
                         native / "Media3Session.java", ANDROID / "test/Media3SessionTest.java",
                         *sorted((ANDROID / "test/framework/io").rglob("*.java")),
