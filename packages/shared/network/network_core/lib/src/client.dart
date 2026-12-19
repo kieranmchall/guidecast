@@ -132,9 +132,8 @@ class _Call implements NetworkCall {
         if (poster.containsCredential(request.uri.toString())) {
           throw NetworkRefusal.privateReference;
         }
-        if (!client._policy.allowsPoster(poster, request.uri)) {
-          throw NetworkFailure.refused;
-        }
+        final reason = client._policy.posterRefusal(poster, request.uri);
+        if (reason != null) throw reason;
         _posterVisits ??= {request.uri};
       } else if (!client._policy.allows(request.uri) ||
           request.publicArtwork &&

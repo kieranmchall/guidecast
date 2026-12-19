@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:network_core/network_core.dart';
 
@@ -18,7 +19,15 @@ Future<ConnectionTask<Socket>> connectArtwork(
           ? !OriginPolicy().allowsPublicArtwork(uri)
           : checkedPoster != uri))
     throw NetworkFailure.refused;
-  final answers = await resolve(uri.host);
+  final literal = checkedPoster == null
+      ? null
+      : OriginPolicy.posterAddress(uri.host);
+  if (literal != null && !publicNetworkAddress(literal)) {
+    throw NetworkRefusal.restrictedLiteral;
+  }
+  final answers = literal == null
+      ? await resolve(uri.host)
+      : [InternetAddress.fromRawAddress(Uint8List.fromList(literal))];
   if (answers.isEmpty) throw NetworkRefusal.noAddress;
   if (!answers.every((a) => publicNetworkAddress(a.rawAddress))) {
     throw NetworkRefusal.nonPublicAddress;

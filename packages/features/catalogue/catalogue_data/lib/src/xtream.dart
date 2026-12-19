@@ -27,7 +27,10 @@ final class XtreamMapper {
   String? _artwork(Object? value) {
     if (value is! String || value.isEmpty || _login.containsCredential(value))
       return null;
-    if (ListingRow.publicArtwork(value)) return value;
+    if (shelf == Shelf.live
+        ? ListingRow.publicArtwork(value)
+        : ListingRow.publicPoster(value))
+      return value;
     // Root-relative and absolute paths retain their original semantics.
     // Check bare paths before resolving to avoid normalising away traversal.
     if (value.startsWith('/') || !ListingRow.publicArtwork('/$value'))

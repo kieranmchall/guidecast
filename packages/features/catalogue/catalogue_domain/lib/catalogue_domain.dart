@@ -164,6 +164,14 @@ enum PosterCause implements Exception {
   redirectLimit('26'),
   redirectDowngrade('27'),
   redirectAmbiguous('28'),
+  invalidLiteral('29'),
+  restrictedLiteral('30'),
+  posterPort('31'),
+  providerMismatch('32'),
+  redirectInvalidLiteral('33'),
+  redirectRestrictedLiteral('34'),
+  redirectPosterPort('35'),
+  redirectProviderMismatch('36'),
   unknown('99');
 
   const PosterCause(this.suffix);

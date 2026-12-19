@@ -30,6 +30,18 @@ GcPosterArtwork? posterArtwork(PosterResult? result) {
         PosterCause.redirectDowngrade =>
           'redirect would use HTTP. Ask your provider for a secure link.',
         PosterCause.redirectAmbiguous => 'redirect has no clear destination. Ask your provider for a direct link.',
+        PosterCause.invalidLiteral =>
+          'uses an invalid IP address. Contact your provider.',
+        PosterCause.restrictedLiteral =>
+          'uses a non-public IP address. Contact your provider.',
+        PosterCause.posterPort =>
+          'uses a blocked web port. Contact your provider.',
+        PosterCause.providerMismatch =>
+          'does not match the approved provider. Contact your provider.',
+        PosterCause.redirectInvalidLiteral => 'redirect uses an invalid IP address. Ask your provider for a direct link.',
+        PosterCause.redirectRestrictedLiteral => 'redirect uses a non-public IP address. Ask your provider for a direct link.',
+        PosterCause.redirectPosterPort => 'redirect uses a blocked web port. Ask your provider for a direct link.',
+        PosterCause.redirectProviderMismatch => 'redirect conflicts with provider approval. Ask your provider for a direct link.',
         PosterCause.nonPublicAddress =>
           'server failed the public address check. Contact your provider.',
         PosterCause.noAddress => 'server could not be found. Try again later.',
