@@ -435,48 +435,52 @@ void main() {
       },
     );
 
-    testWidgets(
-      '$platform display failure offers a manual retry and clears on recovery',
-      (tester) async {
-        tester.view.devicePixelRatio = 1;
-        tester.view.physicalSize = tv
-            ? const Size(1280, 720)
-            : const Size(1024, 768);
-        addTearDown(tester.view.reset);
-        final feed = _Feed();
-        final session = PlaybackSession(feed);
-        addTearDown(session.dispose);
-        await tester.pumpWidget(
-          GcApp(
-            tv: tv,
-            home: LiveBrowser(
-              session: session,
-              surface: (_) => const GcStatus(message: 'Test signal'),
-              channels: (play, preview) => GcButton(
-                label: 'Channel',
-                onPressed: () => play('41', 'Channel'),
+    for (final (problem, code) in [
+      (VideoProblem.videoDraw, 'VIDEO-DRAW'),
+      (VideoProblem.videoConversion, 'VIDEO-CONVERSION'),
+    ])
+      testWidgets(
+        '$platform display failure $code offers a manual retry and clears on recovery',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = tv
+              ? const Size(1280, 720)
+              : const Size(1024, 768);
+          addTearDown(tester.view.reset);
+          final feed = _Feed();
+          final session = PlaybackSession(feed);
+          addTearDown(session.dispose);
+          await tester.pumpWidget(
+            GcApp(
+              tv: tv,
+              home: LiveBrowser(
+                session: session,
+                surface: (_) => const GcStatus(message: 'Test signal'),
+                channels: (play, preview) => GcButton(
+                  label: 'Channel',
+                  onPressed: () => play('41', 'Channel'),
+                ),
+                openSettings: () => fail('Unexpected account route'),
               ),
-              openSettings: () => fail('Unexpected account route'),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Channel'));
-        feed.videoProblem = VideoProblem.videoDraw;
-        feed.current.add(LiveEvent.failed);
-        await tester.pumpAndSettle();
-        expect(feed.calls, ['41']);
-        expect(find.textContaining('VIDEO-DRAW'), findsOneWidget);
-        expect(find.text('Retry'), findsOneWidget);
-        expect(find.text('Exit playback'), findsOneWidget);
-        await tester.sendKeyEvent(
-          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
-        );
-        await tester.pumpAndSettle();
-        expect(feed.calls, ['41', '41']);
-        expect(find.textContaining('VIDEO-DRAW'), findsNothing);
-      },
-    );
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Channel'));
+          feed.videoProblem = problem;
+          feed.current.add(LiveEvent.failed);
+          await tester.pumpAndSettle();
+          expect(feed.calls, ['41']);
+          expect(find.textContaining(code), findsOneWidget);
+          expect(find.text('Retry'), findsOneWidget);
+          expect(find.text('Exit playback'), findsOneWidget);
+          await tester.sendKeyEvent(
+            tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+          );
+          await tester.pumpAndSettle();
+          expect(feed.calls, ['41', '41']);
+          expect(find.textContaining(code), findsNothing);
+        },
+      );
     testWidgets('$platform audio focus failure requires an explicit retry', (
       tester,
     ) async {

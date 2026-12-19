@@ -81,6 +81,7 @@ final class _TrackBinding {
         PlayerFailure.videoRenderer => TrackResult.videoRenderer,
         PlayerFailure.videoSurface => TrackResult.videoSurface,
         PlayerFailure.videoDraw => TrackResult.videoDraw,
+        PlayerFailure.videoConversion => TrackResult.videoConversion,
         PlayerFailure.videoOutput => TrackResult.videoOutput,
       };
     } catch (_) {
@@ -210,6 +211,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
         PlayerFailure.videoRenderer => OnDemandPhase.videoRenderer,
         PlayerFailure.videoSurface => OnDemandPhase.videoSurface,
         PlayerFailure.videoDraw => OnDemandPhase.videoDraw,
+        PlayerFailure.videoConversion => OnDemandPhase.videoConversion,
         PlayerFailure.videoOutput => OnDemandPhase.videoOutput,
         PlayerFailure.focusDenied => OnDemandPhase.focusDenied,
         PlayerFailure.focusService => OnDemandPhase.focusService,
@@ -749,6 +751,7 @@ final class XtreamLive
       PlayerFailure.videoRenderer => VideoProblem.videoRenderer,
       PlayerFailure.videoSurface => VideoProblem.videoSurface,
       PlayerFailure.videoDraw => VideoProblem.videoDraw,
+      PlayerFailure.videoConversion => VideoProblem.videoConversion,
       PlayerFailure.videoOutput => VideoProblem.videoOutput,
       _ => null,
     };

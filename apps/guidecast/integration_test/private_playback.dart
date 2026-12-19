@@ -827,6 +827,9 @@ Outcome playbackFailure(
   PlayerFailure.videoRenderer => Outcome.videoRenderer,
   PlayerFailure.videoSurface => Outcome.videoSurface,
   PlayerFailure.videoDraw => Outcome.videoDraw,
+  // The headless verifier has no Flutter picture converter. Keep its
+  // fixed output vocabulary independent of widget-only failure details.
+  PlayerFailure.videoConversion ||
   PlayerFailure.videoOutput => Outcome.videoOutput,
   // The headless verifier has no audio focus outcomes. These describe
   // local output setup, never a provider refusal or a user cancellation.

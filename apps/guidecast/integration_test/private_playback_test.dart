@@ -26,9 +26,17 @@ void main() {
   });
   test('output failure categories remain distinct and contain no raw text', () {
     final causes = PlayerFailure.values.where(
-      (cause) => cause.name.startsWith('video'),
+      (cause) =>
+          cause.name.startsWith('video') &&
+          cause != PlayerFailure.videoConversion,
     );
     expect(causes, hasLength(7));
+    for (final seek in [null, false, true]) {
+      expect(
+        playbackFailure(PlayerFailure.videoConversion, seek),
+        Outcome.videoOutput,
+      );
+    }
     for (final cause in causes) {
       expect(playbackFailure(cause, false).name, cause.name);
       expect(playbackFailure(cause, null).name, cause.name);
