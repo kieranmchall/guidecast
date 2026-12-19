@@ -736,6 +736,10 @@ final class XtreamLive
       UnsupportedCause.unknownFeature => LiveCause.unknownFeature,
       UnsupportedCause.trackLimit => LiveCause.trackLimit,
       UnsupportedCause.frameLimit => LiveCause.frameLimit,
+      UnsupportedCause.emptyInput => LiveCause.emptyInput,
+      UnsupportedCause.playerError => LiveCause.playerError,
+      UnsupportedCause.startupTimeout => LiveCause.startupTimeout,
+      UnsupportedCause.earlyEnd => LiveCause.earlyEnd,
     };
     return LiveIncompatibility(format, operation, cause);
   }

@@ -64,6 +64,8 @@ final class Fixtures {
         'mp2',
         '-f',
         'hls',
+        '-hls_flags',
+        'program_date_time',
         '-hls_time',
         '2',
         '-hls_list_size',

@@ -14,7 +14,8 @@ enum UnsupportedStage {
   response('response'),
   manifest('manifest'),
   tracks('tracks'),
-  render('render');
+  render('render'),
+  startup('startup');
 
   const UnsupportedStage(this.code);
   final String code;
@@ -41,7 +42,11 @@ enum UnsupportedCause {
   initMap(UnsupportedStage.manifest, 'initMap'),
   unknownFeature(UnsupportedStage.manifest, 'unknownFeature'),
   trackLimit(UnsupportedStage.tracks, 'trackLimit'),
-  frameLimit(UnsupportedStage.render, 'frameLimit');
+  frameLimit(UnsupportedStage.render, 'frameLimit'),
+  emptyInput(UnsupportedStage.startup, 'emptyInput'),
+  playerError(UnsupportedStage.startup, 'playerError'),
+  startupTimeout(UnsupportedStage.startup, 'startupTimeout'),
+  earlyEnd(UnsupportedStage.startup, 'earlyEnd');
 
   const UnsupportedCause(this.stage, this.code);
   final UnsupportedStage stage;
