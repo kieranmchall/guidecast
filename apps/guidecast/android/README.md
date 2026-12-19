@@ -89,13 +89,20 @@ subscribers receive only the current texture. JVM tests use disposable
 targets and delays, including loss before submission, replacement and
 exceptional cleanup. The Flutter tests simulate the platform messages.
 
-Only a debuggable host registers the video probe. The Android integration
-target asks it to post a fixed black and blue 640 × 360 frame through a
-hardware canvas. It accepts only a numeric request ID and never opens media
-or takes audio focus. The test waits for submission, attaches the shared TV
-video slot three times and closes the probe. A successful submission does
-not establish visible frame consumption, sustained updates, decoder support,
-audio sync or fallback. The normal setup player still refuses all playback.
+Only a debuggable host registers the video probe. It accepts a numeric request
+ID and decodes two generated 160 × 96 VP8 keyframes through Android MediaCodec.
+The synthetic pictures alternate every five frames at ten frames per second.
+The probe takes no audio focus and accepts no external bytes, files or URLs.
+It stops on close, backgrounding or after 120 ticks per binding. A single
+codec thread serialises release and rebind without waiting on the UI thread.
+
+The integration target waits for submission, then checks that the decoder's
+frame-rendered timestamps advance into a different picture at each step from
+preview to full screen and back. These callbacks measure delivery to the
+output surface. They cannot verify the composited picture, GPU acceleration,
+audio sync, sustained performance or fallback. The JVM and Flutter tests use
+simulated codec events and platform messages. The normal setup player still
+refuses playback before requesting any provider media.
 
 The reset test reopens a library with a pending reset, interrupts the first
 vault clear and uses Select to retry. It checks for a clean setup on relaunch

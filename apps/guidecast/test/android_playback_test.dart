@@ -71,10 +71,12 @@ void main() {
         );
     setUp(() {
       commands.clear();
+      var timestamp = 0;
       messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
         commands.add(call.method);
+        if (call.method == 'rendered') return timestamp += 500000;
         if (call.method == 'start') {
-          await videoEvent('SUBMITTED', [call.arguments, 0, 640, 360]);
+          await videoEvent('SUBMITTED', [call.arguments, 0, 160, 96]);
         }
         return true;
       });
@@ -95,9 +97,9 @@ void main() {
       );
       addTearDown(sub.cancel);
       await Future<void>.delayed(Duration.zero);
-      await videoEvent('SUBMITTED', [probe.id, 0, 640, 360]);
+      await videoEvent('SUBMITTED', [probe.id, 0, 160, 96]);
       await videoEvent('CLEARED', probe.id);
-      await videoEvent('SUBMITTED', [probe.id - 1, 9, 640, 360]);
+      await videoEvent('SUBMITTED', [probe.id - 1, 9, 160, 96]);
       await Future<void>.delayed(Duration.zero);
       expect(frames, [0, null]);
       final replay = <int?>[];
@@ -107,7 +109,7 @@ void main() {
       addTearDown(next.cancel);
       await Future<void>.delayed(Duration.zero);
       expect(replay, isEmpty);
-      await videoEvent('SUBMITTED', [probe.id, 0, 640, 360]);
+      await videoEvent('SUBMITTED', [probe.id, 0, 160, 96]);
       await Future<void>.delayed(Duration.zero);
       expect(frames, [0, null, 0]);
       expect(replay, [0]);
@@ -122,6 +124,11 @@ void main() {
       'SURFACE_INVALID': _Failure.invalid,
       'BIND_FAILED': _Failure.bind,
       'UNBIND_FAILED': _Failure.unbind,
+      'CODEC_UNAVAILABLE': _Failure.noCodec,
+      'CODEC_OPEN': _Failure.configure,
+      'CODEC_INPUT': _Failure.input,
+      'CODEC_OUTPUT': _Failure.output,
+      'CODEC_RELEASE': _Failure.release,
       'private marker': _Failure.unknown,
     }.entries) {
       test('native probe error retains only ${error.value.name}', () async {
@@ -134,6 +141,22 @@ void main() {
         await expectLater(probe.start(), throwsA(error.value));
       });
     }
+
+    test(
+      'a single submitted frame cannot establish surface progress',
+      () async {
+        final probe = _Probe(budget: const Duration(milliseconds: 80));
+        addTearDown(probe.close);
+        await probe.start();
+        messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
+          if (call.method == 'rendered') return 100000;
+          return true;
+        });
+        await expectLater(probe.advance(), throwsA(_Failure.stalled));
+        await videoEvent('CODEC_OUTPUT', probe.id);
+        await expectLater(probe.advance(), throwsA(_Failure.output));
+      },
+    );
 
     test('missing frame and missing close reply have bounded waits', () async {
       final probe = _Probe(budget: Duration.zero);
@@ -439,10 +462,24 @@ void main() {
   });
 }
 
-enum _Failure { allocation, invalid, bind, unbind, timeout, channel, unknown }
+enum _Failure {
+  allocation,
+  invalid,
+  bind,
+  unbind,
+  noCodec,
+  configure,
+  input,
+  output,
+  release,
+  stalled,
+  timeout,
+  channel,
+  unknown,
+}
 
-/// The debug target has no media input. The native probe posts one local
-/// frame. A successful submission does not establish GPU consumption.
+/// The debug target accepts only a request ID. Decoder progress is observed
+/// separately from submission and from the Flutter texture subscription.
 final class _Probe {
   static const channel = MethodChannel('guidecast.android/video-probe');
   static const deadline = Duration(seconds: 3);
@@ -453,6 +490,8 @@ final class _Probe {
   final feed = AndroidVideoFeed();
   final _ready = Completer<_Failure?>();
   bool _closed = false;
+  _Failure? _failure;
+  int _last = 0;
 
   Future<void> start() async {
     channel.setMethodCallHandler((call) async {
@@ -473,8 +512,14 @@ final class _Probe {
           'SURFACE_INVALID' => _Failure.invalid,
           'BIND_FAILED' => _Failure.bind,
           'UNBIND_FAILED' => _Failure.unbind,
+          'CODEC_UNAVAILABLE' => _Failure.noCodec,
+          'CODEC_OPEN' => _Failure.configure,
+          'CODEC_INPUT' => _Failure.input,
+          'CODEC_OUTPUT' => _Failure.output,
+          'CODEC_RELEASE' => _Failure.release,
           _ => _Failure.unknown,
         };
+        _failure = failure;
         if (!_ready.isCompleted) _ready.complete(failure);
       }
     });
@@ -484,6 +529,34 @@ final class _Probe {
       onTimeout: () => _Failure.timeout,
     );
     if (failure != null) throw failure;
+  }
+
+  // Require a new rendered timestamp from each surface view. The two
+  // synthetic pictures alternate every five 100 ms frames.
+  Future<int> advance() async {
+    final timer = Stopwatch()..start();
+    int? initial;
+    while (timer.elapsed < budget) {
+      if (_failure case final failure?) throw failure;
+      final int? stamp;
+      try {
+        stamp = await channel.invokeMethod<int>('rendered', id).timeout(budget);
+      } on TimeoutException {
+        throw _Failure.timeout;
+      } catch (_) {
+        throw _failure ?? _Failure.channel;
+      }
+      if (stamp == null || stamp < _last) throw _Failure.stalled;
+      if (stamp > 0) {
+        final picture = ((stamp - 1) ~/ 500000).isEven;
+        initial ??= stamp;
+        if (stamp > _last && picture != ((initial - 1) ~/ 500000).isEven) {
+          return _last = stamp;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    throw _Failure.stalled;
   }
 
   Future<void> _command(String command) async {
@@ -511,7 +584,7 @@ final class _Probe {
 /// Shared by the CI widget test with a simulated channel and the native
 /// Android integration target with the host's actual SurfaceProducer.
 void androidTextureContract() {
-  testWidgets('TV preview and full screen reuse a single submitted frame', (
+  testWidgets('TV preview and full screen reuse a progressing video texture', (
     tester,
   ) async {
     final probe = _Probe();
@@ -520,8 +593,8 @@ void androidTextureContract() {
       await probe.start();
       return probe.feed.frames.first.timeout(_Probe.deadline);
     });
-    expect(original?.columns, 640);
-    expect(original?.rows, 360);
+    expect(original?.columns, 160);
+    expect(original?.rows, 96);
     expect(original?.textureId, isNonNegative);
     var images = 0;
     for (final full in [false, true, false]) {
@@ -539,6 +612,7 @@ void androidTextureContract() {
         ),
       );
       await tester.pump();
+      expect(await tester.runAsync(probe.advance), isPositive);
     }
     expect(images, 3);
     await tester.pumpWidget(

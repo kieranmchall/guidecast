@@ -1,22 +1,37 @@
 package com.kieranmchall.guidecast;
 
-import android.graphics.Canvas;
-import android.graphics.Color;
+import android.media.MediaFormat;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.view.Surface;
 import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.view.TextureRegistry;
 import java.util.Arrays;
+import java.util.Base64;
 
-/** Debug harness only. One fixed local frame on each bind. No media or source input. */
+/** Debug-only local stream. No input bytes, addresses or audio from the caller. */
 final class VideoProbe implements VideoOutput.Renderer<Surface> {
-    private static final int WIDTH = 640, HEIGHT = 360;
+    private static final int WIDTH = 160, HEIGHT = 96;
+    private static final int PERIOD_MS = 100;
+    // Two original solid-colour VP8 keyframes. Generate each with FFmpeg's
+    // lavfi color at 160x96, libvpx, one thread and one frame; omit IVF headers.
+    // RGB values in decimal: (36,84,100) and (119,96,150).
+    private static final byte[][] FRAMES = {
+        Base64.getDecoder().decode(
+            "8AUAnQEqoABgAABHCIWFiIWEiAICAnWqA/gCBpoT4Iaqk13EOqpNdxDqqTXcQ6qk13EOqpNdxBgA/v3a0P/JTX+NuWr/6yv5lfzK/3dg"),
+        Base64.getDecoder().decode(
+            "sAUAnQEqoABgAABHCIWFiIWEiAICAnWqAgZ5lqTnr0ZeI569GXiOevRl4jnr0ZeI569GXiOUAP7yqX/9CT/4JP/gk/dP8ikWLwA=")
+    };
     private final Handler platform = new Handler(Looper.getMainLooper());
     private final MethodChannel channel;
     private VideoOutput<Surface> output;
+    private HandlerThread thread;
+    private Handler worker;
+    private volatile Binding current;
     private long active;
+    private long rendered;
 
     VideoProbe(TextureRegistry registry, BinaryMessenger messenger) {
         channel = new MethodChannel(messenger, "guidecast.android/video-probe");
@@ -31,6 +46,8 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
                 output = new VideoOutput<>(this, state -> report(id, state));
                 output.start(() -> new FlutterVideoTexture(registry), WIDTH, HEIGHT);
                 result.success(true);
+            } else if ("rendered".equals(call.method) && id == active && current != null) {
+                result.success(rendered);
             } else if ("close".equals(call.method)) {
                 if (id == active) close();
                 result.success(true);
@@ -54,24 +71,67 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
         }
     }
 
+    private final class Binding implements Runnable {
+        final VideoDecode decoder;
+        int frame, ticks;
+
+        Binding(Surface surface, Runnable submitted) {
+            MediaFormat format = MediaFormat.createVideoFormat(
+                    MediaFormat.MIMETYPE_VIDEO_VP8, WIDTH, HEIGHT);
+            decoder = new VideoDecode(new SurfaceCodec(surface, worker, format),
+                    () -> platform.post(() -> {
+                        if (current == this) submitted.run();
+                    }),
+                    stamp -> platform.post(() -> {
+                        if (current == this) rendered = stamp;
+                    }),
+                    error -> platform.post(() -> {
+                        if (current != this) return;
+                        channel.invokeMethod(error.name(), active);
+                        close();
+                    }));
+        }
+
+        @Override
+        public void run() {
+            if (current != this) return;
+            if (decoder.step(FRAMES[(frame / 5) % 2], (frame + 1L) * PERIOD_MS * 1000)) frame++;
+            if (++ticks < 120) {
+                worker.postDelayed(this, PERIOD_MS);
+            } else {
+                decoder.close();
+                platform.post(() -> {
+                    if (current == this) close();
+                });
+            }
+        }
+    }
+
     @Override
     public void bind(Surface surface, Runnable submitted) {
-        Canvas canvas = surface.lockHardwareCanvas();
-        try {
-            canvas.drawColor(Color.BLUE);
-            canvas.drawRect(0, 0, WIDTH / 2, HEIGHT, new android.graphics.Paint());
-        } finally {
-            surface.unlockCanvasAndPost(canvas);
+        // Serialize release before configuring a replacement surface. Never
+        // wait on the platform thread for native codec I/O or a rendered frame.
+        if (worker == null) {
+            thread = new HandlerThread("Guidecast synthetic video");
+            thread.start();
+            worker = new Handler(thread.getLooper());
         }
-        submitted.run();
+        rendered = 0;
+        current = new Binding(surface, submitted);
+        worker.post(current);
     }
 
     @Override
     public void unbind() {
-        // The probe has no outstanding work and retains no surface.
+        Binding previous = current;
+        current = null;
+        if (previous != null) {
+            worker.removeCallbacks(previous);
+            worker.post(previous.decoder::close);
+        }
     }
 
-    private void close() {
+    void close() {
         active = 0;
         if (output != null) output.close();
         output = null;
@@ -80,5 +140,6 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
     void detach() {
         channel.setMethodCallHandler(null);
         close();
+        if (thread != null) thread.quitSafely();
     }
 }

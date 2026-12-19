@@ -128,6 +128,12 @@ public final class MainActivity extends FlutterActivity {
     }
 
     @Override
+    protected void onStop() {
+        if (probe != null) probe.close();
+        super.onStop();
+    }
+
+    @Override
     public void cleanUpFlutterEngine(FlutterEngine engine) {
         if (probe != null) probe.detach();
         if (focus != null) focus.detach();
