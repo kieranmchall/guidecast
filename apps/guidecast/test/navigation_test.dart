@@ -31,7 +31,7 @@ class _Account implements AccountRepository {
 void main() {
   for (final mode in ['keyboard', 'remote', 'pointer']) {
     testWidgets(
-      'cold sign-in to the same shelves, settings and display using $mode',
+      'cold sign-in to the same menu, settings and display using $mode',
       (tester) async {
         final tv = mode == 'remote';
         final pointer = mode == 'pointer';
@@ -108,12 +108,12 @@ void main() {
         }
         await invoke('Sign in');
         expect(repo.attempts, 1);
-        expect(find.byType(GcShelf), findsNWidgets(2));
-        await down();
-        await right();
-        await down();
-        await right();
-        await invoke('Preferences');
+        expect(find.byType(GcShelf), findsNothing);
+        expect(find.byType(GcNavigationItem), findsNWidgets(6));
+        for (var i = 0; i < 5; i++) {
+          await right();
+        }
+        await invoke('Settings');
         await invoke('Control hints off');
         expect(find.text('Control hints on'), findsOneWidget);
         await down();
@@ -145,7 +145,8 @@ void main() {
         } else {
           await press(LogicalKeyboardKey.escape);
         }
-        expect(find.byType(GcShelf), findsNWidgets(2));
+        expect(find.byType(GcShelf), findsNothing);
+        expect(find.byType(GcNavigationItem), findsNWidgets(6));
         expect(repo.attempts, 1);
       },
     );

@@ -235,8 +235,8 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        final shortcut = find.widgetWithText(GcTile, 'Find a title');
-        await choose(shortcut);
+        final searchMenu = find.widgetWithText(GcNavigationItem, 'Search');
+        await choose(searchMenu);
         expect(find.textContaining('No titles are visible'), findsOneWidget);
         for (final kind in LibraryKind.values) {
           db.beginSection(kind)

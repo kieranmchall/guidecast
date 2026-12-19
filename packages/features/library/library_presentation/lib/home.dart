@@ -85,12 +85,12 @@ class HomeShelves extends StatefulWidget {
     required this.fallback,
     required this.open,
     required this.poster,
-    this.shortcuts,
+    this.status,
   }) : super(key: ValueKey(feed));
   final ObserveHome feed;
   final GcPosterLoader Function(HomeCard) poster;
   final FocusNode fallback;
-  final Widget? shortcuts;
+  final Widget? status;
   final Future<void> Function(BuildContext, HomeCard) open;
 
   @override
@@ -239,7 +239,7 @@ class _HomeState extends State<HomeShelves> {
             ),
           for (final entry in page.shelves.entries)
             if (!recent.contains(entry.key)) _shelf(entry.key, entry.value),
-          if (widget.shortcuts case final shortcuts?) shortcuts,
+          if (widget.status case final status?) status,
           for (final entry in page.shelves.entries)
             if (recent.contains(entry.key)) _shelf(entry.key, entry.value),
         ],

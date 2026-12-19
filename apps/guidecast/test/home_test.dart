@@ -426,6 +426,15 @@ void main() {
             findsOneWidget,
           );
         }
+        void checkHome() {
+          expect(find.text('Watch'), findsNothing);
+          expect(find.text('Quick access'), findsNothing);
+          expect(find.text('Check full screen'), findsNothing);
+          expect(find.text('Refresh library'), findsOneWidget);
+        }
+
+        checkHome();
+        expect(find.byType(GcShelf), findsNothing);
         await capture('empty');
         expect(player.commands, isEmpty);
         expect(network.requests, 0);
@@ -434,6 +443,8 @@ void main() {
         for (final value in HomeShelf.values) {
           expect(shelf(value), findsOneWidget);
         }
+        checkHome();
+        expect(find.byType(GcShelf), findsNWidgets(HomeShelf.values.length));
         await capture('populated');
         expect(player.commands, isEmpty);
         expect(network.requests, 0);

@@ -175,7 +175,7 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        await choose(find.widgetWithText(GcTile, 'Find a title'));
+        await choose(find.widgetWithText(GcNavigationItem, 'Search'));
         final field = find.byType(GcTextField);
         await tester.enterText(field, 'NoVa');
         await tester.pumpAndSettle();
