@@ -28,10 +28,11 @@ PosterCause? _inspectPoster(Uint8List bytes) {
   }
   if (tag(0, 'RIFF') && tag(8, 'WEBP')) {
     if (data.getUint32(4, Endian.little) + 8 != n) return bad;
+    const fourCCBytes = 4;
     var image = false;
     var at = 12;
     while (at + 8 <= n) {
-      final size = data.getUint32(at + 4, Endian.little);
+      final size = data.getUint32(at + fourCCBytes, Endian.little);
       if (tag(at, 'ANIM') ||
           tag(at, 'ANMF') ||
           (tag(at, 'VP8X') && at + 8 < n && bytes[at + 8] & 2 != 0)) {
