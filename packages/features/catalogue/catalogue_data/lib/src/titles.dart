@@ -8,6 +8,7 @@ final class _PosterLoad {
   final String path;
   _PosterKey get key => (item.id, item.title, path);
   var stage = PosterStage.original;
+  bool recovering = false;
   final result = Completer<PosterResult?>();
   NetworkCall? call;
   int consumers = 0;
@@ -457,6 +458,7 @@ final class XtreamTitles implements TitleRepository {
     }
     // One smaller rendition, never a larger original after a size refusal.
     final previous = _sizes[load.key]!;
+    load.recovering = true;
     load.stage = PosterStage.thumbnail;
     try {
       return await read(width('w342'));
@@ -466,6 +468,15 @@ final class XtreamTitles implements TitleRepository {
       throw previous.cause;
     }
   }
+
+  bool _transient(PosterCause cause) => switch (cause) {
+    PosterCause.offline ||
+    PosterCause.timeout ||
+    PosterCause.interrupted ||
+    PosterCause.noAddress ||
+    PosterCause.response => true,
+    _ => false,
+  };
 
   void _rememberSize(
     _PosterLoad load,
@@ -521,8 +532,13 @@ final class XtreamTitles implements TitleRepository {
           _art[load.key] = result;
           if (_art.length > 32) _art.remove(_art.keys.first);
         }
-        if (result?.failure?.sizeLimit ?? false)
-          _rememberSize(load, result!.failure!);
+        // A refused or invalid smaller rendition is terminal too. A later
+        // remount must not repeat the request or discard the precise cause.
+        final failure = result?.failure;
+        if (failure != null &&
+            (failure.sizeLimit || load.recovering && !_transient(failure))) {
+          _rememberSize(load, failure);
+        }
         load.result.complete(result);
       }
       _loading--;

@@ -662,6 +662,73 @@ void main() {
   );
 
   test(
+    'default retries and remounts respect a terminal smaller rendition',
+    () async {
+      final policy = OriginPolicy();
+      final client = ScopedNetworkClient(
+        FakeNetworkTransport((request, _) {
+          requests.add(request);
+          return reply(request);
+        }),
+        policy,
+        NetworkLimits(),
+      );
+      addTearDown(client.close);
+      final reader = XtreamTitles(
+        db,
+        client,
+        vault,
+        policy,
+        checkPoster: (poster) async => poster.displayFailure,
+      );
+      addTearDown(reader.dispose);
+      final repo = XtreamCatalogue(db, client, vault, titles: reader);
+      NetworkResponse delayed(int status) => NetworkResponse(
+        status,
+        NetworkHeaders({
+          'Retry-After': ['30'],
+          if (status == 302) 'Location': ['/ignored.jpg'],
+        }),
+        const Stream.empty(),
+      );
+      for (final (response, code) in [
+        (_reply(401), 'AR203'),
+        (_reply(403), 'AR203'),
+        (_reply(429), 'AR243'),
+        (_reply(509), 'AR243'),
+        (delayed(503), 'AR243'),
+        (delayed(302), 'AR243'),
+        (_reply(200, [1, 2, 3]), 'AR205'),
+        (_reply(200), 'AR218'),
+        (_redirect('/example-password.jpg'), 'AR220'),
+      ]) {
+        requests.clear();
+        await saved();
+        reply = (request) => request.uri.toString() == _small
+            ? _reply(200, Uint8List(_limit + 1))
+            : response;
+        final item = repo.read(Shelf.movies, 0, 1).items.single;
+        final first = await reader.loadPoster(item);
+        expect(first!.failure!.code(first.stage), code);
+        final shortcut = repo.resolvePoster(item.id, item.title)!;
+        final remount = await reader.loadPoster(shortcut);
+        expect(remount!.failure!.code(remount.stage), code);
+        expectAnonymous([_small, _smaller]);
+      }
+
+      // This guard is scoped to posters. Ordinary safe reads still retry.
+      requests.clear();
+      reply = (_) => requests.length == 1 ? _reply(429) : _reply(200, [1]);
+      final ordinary = await client
+          .send(NetworkRequest(Uri.parse(login.server)))
+          .response;
+      expect(ordinary.status, 200);
+      await ordinary.bytes.drain<void>();
+      expect(requests, hasLength(2));
+    },
+  );
+
+  test(
     'a released descriptor check cannot request or retain a fallback',
     () async {
       final checking = Completer<void>();
