@@ -53,6 +53,23 @@ void main() {
     },
   );
 
+  testWidgets('desktop windows keep desktop spacing at the TV baseline', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 2;
+    tester.view.physicalSize = const Size(1920, 1080);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Ready')));
+    final roles = Roles.of(tester.element(find.byType(GcStatus)));
+    expect(roles.tv, isFalse);
+    expect(roles.contentInsets, const EdgeInsets.all(24));
+    expect(roles.posterWidth, 156);
+    expect(roles.railWidth, 76);
+    expect(roles.sectionGap, 32);
+    expect(roles.cardGap, 16);
+    expect(roles.browseInset, 16);
+  }, variant: TargetPlatformVariant.desktop());
+
   test('roles match the shared spacing contract', () {
     for (final tv in [false, true]) {
       final roles = Roles(tv: tv);
@@ -93,6 +110,8 @@ void main() {
       expect(roles().pageInsets.left, 48);
       expect(roles().target, 48);
       expect(roles().sectionGap, 12);
+      expect(roles().copyWith(panelInset: 8).posterWidth, 116);
+      expect(roles().copyWith(panelInset: 8).browseInset, 12);
       tester.platformDispatcher.textScaleFactorTestValue = 1.5;
       await tester.pumpAndSettle();
       expect(roles().posterWidth, 156);

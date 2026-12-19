@@ -59,12 +59,7 @@ final scheme = ColorScheme.fromSeed(
 /// Material supplies typography and colour roles. Only this layer translates
 /// platform metrics into layout choices.
 class Roles extends ThemeExtension<Roles> {
-  const Roles({
-    required this.tv,
-    this.compactTv = false,
-    this.posterWidth = _posterWidth,
-    this.panelInset = _regular,
-  });
+  const Roles({required this.tv, this.panelInset = _regular});
 
   // A TV can present the same short logical canvas at very different
   // output resolutions. Use logical height and honour the viewer's text scale.
@@ -76,9 +71,7 @@ class Roles extends ThemeExtension<Roles> {
     }
     // Give enlarged captions more room, up to the regular TV card width.
     final scale = MediaQuery.textScalerOf(context).scale(_baseFont) / _baseFont;
-    return Roles(
-      tv: true,
-      compactTv: true,
+    return _CompactTvRoles(
       posterWidth: (_compactPosterWidth * scale).clamp(
         _compactPosterWidth,
         _posterWidth,
@@ -86,17 +79,13 @@ class Roles extends ThemeExtension<Roles> {
     );
   }
 
-  final bool compactTv;
-  double get browseInset => compactTv ? _medium : panelInset;
-  double get railWidth => compactTv ? _jumbo : browse.rail;
-  double get groupShare => compactTv ? _compactGroupShare : browse.groupShare;
-  final double posterWidth;
-  TextStyle? pageTitle(TextTheme text) =>
-      compactTv ? text.titleLarge : text.headlineLarge;
-  TextStyle? sectionTitle(TextTheme text) =>
-      compactTv ? text.titleMedium : text.titleLarge;
-  TextStyle? navigationTitle(TextTheme text) =>
-      compactTv ? text.titleLarge : text.headlineSmall;
+  double get browseInset => panelInset;
+  double get railWidth => browse.rail;
+  double get groupShare => browse.groupShare;
+  double get posterWidth => _posterWidth;
+  TextStyle? pageTitle(TextTheme text) => text.headlineLarge;
+  TextStyle? sectionTitle(TextTheme text) => text.titleLarge;
+  TextStyle? navigationTitle(TextTheme text) => text.headlineSmall;
 
   final bool tv;
   final double panelInset;
@@ -162,9 +151,7 @@ class Roles extends ThemeExtension<Roles> {
     return (available + cardGap) / columns - cardGap;
   }
 
-  double guidePreviewWidth(double width) => compactTv
-      ? min(width * _compactPreviewShare, _compactPreviewLimit)
-      : width * _guidePreviewShare;
+  double guidePreviewWidth(double width) => width * _guidePreviewShare;
   int get summaryLines => _summaryLines;
   int guideRows(BuildContext context, BoxConstraints box) {
     final header =
@@ -189,10 +176,8 @@ class Roles extends ThemeExtension<Roles> {
   double get timelineInset => _unit;
   double get dialogLimit => _dialogLimit;
   double get pageMargin => tv ? _wide : _large;
-  // Full-screen controls keep their normal TV safe area and wrap points.
-  EdgeInsets get contentInsets =>
-      compactTv ? const EdgeInsets.all(_large) : pageInsets;
-  double get target => tv && !compactTv ? _jumbo : _wide;
+  EdgeInsets get contentInsets => pageInsets;
+  double get target => tv ? _jumbo : _wide;
 
   // Fit short rails in grid steps. Tighten the gaps before scrolling,
   // but keep at least a desktop-sized hit target for every action.
@@ -204,9 +189,9 @@ class Roles extends ThemeExtension<Roles> {
     return (height: (units * _unit).clamp(_wide, target), gap: gap);
   }
 
-  double get sectionGap => compactTv ? _medium : _section;
+  double get sectionGap => _section;
   double get controlGap => _small;
-  double get cardGap => compactTv ? _medium : _regular;
+  double get cardGap => _regular;
   double get iconGap => _small;
   double get metadataGap => _unit;
   double get outline => _outline;
@@ -251,12 +236,8 @@ class Roles extends ThemeExtension<Roles> {
       : kThemeAnimationDuration;
 
   @override
-  Roles copyWith({double? panelInset}) => Roles(
-    tv: tv,
-    compactTv: compactTv,
-    posterWidth: posterWidth,
-    panelInset: panelInset ?? this.panelInset,
-  );
+  Roles copyWith({double? panelInset}) =>
+      Roles(tv: tv, panelInset: panelInset ?? this.panelInset);
 
   @override
   Roles lerp(Roles? other, double t) => other ?? this;
@@ -284,6 +265,45 @@ class Roles extends ThemeExtension<Roles> {
       ),
     );
   }
+}
+
+class _CompactTvRoles extends Roles {
+  const _CompactTvRoles({required this.posterWidth, super.panelInset})
+    : super(tv: true);
+
+  @override
+  final double posterWidth;
+
+  @override
+  double get browseInset => _medium;
+  @override
+  double get railWidth => _jumbo;
+  @override
+  double get groupShare => _compactGroupShare;
+  @override
+  double guidePreviewWidth(double width) =>
+      min(width * _compactPreviewShare, _compactPreviewLimit);
+  @override
+  EdgeInsets get contentInsets => const EdgeInsets.all(_large);
+  @override
+  double get target => _wide;
+  @override
+  double get sectionGap => _medium;
+  @override
+  double get cardGap => _medium;
+
+  @override
+  TextStyle? pageTitle(TextTheme text) => text.titleLarge;
+  @override
+  TextStyle? sectionTitle(TextTheme text) => text.titleMedium;
+  @override
+  TextStyle? navigationTitle(TextTheme text) => text.titleLarge;
+
+  @override
+  Roles copyWith({double? panelInset}) => _CompactTvRoles(
+    posterWidth: posterWidth,
+    panelInset: panelInset ?? this.panelInset,
+  );
 }
 
 // Intrinsic image bounds, checked before decoding the first frame.
