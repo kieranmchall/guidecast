@@ -28,6 +28,14 @@ from a media server. H127 covers a blocked redirect without further
 detail. Retry asks the provider for the channel again. A server limit,
 explicit backoff or authentication failure ends automatic recovery.
 
+If the provider redirects without a Location header or sends an empty
+one, playback stops. This can happen when opening a channel (N1303,
+N1304) or refreshing a playing channel (N2303, N2304). Retry rechecks
+access and asks the original provider again. After a failed refresh,
+the new tune starts at the live edge. A port change (N2316), connection
+type change (N2317) or restricted data in the address (N2319) stops an
+ordinary refresh without automatic recovery.
+
 Account settings displays the local account status. Credential changes
 belong to #23.
 
@@ -148,11 +156,25 @@ handoff to a checked public media origin. An HTTP provider must have
 explicit sign-in consent. An anonymous HTTP destination can be delegated
 for the active playback only. This does not grant general HTTP access to it.
 On-demand byte ranges start at the provider and use the same checks on
-each seek. For a positive byte offset, only a direct response from the
-original provider address may select a different public media host. The
-scheme and port must match the opening media origin. The player validates
-and pins the replacement afresh for that single request. It cannot redirect
-again. The unattended command cannot delegate media.
+each seek. Only a direct response from the original provider can select a
+replacement for a single range. A positive offset can move to a different
+public host on the opening media scheme and port. An HTTPS opening with a
+strong ETag also permits a provider-selected unprivileged HTTPS port or a
+replacement at byte zero. The player validates and pins the destination
+afresh, then checks the partial response, original size and strong ETag
+before using any bytes. It never sends the validator to the replacement.
+The replacement cannot redirect again. The unattended command cannot
+delegate media.
+
+A request timeout (408, N1324 at open or N6324 at resume) or a server
+error such as 503 (N1313 or N6313) offers a manual Retry with a fresh
+access check. A denial (including 451), rate limit or explicit backoff
+does not. Retry preserves the saved position.
+
+When the server cannot satisfy the saved range (N6326), keep the checkpoint
+and offer Start over. Recheck access before clearing progress. Explicit
+backoff (N6309) suppresses this action. A missing file validator (N6325)
+is distinct from a changed one (N6323).
 
 The player pins a validated address and sends no login, cookies or provider
 headers. Reject a downgrade, user information, a copied login, a query, an

@@ -124,9 +124,16 @@ final class OriginPolicy {
 
   // Check the raw spelling before Uri.resolve can normalise an ambiguous
   // authority, backslash, escape, empty user info or malformed port away.
+  // Match ListingRow.publicPoster without accepting traversal or arbitrary
+  // escapes. Only a parenthesised year may follow the static file name.
+  static const _directory = r'(?:[a-z0-9_-]|%20)+(?:\.(?:[a-z0-9_-]|%20)+)*/';
+  static const _file = r'(?:[a-z0-9_.-]|%20)+(?:%20\([0-9]{4}\))?';
   static final _posterLocation = RegExp(
     r'^(?:(?:https?:)?//(?:[a-z0-9.-]+|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?/|/?)'
-    r'(?:(?:[a-z0-9_-]|%20)+/|\./)*(?:[a-z0-9_.-]|%20)+$',
+    '(?:$_directory|'
+    r'\./)*'
+    '$_file'
+    r'\.[a-z0-9]+$',
     caseSensitive: false,
   );
 
@@ -190,7 +197,8 @@ final class OriginPolicy {
 
   // Additional formats and escapes are exclusive to anonymous posters.
   static final _posterImage = RegExp(
-    r'^/(?:(?:[a-z0-9_-]|%20)+/)*(?:[a-z0-9_.-]|%20)+\.(?:png|jpe?g|jpgv|jpe|jfif|bmp|webp|gif|avif)$',
+    '^/(?:$_directory)*$_file'
+    r'\.(?:png|jpe?g|jpgv|jpe|jfif|bmp|webp|gif|avif)$',
     caseSensitive: false,
   );
 
@@ -223,7 +231,18 @@ final class OriginPolicy {
       target.path.length > 1 &&
       RegExp(r'^/[a-zA-Z0-9._~/-]+$').hasMatch(target.path) &&
       !target.path.contains('//') &&
-      _hostCandidate(target.host);
+      _mediaHost(target.host, interactivePlayback && target.scheme == 'https');
+
+  static bool _mediaHost(String host, bool allowIPv6) {
+    try {
+      final literal = posterAddress(host);
+      if (literal == null) return _hostCandidate(host);
+      return (allowIPv6 || literal.length == 4) &&
+          publicNetworkAddress(literal);
+    } on NetworkRefusal {
+      return false;
+    }
+  }
 
   static bool _hostCandidate(String host) =>
       host.length <= 253 &&

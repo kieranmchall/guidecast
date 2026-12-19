@@ -47,6 +47,8 @@ enum StreamCause {
   range('22'),
   representation('23'),
   interrupted('24'),
+  missingValidator('25'),
+  unsatisfiedRange('26'),
   unknown('00');
 
   const StreamCause(this.code);
