@@ -11,8 +11,7 @@ PosterCause? _inspectPoster(Uint8List bytes) {
       String.fromCharCodes(bytes, at, at + value.length) == value;
   const bad = PosterCause.corrupt;
   if (tag(0, '\xff\xd8\xff')) {
-    // A decoder may synthesise a missing EOI. Require it on the wire.
-    return n >= 4 && tag(n - 2, '\xff\xd9') ? null : bad;
+    return _jpegEnvelope(bytes, data);
   }
   if (tag(0, '\x89PNG\r\n\x1a\n')) {
     var i = 8;
@@ -57,6 +56,50 @@ PosterCause? _inspectPoster(Uint8List bytes) {
   // Preserve the generic decode failure for unrecognisable or partial data.
   if (tag(0, 'MZ') || tag(0, '\x7fELF') || tag(4, 'ftyp') || tag(0, 'RIFF')) {
     return PosterCause.unsupportedImage;
+  }
+  return bad;
+}
+
+// Walk top-level JPEG markers. Segment lengths skip embedded thumbnails.
+// Within a compressed scan a stuffed FF byte or restart is not a new segment.
+// A progressive frame may have many scans but only one terminal EOI.
+PosterCause? _jpegEnvelope(Uint8List bytes, ByteData data) {
+  const bad = PosterCause.corrupt;
+  const prefix = 255, start = 216, end = 217, scan = 218;
+  const restartFirst = 208, restartLast = 215;
+  var at = 2; // SOI already checked.
+  var scanning = false;
+  var sawScan = false;
+  while (at < bytes.length) {
+    if (bytes[at++] != prefix) {
+      if (!scanning) return bad;
+      continue;
+    }
+    while (at < bytes.length && bytes[at] == prefix) {
+      at++;
+    }
+    if (at == bytes.length) return bad;
+    final marker = bytes[at++];
+    if (marker == 0 || marker >= restartFirst && marker <= restartLast) {
+      if (!scanning) return bad;
+      continue;
+    }
+    if (marker == end) {
+      if (!sawScan) return bad;
+      if (at == bytes.length) return null;
+      if (at + 1 < bytes.length &&
+          bytes[at] == prefix &&
+          bytes[at + 1] == start) {
+        return PosterCause.animatedImage;
+      }
+      return bad;
+    }
+    if (marker == start || marker < 192 || at + 2 > bytes.length) return bad;
+    final length = data.getUint16(at);
+    if (length < 2 || at + length > bytes.length) return bad;
+    at += length;
+    scanning = marker == scan;
+    if (scanning) sawScan = true;
   }
   return bad;
 }
