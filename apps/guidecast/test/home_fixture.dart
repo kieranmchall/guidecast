@@ -34,6 +34,7 @@ Future<ScriptedPlayer> mountHome(
   bool tv,
   LocalDatabase db,
   FakeNetworkTransport network, {
+  DateTime Function()? now,
   StoredSearch Function(LocalDatabase) openSearch = StoredSearch.new,
 }) async {
   db.beginGuide(GuideSource.provider)
@@ -58,7 +59,7 @@ Future<ScriptedPlayer> mountHome(
     GcApp(
       tv: tv,
       home: SignedInLibrary(
-        now: () => homeDate,
+        now: now ?? () => homeDate,
         video: (_) => const GcStatus(message: 'Synthetic picture'),
         openSession: () => GuidecastSession(
           OriginPolicy(),

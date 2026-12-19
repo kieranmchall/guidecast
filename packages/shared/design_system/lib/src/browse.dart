@@ -324,6 +324,32 @@ class _GroupListState extends State<_GroupList> {
     return KeyEventResult.handled;
   }
 
+  void revealSelected() {
+    final target = _memory._nodes[(group: true, id: pane.selected)]?.context;
+    if (target != null && target.mounted) {
+      for (final policy in [
+        ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      ]) {
+        Scrollable.ensureVisible(target, alignmentPolicy: policy);
+      }
+    } else {
+      setState(() {
+        _pending = null;
+        _origin = _selected;
+        _center = UniqueKey();
+      });
+      final center = _center;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _center != center || (_origin ?? _all) <= _all) return;
+        final row = _memory._nodes[(group: true, id: pane.selected)]?.context;
+        if (row != null && row.mounted) {
+          Scrollable.ensureVisible(row, alignment: browse.groupEndAnchor);
+        }
+      });
+    }
+  }
+
   bool focusSelected() => _focus(_selected);
   bool focusAll() => _focus(_all);
 
@@ -516,6 +542,16 @@ extension GuideGroupInput on BuildContext {
 }
 
 class GcGroupsPane extends StatelessWidget {
+  /// Reveal a programmatic selection without moving focus from the guide.
+  static void revealSelected(BuildContext context) {
+    context
+        .getInheritedWidgetOfExactType<_Scope>()
+        ?.memory
+        ._groupList
+        .currentState
+        ?.revealSelected();
+  }
+
   static bool focusSelected(BuildContext context) {
     final pane = context.findAncestorWidgetOfExactType<GcGroupsPane>();
     if (pane == null) return false;

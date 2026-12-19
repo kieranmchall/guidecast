@@ -1,5 +1,56 @@
 part of 'database_sqlite.dart';
 
+List<GroupRow> _channelGroups(_SqliteStore store, String id, LibraryPage page) {
+  store._check();
+  return guideRead(
+    () => List.unmodifiable(
+      store._db
+          .select(
+            '''
+    SELECT g.id, g.title
+    FROM channels c JOIN memberships m ON m.kind=c.kind AND m.id=c.id
+    JOIN provider_groups g ON g.kind=m.kind AND g.id=m.group_id
+    LEFT JOIN group_preferences p ON p.kind=g.kind AND p.id=g.id
+    WHERE c.kind='live' AND c.id=? AND COALESCE(p.hidden,0)=0 AND $allowedListing
+    ORDER BY COALESCE(p.rank,g.position) LIMIT ? OFFSET ?
+  ''',
+            [id, page.limit, page.offset],
+          )
+          .map((r) => GroupRow(r['id'] as String, r['title'] as String)),
+    ),
+  );
+}
+
+int? _channelIndex(_SqliteStore store, String id, String group) {
+  store._check();
+  // Count only earlier visible positions in the same read snapshot. Never
+  // materialise channel metadata or enumerate the pages preceding a jump.
+  final saved = group == LibraryPage.favourites;
+  final source = saved
+      ? '''favourites f JOIN channels c ON c.kind=f.kind AND c.id=f.id
+           WHERE f.kind='live' AND $allowedListing'''
+      : '''${groupedSource(includeHidden: false, restricted: true)}
+           AND EXISTS(SELECT 1 FROM provider_groups g
+             WHERE g.kind=selected.kind AND g.id=selected.group_id)''';
+  return guideRead(
+    () =>
+        store._db
+                .select(
+                  '''
+    WITH available AS (SELECT c.id, c.position FROM $source)
+    SELECT (SELECT COUNT(*) FROM available WHERE position < target.position) idx
+    FROM available target WHERE target.id=?
+  ''',
+                  [
+                    if (!saved) ...['live', group],
+                    id,
+                  ],
+                )
+                .firstOrNull?['idx']
+            as int?,
+  );
+}
+
 ChannelLabel? _liveChannel(
   _SqliteStore store,
   String id,

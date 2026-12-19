@@ -432,8 +432,10 @@ final class MemoryDatabase implements LocalDatabase {
     _ordered(page.kind, page.includeHidden).skip(page.offset).take(page.limit),
   );
 
+  bool failGroupIndex = false;
   @override
   int? groupIndex(LibraryKey key, {required bool includeHidden}) {
+    if (failGroupIndex) throw DatabaseFailure.busy;
     final i = _ordered(
       key.kind,
       includeHidden,
@@ -498,6 +500,39 @@ final class MemoryDatabase implements LocalDatabase {
 
   @override
   late final LibrarySearchIndex search = _MemorySearch(this);
+
+  @override
+  List<GroupRow> channelGroups(
+    String id, {
+    required int offset,
+    required int limit,
+  }) {
+    const kind = LibraryKind.live;
+    final page = LibraryPage(kind, offset: offset, limit: limit);
+    final memberships = _visible(page)
+        .where((row) => row.id == id)
+        .firstOrNull
+        ?.groups;
+    if (memberships == null) return const [];
+    return List.unmodifiable(
+      _ordered(kind, false)
+          .where((row) => !row.hidden && memberships.contains(row.id))
+          .skip(offset)
+          .take(limit),
+    );
+  }
+
+  @override
+  int? channelIndex(String id, String group) {
+    const kind = LibraryKind.live;
+    if (group != LibraryPage.favourites &&
+        !_ordered(kind, false).any((row) => row.id == group && !row.hidden))
+      return null;
+    final index = _visible(LibraryPage(kind, group: group))
+        .toList()
+        .indexWhere((row) => row.id == id);
+    return index < 0 ? null : index;
+  }
 
   @override
   ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group}) =>

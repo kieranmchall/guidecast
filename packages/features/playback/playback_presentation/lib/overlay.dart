@@ -78,6 +78,7 @@ class PlaybackOverlay extends StatefulWidget {
     this.announceEveryTune = true,
     this.shape = GcPictureShape.automatic,
     this.terminal = false,
+    this.showGroup,
     this.submenu,
     this.closeSubmenu,
     this.returnFocus,
@@ -99,6 +100,7 @@ class PlaybackOverlay extends StatefulWidget {
   final bool announceEveryTune;
   final GcPictureShape shape;
   final bool terminal;
+  final Future<bool> Function(BuildContext)? showGroup;
   final Widget? submenu;
   final void Function()? closeSubmenu;
   final FocusNode? returnFocus;
@@ -379,6 +381,21 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
     ].join('   ');
   }
 
+  bool _openingGroup = false;
+  Future<void> _showGroup() async {
+    final show = widget.showGroup;
+    if (show == null || _openingGroup) return;
+    _openingGroup = true;
+    widget.switching?.cancel();
+    _bloc.menu(true);
+    try {
+      if (await show(context) && mounted) widget.exit();
+    } finally {
+      _openingGroup = false;
+      if (mounted) _bloc.menu(false);
+    }
+  }
+
   void _back() {
     widget.timeline?.controller.cancel();
     if (_choosing) {
@@ -473,6 +490,16 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
                         timeline: widget.timeline,
                         actions: [
                           ...actions,
+                          if (widget.showGroup != null)
+                            GcButton(
+                              key: ValueKey((
+                                'show-group',
+                                widget.information?.generation,
+                              )),
+                              label: 'Show in channel group',
+                              kind: GcButtonKind.secondary,
+                              onPressed: _showGroup,
+                            ),
                           if (tracks != null)
                             GcButton(
                               key: const ValueKey('track-selector'),
@@ -507,7 +534,8 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
 /// Owned by one selected item. Reuse it across preview, full screen and
 /// reconnect. A newly selected item receives a fresh store.
 final class PlaybackAspect extends Bloc<GcPictureShape, GcPictureShape> {
-  PlaybackAspect() : super(GcPictureShape.automatic) {
+  PlaybackAspect() : this._restore(GcPictureShape.automatic);
+  PlaybackAspect._restore(GcPictureShape initial) : super(initial) {
     on<GcPictureShape>(
       (choice, emit) => emit(choice),
       transformer: (events, mapper) => events.asyncExpand(mapper),
@@ -525,6 +553,7 @@ class AspectPlayback extends StatefulWidget {
     this.message,
     this.timeline,
     this.favourite,
+    this.showGroup,
     this.playback,
     this.playing = false,
     this.systemMedia = false,
@@ -541,6 +570,7 @@ class AspectPlayback extends StatefulWidget {
   final String? message;
   final GcSeekBar? timeline;
   final Widget? favourite;
+  final Future<bool> Function(BuildContext)? showGroup;
   final void Function(bool? paused)? playback;
   final bool playing;
   final bool systemMedia;
@@ -592,6 +622,7 @@ class _AspectState extends State<AspectPlayback> {
           systemMedia: widget.systemMedia,
           information: widget.information,
           switching: widget.switching,
+          showGroup: widget.showGroup,
           selectTrack: widget.selectTrack,
           announceEveryTune: widget.announceEveryTune,
           terminal: widget.terminal,

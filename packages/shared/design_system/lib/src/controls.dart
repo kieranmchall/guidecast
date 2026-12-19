@@ -369,6 +369,58 @@ abstract final class GcDetails {
 
 /// A bounded keyboard/remote list that reveals the previous opener on Back.
 class GcChoices extends StatefulWidget {
+  /// Dismiss a snapshot immediately when access or membership changes.
+  /// A stale pointer can neither select a replacement nor pop another route.
+  static Future<String?> pick(
+    BuildContext context, {
+    required String title,
+    required List<({String id, String label})> entries,
+    required void Function(VoidCallback dismiss) onOpen,
+  }) async {
+    late final DialogRoute<String> route;
+    void finish([String? id]) {
+      if (route.isCurrent) route.navigator?.pop(id);
+    }
+
+    route = DialogRoute<String>(
+      context: context,
+      builder: (_) => Dialog(
+        constraints: BoxConstraints(maxWidth: Roles.of(context).dialogLimit),
+        child: SingleChildScrollView(
+          child: GcPanel(
+            title: title,
+            child: GcForm(
+              children: [
+                GcChoices(
+                  downToAction: true,
+                  entries: [
+                    for (final entry in entries)
+                      (
+                        id: entry.id,
+                        label: entry.label,
+                        choose: () => finish(entry.id),
+                      ),
+                  ],
+                ),
+                GcButton(
+                  label: 'Cancel',
+                  kind: GcButtonKind.secondary,
+                  onPressed: finish,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    void dismiss() {
+      if (route.isActive) route.navigator?.removeRoute(route);
+    }
+
+    onOpen(dismiss);
+    return Navigator.of(context, rootNavigator: true).push(route);
+  }
+
   const GcChoices({
     super.key,
     required this.entries,

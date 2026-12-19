@@ -50,7 +50,7 @@ class GuidecastNavigation extends StatefulWidget {
   groupEditor;
   final Widget Function(FocusNode, void Function())? live;
   final Widget Function(FocusNode)? movies, series;
-  final Widget Function(FocusNode, void Function())? search;
+  final Widget Function(FocusNode, void Function(), void Function())? search;
   @override
   State<GuidecastNavigation> createState() => _NavigationState();
 }
@@ -199,7 +199,12 @@ class _NavigationState extends State<GuidecastNavigation> {
                     Section.movies => _status('No movies in your library yet.'),
                     Section.series => _status('No series in your library yet.'),
                     Section.search =>
-                      widget.search?.call(_focus[Anchor.back]!, _back) ??
+                      widget.search?.call(_focus[Anchor.back]!, _back, () {
+                            if (mounted &&
+                                _bloc.state.section == Section.search) {
+                              _bloc.add(const OpenSection(Section.live));
+                            }
+                          }) ??
                           _status('Search isn’t available yet.'),
                   },
                 ),
