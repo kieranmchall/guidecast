@@ -92,7 +92,9 @@ jobs:
       sqlite: ${{ steps.sqlite.outcome }}
       host: ${{ steps.host.outcome }}
     runs-on: macos-15
-    timeout-minutes: 15
+    # In #200 setup and native suites took 440s before the host suite
+    # was cut off after 473s. Bound the host step separately below.
+    timeout-minutes: ${{ contains(needs.mac-plan.outputs.suites, 'host') && 20 || 15 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -133,6 +135,7 @@ jobs:
         run: dart test --reporter expanded
       - name: Verify host consumers and signed-in navigation against both bindings
         id: host
+        timeout-minutes: 10
         if: contains(needs.mac-plan.outputs.suites, 'host')
         working-directory: apps/guidecast
         run: flutter test --no-pub --reporter expanded
