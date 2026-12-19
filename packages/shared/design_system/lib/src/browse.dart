@@ -621,8 +621,8 @@ class _ChoiceState extends State<_Choice> {
 
   @override
   Widget build(BuildContext context) {
-    // Let the star handle Left back to its poster. Only the poster at the
-    // start of each row can exit the grid, regardless of its vertical offset.
+    // Only the poster at the start of each row can exit the grid,
+    // regardless of its vertical offset.
     if (!widget.leadingPoster) return _button();
     return Focus(
       canRequestFocus: false,
@@ -657,27 +657,6 @@ class _ChoiceState extends State<_Choice> {
       ),
     ),
   );
-}
-
-// A star overlays its poster, so directional geometry alone skips the star.
-// Right enters it, then continues to the next card. Left retraces that step.
-KeyEventResult _posterAction(FocusNode pair, KeyEvent event) {
-  if (event is KeyUpEvent) return KeyEventResult.ignored;
-  final key = event.logicalKey;
-  if (key != LogicalKeyboardKey.arrowRight &&
-      key != LogicalKeyboardKey.arrowLeft) {
-    return KeyEventResult.ignored;
-  }
-  final toStar = key == LogicalKeyboardKey.arrowRight;
-  for (final node in pair.traversalDescendants) {
-    final poster =
-        node.context?.findAncestorWidgetOfExactType<_Choice>() != null;
-    if (poster != toStar && !node.hasFocus) {
-      node.requestFocus();
-      return KeyEventResult.handled;
-    }
-  }
-  return KeyEventResult.ignored;
 }
 
 /// An access-checked catalogue projection. The image owner can cancel work
@@ -821,12 +800,47 @@ Widget _posterPanel(
   );
 }
 
+/// The poster owns the only action. Include its status in the same label.
+class _PosterStar extends StatelessWidget {
+  const _PosterStar(this.saved);
+  final bool saved;
+
+  @override
+  Widget build(BuildContext context) {
+    final roles = Roles.of(context);
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Opacity(
+            opacity: roles.transportOpacity,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: roles.scrim,
+                borderRadius: BorderRadius.circular(roles.metadataGap),
+              ),
+            ),
+          ),
+        ),
+        Padding(
+          padding: EdgeInsets.all(roles.metadataGap),
+          child: Icon(
+            saved ? Icons.star : Icons.star_border,
+            size: roles.symbolExtent,
+            color: saved ? scheme.primary : scheme.onSurface,
+            semanticLabel: saved ? 'In favourites' : 'Not in favourites',
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class GcCollection extends StatelessWidget {
   const GcCollection({
     super.key,
     required this.section,
     required this.feed,
-    this.favourite,
+    this.isFavourite,
     this.group,
     this.header,
     this.footer,
@@ -834,7 +848,9 @@ class GcCollection extends StatelessWidget {
   final GcSymbol section;
   final String? group;
   final GcListingFeed feed;
-  final Widget Function(String, String)? favourite;
+
+  /// A missing or unknown status leaves the artwork unmarked.
+  final bool? Function(String id)? isFavourite;
   final Widget? header, footer;
   @override
   Widget build(BuildContext context) {
@@ -865,33 +881,13 @@ class GcCollection extends StatelessWidget {
                 itemBuilder: (context, index) {
                   final entry = posters.itemAt(index);
                   if (entry == null) return const SizedBox.shrink();
-                  final tile = _Choice(
-                    leadingPoster: index % columns == browse.first,
-                    identity: (group: false, id: entry.id),
-                    selected: false,
-                    press: entry.activate,
-                    builder: (focused) => _posterPanel(
-                      context,
-                      focused: focused,
-                      label: entry.label,
-                      detail: entry.detail,
-                      artworkKey: ValueKey((posters, entry.id)),
-                      load: (released) => posters.poster(index, released),
-                    ),
-                  );
+                  final saved = isFavourite?.call(entry.id);
                   // Compare the exact cell against the full feed. A short
                   // last row must not pull a higher column sideways.
-                  // Adjacent posters stay the arrow targets. Only expose the
-                  // active tile's secondary control to keyboard traversal.
                   return Focus(
                     canRequestFocus: false,
-                    onKeyEvent: (pair, event) {
+                    onKeyEvent: (_, event) {
                       if (event is KeyUpEvent) return KeyEventResult.ignored;
-                      if (favourite != null &&
-                          _posterAction(pair, event) ==
-                              KeyEventResult.handled) {
-                        return KeyEventResult.handled;
-                      }
                       final next = index + browse.step;
                       final edge = switch (event.logicalKey) {
                         LogicalKeyboardKey.arrowUp => index < columns,
@@ -906,22 +902,30 @@ class GcCollection extends StatelessWidget {
                           ? KeyEventResult.handled
                           : KeyEventResult.ignored;
                     },
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        tile,
-                        if (favourite != null)
-                          PositionedDirectional(
-                            top: roles.controlGap,
-                            end: roles.controlGap,
-                            child: Builder(
-                              builder: (context) => ExcludeFocusTraversal(
-                                excluding: !Focus.of(context).hasFocus,
-                                child: favourite!(entry.id, entry.label),
-                              ),
-                            ),
+                    child: _Choice(
+                      leadingPoster: index % columns == browse.first,
+                      identity: (group: false, id: entry.id),
+                      selected: false,
+                      press: entry.activate,
+                      builder: (focused) => Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          _posterPanel(
+                            context,
+                            focused: focused,
+                            label: entry.label,
+                            detail: entry.detail,
+                            artworkKey: ValueKey((posters, entry.id)),
+                            load: (released) => posters.poster(index, released),
                           ),
-                      ],
+                          if (saved != null)
+                            PositionedDirectional(
+                              top: roles.controlGap,
+                              end: roles.controlGap,
+                              child: _PosterStar(saved),
+                            ),
+                        ],
+                      ),
                     ),
                   );
                 },

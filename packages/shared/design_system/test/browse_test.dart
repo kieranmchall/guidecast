@@ -231,85 +231,74 @@ void main() {
   });
 
   for (final tv in [false, true]) {
-    testWidgets(
-      'arrows reach each poster star and Select never opens details tv=$tv',
-      (tester) async {
-        final feed = _Posters();
-        final changed = <String>[];
-        final back = FocusNode();
-        addTearDown(back.dispose);
-        tester.view.devicePixelRatio = 1;
-        tester.view.physicalSize = tv
-            ? const Size(1280, 720)
-            : const Size(1024, 768);
-        addTearDown(tester.view.reset);
-        await tester.pumpWidget(
-          GcApp(
-            tv: tv,
-            home: Scaffold(
-              body: GcGroupsPane(
-                title: 'Movies',
-                selected: null,
-                groups: feed,
-                back: back,
-                select: (_) {},
-                child: GcCollection(
-                  section: GcSymbol.movies,
-                  feed: feed,
-                  favourite: (id, label) => GcFavourite(
-                    title: label,
-                    compact: true,
-                    saved: id == 'i1',
-                    failed: false,
-                    onPressed: () => changed.add(id),
-                  ),
-                ),
+    testWidgets('arrows and repeats move directly between posters tv=$tv', (
+      tester,
+    ) async {
+      final feed = _Posters()..count = 3;
+      final device = tv ? 'android' : 'macos';
+      final back = FocusNode();
+      addTearDown(back.dispose);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: Scaffold(
+            body: GcGroupsPane(
+              title: 'Movies',
+              selected: null,
+              groups: feed,
+              back: back,
+              select: (_) {},
+              child: GcCollection(
+                section: GcSymbol.movies,
+                feed: feed,
+                isFavourite: (id) => id == 'i1',
               ),
             ),
           ),
-        );
-        await tester.pumpAndSettle();
-        back.requestFocus();
-        await tester.pumpAndSettle();
-        Future<void> press(LogicalKeyboardKey key) async {
-          await tester.sendKeyEvent(key);
-          await tester.pumpAndSettle();
-        }
+        ),
+      );
+      await tester.pumpAndSettle();
+      back.requestFocus();
+      await tester.pumpAndSettle();
+      void focused(int index) {
+        final card = Focus.of(tester.element(find.text('Item $index')));
+        expect(card.hasPrimaryFocus, isTrue, reason: 'Expected Item $index');
+      }
 
-        String? focusedStar() => FocusManager.instance.primaryFocus?.context
-            ?.findAncestorWidgetOfExactType<GcFavourite>()
-            ?.title;
-        bool focusedCard(String title) {
-          final context = FocusManager.instance.primaryFocus?.context;
-          return context != null &&
-              find
-                  .descendant(
-                    of: find.byWidget(context.widget),
-                    matching: find.text(title),
-                  )
-                  .evaluate()
-                  .isNotEmpty;
-        }
+      Future<void> hold(LogicalKeyboardKey key, int next, int repeated) async {
+        await tester.sendKeyDownEvent(key, platform: device);
+        await tester.pumpAndSettle();
+        focused(next);
+        await tester.sendKeyRepeatEvent(key, platform: device);
+        await tester.pumpAndSettle();
+        focused(repeated);
+        await tester.sendKeyUpEvent(key, platform: device);
+      }
 
-        await press(LogicalKeyboardKey.arrowRight);
-        expect(focusedCard('Item 0'), isTrue);
-        await press(LogicalKeyboardKey.arrowRight);
-        expect(focusedStar(), 'Item 0');
-        await press(LogicalKeyboardKey.select);
-        expect(changed, ['i0']);
-        await press(LogicalKeyboardKey.arrowRight);
-        expect(focusedCard('Item 1'), isTrue);
-        await press(LogicalKeyboardKey.arrowRight);
-        expect(focusedStar(), 'Item 1');
-        await press(LogicalKeyboardKey.select);
-        expect(changed, ['i0', 'i1']);
-        await press(LogicalKeyboardKey.arrowLeft);
-        expect(focusedCard('Item 1'), isTrue);
-        await press(LogicalKeyboardKey.arrowLeft);
-        expect(focusedCard('Item 0'), isTrue);
-        expect(feed.activations, 0);
-      },
-    );
+      await tester.sendKeyEvent(
+        LogicalKeyboardKey.arrowRight,
+        platform: device,
+      );
+      await tester.pumpAndSettle();
+      focused(0);
+      await hold(LogicalKeyboardKey.arrowRight, 1, 2);
+      await hold(LogicalKeyboardKey.arrowLeft, 1, 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab, platform: device);
+      await tester.pumpAndSettle();
+      focused(1);
+      expect(feed.activations, 0);
+      await tester.sendKeyEvent(
+        tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        platform: device,
+      );
+      await tester.pumpAndSettle();
+      expect(feed.activations, 1);
+    });
   }
 
   testWidgets(
@@ -370,47 +359,45 @@ void main() {
   );
 
   testWidgets(
-    'poster stars accept pointer and keyboard without opening the title',
+    'poster status shares the title action and omits unknown states',
     (tester) async {
-      final feed = _Posters();
-      final changed = <String>[];
+      final feed = _Posters()..count = 3;
       await tester.pumpWidget(
         GcApp(
           tv: true,
           home: Scaffold(
             body: GcCollection(
-              section: GcSymbol.movies,
+              section: GcSymbol.series,
               feed: feed,
-              favourite: (id, label) => GcFavourite(
-                title: label,
-                compact: true,
-                saved: id == 'i1',
-                failed: false,
-                onPressed: () => changed.add(id),
-              ),
+              isFavourite: (id) => switch (id) {
+                'i0' => false,
+                'i1' => true,
+                _ => null,
+              },
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Remove from favourites · Item 1'), findsOneWidget);
-      await tester.tap(find.byTooltip('Add to favourites · Item 0'));
-      await tester.pumpAndSettle();
-      expect(changed, ['i0']);
-      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-      await tester.pumpAndSettle();
-      for (var i = 0; i < 4; i++) {
-        final context = FocusManager.instance.primaryFocus?.context;
-        if (context != null &&
-            context.findAncestorWidgetOfExactType<GcFavourite>() != null)
-          break;
-        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      expect(find.byType(IconButton), findsNothing);
+      expect(find.byType(Tooltip), findsNothing);
+      expect(find.byIcon(Icons.star_border), findsOneWidget);
+      expect(find.byIcon(Icons.star), findsOneWidget);
+      for (final (index, icon, status) in [
+        (0, Icons.star_border, 'Not in favourites'),
+        (1, Icons.star, 'In favourites'),
+      ]) {
+        final title = find.text('Item $index');
+        final star = find.byIcon(icon);
+        final node = tester.getSemantics(title);
+        expect(node.label, 'Item $index\n$status');
+        expect(tester.getSemantics(star).id, node.id);
+        await tester.tapAt(tester.getCenter(star));
         await tester.pumpAndSettle();
+        expect(Focus.of(tester.element(title)).hasPrimaryFocus, isTrue);
+        expect(feed.activations, index + 1);
       }
-      await tester.sendKeyEvent(LogicalKeyboardKey.select);
-      await tester.pumpAndSettle();
-      expect(changed, hasLength(2));
-      expect(feed.activations, 0);
+      expect(tester.getSemantics(find.text('Item 2')).label, 'Item 2');
     },
   );
   testWidgets(
