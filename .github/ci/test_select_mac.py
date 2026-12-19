@@ -46,6 +46,26 @@ class Selection(unittest.TestCase):
             with self.subTest(pr=number):
                 self.assertEqual(selection(paths)[0], expected)
 
+    def test_playback_platform_boundaries(self):
+        android = ["apps/guidecast/android/app/build.gradle.kts",
+                   "apps/guidecast/android/app/src/main/java/Media3Session.java",
+                   "apps/guidecast/android/test/media.json",
+                   "apps/guidecast/lib/main_android.dart",
+                   "apps/guidecast/lib/android_playback.dart",
+                   "apps/guidecast/test/android_playback_test.dart",
+                   "apps/guidecast/integration_test/android_contracts_test.dart"]
+        core = "packages/shared/player/player_core/lib/player_core.dart"
+        mac = "packages/shared/player/player_mpv/src/presentation.m"
+        for paths, expected in [
+            (android, set()), ([mac], {"player"}), (android + [core], {"player"}),
+            (android + [mac], {"player"}), (android + ["pubspec.lock"], ALL),
+            (android + ["apps/guidecast/lib/video.dart"], {"host", "player"}),
+            (android + ["apps/guidecast/lib/guidecast.dart"], ALL),
+            (["apps/guidecast/android_other/manifest.json"], ALL),
+        ]:
+            with self.subTest(paths=paths):
+                self.assertEqual(selection(paths)[0], expected)
+
     def test_cloud_loop_is_root_documentation_only(self):
         runbook = "CLOUD_LOOP.md"
         for paths, expected in [
@@ -90,6 +110,7 @@ class Selection(unittest.TestCase):
         helper = b".github/ci/select_mac.py"
         app = b"apps/guidecast/lib/library.dart"
         for paths, expected in [
+            ([ci, b".github/workflows/android-tv.yml"], {"ci"}),
             ([ci], {"ci"}), ([helper], {"ci"}), ([ci, helper], {"ci"}),
             ([app, ci], ALL), ([ci, app], ALL), ([ci, b"README.md"], ALL),
             ([ci, b".github/ci/unknown.py"], ALL),
@@ -125,6 +146,12 @@ class Selection(unittest.TestCase):
         test = b"apps/guidecast/test/guide_logo_test.dart\0"
         sqlite = b"+import 'package:database_sqlite/database_sqlite.dart';"
         for path, delta, expected in [
+            (b"apps/guidecast/lib/android_playback.dart\0", b"+const MethodChannel('media');", set()),
+            (b"apps/guidecast/lib/main_android.dart\0", b"-const EventChannel('media');", set()),
+            (b"apps/guidecast/lib/android_playback.dart\0", b"+if (Platform.isMacOS)", ALL),
+            (b"apps/guidecast/lib/android_playback.dart\0", b"-import 'package:player_mpv/surface.dart';", ALL),
+            (b"apps/guidecast/lib/not_android_playback.dart\0", b"+const MethodChannel('media');", ALL),
+            (lib, b"+const MethodChannel('media');", ALL),
             (test, b"", ALL),
             (lib, b"+import 'dart:ffi';", ALL),
             (lib, sqlite, ALL),

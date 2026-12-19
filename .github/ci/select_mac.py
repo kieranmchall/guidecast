@@ -7,6 +7,7 @@ import subprocess
 ALL = frozenset({"vault", "player", "sqlite", "host"})
 CI = {
     ".github/workflows/checks.yml",
+    ".github/workflows/android-tv.yml",
     ".github/ci/select_mac.py",
     ".github/ci/test_select_mac.py",
     ".github/ci/check_workflow.py",
@@ -38,7 +39,18 @@ INLINE_KEY = re.compile(
 DEVICE_KEY = re.compile(r"await tester\.sendKey(?:Down|Repeat|Up)?Event\(\w+, platform: device\);")
 
 
+def android_only(path):
+    # Match the dedicated Android workflow. Do not exempt shared bindings,
+    # lockfiles, or files with incidental "android" substrings.
+    return (path == ".github/workflows/android-tv.yml"
+            or path.startswith("apps/guidecast/android/")
+            or re.fullmatch(r"apps/guidecast/(?:lib|test|integration_test)/"
+                            r"(?:main_android|android_\w+)\.dart", path) is not None)
+
+
 def suites(path):
+    if android_only(path):
+        return set(), "Android TV workflow"
     if path in DOCS or re.fullmatch(
         r"packages/(features/(account|catalogue|navigation)|shared/(database|network|player|vault))/README\.md",
         path,
@@ -77,7 +89,8 @@ def selection(paths):
     selected = set()
     reasons = set()
     for path in paths:
-        if not path or path.endswith((".yaml", ".yml", ".lock", ".json", ".fixture")):
+        manifest = path.endswith((".yaml", ".yml", ".lock", ".json", ".fixture"))
+        if not path or (manifest and not android_only(path)):
             required, reason = ALL, "manifest, lockfile or fixture"
         else:
             required, reason = suites(path)
@@ -197,11 +210,14 @@ def plan(base, head):
                         "-U0", ancestor, head, "--", path).decode()
             if not delta:
                 return ALL, {"incomplete diff"}
+            # Android platform channels and the Android vault adapter are
+            # expected here. Still flag Mac references and unexpected FFI.
+            channels = "" if android_only(path) else r"MethodChannel|EventChannel|package:vault_platform/|"
             native = re.search(
                 r"^Binary files |^(?:old|new(?: file)?|deleted file) mode 1[26]0000|"
-                r"^[+-].*(?:dart:ffi|package:ffi/|DynamicLibrary|MethodChannel|"
-                r"EventChannel|@Native\b|\bisMacOS\b|\boperatingSystem(?:Version)?\b|"
-                r"package:(?:vault_platform|player_mpv)/)", delta, re.M | re.I,
+                r"^[+-].*(?:" + channels + r"dart:ffi|package:ffi/|DynamicLibrary|"
+                r"@Native\b|\bisMacOS\b|\boperatingSystem(?:Version)?\b|"
+                r"package:player_mpv/)", delta, re.M | re.I,
             )
             if native or native_mac_reference(path, delta, ancestor, head):
                 return ALL, {"native dependency outside a known adapter"}

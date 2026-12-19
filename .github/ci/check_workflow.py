@@ -1,6 +1,7 @@
 """Exercise the checked-in gates with synthetic outcomes, without an app build."""
 
 import ast
+from fnmatch import fnmatchcase
 from itertools import combinations
 import os
 from pathlib import Path
@@ -61,7 +62,12 @@ def check_workflow():
         suite = "vault" if name == "interruption" else name
         require(conditions[name] == f"contains(needs.mac-plan.outputs.suites, '{suite}')",
                 "Unexpected native suite condition")
-    require(jobs["mac"]["timeout-minutes"] == "${{ " + conditions["host"] + " && 20 || 15 }}",
+    require(conditions["bundle"] == "github.event_name == 'schedule'", "Release build must stay nightly")
+    require(jobs["mac"]["outputs"]["bundle"] == "${{ steps.bundle.outcome }}" and
+            jobs["keychain"]["steps"][0]["env"]["BUNDLE"] == "${{ needs.mac.outputs.bundle }}",
+            "Missing Mac release outcome")
+    require(" ".join(jobs["mac"]["timeout-minutes"].split()) ==
+            "${{ github.event_name == 'schedule' && 25 || " + conditions["host"] + " && 20 || 15 }}",
             "Unexpected Mac job budget")
     host = next(step for step in mac_steps if step.get("id") == "host")
     require(host["timeout-minutes"] == "10", "Unexpected Mac host step budget")
@@ -80,6 +86,23 @@ def check_workflow():
         require("github.event_name == 'pull_request'" in policy["cancel-in-progress"]
                 and "github.run_attempt == '1'" in policy["cancel-in-progress"],
                 "Unsafe cancellation")
+    android_workflow = load(".github/workflows/android-tv.yml")
+    lint_steps(android_workflow["jobs"]["android-tv"]["steps"])
+    android = android_workflow["on"]["pull_request"]["paths"]
+    for path, expected in [
+        ("apps/guidecast/android/app/src/main/java/Media3Session.java", True),
+        ("apps/guidecast/lib/android_playback.dart", True),
+        ("apps/guidecast/lib/main_android.dart", True),
+        ("apps/guidecast/test/android_playback_test.dart", True),
+        ("apps/guidecast/integration_test/android_contracts_test.dart", True),
+        ("packages/shared/player/player_core/lib/player_core.dart", True),
+        ("packages/shared/player/player_mpv/src/presentation.m", False),
+        ("packages/shared/player/player_mpv/lib/src/engine.dart", False),
+        ("apps/guidecast/lib/video.dart", False),
+        ("apps/guidecast/lib/media_controls.dart", False),
+    ]:
+        require(any(fnmatchcase(path, pattern) for pattern in android) == expected,
+                "Unexpected Android workflow coverage for " + path)
     return jobs
 
 
@@ -114,7 +137,7 @@ def check_actions(jobs):
 
 def outcome(script, expected, **overrides):
     env = dict(PLAN="success", RESULT="success", GITHUB_EVENT_NAME="pull_request",
-               SUITES="host,player,sqlite,vault", FOCUSED="skipped", HOST="success",
+               SUITES="host,player,sqlite,vault", FOCUSED="skipped", HOST="success", BUNDLE="skipped",
                PLAYER="success", VAULT="success", SQLITE="success",
                INTERRUPTION="success", APP="success")
     env.update(overrides)
@@ -145,6 +168,9 @@ def exercise(jobs):
                 (".github/ci/select_mac.py", "ci"),
                 ("README.md", "none"),
                 ("apps/guidecast/lib/library.dart", "none"),
+                ("apps/guidecast/android/app/src/main/java/Media3Session.java", "none"),
+                ("apps/guidecast/lib/android_playback.dart", "none"),
+                ("packages/shared/player/player_core/lib/player_core.dart", "player"),
                 ("packages/shared/vault/vault_platform/src/keychain.m", "vault"),
                 ("packages/shared/player/player_mpv/lib/src/transport.dart", "player"),
                 ("packages/shared/database/database_sqlite/lib/src/load.dart", "sqlite"),
@@ -180,7 +206,7 @@ def exercise(jobs):
             outcome(gate, False, SUITES=malformed)
     print("All 15 nonempty native subsets and required step outcomes passed")
     for gate in (linux, mac):
-        outcome(gate, True, GITHUB_EVENT_NAME="schedule")
+        outcome(gate, True, GITHUB_EVENT_NAME="schedule", BUNDLE="success")
         outcome(gate, False, GITHUB_EVENT_NAME="schedule", SUITES="ci", RESULT="skipped", FOCUSED="success")
         outcome(gate, False, GITHUB_EVENT_NAME="schedule", SUITES="none")
         outcome(gate, False, SUITES="unknown")
@@ -189,10 +215,12 @@ def exercise(jobs):
             outcome(gate, False, PLAN=failure)
             outcome(gate, False, RESULT=failure)
             outcome(gate, False, SUITES="ci", RESULT="skipped", FOCUSED=failure)
-    # A timeout during the last suite must fail the nightly even when
+    for failure in ("failure", "cancelled", "skipped", ""):
+        outcome(mac, False, GITHUB_EVENT_NAME="schedule", BUNDLE=failure)
+    # A timeout during the host suite must fail the nightly even when
     # native playback, vault and SQLite all succeeded.
-    outcome(mac, False, GITHUB_EVENT_NAME="schedule", RESULT="cancelled", HOST="cancelled")
-    outcome(mac, False, GITHUB_EVENT_NAME="schedule", HOST="failure")
+    outcome(mac, False, GITHUB_EVENT_NAME="schedule", RESULT="cancelled", HOST="cancelled", BUNDLE="success")
+    outcome(mac, False, GITHUB_EVENT_NAME="schedule", HOST="failure", BUNDLE="success")
     outcome(mac, False, SUITES="none", RESULT="success")
     for key in ("HOST", "PLAYER", "VAULT", "SQLITE", "INTERRUPTION"):
         for failure in ("failure", "cancelled", "skipped", ""):

@@ -91,10 +91,13 @@ jobs:
       interruption: ${{ steps.interruption.outcome }}
       sqlite: ${{ steps.sqlite.outcome }}
       host: ${{ steps.host.outcome }}
+      bundle: ${{ steps.bundle.outcome }}
     runs-on: macos-15
     # In #200 setup and native suites took 440s before the host suite
     # was cut off after 473s. Bound the host step separately below.
-    timeout-minutes: ${{ contains(needs.mac-plan.outputs.suites, 'host') && 20 || 15 }}
+    timeout-minutes: >-
+      ${{ github.event_name == 'schedule' && 25 ||
+          contains(needs.mac-plan.outputs.suites, 'host') && 20 || 15 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -139,6 +142,21 @@ jobs:
         if: contains(needs.mac-plan.outputs.suites, 'host')
         working-directory: apps/guidecast
         run: flutter test --no-pub --reporter expanded
+      # The desktop host uses Flutter frameworks without a generated Xcode runner.
+      - name: Compile the macOS release and check native frameworks
+        id: bundle
+        timeout-minutes: 5
+        if: github.event_name == 'schedule'
+        working-directory: apps/guidecast
+        run: |
+          out="$RUNNER_TEMP/release"
+          flutter assemble -o "$out" -dTargetPlatform=darwin -dDarwinArchs=arm64 \
+            -dBuildMode=release -dTargetFile=lib/main.dart -dTreeShakeIcons=false \
+            -dDartObfuscation=false -dTrackWidgetCreation=false -dCodesignIdentity=- \
+            release_macos_bundle_flutter_assets
+          for framework in App FlutterMacOS native_assets/{guidecast_keychain,guidecast_mpv,sqlite3}; do
+            xcrun lipo "$out/$framework.framework/${framework##*/}" -verify_arch arm64
+          done
   verify:
     needs: [mac-plan, linux]
     if: always()
@@ -161,7 +179,7 @@ jobs:
             echo "CI-only PR. Focused checks passed. No app tests requested or run."
             exit 0
           fi
-          [[ "$SUITES" =~ ^(none|host(,player)?(,sqlite)?(,vault)?|player(,sqlite)?(,vault)?|sqlite(,vault)?|vault)$ ]]
+          [[ "$SUITES" =~ ^(none|host(,player)?(,sqlite)?(,vault)?|player(,sqlite)?(,vault)?|sqlite(,vault)?|vault)$ ]] || exit 1
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             test "$SUITES" = host,player,sqlite,vault
           fi
@@ -185,6 +203,7 @@ jobs:
           INTERRUPTION: ${{ needs.mac.outputs.interruption }}
           SQLITE: ${{ needs.mac.outputs.sqlite }}
           HOST: ${{ needs.mac.outputs.host }}
+          BUNDLE: ${{ needs.mac.outputs.bundle }}
         run: |
           set -eu
           test "$PLAN" = success
@@ -196,15 +215,16 @@ jobs:
           fi
           if [[ "$SUITES" == none && "$GITHUB_EVENT_NAME" == pull_request ]]; then
             test "$RESULT" = skipped
-            echo "Linux-only PR. No Mac suites requested or run."
+            echo "No Mac suites requested or run for this PR."
             exit 0
           fi
           test "$RESULT" = success
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             test "$SUITES" = host,player,sqlite,vault
           fi
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then test "$BUNDLE" = success; fi
           # Require a nonempty canonical subset and both native vault steps.
-          [[ "$SUITES" =~ ^(host(,player)?(,sqlite)?(,vault)?|player(,sqlite)?(,vault)?|sqlite(,vault)?|vault)$ ]]
+          [[ "$SUITES" =~ ^(host(,player)?(,sqlite)?(,vault)?|player(,sqlite)?(,vault)?|sqlite(,vault)?|vault)$ ]] || exit 1
           if [[ "$SUITES" == *host* ]]; then test "$HOST" = success; fi
           if [[ "$SUITES" == *player* ]]; then test "$PLAYER" = success; fi
           if [[ "$SUITES" == *sqlite* ]]; then test "$SQLITE" = success; fi
