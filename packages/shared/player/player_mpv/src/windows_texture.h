@@ -2,8 +2,10 @@
 
 #include <flutter_texture_registrar.h>
 
+#include <future>
 #include <memory>
 #include <mutex>
+#include <utility>
 
 #ifdef _WIN32
 #include <d3d11.h>
@@ -110,6 +112,118 @@ class D3d11Texture final : public WindowsTexture {
     return PublishBgra(held, desc.Width, desc.Height);
   }
 };
+#endif
+
+// Use Flutter's C ABI directly. The standalone contract test supplies the
+// same three function signatures without loading a Flutter engine.
+struct WindowsTextureApi {
+  decltype(&FlutterDesktopTextureRegistrarRegisterExternalTexture) attach =
+      FlutterDesktopTextureRegistrarRegisterExternalTexture;
+  decltype(&FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable)
+      mark = FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable;
+  decltype(&FlutterDesktopTextureRegistrarUnregisterExternalTexture) detach =
+      FlutterDesktopTextureRegistrarUnregisterExternalTexture;
+};
+
+enum class TextureRegistration { kMissingRegistrar, kRejected, kRegistered };
+enum class TexturePublication { kStopped, kInvalidFrame, kMarkFailed, kMarked };
+
+// A tune owns one registration across preview, resize and full screen.
+// The engine owns the registrar. Keep it running until Unregistered() is
+// ready. Never wait on the platform or raster thread that services Flutter.
+template <class Texture>
+class WindowsTextureRegistration final {
+ public:
+  explicit WindowsTextureRegistration(FlutterDesktopTextureRegistrarRef ref,
+                                      WindowsTextureApi api = {}) {
+    if (!ref || !api.attach || !api.mark || !api.detach) return;
+    auto binding = std::make_shared<Binding>(ref, api);
+    const auto info = binding->entry->texture.Info();
+    const auto id = api.attach(ref, &info);
+    // FlutterWindowsTextureRegistrar returns a positive ID or -1.
+    if (id <= 0) {
+      status_ = TextureRegistration::kRejected;
+      return;
+    }
+    binding->id = id;
+    unregistered_ = binding->entry->completion->done.get_future().share();
+    id_ = id;
+    status_ = TextureRegistration::kRegistered;
+    active_ = std::move(binding);
+  }
+
+  WindowsTextureRegistration(const WindowsTextureRegistration&) = delete;
+  WindowsTextureRegistration& operator=(const WindowsTextureRegistration&) =
+      delete;
+  ~WindowsTextureRegistration() { Stop(); }
+
+  TextureRegistration Status() const { return status_; }
+  int64_t Id() const { return id_; }
+  // Only successful registrations have a completion to observe.
+  std::shared_future<void> Unregistered() const { return unregistered_; }
+
+  template <class... Args>
+  TexturePublication Publish(Args&&... args) {
+    // Pin the registration through the whole notification. Stop can run
+    // concurrently, even from inside mark, without unregistering under it.
+    auto binding = std::atomic_load(&active_);
+    if (!binding) return TexturePublication::kStopped;
+    const bool published =
+        binding->entry->texture.Publish(std::forward<Args>(args)...);
+    if (!std::atomic_load(&active_)) return TexturePublication::kStopped;
+    if (!published) return TexturePublication::kInvalidFrame;
+    if (!binding->api.mark(binding->ref, binding->id)) {
+      Stop();
+      return TexturePublication::kMarkFailed;
+    }
+    // Acceptance schedules work. It does not establish frame consumption.
+    return TexturePublication::kMarked;
+  }
+
+  void Stop() {
+    auto binding = std::atomic_exchange(&active_, std::shared_ptr<Binding>{});
+    if (binding) binding->entry->texture.Stop();
+  }
+
+ private:
+  struct Completion {
+    std::promise<void> done;
+    ~Completion() { done.set_value(); }
+  };
+
+  struct Entry {
+    // Destruction releases the texture before signalling completion.
+    std::shared_ptr<Completion> completion = std::make_shared<Completion>();
+    Texture texture;
+  };
+
+  struct Binding {
+    Binding(FlutterDesktopTextureRegistrarRef ref, WindowsTextureApi api)
+        : ref(ref), api(api) {}
+
+    ~Binding() {
+      if (id <= 0) return;
+      // Pin completion until BOTH the callback releases the texture and
+      // detach returns. Flutter can invoke the callback inline.
+      auto completion = entry->completion;
+      api.detach(ref, id, [](void* data) { delete static_cast<Entry*>(data); },
+                 entry.release());
+    }
+
+    FlutterDesktopTextureRegistrarRef ref;
+    WindowsTextureApi api;
+    int64_t id = -1;
+    std::unique_ptr<Entry> entry = std::make_unique<Entry>();
+  };
+
+  TextureRegistration status_ = TextureRegistration::kMissingRegistrar;
+  int64_t id_ = -1;
+  std::shared_future<void> unregistered_;
+  std::shared_ptr<Binding> active_;
+};
+
+#ifdef _WIN32
+using RegisteredD3d11Texture = WindowsTextureRegistration<D3d11Texture>;
 #endif
 
 }  // namespace guidecast

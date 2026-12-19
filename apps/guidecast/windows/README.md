@@ -29,15 +29,23 @@ System sleep can leave window visibility unchanged. The Windows runner forwards 
 
 The [native contract](test/power_lifecycle_test.cpp) exercises synthetic power and activation messages in Windows CI. The [Flutter suite](../test/windows_sleep_test.dart) replays lifecycle messages against live preview, expanded live TV, a movie with a pending seek and a paused episode. It also checks foreground retuning and elapsed-time relocking before the first frame. These checks do not suspend the machine or measure native media teardown, OS delivery timing or compositor output.
 
-The [Windows texture contract](../../../packages/shared/player/player_mpv/test/windows_texture_test.cpp) uses the [player adapter](../../../packages/shared/player/player_mpv/src/windows_texture.h) and Flutter’s generated texture registrar header. After the host build, Windows CI uses the Windows SDK’s software D3D11 device (WARP) to draw alternating red and blue frames at 480p, 720p, 1080p and 2160p. It calls the Flutter surface callback directly, copies the returned texture to staging memory and checks pixels across the image. A held 4K frame must survive a resize and a burst of updates. Stop rejects new requests and preserves an outstanding loan until release.
+### Texture registration and teardown
 
-This test does not register a texture with a running Flutter engine, exercise a hardware GPU or load libmpv. The Windows app still uses software presentation. To repeat the native test on Windows after building the host, run these commands from the repository root.
+The [player adapter](../../../packages/shared/player/player_mpv/src/windows_texture.h) defines `RegisteredD3d11Texture` for a future Windows renderer. It binds the three functions in Flutter’s generated `flutter_texture_registrar.h`. One registration keeps the same positive 64-bit ID across size changes. It offers a completed BGRA surface before notifying Flutter. Missing registration, a rejected ID, invalid input and a failed notification have separate outcomes. A successful notification only schedules work. It cannot establish that Flutter displayed the frame.
+
+The owner must keep the engine and registrar alive through teardown. Save the future from `Unregistered()` on a successful registration. Call `Stop()` before releasing the owner and observe completion asynchronously. Never block the platform or raster thread waiting for it. Stop rejects new publications and raster requests. In-flight notifications retain the registration until they return. The adapter transfers the callback state to Flutter’s unregistration completion so the raster thread can finish opening the surface it borrowed. Completion requires both the callback and return from the unregister function, which can invoke the callback inline.
+
+The [Windows texture contract](../../../packages/shared/player/player_mpv/test/windows_texture_test.cpp) injects a registrar with Flutter’s C signatures. It checks failed registration and notification, a concurrent stop, inline and deferred completion, and replacement while the previous callback is pending. After the host build Windows CI uses the Windows SDK’s software D3D11 device (WARP) to draw alternating red and blue frames at 480p, 720p, 1080p and 2160p. It exercises both direct callbacks and the injected registrar, copies the returned textures to staging memory and checks pixels across the image. A held 4K frame must survive a resize and a burst of updates.
+
+The Windows app still uses software presentation. The test does not run a Flutter engine, exercise a hardware GPU or load libmpv. Live registrar and engine shutdown ordering, graphics device interop, producer synchronization and actual display updates remain unverified. To repeat the native test on Windows after building the host, run these commands from the repository root.
 
 ```powershell
 cmake -S apps/guidecast/windows/test -B apps/guidecast/build/windows/texture-test -G 'Visual Studio 17 2022' -A x64
 cmake --build apps/guidecast/build/windows/texture-test --config Release --target windows_texture
 ./apps/guidecast/build/windows/texture-test/Release/windows_texture.exe
 ```
+
+### Packaging and installer checks
 
 The host test uses the Windows vault and a loopback server that shuts down before offline restore. It reopens the same data directory to simulate replacement of the app and exercises extra guide removal and database rollback. The helper checks the version, architecture and unsigned status of a release runner built from `lib/main_windows.dart`. That runner alone lacks the decoder. Do not distribute it.
 
