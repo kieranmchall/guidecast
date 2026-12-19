@@ -70,6 +70,15 @@ void main() {
           : const Size(1024, 768);
       addTearDown(tester.view.reset);
       const cases = [
+        (PosterCause.oversized, 'AR102', 'file is too large', 'smaller file'),
+        (
+          PosterCause.dimensionLimit,
+          'AR141',
+          'too wide or tall',
+          'smaller image',
+        ),
+        (PosterCause.pixelLimit, 'AR142', 'too many pixels', 'smaller image'),
+        (PosterCause.backoff, 'AR143', 'limiting requests', 'Try again later'),
         (
           PosterCause.invalidLiteral,
           'AR129',
@@ -557,7 +566,11 @@ void main() {
         );
         expect(find.textContaining(cause!), findsOneWidget);
         expect(
-          find.textContaining(RegExp('Refresh the library|Try again later')),
+          find.textContaining(
+            code == 'AR302'
+                ? RegExp('Ask your provider for a smaller file')
+                : RegExp('Refresh the library|Try again later'),
+          ),
           findsOneWidget,
         );
         expect(

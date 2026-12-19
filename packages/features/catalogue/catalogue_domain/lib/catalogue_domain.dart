@@ -241,10 +241,16 @@ enum PosterCause implements Exception {
   importPrivate('38'),
   unsupportedImage('39'),
   animatedImage('40'),
+  dimensionLimit('41'),
+  pixelLimit('42'),
+  backoff('43'),
   unknown('99');
 
   const PosterCause(this.suffix);
   final String suffix;
+  bool get sizeLimit =>
+      this == oversized || this == dimensionLimit || this == pixelLimit;
+
   String code(PosterStage stage) => stage.prefix + suffix;
 }
 
