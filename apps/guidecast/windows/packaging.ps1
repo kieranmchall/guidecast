@@ -48,29 +48,47 @@ function Invoke-GuidecastExports(
     }
 }
 
+function Assert-GuidecastDecoderSymbols([string[]]$BridgeTable, [string[]]$DecoderTable) {
+    if (!$DecoderTable) { throw 'Missing Windows decoder export table.' }
+    $tool = "$RepoRoot/tool/windows_bridge_exports.dart"
+    ($BridgeTable + '--decoder-exports--' + $DecoderTable) | dart $tool --verify-decoder 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'Windows decoder exports do not match the media bridge imports.' }
+}
+
 # Flutter 3.50.3 emits bare Windows DLL names as absolute paths. Dart's
 # absolute loader uses LOAD_WITH_ALTERED_SEARCH_PATH, which requires a full
-# path. Only for these two modules pinned by the runner, ask LoadLibraryW
-# to reuse their handles under the application + System32 search policy.
+# path. Rebind the two storage modules pinned by the runner. The player
+# hook already requests a system lookup under the same restricted policy.
 function Set-GuidecastAssetBindings([string]$Manifest) {
     try {
-        $data = [IO.File]::ReadAllText($Manifest) | ConvertFrom-Json -AsHashtable -ErrorAction Stop
-        $assets = $data['native-assets']['windows_x64']
+        # JsonObject uses ordinal keys, rejects duplicates on lookup and
+        # preserves unrelated JSON values without PowerShell type coercions.
+        $data = [Text.Json.Nodes.JsonNode]::Parse([IO.File]::ReadAllText($Manifest))
+        $assets = $data['native-assets']['windows_x64'].AsObject()
+        $player = $assets['package:player_mpv/src/engine.dart'].AsArray()
+        if ($player.Count -ne 2 -or
+            !$player[0].AsValue().ToString().Equals('system') -or
+            !$player[1].AsValue().ToString().Equals('guidecast_mpv.dll')) {
+            throw 'Unexpected binding.'
+        }
+    } catch {
+        throw 'Cannot verify the Windows media bridge binding.'
+    }
+    try {
         $expected = @{
             'package:vault_platform/src/windows_records.dart' = 'guidecast_credentials.dll'
             'package:sqlite3/src/ffi/libsqlite3.g.dart' = 'sqlite3.dll'
         }
         foreach ($id in $expected.Keys) {
-            $entry = $assets[$id]
-            if ($entry -isnot [array] -or $entry.Length -ne 2 -or
-                $entry[0] -isnot [string] -or $entry[0] -cne 'absolute' -or
-                $entry[1] -isnot [string] -or $entry[1] -cne $expected[$id]) {
+            $entry = $assets[$id].AsArray()
+            if ($entry.Count -ne 2 -or
+                !$entry[0].AsValue().ToString().Equals('absolute') -or
+                !$entry[1].AsValue().ToString().Equals($expected[$id])) {
                 throw 'Unexpected binding.'
             }
-            $entry[0] = 'system'
+            $entry[0] = [Text.Json.Nodes.JsonNode]::Parse('"system"')
         }
-        $json = ConvertTo-Json -InputObject $data -Depth 16 -Compress -WarningAction Stop
-        [IO.File]::WriteAllText($Manifest, $json)
+        [IO.File]::WriteAllText($Manifest, $data.ToJsonString())
     } catch {
         throw 'Cannot bind the installed Windows storage libraries.'
     }

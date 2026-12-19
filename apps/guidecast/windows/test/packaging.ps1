@@ -83,13 +83,59 @@ try {
     $manifest = 'data/flutter_assets/NativeAssetsManifest.json'
     $vault = 'package:vault_platform/src/windows_records.dart'
     $sqlite = 'package:sqlite3/src/ffi/libsqlite3.g.dart'
+    $playerId = 'package:player_mpv/src/engine.dart'
     $assets = @{
         $vault = @('absolute', 'guidecast_credentials.dll')
         $sqlite = @('absolute', 'sqlite3.dll')
+        $playerId = @('system', 'guidecast_mpv.dll')
         'unrelated' = @('absolute', 'other.dll')
     }
-    $fixture = @{'native-assets' = @{windows_x64 = $assets}}
+    $fixture = @{
+        'format-version' = @(1, 0, 0)
+        'native-assets' = @{
+            windows_x64 = $assets
+            linux_x64 = @{ $playerId = @('absolute', 'libguidecast_mpv.so') }
+        }
+    }
     $original = ConvertTo-Json -InputObject $fixture -Depth 8
+    foreach ($bad in 'missing', 'part-id', 'case-id', 'mode', 'case-mode', 'name', 'case-name',
+             'relative', 'absolute', 'directory', 'extra', 'short', 'nested', 'string', 'null', 'duplicate') {
+        $invalid = $original | ConvertFrom-Json -AsHashtable
+        $items = $invalid['native-assets']['windows_x64']
+        switch ($bad) {
+            'missing' { $items.Remove($playerId) }
+            'part-id' {
+                $items['package:player_mpv/src/native.dart'] = $items[$playerId]
+                $items.Remove($playerId)
+            }
+            'case-id' {
+                $entry = $items[$playerId]
+                $items.Remove($playerId)
+                $items[$playerId.ToUpperInvariant()] = $entry
+            }
+            'mode' { $items[$playerId][0] = 'absolute' }
+            'case-mode' { $items[$playerId][0] = 'SYSTEM' }
+            'name' { $items[$playerId][1] = 'libmpv-2.dll' }
+            'case-name' { $items[$playerId][1] = 'Guidecast_mpv.dll' }
+            'relative' { $items[$playerId][1] = '../guidecast_mpv.dll' }
+            'absolute' { $items[$playerId][1] = 'C:\other\guidecast_mpv.dll' }
+            'directory' { $items[$playerId][1] = '.\guidecast_mpv.dll' }
+            'extra' { $items[$playerId] += 'extra' }
+            'short' { $items[$playerId] = @('system') }
+            'nested' { $items[$playerId][1] = @('guidecast_mpv.dll') }
+            'string' { $items[$playerId] = 'system guidecast_mpv.dll' }
+            'null' { $items[$playerId] = $null }
+        }
+        $before = ConvertTo-Json -InputObject $invalid -Depth 8 -Compress
+        if ($bad -eq 'duplicate') {
+            $before = $before.Replace('"windows_x64":{', '"windows_x64":{"package:player_mpv/src/engine.dart":["system","wrong.dll"],')
+        }
+        [IO.File]::WriteAllText("$root/invalid.json", $before)
+        Assert-Refused 'Cannot verify the Windows media bridge binding.' {
+            Set-GuidecastAssetBindings "$root/invalid.json"
+        }
+        if ([IO.File]::ReadAllText("$root/invalid.json") -cne $before) { throw 'Changed invalid media bindings.' }
+    }
     foreach ($bad in 'missing', 'other-name', 'wrong-mode', 'extra-element') {
         $invalid = $original | ConvertFrom-Json -AsHashtable
         $items = $invalid['native-assets']['windows_x64']
@@ -112,9 +158,12 @@ try {
     $bound = $staged['native-assets']['windows_x64']
     if (($bound[$vault] -join ' ') -cne 'system guidecast_credentials.dll' -or
         ($bound[$sqlite] -join ' ') -cne 'system sqlite3.dll' -or
+        ($bound[$playerId] -join ' ') -cne 'system guidecast_mpv.dll' -or
+        ($staged['native-assets']['linux_x64'][$playerId] -join ' ') -cne 'absolute libguidecast_mpv.so' -or
+        ($staged['format-version'] -join '.') -cne '1.0.0' -or
         ($bound['unrelated'] -join ' ') -cne 'absolute other.dll' -or
         [IO.File]::ReadAllText("$hostDir/$manifest") -cne $original) {
-        throw 'Staging did not isolate the Windows storage bindings.'
+        throw 'Staging did not isolate the Windows native asset bindings.'
     }
     Assert-Refused 'Installer staging directory must be new.' { Copy-GuidecastStage $hostDir "$root/media" $stage }
     foreach ($name in 'stale.dll', 'data/account.id', 'include') {
@@ -193,6 +242,58 @@ API int gc_external(Player *p, int index) {
         }
     }
 
+    # GNU objdump -p output from an inert x64 DLL pair. Only the decoder
+    # module's own entries can satisfy the bridge's case-sensitive imports.
+    $imports = @(
+        'DLL Name: libmpv-2.dll', 'vma: Ordinal Hint Member-Name Bound-To',
+        '00006040 <none> 0000 mpv_command_async', '00006048 <none> 0001 mpv_create',
+        '', 'DLL Name: KERNEL32.dll', 'vma: Ordinal Hint Member-Name Bound-To',
+        '00006050 <none> 0010 Sleep'
+    )
+    $decoder = @(
+        'Export Address Table -- Ordinal Base 1', 'Ordinal Address Type',
+        '[0] +base[1] 00001000 Export RVA', '[1] +base[2] 00001010 Export RVA',
+        '[2] +base[3] 00001020 Export RVA', '',
+        '[Ordinal/Name Pointer] Table -- Ordinal Base 1', 'Ordinal Hint Name',
+        '[0] +base[1] 0000 mpv_command_async', '[1] +base[2] 0001 mpv_create',
+        '[2] +base[3] 0002 mpv_set_option_string'
+    )
+    Assert-GuidecastDecoderSymbols $imports $decoder
+    # Before binutils 2.44, named imports had no separate Ordinal column.
+    $oldImports = @(
+        'DLL Name: libmpv-2.dll', 'vma: Hint/Ord Member-Name Bound-To',
+        '6040 1 mpv_command_async', '6048 2 mpv_create'
+    )
+    $oldExports = @(
+        $decoder[0], $decoder[2], $decoder[3], $decoder[4], '',
+        '[Ordinal/Name Pointer] Table', '[0] mpv_command_async', '[1] mpv_create', '[2] mpv_set_option_string'
+    )
+    Assert-GuidecastDecoderSymbols $oldImports $oldExports
+    $oldExports[6] = '[0] mpv_unknown'
+    Assert-Refused 'Windows decoder exports do not match the media bridge imports.' {
+        Assert-GuidecastDecoderSymbols $oldImports $oldExports
+    }
+    Assert-Refused 'Missing Windows decoder export table.' {
+        Assert-GuidecastDecoderSymbols $imports $null
+    }
+    foreach ($bad in 'wrong-dll', 'ordinal', 'no-create', 'absent', 'case', 'forwarder', 'zero', 'ambiguous') {
+        $calls = $imports.Clone()
+        $symbols = $decoder.Clone()
+        switch ($bad) {
+            'wrong-dll' { $calls[0] = 'DLL Name: other.dll' }
+            'ordinal' { $calls[2] = '00006040 1 <none> <none>' }
+            'no-create' { $calls[3] = '00006048 <none> 0002 mpv_set_option_string' }
+            'absent' { $symbols[8] = '[0] +base[1] 0000 mpv_unknown' }
+            'case' { $symbols[9] = '[1] +base[2] 0001 MPV_Create' }
+            'forwarder' { $symbols[2] = '[0] +base[1] 00001000 Forwarder RVA -- other.mpv_command_async' }
+            'zero' { $symbols[3] = '[1] +base[2] 00000000 Export RVA' }
+            'ambiguous' { $symbols[10] = '[2] +base[3] 0002 mpv_create' }
+        }
+        Assert-Refused 'Windows decoder exports do not match the media bridge imports.' {
+            Assert-GuidecastDecoderSymbols $calls $symbols
+        }
+    }
+
     $table = @('  DLL Name: KERNEL32.dll', ' DLL Name: api-ms-win-crt-runtime-l1-1-0.dll')
     $table += 'DLL Name: api-ms-win-core-path-l1-1-0.dll'
     $engine = $table + @('DLL Name: MSVCP140.dll', 'DLL Name: OLEACC.dll', 'DLL Name: UIAutomationCore.dll')
@@ -200,6 +301,10 @@ API int gc_external(Player *p, int index) {
     Assert-GuidecastImports 'guidecast_mpv.dll' $stage ($table + 'DLL Name: libmpv-2.dll')
     Assert-Refused 'Media bridge does not import the packaged decoder.' {
         Assert-GuidecastImports 'guidecast_mpv.dll' $stage $table
+    }
+    Remove-Item -LiteralPath "$stage/libmpv-2.dll"
+    Assert-Refused 'Unbundled native dependency.' {
+        Assert-GuidecastImports 'guidecast_mpv.dll' $stage ($table + 'DLL Name: libmpv-2.dll')
     }
     Assert-Refused 'No native import table.' { Assert-GuidecastImports 'test.dll' $stage @('other text') }
     Assert-Refused 'Invalid native import name.' {

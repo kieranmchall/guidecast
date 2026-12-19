@@ -72,5 +72,5 @@ try {
 } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 }
-Write-Host 'Staged release host import checks passed.'
+Write-Host 'Staged release host imports and native asset bindings passed.'
 Write-Host 'Windows contracts, host setup and unsigned x64 runner passed. Installer and media not exercised.'

@@ -33,17 +33,28 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Windows media bridge compilation failed.' }
     Assert-GuidecastX64 "$Stage/guidecast_mpv.dll"
     $bridgeTable = $null
+    $decoderTable = $null
     foreach ($binary in (Get-ChildItem -LiteralPath $Stage -File)) {
         if ($binary.Extension -in '.dll', '.exe') {
             $table = & "$MinGWBin/objdump.exe" -p $binary.FullName
             if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect native imports.' }
             Assert-GuidecastImports -Path $binary.FullName -Stage $Stage -Table $table
             if ($binary.Name -ceq 'guidecast_mpv.dll') { $bridgeTable = $table }
+            if ($binary.Name -ceq 'libmpv-2.dll') {
+                # Discard potentially large decoder unwind tables after the exports.
+                $names = $false
+                $decoderTable = @(foreach ($row in $table) {
+                    if ($row -match '^\s*\[Ordinal/Name Pointer\] Table') { $names = $true }
+                    if ($names -and [string]::IsNullOrWhiteSpace($row)) { break }
+                    $row
+                })
+            }
         }
     }
 
     if (!$bridgeTable) { throw 'Missing Windows media bridge export table.' }
     Invoke-GuidecastExports $bindings $bridge $definition -Table $bridgeTable
+    Assert-GuidecastDecoderSymbols $bridgeTable $decoderTable
     New-GuidecastInstaller $InnoCompiler $Stage $Version $FileVersion "$Work/output" $Output
     Write-Host "Built $Installer and its SHA-256 file. No signing or publication performed."
 } finally {

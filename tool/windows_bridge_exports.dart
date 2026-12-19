@@ -69,14 +69,28 @@ List<String> _symbols(String bindings, String bridge) {
   return exported.toList()..sort();
 }
 
-// GNU binutils prints both the address and name tables. Require one real
-// export per name, with no holes, unnamed ordinals, aliases or forwarders.
-void _verify(List<String> expected, List<String> output) {
+List<String> _normalise(List<String> output) {
   final spaces = RegExp(r'[ \t]+');
-  final lines = [
+  return [
     for (final line in output)
       line.trim().replaceAll(spaces, ' ').replaceAll('[ ', '['),
   ];
+}
+
+// Binutils before 2.44 omits the column headings and name-table hints.
+const _title = '[Ordinal/Name Pointer] Table';
+
+List<String> _rows(List<String> lines, String heading, String? columns) {
+  var start = lines.indexOf(heading);
+  _require(start >= 0 && start == lines.lastIndexOf(heading));
+  start++;
+  if (columns != null) _require(lines[start++] == columns);
+  return lines.skip(start).takeWhile((line) => line.isNotEmpty).toList();
+}
+
+// GNU binutils prints both the address and name tables. Require one real
+// export per name, with no holes, unnamed ordinals, aliases or forwarders.
+void _verify(List<String> expected, List<String> lines) {
   final counts = lines.indexOf('Number in:');
   _require(counts >= 0 && counts == lines.lastIndexOf('Number in:'));
   final count = expected.length;
@@ -88,30 +102,18 @@ void _verify(List<String> expected, List<String> output) {
     _require(lines[counts + 1 + index] == '$label $hex');
   }
 
-  // Binutils before 2.44 omits the column headings and name-table hints.
-  const title = '[Ordinal/Name Pointer] Table';
-  final modern = lines.contains('$title -- Ordinal Base 1');
-  List<String> rows(String heading, String columns) {
-    var start = lines.indexOf(heading);
-    _require(start >= 0 && start == lines.lastIndexOf(heading));
-    start++;
-    if (modern) _require(lines[start++] == columns);
-    final rows = lines
-        .skip(start)
-        .takeWhile((line) => line.isNotEmpty)
-        .toList();
-    _require(rows.length == count);
-    return rows;
-  }
-
-  final addresses = rows(
+  final modern = lines.contains('$_title -- Ordinal Base 1');
+  final addresses = _rows(
+    lines,
     'Export Address Table -- Ordinal Base 1',
-    'Ordinal Address Type',
+    modern ? 'Ordinal Address Type' : null,
   );
-  final names = rows(
-    modern ? '$title -- Ordinal Base 1' : title,
-    'Ordinal Hint Name',
+  final names = _rows(
+    lines,
+    modern ? '$_title -- Ordinal Base 1' : _title,
+    modern ? 'Ordinal Hint Name' : null,
   );
+  _require(addresses.length == count && names.length == count);
   final seen = <int>{};
   final address = RegExp(r'^([0-9a-f]{1,8}) Export RVA$');
   for (final (i, name) in expected.indexed) {
@@ -125,8 +127,72 @@ void _verify(List<String> expected, List<String> output) {
   }
 }
 
+// The decoder may have unrelated exports. Each function imported by the
+// bridge must resolve by its exact name to a non-forwarded decoder address.
+void _verifyDecoder(List<String> lines) {
+  const separator = '--decoder-exports--';
+  final split = lines.indexOf(separator);
+  _require(split > 0 && split == lines.lastIndexOf(separator));
+  final bridge = lines.sublist(0, split);
+  final decoder = lines.sublist(split + 1);
+  final modern = bridge.contains('vma: Ordinal Hint Member-Name Bound-To');
+  final imports = _rows(
+    bridge,
+    'DLL Name: libmpv-2.dll',
+    modern
+        ? 'vma: Ordinal Hint Member-Name Bound-To'
+        : 'vma: Hint/Ord Member-Name Bound-To',
+  );
+  final member = RegExp(
+    modern
+        ? r'^[0-9a-f]+ <none> [0-9a-f]+ (mpv_[a-z0-9_]+)$'
+        : r'^[0-9a-f]+ [0-9]+ (mpv_[a-z0-9_]+)$',
+  );
+  final required = <String>{};
+  for (final row in imports) {
+    _require(required.add(member.firstMatch(row)![1]!));
+  }
+  _require(required.contains('mpv_create'));
+
+  final addresses = _rows(
+    decoder,
+    'Export Address Table -- Ordinal Base 1',
+    modern ? 'Ordinal Address Type' : null,
+  );
+  final exports = _rows(
+    decoder,
+    modern ? '$_title -- Ordinal Base 1' : _title,
+    modern ? 'Ordinal Hint Name' : null,
+  );
+  final name = RegExp(
+    modern
+        ? r'^\[([0-9]+)\] \+base\[([0-9]+)\] [0-9a-f]+ (\S+)$'
+        : r'^\[([0-9]+)\] (\S+)$',
+  );
+  final seen = <String>{};
+  for (final row in exports) {
+    final entry = name.firstMatch(row)!;
+    final symbol = entry[entry.groupCount]!;
+    _require(seen.add(symbol));
+    if (!required.remove(symbol)) continue;
+    final i = int.parse(entry[1]!);
+    if (modern) _require(int.parse(entry[2]!) == i + 1);
+    final prefix = '[$i] +base[${i + 1}] ';
+    final address = addresses.singleWhere((line) => line.startsWith(prefix));
+    final rva = RegExp(r'^([0-9a-f]{1,8}) Export RVA$')
+        .firstMatch(address.substring(prefix.length))!;
+    _require(int.parse(rva[1]!, radix: 16) != 0);
+  }
+  _require(required.isEmpty);
+}
+
 Future<void> main(List<String> arguments) async {
   try {
+    final lines = stdin.transform(utf8.decoder).transform(const LineSplitter());
+    if (arguments.length == 1 && arguments.single == '--verify-decoder') {
+      _verifyDecoder(_normalise(await lines.toList()));
+      return;
+    }
     final bindings = arguments[0], bridge = arguments[1], output = arguments[2];
     final mode = arguments.skip(3);
     final names = _symbols(
@@ -143,10 +209,7 @@ Future<void> main(List<String> arguments) async {
       _require(
         mode.single == '--verify' && definition.readAsStringSync() == text,
       );
-      final lines = stdin
-          .transform(utf8.decoder)
-          .transform(const LineSplitter());
-      _verify(names, await lines.toList());
+      _verify(names, _normalise(await lines.toList()));
     }
   } catch (_) {
     stderr.writeln(
