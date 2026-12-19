@@ -667,6 +667,7 @@ void main() {
     void connect({
       bool reuse = true,
       SubtitleArchive? archive,
+      void Function()? clearInactiveArchive,
       VaultAccount? account,
     }) {
       directory = SessionSubtitleDirectory(
@@ -683,6 +684,7 @@ void main() {
         },
         reuseDownloads: reuse,
         archive: archive,
+        clearInactiveArchive: clearInactiveArchive,
         account: account,
       );
       addTearDown(directory.close);
@@ -830,6 +832,7 @@ void main() {
         VaultAccount? owner,
         bool staleDigest = false,
         bool supplyArchive = true,
+        void Function()? clearInactiveArchive,
         bool reuse = true,
       }) async {
         directory.close();
@@ -842,6 +845,7 @@ void main() {
         );
         connect(
           archive: supplyArchive ? archive : null,
+          clearInactiveArchive: clearInactiveArchive,
           account: owner ?? account,
           reuse: reuse,
         );
@@ -930,6 +934,34 @@ void main() {
         await reopen();
         expect(selected(), 'Subtitle 1');
         expect(archive.reads, 0);
+      });
+
+      test('a failed cleanup-only callback cannot revive the link', () async {
+        var calls = 0;
+        SubtitleBinding? atClear;
+        await reopen(
+          reuse: false,
+          supplyArchive: false,
+          clearInactiveArchive: () {
+            calls++;
+            atClear = db.subtitleChoices.read(key)?.binding;
+            throw StateError('private-marker');
+          },
+        );
+        expect(calls, 0);
+        expect(db.subtitleChoices.read(key)?.binding, isNotNull);
+        await vault.delete(VaultKey.openSubtitles);
+        await expectLater(
+          directory.search(query, cancelled: Completer<void>().future),
+          throwsA(SubtitleSearchProblem.notConnected),
+        );
+        expect(calls, 1);
+        expect(atClear, isNull);
+        expect(archive.files.values.single, payload);
+        await vault.replace(grant);
+        await reopen();
+        expect(archive.reads, 0);
+        expect(selected(), 'Subtitle 1');
       });
 
       // Neither launch can use the private archive. A later authorized

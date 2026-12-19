@@ -52,9 +52,11 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     SubtitleDeliveryAdapter? delivery,
     bool reuseDownloads = false,
     SubtitleArchive? archive,
+    void Function()? clearInactiveArchive,
     VaultAccount? account,
   }) : _delivery = delivery,
        _installation = account?.id ?? '',
+       _clearInactiveArchive = clearInactiveArchive,
        _archive = reuseDownloads && delivery != null ? archive : null {
     // Restart reuse additionally requires a private, explicitly supplied archive.
     if (reuseDownloads && delivery != null) {
@@ -66,6 +68,9 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
   final XtreamOnDemandSession _session;
   final String _installation;
   final SubtitleArchive? _archive;
+  // A host can grant cleanup alone for files left by a previous launch.
+  // This never enables replay, reads or new writes.
+  final void Function()? _clearInactiveArchive;
   final DateTime Function() _now;
   final SubtitleSearchAdapter _search;
   final SubtitleDeliveryAdapter? _delivery;

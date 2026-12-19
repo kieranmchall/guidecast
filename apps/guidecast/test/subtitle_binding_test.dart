@@ -139,6 +139,9 @@ void main() {
     _Prepared source,
     FakeVaultStore store, {
     SubtitleArchive? archive,
+    _Service? service,
+    SubtitleDeliveryAdapter? delivery,
+    bool reuse = false,
   }) => GuidecastSession(
     OriginPolicy(),
     account: VaultAccount.generate(),
@@ -146,6 +149,10 @@ void main() {
     openDatabase: (_) => db,
     openVault: store.open,
     preparedSubtitles: source,
+    subtitleAuthenticator: service,
+    subtitleSearch: service?.search,
+    subtitleDelivery: delivery,
+    reuseSubtitleDownloads: reuse,
     subtitleArchive: archive,
     createPlayer: (_) => ScriptedPlayer(),
     connect: (policy) => ScopedNetworkClient(
@@ -191,6 +198,70 @@ void main() {
       third.close();
     },
   );
+
+  for (final reuse in [false, true]) {
+    final mode = reuse ? 'without delivery' : 'without reuse';
+    for (final action in ['relock', 'missing grant', 'replace']) {
+      test('$action clears a supplied archive $mode', () async {
+        final temp = Directory.systemTemp.createTempSync('archive-revoke-');
+        addTearDown(() => temp.deleteSync(recursive: true));
+        final archive = _FixtureArchive(temp)
+          ..files[_digest] = _caption.codeUnits;
+        archive.flush();
+        final db = MemoryDatabase();
+        DateTime now() => DateTime.utc(2030);
+        _seed(db, now());
+        final key = (item: ProgressKey.movie('1'), fingerprint: 'a' * 64);
+        final link = (nonce: 'b' * 64, proof: 'c' * 64);
+        db.subtitleChoices.save(
+          key,
+          SubtitleChoice.file(_digest, binding: link),
+        );
+        final service = _Service(
+          OpenSubtitlesSession('synthetic', DateTime.utc(2031)),
+        );
+        final session = localSession(
+          db,
+          _Prepared(),
+          FakeVaultStore(),
+          archive: archive,
+          service: service,
+          delivery: reuse ? null : service.deliver,
+          reuse: reuse,
+        );
+        addTearDown(session.close);
+        final onDemand = XtreamOnDemandSession(
+          session.player,
+          db,
+          session.vault,
+          session.origins,
+        );
+        expect(session.openSubtitleDirectory(onDemand, now), isNotNull);
+        expect(archive.files, hasLength(1));
+        expect(db.subtitleChoices.read(key)?.binding, link);
+        switch (action) {
+          case 'relock':
+            session.revokeSubtitleAccess();
+          case 'missing grant':
+            final manager = ManageSubtitleAccount(
+              StoredSubtitleAccount(session.vault, now, authenticator: service),
+              now,
+              onCommit: session.subtitleAccountChanging,
+            );
+            addTearDown(manager.close);
+            expect(await manager.inspect(), isNull);
+          case 'replace':
+            session.subtitleAccountChanging(true);
+            session.subtitleAccountChanging(false);
+        }
+        expect(db.subtitleChoices.read(key)?.binding, isNull);
+        expect(archive.reads, 0);
+        expect(archive.files, isEmpty);
+        archive.flush();
+        expect(_FixtureArchive(temp).files, isEmpty);
+      });
+    }
+  }
 
   test(
     'archive revocation failures retain save or disconnect stage and cause',

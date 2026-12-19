@@ -48,12 +48,12 @@ extension _Archive on SessionSubtitleDirectory {
   // Retire durable authority before invoking an external cleanup callback.
   // A stale snapshot left by an interrupted flush cannot restore a file.
   void _retireArchive() {
-    final archive = _archive;
+    final clear = _archive?.clear ?? _clearInactiveArchive;
     try {
       _session._db.subtitleChoices.revokeArchive();
     } finally {
       try {
-        archive?.clear();
+        clear?.call();
       } catch (_) {
         // No valid persisted links remain after a successful revocation.
       }

@@ -125,6 +125,7 @@ final class GuidecastSession {
       delivery: subtitleDelivery,
       reuseDownloads: reuseSubtitleDownloads,
       archive: _subtitleArchive,
+      clearInactiveArchive: _subtitleArchive?.clear,
       account: _account,
     );
   }

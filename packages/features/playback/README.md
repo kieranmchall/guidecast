@@ -103,8 +103,11 @@ or an embedded track retires the previous file link. Settings changes,
 grant loss or rotation, expiry, relock and reset revoke access before
 a stale snapshot can restore anything. Even without access to private
 files, search and delivery check the anonymous library proof and retire
-it on expiry or loss of grant access. Relock also revokes access when
-the current host has no subtitle service. Missing or damaged files leave
+it on expiry or loss of grant access. If the host still has an archive
+but delivery or reuse is disabled, it grants cleanup only. Revocation
+clears the old snapshot after retiring its links, without enabling file
+reads or new writes. Relock also revokes access when the current host
+has no subtitle service. Missing or damaged files leave
 the picture running and allow another explicit search.
 
 While a video is playing, the archive host can keep exact bytes for up
