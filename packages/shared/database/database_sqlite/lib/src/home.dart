@@ -85,7 +85,8 @@ List<UnfinishedRow> _unfinished(
     throw DatabaseFailure.invalid;
   // Stream the ordered index until the supported shelf fills. A format
   // change must not crowd older playable checkpoints out of the result.
-  final query = db.prepare('''
+  const projection =
+      '''
     SELECT c.kind,c.id,c.title,e.id AS episode_id,e.title AS episode_title,p.position_us,
       COALESCE(m.rating,s.rating,c.rating) AS rating,
       CASE WHEN c.kind='movies' THEN c.format ELSE e.format END AS format
@@ -93,37 +94,61 @@ List<UnfinishedRow> _unfinished(
     LEFT JOIN movie_extras m ON c.kind='movies' AND m.id=c.id AND m.title=c.title
     LEFT JOIN series_cache s ON c.kind='series' AND s.id=c.id AND s.title=c.title
     LEFT JOIN episodes e ON e.series=s.id AND e.id=p.episode
-    WHERE p.position_us IS NOT NULL AND (c.kind='movies' OR e.id IS NOT NULL)
-      AND ${_SqliteStore._playable}
+    WHERE (c.kind='movies' OR e.id IS NOT NULL) AND ${_SqliteStore._playable}
+  ''';
+  UnfinishedRow candidate(Row row) => (
+    listing: LibraryKey(
+      LibraryKind.values.byName(row['kind'] as String),
+      row['id'] as String,
+    ),
+    title: row['title'] as String,
+    rating: row['rating'] as String?,
+    format: row['format'] as String?,
+    episodeId: row['episode_id'] as String?,
+    episodeTitle: row['episode_title'] as String?,
+    position: row['position_us'] == null
+        ? null
+        : Duration(microseconds: row['position_us'] as int),
+  );
+  final query = db.prepare('''$projection
+    AND (p.position_us IS NOT NULL OR (p.kind='series' AND p.playback_completion=1))
+    AND (p.position_us IS NOT NULL OR EXISTS (
+      SELECT 1 FROM watch_progress u WHERE u.kind='series'
+        AND u.listing=p.listing AND u.position_us IS NOT NULL))
     ORDER BY p.updated_us DESC,p.kind,p.listing,p.episode
   ''');
+  PreparedStatement? siblings;
+  bool hasUnfinished(String series) {
+    final statement = siblings ??= db.prepare('''$projection
+      AND p.kind='series' AND p.listing=? AND p.position_us IS NOT NULL''');
+    final rows = statement.selectCursor([series]);
+    while (rows.moveNext()) {
+      if (supported == null || supported(candidate(rows.current))) return true;
+    }
+    return false;
+  }
+
+  final seen = <LibraryKey>{};
   final result = <UnfinishedRow>[];
   try {
     final cursor = query.selectCursor();
     while (result.length < limit && cursor.moveNext()) {
-      final row = cursor.current;
-      final candidate = (
-        listing: LibraryKey(
-          LibraryKind.values.byName(row['kind'] as String),
-          row['id'] as String,
-        ),
-        title: row['title'] as String,
-        rating: row['rating'] as String?,
-        format: row['format'] as String?,
-        episodeId: row['episode_id'] as String?,
-        episodeTitle: row['episode_title'] as String?,
-        position: Duration(microseconds: row['position_us'] as int),
-      );
-      if (supported != null && !supported(candidate)) continue;
-      // A playable offset counts only rows that survived the format check.
+      final item = candidate(cursor.current);
+      if (supported != null && !supported(item)) continue;
+      if (item.episodeId != null && !seen.add(item.listing)) continue;
+      // A completion can move the marker, but cannot keep a finished
+      // series on the shelf or borrow another episode's resume point.
+      if (item.position == null && !hasUnfinished(item.listing.id)) continue;
+      // Count only eligible listings toward the offset.
       if (offset > 0) {
         offset--;
         continue;
       }
-      result.add(candidate);
+      result.add(item);
     }
     return List.unmodifiable(result);
   } finally {
+    siblings?.close();
     query.close();
   }
 }

@@ -69,7 +69,7 @@ final class _SeriesBloc extends Bloc<_Browse, _Selection> {
     : super(
         _Selection(
           season: shortcut?.season,
-          episode: shortcut?.episode,
+          restore: shortcut?.episode.id.providerId,
           direct: shortcut != null,
         ),
       ) {
@@ -79,9 +79,15 @@ final class _SeriesBloc extends Bloc<_Browse, _Selection> {
           if (state.season == null) emit(_Selection(season: season));
         case _ChooseEpisode(:final episode):
           if (state.season?.episodes.contains(episode) == true)
-            emit(_Selection(season: state.season, episode: episode));
+            emit(
+              _Selection(
+                season: state.season,
+                episode: episode,
+                direct: state.direct,
+              ),
+            );
         case _ReturnToList(:final season, :final id):
-          emit(_Selection(season: season, restore: id));
+          emit(_Selection(season: season, restore: id, direct: state.direct));
         case _Up():
           final current = state;
           if (current.episode case final episode?) {
@@ -89,6 +95,7 @@ final class _SeriesBloc extends Bloc<_Browse, _Selection> {
               _Selection(
                 season: current.season,
                 restore: episode.id.providerId,
+                direct: current.direct,
               ),
             );
           } else if (current.season case final season?) {
@@ -116,7 +123,7 @@ class _SeriesView extends StatefulWidget {
   final _EpisodeLocation? shortcut;
   final Widget? favourite;
   final bool Function(Episode) supports;
-  final Future<void> Function(Episode, bool, void Function(String)) play;
+  final Future<String?> Function(Episode, bool, void Function(String)) play;
   final Widget Function(
     Listing,
     Episode?,
@@ -137,6 +144,7 @@ class _SeriesViewState extends State<_SeriesView> {
   final _return = FocusNode();
   final _play = FocusNode();
   bool _playing = false;
+  late String? _lastWatched = widget.shortcut?.episode.id.providerId;
   Future<void> _open(_Selection selection, [bool restart = false]) async {
     if (!mounted || _playing || _bloc.state != selection) return;
     final episode = selection.episode!;
@@ -144,12 +152,9 @@ class _SeriesViewState extends State<_SeriesView> {
     _playing = true;
     try {
       var latest = episode.id.providerId;
-      await widget.play(episode, restart, (id) => latest = id);
+      final recorded = await widget.play(episode, restart, (id) => latest = id);
       if (!mounted || _bloc.state != selection) return;
-      if (selection.direct) {
-        GcTheatre.dismissDetails(context);
-        return;
-      }
+      if (widget.shortcut != null && recorded != null) _lastWatched = recorded;
       final location = _locate(widget.info.details?.seasons, (
         series: widget.item.id,
         providerId: latest,
@@ -196,9 +201,11 @@ class _SeriesViewState extends State<_SeriesView> {
         details?.summary ?? widget.item.summary,
       ].whereType<String>().join('\n');
       return GcBack(
-        // Native Back retraces the actual path. The visible list action
-        // still lets a Home shortcut browse this episode's siblings.
-        onBack: season == null || selection.direct ? null : _back,
+        // Back from the initial episode list returns to its Home card.
+        // The visible seasons action always opens the full season picker.
+        onBack: season == null || (selection.direct && episode == null)
+            ? null
+            : _back,
         child: GcPanel(
           title: widget.item.title,
           child: GcForm(
@@ -246,12 +253,15 @@ class _SeriesViewState extends State<_SeriesView> {
                 if (episode == null)
                   GcChoices(
                     key: ValueKey(_seasonLabel(season)),
+                    downToAction: selection.direct,
                     restore: selection.restore,
                     entries: [
                       for (final e in season.episodes)
                         (
                           id: e.id.providerId,
-                          label: _episodeLabel(e),
+                          label: e.id.providerId == _lastWatched
+                              ? 'Last watched · ${_episodeLabel(e)}'
+                              : _episodeLabel(e),
                           choose: () {
                             _bloc.add(_ChooseEpisode(e));
                             GcFocus.afterLayout(
@@ -268,7 +278,7 @@ class _SeriesViewState extends State<_SeriesView> {
                     widget.viewingActions?.call(
                           widget.item,
                           episode,
-                          selection.direct ? null : _play,
+                          _play,
                           () => widget.allowed(episode),
                           (restart) => _open(selection, restart),
                         ) ??

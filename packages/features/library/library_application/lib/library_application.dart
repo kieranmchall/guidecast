@@ -225,6 +225,10 @@ final class ViewingSession {
   Duration? _position, _saved;
   bool _closed = false, _complete = false;
   bool _recorded = false;
+  bool _played = false;
+
+  /// A failed open or a zero-position stop must not move Last watched.
+  bool get playbackRecorded => _played;
 
   /// Only this session's successful watched write can authorise progression.
   bool get completionRecorded => _recorded;
@@ -255,6 +259,7 @@ final class ViewingSession {
       _tracksChanged = false;
       _checkpointFailure = null;
       _recorded = active && _complete;
+      if (active) _played = _complete || position != Duration.zero;
       _saved = position;
       if (!active || _complete) _close();
     } on HistoryFailure catch (failure) {

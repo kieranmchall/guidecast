@@ -152,7 +152,8 @@ abstract interface class LocalDatabase {
   SubtitleOffsets get subtitleOffsets;
   SubtitleChoices get subtitleChoices;
 
-  /// Filter access and availability before applying the offset and limit.
+  /// In latest playback order. Filter access and availability, then group
+  /// episodes by series before applying the offset and limit.
   List<UnfinishedRow> unfinishedTitles(
     int limit, {
     int offset = 0,
