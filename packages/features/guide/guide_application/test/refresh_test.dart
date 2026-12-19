@@ -10,7 +10,7 @@ class _Store implements GuideRepository {
   DateTime? lastSuccess;
   int calls = 0;
   bool cancelled = false;
-  GuideFailure? failure;
+  Object? failure;
   @override
   Future<void> refresh() async {
     calls++;
@@ -29,6 +29,123 @@ class _Store implements GuideRepository {
 }
 
 void main() {
+  for (final failure in [
+    GuideFailure.stageBusy,
+    GuideFailure.commitBusy,
+    GuideFailure.timeout,
+  ]) {
+    test('$failure retries once, then returns to the daily schedule', () {
+      fakeAsync((time) {
+        DateTime now() => DateTime.utc(2027).add(time.elapsed);
+        final saved = now().subtract(const Duration(days: 2));
+        final store = _Store(now)
+          ..lastSuccess = saved
+          ..failure = failure;
+        final job = RefreshGuide(store, now: now);
+        job.request();
+        job.request(manual: true);
+        time.flushMicrotasks();
+        expect(store.calls, 1);
+        expect(job.status.saved, saved);
+        expect(job.status.error, failure);
+        expect(job.status.retryAt, now().add(const Duration(minutes: 1)));
+        time.elapse(const Duration(seconds: 45));
+        job.pause();
+        time.elapse(const Duration(seconds: 10));
+        job.resume();
+        time.elapse(const Duration(seconds: 4));
+        expect(store.calls, 1);
+        store.failure = null;
+        time.elapse(const Duration(seconds: 1));
+        expect(store.calls, 2);
+        expect(job.status.error, isNull);
+        expect(job.status.retryAt, isNull);
+        expect(job.status.saved, now());
+        time.elapse(const Duration(days: 1));
+        expect(store.calls, 3);
+        job.dispose();
+      });
+    });
+  }
+
+  test(
+    'server minimum survives duplicate manual requests, inactivity and resume',
+    () {
+      fakeAsync((time) {
+        DateTime now() => DateTime.utc(2027).add(time.elapsed);
+        final until = now().add(const Duration(hours: 2));
+        final store = _Store(now)
+          ..failure = GuideRetryAfter(GuideFailure.outage, until);
+        final job = RefreshGuide(store, now: now)..request();
+        time.flushMicrotasks();
+        expect(job.status.retryAt, until);
+        job.request(manual: true);
+        time.elapse(const Duration(minutes: 119));
+        expect(store.calls, 1);
+        job.pause();
+        time.elapse(const Duration(days: 1));
+        expect(store.calls, 1);
+        job.resume();
+        job.resume();
+        time.flushMicrotasks();
+        expect(store.calls, 2);
+        expect(job.status.retryAt, now().add(const Duration(minutes: 5)));
+        job.dispose();
+        time.elapse(const Duration(days: 2));
+        expect(store.cancelled, isTrue);
+        expect(store.calls, 2);
+      });
+    },
+  );
+
+  test('retry exhaustion requires manual action even after resume', () {
+    fakeAsync((time) {
+      DateTime now() => DateTime.utc(2027).add(time.elapsed);
+      final store = _Store(now)..failure = GuideFailure.timeout;
+      final job = RefreshGuide(store, now: now)..request();
+      time.flushMicrotasks();
+      for (final minutes in [1, 5, 15]) {
+        expect(job.status.retryAt, now().add(Duration(minutes: minutes)));
+        time.elapse(Duration(minutes: minutes));
+      }
+      expect(job.status.retryAt, isNull);
+      expect(job.status.error, GuideFailure.timeout);
+      time.elapse(const Duration(days: 2));
+      job.resume();
+      expect(store.calls, 4);
+      store.failure = null;
+      job.request(manual: true);
+      time.flushMicrotasks();
+      expect(store.calls, 5);
+      expect(job.status.error, isNull);
+      job.dispose();
+    });
+  });
+
+  for (final failure in GuideFailure.values.where(
+    (value) => !value.transient,
+  )) {
+    test('$failure never enters automatic retry on resume', () {
+      fakeAsync((time) {
+        DateTime now() => DateTime.utc(2027).add(time.elapsed);
+        final store = _Store(now)..failure = failure;
+        final job = RefreshGuide(store, now: now)..request();
+        time.flushMicrotasks();
+        job.pause();
+        job.resume();
+        time.elapse(const Duration(days: 3));
+        expect(store.calls, 1);
+        expect(job.status.error, failure);
+        expect(job.status.retryAt, isNull);
+        if (failure.blocked) {
+          job.request(manual: true);
+          expect(store.calls, 1);
+        }
+        job.dispose();
+      });
+    });
+  }
+
   test(
     'adjusted midnight guide agrees with now and next at a half-open boundary',
     () {

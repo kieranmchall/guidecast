@@ -260,9 +260,15 @@ Future<void> _parse(
         throw GuideDataProblem.document;
       final rows = messages.current as List<GuideEntry>;
       for (var i = 0; i < rows.length; i += GuideLoad.maximum) {
-        await tx.add(
-          rows.sublist(i, (i + GuideLoad.maximum).clamp(0, rows.length)),
-        );
+        try {
+          await tx.add(
+            rows.sublist(i, (i + GuideLoad.maximum).clamp(0, rows.length)),
+          );
+        } on GuideFailure {
+          rethrow;
+        } catch (error) {
+          throw _stageError(error);
+        }
       }
     }
 

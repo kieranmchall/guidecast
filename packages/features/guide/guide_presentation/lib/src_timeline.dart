@@ -37,12 +37,12 @@ final class _Badge extends _Intent {
 typedef _GridState = ({
   ScheduleView? view,
   Map<String, Uint8List?> logos,
-  bool failed,
+  GuideFailure? failure,
 });
 
 final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
   _ScheduleBloc(this._window, this._activate)
-    : super((view: null, logos: const {}, failed: false)) {
+    : super((view: null, logos: const {}, failure: null)) {
     on<_Intent>(
       _handle,
       transformer: (events, mapper) => events.asyncExpand(mapper),
@@ -114,7 +114,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
       emit((
         view: previous,
         logos: Map.unmodifiable({...state.logos, event.id: event.bytes}),
-        failed: false,
+        failure: state.failure,
       ));
       return;
     }
@@ -144,7 +144,11 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
           unawaited(_logo(id, request));
         }
       }
-      emit((view: view, logos: Map.unmodifiable(logos), failed: false));
+      emit((
+        view: view,
+        logos: Map.unmodifiable(logos),
+        failure: _window.source.readFailure,
+      ));
       // Clicking an unfocused current cell is already a tune request.
       // Revalidate the displayed interval after reading the new selection.
       if (event case _Point(:final id, liveSlot: final slot?)) {
@@ -169,8 +173,8 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
         // into playback. Also account for movement queued before activation.
         _activate(view, event.watch && previous.live && view.live);
       }
-    } on GuideFailure {
-      emit((view: null, logos: const {}, failed: true));
+    } on GuideFailure catch (error) {
+      emit((view: null, logos: const {}, failure: _readFailure(error)));
     }
   }
 
@@ -188,11 +192,36 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
 /// would both fire on Android and dismiss two layers at once.
 final class ScheduleNavigation {
   bool Function()? _back;
-  ({String id, String title, int index, DateTime at})? _shortcut;
+  void Function(String, String, int, DateTime)? _reveal;
+
+  bool get mounted => _reveal != null;
+
+  /// Move an existing guide, without consuming the Home autoplay shortcut.
+  bool reveal(String group, String channel, int index, DateTime now) {
+    final move = _reveal;
+    if (move == null) return false;
+    move(group, channel, index, now);
+    return true;
+  }
+
+  ({String id, String title, int index, DateTime at, bool previewOnly})?
+  _shortcut;
 
   /// Consumed by the next guide mount, never by a later refresh.
-  void openChannel(String id, String title, int index, DateTime at) {
-    final request = _shortcut = (id: id, title: title, index: index, at: at);
+  void openChannel(
+    String id,
+    String title,
+    int index,
+    DateTime at, {
+    bool previewOnly = false,
+  }) {
+    final request = _shortcut = (
+      id: id,
+      title: title,
+      index: index,
+      at: at,
+      previewOnly: previewOnly,
+    );
     // Another navigation or a PIN challenge may replace this destination
     // before the guide mounts. Never play on a subsequent ordinary visit.
     GcFrame.afterLayout(() {
@@ -220,6 +249,7 @@ class ScheduleBrowser extends StatefulWidget {
     required this.onTune,
     required this.allowed,
     this.favourite,
+    this.channelGroup,
   });
   final WatchGuideWindow window;
   final void Function()? exitToLibrary;
@@ -232,8 +262,14 @@ class ScheduleBrowser extends StatefulWidget {
   final bool Function(String id) allowed;
   final Widget Function(String id, String title, {required bool compact})?
   favourite;
+  final ({String label, bool returning, void Function() open})? Function(
+    BuildContext,
+    String,
+    bool Function(),
+  )?
+  channelGroup;
   final ScheduleNavigation navigation;
-  final String? notice;
+  final GuideNotice? notice;
   final void Function(String id, String label) onTune;
   @override
   State<ScheduleBrowser> createState() => _BrowserState();
@@ -242,7 +278,7 @@ class ScheduleBrowser extends StatefulWidget {
 class _BrowserState extends State<ScheduleBrowser> {
   final _grid = FocusNode();
   bool _available = false;
-  ({String id, String title})? _shortcut;
+  ({String id, String title, bool previewOnly})? _shortcut;
   late final _ScheduleBloc _bloc;
   late final StreamSubscription<_ScheduleEffect> _effects;
   final _closeDetails = FocusNode();
@@ -278,6 +314,20 @@ class _BrowserState extends State<ScheduleBrowser> {
     return true;
   }
 
+  void _reveal(String group, String channel, int index, DateTime now) {
+    setState(() {
+      _detailChannel = null;
+      _editing = null;
+      _shortcut = null;
+    });
+    widget.window.revealInGroup(group, channel, index, now);
+    GcFrame.afterLayout(() {
+      if (!mounted) return;
+      GcGroupsPane.revealSelected(context);
+      if (_grid.canRequestFocus) _grid.requestFocus();
+    });
+  }
+
   void _onEffect(_ScheduleEffect effect) {
     if (!mounted || !_grid.hasPrimaryFocus) return;
     switch (effect) {
@@ -293,7 +343,11 @@ class _BrowserState extends State<ScheduleBrowser> {
     final shortcut = widget.navigation._shortcut;
     widget.navigation._shortcut = null;
     if (shortcut != null) {
-      _shortcut = (id: shortcut.id, title: shortcut.title);
+      _shortcut = (
+        id: shortcut.id,
+        title: shortcut.title,
+        previewOnly: shortcut.previewOnly,
+      );
       widget.window.startAt(shortcut.id, shortcut.at, index: shortcut.index);
     } else if (slot == null) {
       widget.window.returnToNow();
@@ -301,6 +355,7 @@ class _BrowserState extends State<ScheduleBrowser> {
       widget.window.startAt(slot.id, slot.at);
     }
     widget.navigation._back = _back;
+    widget.navigation._reveal = _reveal;
     _bloc = _ScheduleBloc(widget.window, _activate);
     _effects = _bloc.effects.listen(_onEffect);
   }
@@ -329,6 +384,7 @@ class _BrowserState extends State<ScheduleBrowser> {
   @override
   void dispose() {
     widget.navigation._back = null;
+    widget.navigation._reveal = null;
     _effects.cancel();
     _bloc.close();
     _grid.dispose();
@@ -383,7 +439,13 @@ class _BrowserState extends State<ScheduleBrowser> {
               row.label == target.title &&
               widget.allowed(row.id)) {
             GcFocus.afterLayout(_grid);
-            widget.playFullScreen?.call(row.id, row.label);
+            if (target.previewOnly) {
+              GcFrame.afterLayout(() {
+                if (mounted) GcGroupsPane.revealSelected(context);
+              });
+            } else {
+              widget.playFullScreen?.call(row.id, row.label);
+            }
           }
         }
         if (_editing != state.view?.channel) _editing = null;
@@ -415,6 +477,14 @@ class _BrowserState extends State<ScheduleBrowser> {
             view.channels.any((row) => !widget.allowed(row.id))) {
           return const GcStatus(message: 'Updating visible channels…');
         }
+        var notice =
+            widget.notice ??
+            (state.failure == null
+                ? null
+                : (
+                    text: _explain(_readFailure(state.failure!)),
+                    retry: () => bloc._send(_Refresh()),
+                  ));
         if (current == null) {
           // The final favourite may disappear behind the theatre. Keep
           // the real preview, Back shortcut and focus target without
@@ -432,6 +502,8 @@ class _BrowserState extends State<ScheduleBrowser> {
               end: view.until,
               now: view.now,
               description: 'No channels in this group.',
+              notice: notice?.text,
+              retryGuide: notice?.retry,
               preview: widget.preview,
               openPreview: (
                 key: ValueKey(action.generation),
@@ -464,11 +536,9 @@ class _BrowserState extends State<ScheduleBrowser> {
           }
           return GcSectionsList(
             children: [
-              if (state.failed)
-                const GcStatus(
-                  message: 'Guide unavailable. Check local storage.',
-                ),
-              if (widget.notice case final text?) GcStatus(message: text),
+              if (notice != null) GcStatus(message: notice.text),
+              if (notice?.retry case final retry?)
+                GcButton(label: 'Retry guide', onPressed: retry),
             ],
           );
         }
@@ -485,6 +555,14 @@ class _BrowserState extends State<ScheduleBrowser> {
           );
         }
         void activate() => bloc._send(_Activate(epoch, watch: data.live));
+        final group = widget.channelGroup?.call(
+          context,
+          current.id,
+          () =>
+              mounted &&
+              bloc.state.view?.channel == current.id &&
+              widget.allowed(current.id),
+        );
         final details = _detailChannel != current.id
             ? null
             : GcPanel(
@@ -493,6 +571,13 @@ class _BrowserState extends State<ScheduleBrowser> {
                   children: [
                     if (data.selected?.show?.description case final text?)
                       GcStatus(message: text),
+                    if (group != null)
+                      GcButton(
+                        key: ValueKey((current.id, group.label)),
+                        label: group.label,
+                        kind: GcButtonKind.secondary,
+                        onPressed: group.open,
+                      ),
                     if (corrections != null)
                       GcButton(
                         key: ValueKey(('correct', current.id)),
@@ -525,8 +610,15 @@ class _BrowserState extends State<ScheduleBrowser> {
           if (corrections?.read(current.id).missing == true)
             description =
                 '${current.label} · Mapped station missing. Choose Correct guide.';
-        } catch (_) {
-          return const GcStatus(message: 'Updating visible channels…');
+        } catch (error) {
+          // A missing access grant invalidates this projection. A failure to
+          // read an optional mapping must leave authorised channels tunable.
+          if (error == GuideFailure.denied || !widget.allowed(current.id))
+            return const GcStatus(message: 'Updating visible channels…');
+          notice ??= (
+            text: _explain(_readFailure(error)),
+            retry: () => bloc._send(_Refresh()),
+          );
         }
         final previewAction = widget.openPreview;
         return GcTimeline(
@@ -536,13 +628,22 @@ class _BrowserState extends State<ScheduleBrowser> {
           now: data.now,
           description: description,
           synopsis: data.selected?.show?.description,
-          notice: widget.notice,
+          notice: notice?.text,
+          retryGuide: notice?.retry,
           preview: widget.preview,
           openPreview: previewAction == null
               ? null
               : (
                   key: ValueKey(previewAction.generation),
                   open: previewAction.open,
+                ),
+          channelGroup: group == null
+              ? null
+              : (
+                  key: ValueKey((current.id, group.label)),
+                  label: group.label,
+                  returning: group.returning,
+                  open: group.open,
                 ),
           favourite: widget.favourite?.call(
             current.id,

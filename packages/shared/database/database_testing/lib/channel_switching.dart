@@ -28,6 +28,53 @@ ChannelLabel? _liveChannel(
 }
 
 void _channelSwitchingContract(LocalDatabase Function() open) {
+  test('channel destinations use accessible provider order and exact IDs', () {
+    final db = open();
+    const kind = LibraryKind.live;
+    final target = LibraryKey(kind, 'target');
+    final second = LibraryKey(kind, 'second');
+    final lock = LibraryKey(kind, 'lock');
+    db.beginSection(kind)
+      ..stage([
+        GroupRow('first', 'First'),
+        GroupRow('second', 'Second'),
+        GroupRow('lock', 'Lock'),
+        ListingRow('before', 'Twin', groups: ['first', 'lock']),
+        ListingRow('other', 'Twin', groups: ['second']),
+        ListingRow('target', 'Twin', groups: ['first', 'second']),
+        ListingRow('alone', 'Alone'),
+      ])
+      ..commit();
+    List<String> groups({int offset = 0}) => db
+        .channelGroups('target', offset: offset, limit: 2)
+        .map((row) => row.id)
+        .toList();
+    expect(groups(), ['first', 'second']);
+    expect(db.channelGroups('alone', offset: 0, limit: 1), isEmpty);
+    expect(db.channelIndex('other', 'first'), isNull);
+    expect(db.channelIndex('target', 'first'), 1);
+    expect(db.channelIndex('target', LibraryPage.favourites), isNull);
+    db.setProtected(lock, enabled: true);
+    expect(db.channelIndex('target', 'first'), 0);
+    db.save(target, enabled: true);
+    expect(db.channelIndex('target', LibraryPage.favourites), 0);
+    db.changeGroup(second, GroupChange.up);
+    expect(groups(), ['second', 'first']);
+    expect(groups(offset: 1), ['first']);
+    db.changeGroup(second, GroupChange.hide);
+    expect(groups(), ['first']);
+    expect(db.channelIndex('target', 'second'), isNull);
+    db.setProtected(second, enabled: true);
+    expect(groups(), isEmpty);
+    expect(db.channelIndex('target', 'first'), isNull);
+    expect(db.channelIndex('target', LibraryPage.favourites), isNull);
+    db.unlockGroup(second);
+    expect(groups(), ['first']);
+    db.markResetPending();
+    expect(groups(), isEmpty);
+    expect(db.channelIndex('target', 'first'), isNull);
+  });
+
   test('live neighbours respect provider order, favourite membership and all locks', () {
     final db = open();
     const kind = LibraryKind.live;

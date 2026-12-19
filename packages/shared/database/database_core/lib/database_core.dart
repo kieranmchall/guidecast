@@ -210,6 +210,17 @@ abstract interface class LocalDatabase {
   /// Search includes hidden groups. Any locked membership still excludes the
   /// entire listing and its associated programmes before paging.
   LibrarySearchIndex get search;
+
+  /// Only real, visible provider groups of this accessible channel.
+  List<GroupRow> channelGroups(
+    String id, {
+    required int offset,
+    required int limit,
+  });
+
+  /// Zero-based index in the filtered guide, including its Favourites filter.
+  /// A vanished, hidden or inaccessible destination has no position.
+  int? channelIndex(String id, String group);
   ChannelLabel? liveChannel(String id, LiveLookup lookup, {String? group});
   bool visibleMovie(String id, String title);
   bool visibleSeries(String id, String title);

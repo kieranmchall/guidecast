@@ -73,7 +73,13 @@ def check_workflow():
             "${{ github.event_name == 'schedule' && 25 || " + conditions["host"] + " && 20 || 15 }}",
             "Unexpected Mac job budget")
     host = next(step for step in mac_steps if step.get("id") == "host")
-    require(host["timeout-minutes"] == "10", "Unexpected Mac host step budget")
+    require(host["timeout-minutes"] == "12", "Unexpected Mac host step budget")
+    require(host["working-directory"] == "apps/guidecast" and
+            host["run"] == "flutter test --no-pub --reporter expanded" and
+            "continue-on-error" not in host, "Run the full host suite once and propagate failures")
+    require(jobs["mac"]["outputs"]["host"] == "${{ steps.host.outcome }}" and
+            jobs["keychain"]["steps"][0]["env"]["HOST"] == "${{ needs.mac.outputs.host }}",
+            "Missing Mac host outcome")
     installs = {s["run"]: s["if"] for s in mac_steps if s.get("run", "").startswith("brew ")}
     require(installs == {
         "brew install mpv ffmpeg": conditions["player"],

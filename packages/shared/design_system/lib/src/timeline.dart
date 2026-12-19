@@ -9,6 +9,7 @@ import 'package:flutter/gestures.dart'
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'controls.dart';
 import 'focus.dart';
 import 'foundations.dart';
 import 'navigation.dart';
@@ -110,6 +111,8 @@ class GcTimeline extends StatefulWidget {
     this.details,
     this.detailsPanel,
     this.notice,
+    this.retryGuide,
+    this.channelGroup,
   });
   final List<GcTimeRow> rows;
   final DateTime start, end, now;
@@ -124,6 +127,9 @@ class GcTimeline extends StatefulWidget {
   final Widget? favourite;
   final VoidCallback? returnToNow, shortBack, details;
   final String? notice;
+  final VoidCallback? retryGuide;
+  final ({Key key, String label, bool returning, VoidCallback open})?
+  channelGroup;
   final Widget? detailsPanel;
   @override
   State<GcTimeline> createState() => _TimeState();
@@ -134,6 +140,8 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
   GcTimeCell? _hovered;
   final _selected = GlobalKey();
   final _favourite = FocusNode();
+  final _retry = FocusNode();
+  final _group = FocusNode();
 
   Timer? _backTimer;
   GuideBackButton? _backKey;
@@ -238,6 +246,8 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     _removeGroupHandler?.call();
     _cancelBack();
     _favourite.dispose();
+    _retry.dispose();
+    _group.dispose();
     super.dispose();
   }
 
@@ -294,11 +304,20 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     // The header action is inside the grid's focus bounds. Directional
     // traversal alone cannot reliably get back to the selected programme.
-    if (_favourite.hasFocus && key == LogicalKeyboardKey.arrowDown) {
+    if ((_favourite.hasFocus || _retry.hasFocus || _group.hasFocus) &&
+        key == LogicalKeyboardKey.arrowDown) {
       node.requestFocus();
       return KeyEventResult.handled;
     }
     if (!node.hasPrimaryFocus) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.arrowUp &&
+        widget.up == null &&
+        widget.detailsPanel == null &&
+        (widget.retryGuide != null || widget.channelGroup != null)) {
+      if (event is KeyDownEvent)
+        (widget.retryGuide != null ? _retry : _group).requestFocus();
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.arrowDown && widget.down == null ||
         key == LogicalKeyboardKey.arrowUp && widget.up == null) {
       return KeyEventResult.handled;
@@ -339,14 +358,14 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
       // Own both ends of the timeline, including residual wheel momentum.
       event.respond(allowPlatformDefault: false);
       // Changing channels would replace the keyed action under focus.
-      if (!_favourite.hasFocus) action?.call();
+      if (!_favourite.hasFocus && !_group.hasFocus) action?.call();
     });
   }
 
   double _drag = browse.first.toDouble();
 
   void _pan(double delta, bool horizontal) {
-    if (_favourite.hasFocus) return;
+    if (_favourite.hasFocus || _group.hasFocus) return;
     final threshold = Roles.of(context).timelineRow(context);
     _drag += delta;
     while (_drag.abs() >= threshold) {
@@ -573,6 +592,38 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                   ),
                                 ),
                         ),
+                        if (widget.detailsPanel == null &&
+                            widget.retryGuide != null)
+                          IntrinsicWidth(
+                            child: GcButton(
+                              label: 'Retry guide',
+                              focusNode: _retry,
+                              onPressed: () {
+                                widget.focusNode.requestFocus();
+                                widget.retryGuide?.call();
+                              },
+                            ),
+                          ),
+                        if (widget.channelGroup case final action?
+                            when widget.detailsPanel == null)
+                          FocusRing(
+                            child: IconButton.filledTonal(
+                              key: action.key,
+                              style: IconButton.styleFrom(
+                                minimumSize: Size.square(roles.target),
+                                backgroundColor: scheme.surfaceContainerHighest,
+                                foregroundColor: scheme.onSurface,
+                              ),
+                              focusNode: _group,
+                              tooltip: action.label,
+                              onPressed: action.open,
+                              icon: Icon(
+                                action.returning
+                                    ? Icons.undo
+                                    : Icons.format_list_bulleted,
+                              ),
+                            ),
+                          ),
                         if (widget.detailsPanel == null &&
                             widget.favourite != null)
                           Focus(

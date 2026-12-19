@@ -138,7 +138,10 @@ jobs:
         run: dart test --reporter expanded
       - name: Verify host consumers and signed-in navigation against both bindings
         id: host
-        timeout-minutes: 10
+        # In #266 the same 553 tests took 586s and then hit the 10m limit.
+        # With 440s of setup and native checks, 12m leaves 40s for cleanup
+        # even when the nightly bundle uses its full extra 5m.
+        timeout-minutes: 12
         if: contains(needs.mac-plan.outputs.suites, 'host')
         working-directory: apps/guidecast
         run: flutter test --no-pub --reporter expanded

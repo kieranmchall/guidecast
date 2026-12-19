@@ -2,7 +2,18 @@ import 'dart:async';
 
 import 'package:guide_domain/guide_domain.dart';
 
-typedef GuideStatus = ({DateTime? saved, bool busy, GuideFailure? error});
+typedef GuideStatus = ({
+  DateTime? saved,
+  bool busy,
+  GuideFailure? error,
+  DateTime? retryAt,
+  DateTime? manualAfter,
+});
+
+String guideRetryTime(DateTime value) {
+  final local = value.toLocal();
+  return local.toIso8601String().substring(0, 16).replaceFirst('T', ' ');
+}
 
 /// A single scheduler per signed-in library. Resume checks actual elapsed UTC
 /// time, even if timers were suspended or a daylight-saving boundary passed.
@@ -16,7 +27,23 @@ final class RefreshGuide {
   static const clockStep = Duration(minutes: 1);
   static const _day = Duration(days: 1);
   Timer? _timer;
-  bool _busy = false, _active = true, _disposed = false, _denied = false;
+  static const _backoff = [
+    Duration(minutes: 1),
+    Duration(minutes: 5),
+    Duration(minutes: 15),
+  ];
+  bool _busy = false, _active = true, _disposed = false;
+  int _retries = 0;
+  DateTime? _saved, _retryAt, _serverMinimum;
+  GuideFailure? _error;
+
+  GuideStatus get status => (
+    saved: _saved,
+    busy: _busy,
+    error: _error,
+    retryAt: _retryAt,
+    manualAfter: _retryAt == null ? _serverMinimum : null,
+  );
 
   ({Programme? now, Programme? next}) nowNext(String id) {
     final from = _now().toUtc(), until = from.add(_day);
@@ -57,39 +84,89 @@ final class RefreshGuide {
   }
 
   void _schedule(Duration delay) {
-    if (_active && !_disposed && !_denied) _timer = Timer(delay, request);
+    if (!_active || _disposed) return;
+    // Wake at least once a day even for unusually long server deadlines.
+    _timer = Timer(delay > _day ? _day : delay, request);
   }
 
   Future<void> request({bool manual = false}) async {
-    if (_busy || _disposed || _denied || !_active) return;
+    if (_busy || _disposed || !_active || _error?.blocked == true) return;
     _timer?.cancel();
+    final now = _now().toUtc();
+    final minimum = _serverMinimum;
+    if (minimum != null && minimum.isAfter(now)) {
+      _schedule((_retryAt ?? minimum).difference(now));
+      return;
+    }
+    _serverMinimum = null;
+    final retry = _retryAt;
+    if (manual) {
+      _retries = 0;
+    } else if (retry != null) {
+      if (retry.isAfter(now)) {
+        _schedule(retry.difference(now));
+        return;
+      }
+    } else if (_error != null) {
+      // Resume cannot reset the retry budget, bypass a permanent failure or
+      // silently repeat a cancelled operation. Release a delayed manual action.
+      if (minimum != null) _changes.add(status);
+      return;
+    }
+
+    // A manual retry after a failed timestamp read should recheck freshness,
+    // not force another download of a snapshot that may already be current.
+    final readOnly =
+        _error == GuideFailure.read ||
+        _error == GuideFailure.readBusy ||
+        _error == GuideFailure.readInvalid ||
+        _error == GuideFailure.readClosed;
+    _retryAt = null;
     _busy = true;
-    DateTime? saved;
-    GuideFailure? error;
-    Duration delay = _day;
+    _error = null;
+    var reading = true;
+    Duration? delay;
     try {
-      saved = _repository.lastSuccess;
-      final remaining = saved?.add(_day).difference(_now().toUtc());
-      if (!manual &&
+      _saved = _repository.lastSuccess;
+      final remaining = _saved?.add(_day).difference(now);
+      if ((!manual || readOnly) &&
+          retry == null &&
           remaining != null &&
           remaining > Duration.zero &&
           remaining <= _day) {
         delay = remaining;
       } else {
-        _changes.add((saved: saved, busy: true, error: null));
+        _changes.add(status);
+        reading = false;
         await _repository.refresh();
-        if (!_disposed) saved = _repository.lastSuccess;
+        if (_disposed) return;
+        reading = true;
+        _saved = _repository.lastSuccess;
+        delay = _day;
       }
-    } on GuideFailure catch (failure) {
-      error = failure;
-      _denied = failure == GuideFailure.denied;
-    } catch (_) {
-      error = GuideFailure.storage;
+      _retries = 0;
+    } catch (error) {
+      if (_disposed) return;
+      final failedAt = _now().toUtc();
+      if (error is GuideRetryAfter && error.until.isAfter(failedAt)) {
+        _serverMinimum = error.until;
+      }
+      _error = switch (error) {
+        GuideRetryAfter(:final failure) => failure,
+        GuideFailure() => error,
+        _ => reading ? GuideFailure.read : GuideFailure.refresh,
+      };
+      if (!reading && _error!.transient && _retries < _backoff.length) {
+        final next = failedAt.add(_backoff[_retries++]);
+        final minimum = _serverMinimum;
+        _retryAt = minimum != null && minimum.isAfter(next) ? minimum : next;
+      }
+      delay = (_retryAt ?? _serverMinimum)?.difference(failedAt);
     } finally {
       _busy = false;
       if (!_disposed) {
-        _changes.add((saved: saved, busy: false, error: error));
-        _schedule(delay);
+        _changes.add(status);
+        if (delay != null) _schedule(delay);
       }
     }
   }
@@ -155,6 +232,17 @@ final class WatchGuideWindow {
   DateTime? _anchor, _from;
   final _groups = StreamController<void>.broadcast();
   Stream<void> get groupChanges => _groups.stream;
+  String? get selectedChannel => _channel;
+
+  /// Publish one complete destination, including when the playing channel
+  /// is in the same group but the guide was browsing another row.
+  void revealInGroup(String group, String id, int index, DateTime now) {
+    _group = group;
+    startAt(id, now, index: index);
+    source.cancelLogos();
+    _groups.add(null);
+  }
+
   void selectGroup(String? group) {
     if (group == _group) return;
     _group = group;

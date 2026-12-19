@@ -30,6 +30,7 @@ typedef _Entry = ({
 typedef GcPosterArtwork = ({
   Uint8List? bytes,
   String Function([GcPosterFailure? failure])? explainFailure,
+  ({String? Function() reveal, Stream<void> revoked})? localAddress,
 });
 
 abstract interface class GcPosterFeed implements GcListingFeed {
@@ -323,6 +324,32 @@ class _GroupListState extends State<_GroupList> {
     return KeyEventResult.handled;
   }
 
+  void revealSelected() {
+    final target = _memory._nodes[(group: true, id: pane.selected)]?.context;
+    if (target != null && target.mounted) {
+      for (final policy in [
+        ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      ]) {
+        Scrollable.ensureVisible(target, alignmentPolicy: policy);
+      }
+    } else {
+      setState(() {
+        _pending = null;
+        _origin = _selected;
+        _center = UniqueKey();
+      });
+      final center = _center;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _center != center || (_origin ?? _all) <= _all) return;
+        final row = _memory._nodes[(group: true, id: pane.selected)]?.context;
+        if (row != null && row.mounted) {
+          Scrollable.ensureVisible(row, alignment: browse.groupEndAnchor);
+        }
+      });
+    }
+  }
+
   bool focusSelected() => _focus(_selected);
   bool focusAll() => _focus(_all);
 
@@ -515,6 +542,16 @@ extension GuideGroupInput on BuildContext {
 }
 
 class GcGroupsPane extends StatelessWidget {
+  /// Reveal a programmatic selection without moving focus from the guide.
+  static void revealSelected(BuildContext context) {
+    context
+        .getInheritedWidgetOfExactType<_Scope>()
+        ?.memory
+        ._groupList
+        .currentState
+        ?.revealSelected();
+  }
+
   static bool focusSelected(BuildContext context) {
     final pane = context.findAncestorWidgetOfExactType<GcGroupsPane>();
     if (pane == null) return false;
@@ -635,6 +672,7 @@ class _ChoiceState extends State<_Choice> {
   FocusNode get node => widget.focus ?? _own;
   GcBrowseMemory? memory;
   bool focused = false;
+  _PosterState? blockedPoster;
   void attach() {
     if (widget.identity case final anchor?) memory?._nodes[anchor] = node;
   }
@@ -671,15 +709,16 @@ class _ChoiceState extends State<_Choice> {
   Widget build(BuildContext context) {
     // Only the poster at the start of each row can exit the grid,
     // regardless of its vertical offset.
-    if (!widget.leadingPoster) return _button();
     return Focus(
       canRequestFocus: false,
-      onKeyEvent: (_, event) =>
-          event is! KeyUpEvent &&
-              event.logicalKey == LogicalKeyboardKey.arrowLeft &&
-              GcGroupsPane.focusSelected(context)
-          ? KeyEventResult.handled
-          : KeyEventResult.ignored,
+      onKeyEvent: (_, event) {
+        if (widget.leadingPoster &&
+            event is! KeyUpEvent &&
+            event.logicalKey == LogicalKeyboardKey.arrowLeft &&
+            GcGroupsPane.focusSelected(context))
+          return KeyEventResult.handled;
+        return blockedPoster?.handleKey(event) ?? KeyEventResult.ignored;
+      },
       child: _button(),
     );
   }
@@ -1081,10 +1120,80 @@ class _Poster extends StatefulWidget {
 
 class _PosterState extends State<_Poster> {
   final _release = Completer<void>();
-  late final image = widget.load(_release.future);
+  late final image = _load();
+  _ChoiceState? _choice;
+  _PosterDetails? _details;
+  Timer? _hold;
+  LogicalKeyboardKey? _pressed;
+
+  Future<GcPosterArtwork?> _load() async {
+    final artwork = await widget.load(_release.future);
+    final address = artwork?.localAddress;
+    final explanation = artwork?.explainFailure;
+    if (mounted && address != null && explanation != null) {
+      _choice = context.findAncestorStateOfType<_ChoiceState>();
+      _choice?.blockedPoster = this;
+      _details = _PosterDetails(address, explanation());
+    }
+    return artwork;
+  }
+
+  Future<void> _open() async {
+    if (!mounted) return;
+    final node = _choice?.node;
+    if (node == null) return;
+    if (!node.hasFocus) {
+      node.requestFocus();
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
+    await _details?.open(context);
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      node.requestFocus();
+    }
+  }
+
+  // Preserve ordinary title activation. Wait for release so repeats from
+  // holding OK cannot activate Show URL on the newly opened dialog.
+  KeyEventResult handleKey(KeyEvent event) {
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.keyI || key == LogicalKeyboardKey.info) {
+      if (event is KeyDownEvent) _open();
+      return KeyEventResult.handled;
+    }
+    if (key != LogicalKeyboardKey.enter && key != LogicalKeyboardKey.select) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent) {
+      _pressed = key;
+      _hold?.cancel();
+      _hold = Timer(posterDetailsHold, () => _hold = null);
+    } else if (event is KeyUpEvent && _pressed == key) {
+      _pressed = null;
+      if (_hold == null) {
+        _open();
+      } else {
+        _hold?.cancel();
+        _choice?.widget.press();
+      }
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  void didUpdateWidget(_Poster oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.focused) {
+      _pressed = null;
+      _hold?.cancel();
+    }
+  }
 
   @override
   void dispose() {
+    if (_choice?.blockedPoster == this) _choice?.blockedPoster = null;
+    _hold?.cancel();
+    _details?.dispose();
     _release.complete();
     super.dispose();
   }
@@ -1120,12 +1229,24 @@ class _PosterState extends State<_Poster> {
                           mainAxisSize: MainAxisSize.min,
                           spacing: r.iconGap,
                           children: [
-                            icon,
+                            if (_details == null) icon,
                             Text(
                               explanation,
                               textAlign: TextAlign.center,
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
+                            if (_details != null)
+                              ExcludeFocus(
+                                child: TextButton(
+                                  onPressed: _open,
+                                  child: Text(
+                                    r.tv
+                                        ? 'Details · Hold OK'
+                                        : 'Details · Hold Enter',
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -1136,7 +1257,16 @@ class _PosterState extends State<_Poster> {
         ),
       );
       if (explanation == null || widget.focused) return placeholder;
-      return Tooltip(message: explanation, child: placeholder);
+      return Tooltip(
+        message: explanation,
+        child: _details == null
+            ? placeholder
+            : GestureDetector(
+                onSecondaryTap: _open,
+                onLongPress: _open,
+                child: placeholder,
+              ),
+      );
     }
 
     return FutureBuilder<GcPosterArtwork?>(

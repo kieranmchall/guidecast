@@ -8,6 +8,7 @@ const playbackPointerInactivity = Duration(seconds: 3);
 const seekFeedback = Duration(seconds: 2);
 const seekHold = Duration(milliseconds: 500);
 const seekRepeat = Duration(milliseconds: 200);
+const posterDetailsHold = Duration(milliseconds: 500);
 const guideBackHold = Duration(milliseconds: 500);
 const guideBackRepeat = Duration(milliseconds: 200);
 const _informationLines = 2;

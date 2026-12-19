@@ -25,6 +25,48 @@ void main() {
     }),
     const Stream.empty(),
   );
+  test('a delayed redirect is client-bound, redacted and single-use', () async {
+    var now = DateTime.utc(2027);
+    final paths = <String>[];
+    final transport = FakeNetworkTransport((request, _) {
+      paths.add(request.uri.path);
+      return request.uri.path == '/'
+          ? NetworkResponse(
+              302,
+              NetworkHeaders({
+                'Retry-After': ['60'],
+                'Location': ['/next?token=marker'],
+              }),
+              const Stream.empty(),
+            )
+          : NetworkResponse(200, NetworkHeaders({}), const Stream.empty());
+    });
+    final client = ScopedNetworkClient(transport, OriginPolicy(), limits);
+    final other = ScopedNetworkClient(transport, OriginPolicy(), limits);
+    addTearDown(client.close);
+    addTearDown(other.close);
+    NetworkRequest request([DeferredRedirect? token]) =>
+        NetworkRequest(origin, callerRetryClock: () => now, resume: token);
+    final reply = await client.send(request()).response;
+    final token = reply.deferred!;
+    expect(reply.headers['Location'], isEmpty);
+    expect('$reply $token', isNot(contains('marker')));
+    now = token.until;
+    final resumed = client.send(request(token));
+    expect((await resumed.response).status, 200);
+    resumed.cancel();
+    await expectLater(
+      client.send(request(token)).response,
+      throwsA(NetworkFailure.refused),
+    );
+    final replacement = (await client.send(request()).response).deferred!;
+    now = replacement.until;
+    await expectLater(
+      other.send(request(replacement)).response,
+      throwsA(NetworkFailure.refused),
+    );
+    expect(paths, ['/', '/next', '/']);
+  });
   networkContract(() {
     final transport = FakeNetworkTransport((request, attempt) {
       final path = request.uri.path;
