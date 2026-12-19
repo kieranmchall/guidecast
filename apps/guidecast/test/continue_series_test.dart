@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart' show FocusManager, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
+import 'package:library_domain/home.dart';
 import 'package:library_presentation/library_presentation.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
@@ -85,13 +86,6 @@ void _seed(LocalDatabase db, {bool long = false}) {
   db.progress.markWatched(_watched, _now);
 }
 
-Finder _card(String episode) => find.byWidgetPredicate(
-  (widget) =>
-      widget is GcPosterCard &&
-      widget.label == _show &&
-      widget.resume?.item == episode,
-);
-
 void _focused(String text) {
   final focus = FocusManager.instance.primaryFocus!.context!;
   expect(
@@ -142,6 +136,25 @@ void main() {
     db = openLocalDatabase(path);
     network = FakeNetworkTransport((_, _) => throw NetworkFailure.offline);
   });
+
+  // Several unfinished episodes share a series title. Match the episode
+  // identity in the saved order without relying on an episode caption.
+  Finder cardFor(ProgressKey key) {
+    final rows = db
+        .unfinishedTitles(6)
+        .where((row) => row.title == _show)
+        .toList();
+    final index = rows.indexWhere(
+      (row) => row.listing == key.listing && row.episodeId == key.episodeId,
+    );
+    expect(index, isNonNegative);
+    final cards = find.descendant(
+      of: find.byKey(const ValueKey(HomeShelf.unfinished)),
+      matching: find.widgetWithText(GcPosterCard, _show),
+    );
+    expect(cards, findsNWidgets(rows.length));
+    return cards.at(index);
+  }
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
@@ -235,7 +248,8 @@ void main() {
       (tester) async {
         _seed(db);
         await launch(tester);
-        final card = _card('Safe haven');
+        final card = cardFor(_last);
+        expect(find.text('Safe haven'), findsNothing);
         final opener = tester.widget<GcPosterCard>(card).focusNode!;
         opener.requestFocus();
         await tester.pumpAndSettle();
@@ -320,7 +334,7 @@ void main() {
           db.progress.read(_earlier)!.position,
           const Duration(seconds: 74),
         );
-        final resumed = _card('Harbour');
+        final resumed = cardFor(_earlier);
         await tester.tap(resumed);
         await tester.pumpAndSettle();
         _focused('Resume from 01:14');
@@ -371,7 +385,7 @@ void main() {
         _seed(db, long: true);
         await launch(tester);
         Future<void> chooseEarlier() async {
-          await tester.tap(_card('Safe haven'));
+          await tester.tap(cardFor(_last));
           await tester.pumpAndSettle();
           await browse(tester);
           await press(tester, down);
@@ -403,7 +417,7 @@ void main() {
 
         db.cacheEpisodes('1', _show, _episodes());
         await tester.pumpAndSettle();
-        await tester.tap(_card('Safe haven'));
+        await tester.tap(cardFor(_last));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Back to episodes'));
         await tester.pumpAndSettle();

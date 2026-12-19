@@ -5,6 +5,7 @@ part of 'database_core.dart';
 typedef UnfinishedRow = ({
   LibraryKey listing,
   String title,
+  String? rating,
   String? format,
   String? episodeId,
   String? episodeTitle,

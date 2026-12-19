@@ -16,7 +16,8 @@ import 'home_fixture.dart';
 import 'poster_fixture.dart';
 
 const _film = 'Sunrise', _series = 'Harbour';
-const _missing = 'Drift', _failed = 'Nightfall', _late = 'Dusk';
+const _missing = 'Drift beyond the distant shores of the northern sea';
+const _failed = 'Nightfall', _late = 'Dusk', _unratedShow = 'Islands';
 
 void _movies(LocalDatabase db, {bool refresh = false}) {
   db.beginSection(LibraryKind.movies)
@@ -26,9 +27,10 @@ void _movies(LocalDatabase db, {bool refresh = false}) {
         _film,
         format: 'mp4',
         year: '2024',
+        rating: refresh ? null : '8.2',
         artwork: '/movie.png',
       ),
-      ListingRow('2', _missing, format: 'mp4'),
+      ListingRow('2', _missing, format: 'mp4', year: '2021'),
       ListingRow('3', _failed, format: 'mp4', artwork: '/failed.png'),
       ListingRow(
         '4',
@@ -54,13 +56,19 @@ void _seed(LocalDatabase db) {
         _series,
         groups: ['g'],
         year: '2025',
+        rating: '7.5',
         artwork: '/series.png',
       ),
+      ListingRow('2', _unratedShow),
     ])
     ..commit(success: homeDate);
   db.cacheEpisodes('1', _series, [
     EpisodeRow('7', 'The lighthouse', format: 'mkv', season: 2, number: 1),
   ]);
+  for (final kind in [LibraryKind.movies, LibraryKind.series]) {
+    db.save(LibraryKey(kind, '1'), enabled: true);
+    db.save(LibraryKey(kind, '2'), enabled: true);
+  }
   final keys = [
     ProgressKey.movie('1'),
     ProgressKey.episode('1', '7'),
@@ -93,11 +101,12 @@ Future<void> _checkFrame(
   String name,
   Map<String, _Art> expected, {
   bool library = false,
+  HomeShelf shelf = HomeShelf.unfinished,
 }) async {
   final stride = tester.view.physicalSize.width.toInt();
   int offset(String title) {
     final text = find.descendant(
-      of: library ? find.byType(GcCollection) : _shelf,
+      of: library ? find.byType(GcCollection) : find.byKey(ValueKey(shelf)),
       matching: find.text(title),
     );
     final label = tester.getRect(text);
@@ -184,12 +193,19 @@ void main() {
             )
             .map((p) => p.label);
         expect(order(), [_film, _series, _missing, _failed, _late]);
-        expect(poster(_film).poster.detail, '2024');
-        expect(poster(_series).poster.detail, '2025');
-        expect(poster(_series).resume, (
-          item: 'The lighthouse',
-          progress: 'Resume from 02:00',
-        ));
+        Finder caption(Pattern text) =>
+            find.descendant(of: _shelf, matching: find.textContaining(text));
+        expect(caption('Rating 8.2'), findsOneWidget);
+        expect(caption('Rating 7.5'), findsOneWidget);
+        expect(caption('Rating'), findsNWidgets(2));
+        expect(
+          caption(
+            RegExp(
+              '202[145]|Movie|Series|The lighthouse|Episode|Resume from|[0-9]:[0-9]',
+            ),
+          ),
+          findsNothing,
+        );
         poster(_series).focusNode!.requestFocus();
         const mixed = {
           _film: _Art.film,
@@ -200,6 +216,34 @@ void main() {
         };
         await _checkFrame(tester, '$platform-continue-mixed', mixed);
 
+        // Identical listing IDs must resolve to the correct family even
+        // when the same title is displayed on several shelves.
+        for (final (shelf, label, art, detail) in [
+          (HomeShelf.movies, _film, _Art.film, '2024 · Rating 8.2'),
+          (HomeShelf.series, _series, _Art.series, '2025 · Rating 7.5'),
+        ]) {
+          final group = find.byKey(ValueKey(shelf));
+          final card = find.descendant(
+            of: group,
+            matching: find.widgetWithText(GcPosterCard, label),
+          );
+          expect(
+            find.descendant(of: card, matching: find.text(detail)),
+            findsOneWidget,
+          );
+          tester.widget<GcPosterCard>(card).focusNode!.requestFocus();
+          await tester.pumpAndSettle();
+          await tester.ensureVisible(group);
+          await _checkFrame(tester, '$platform-favourite-${shelf.name}', {
+            label: art,
+            (shelf == HomeShelf.movies ? _missing : _unratedShow):
+                _Art.fallback,
+          }, shelf: shelf);
+        }
+        poster(_series).focusNode!.requestFocus();
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(_shelf);
+        await tester.pumpAndSettle();
         // Scroll out and immediately back while the last request is in flight.
         final center = tester.getCenter(_card(_series));
         for (final amount in [950.0, -950.0, 1150.0, -1150.0]) {
@@ -231,6 +275,8 @@ void main() {
         final updated = {...mixed, _late: _Art.film};
         const reordered = [_late, _film, _series, _missing, _failed];
         expect(order(), reordered);
+        expect(find.textContaining('Rating 8.2'), findsNothing);
+        expect(caption('Rating 7.5'), findsOneWidget);
         expect(poster(_series).focusNode!.hasPrimaryFocus, isTrue);
         await _checkFrame(tester, '$platform-continue-reordered', updated);
 
@@ -280,6 +326,14 @@ void main() {
             section == 'Movies' ? {_film: _Art.film} : {_series: _Art.series},
             library: true,
           );
+          await tester.tap(find.text('Favourites'));
+          await tester.pumpAndSettle();
+          await _checkFrame(
+            tester,
+            '$platform-favourites-group-$section',
+            section == 'Movies' ? {_film: _Art.film} : {_series: _Art.series},
+            library: true,
+          );
         }
         await _checkFrame(tester, '$platform-continue-reopened', updated);
         Future<void> close() async {
@@ -291,18 +345,17 @@ void main() {
 
         expect(player.commands, isEmpty);
         await close();
-        final relaunched = await mountHome(
-          tester,
-          tv,
-          openLocalDatabase(path),
-          network(),
-        );
+        final reopened = openLocalDatabase(path);
+        final relaunched = await mountHome(tester, tv, reopened, network());
         expect(order(), reordered);
-        expect(poster(_late).resume?.progress, 'Resume from 32:00');
-        expect(poster(_series).resume, (
-          item: 'The lighthouse',
-          progress: 'Resume from 02:00',
-        ));
+        final saved = reopened.unfinishedTitles(5);
+        expect(saved.first.position, const Duration(minutes: 32));
+        final episode = saved.singleWhere((row) => row.episodeId == '7');
+        expect(episode.episodeTitle, 'The lighthouse');
+        expect(episode.position, const Duration(minutes: 2));
+        expect(caption('Rating 7.5'), findsOneWidget);
+        expect(caption('Rating 8.2'), findsNothing);
+        expect(caption('Resume from'), findsNothing);
         await _checkFrame(tester, '$platform-continue-relaunched', updated);
         expect(relaunched.commands, isEmpty);
         await close();

@@ -52,9 +52,9 @@ class _Posters extends _Feed implements GcPosterFeed {
 }
 
 final class _ShelfPoster implements GcPosterLoader {
-  _ShelfPoster(this.load);
+  _ShelfPoster(this.load, {this.detail});
   @override
-  String? get detail => null;
+  final String? detail;
   @override
   final Future<Uint8List?> Function(Future<void>) load;
 }
@@ -84,7 +84,8 @@ void main() {
         Future<void> render(
           Key key,
           GcPosterLoader poster, {
-          ({String item, String progress})? resume,
+          String label = 'Item 0',
+          ({String? rating})? continueWatching,
         }) async {
           await tester.pumpWidget(
             GcApp(
@@ -96,11 +97,11 @@ void main() {
                   children: [
                     GcPosterCard(
                       key: const ValueKey('focus'),
-                      label: 'Item 0',
+                      label: label,
                       focusNode: node,
                       artworkKey: key,
                       poster: poster,
-                      resume: resume,
+                      continueWatching: continueWatching,
                       onPressed: () => opened = true,
                     ),
                   ],
@@ -139,48 +140,47 @@ void main() {
         await tester.pumpAndSettle();
         expect(opened, isTrue);
 
-        const time = 'Resume from 1:02:03';
+        final card = find.byType(GcPosterCard);
+        final fullHeight = tester.getSize(card).height;
         const longTitle =
-            'A long episode title that wraps over several lines '
-            'and must never obscure the playback position';
+            'An unusually long series title that wraps over several lines';
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-        for (final (item, scale) in [
-          ('Movie', 1.0),
-          (longTitle, 1.0),
-          (longTitle, 1.6),
-          for (final suffix in ['S02E01', 'S02E02'])
-            (
-              'An unusually long shared series title repeated on every card · $suffix',
-              1.6,
-            ),
-        ]) {
+        for (final scale in [1.0, 1.6]) {
           tester.platformDispatcher.textScaleFactorTestValue = scale;
-          await render(
-            ValueKey((item, scale)),
-            _ShelfPoster((released) => feed.poster(0, released)),
-            resume: (item: item, progress: time),
-          );
-          if (scale == 1) expect(tester.getSize(find.byType(Image)), size);
-          expect(tester.widget<Text>(find.text('Item 0')).style, caption.style);
-          // Two episodes can share every word except their final identifier.
-          final label = find.byWidgetPredicate(
-            (widget) => widget is Text && widget.semanticsLabel == item,
-          );
-          final identifier = tester.widget<Text>(label);
-          if (item.contains('S02E')) {
-            expect(identifier.data, endsWith(item.split(' ').last));
+          for (final label in ['Item 0', longTitle]) {
+            Future<void> compact(String? rating) => render(
+              ValueKey((label, scale, rating)),
+              _ShelfPoster(
+                (released) => feed.poster(0, released),
+                detail: '2026 · Rating 7.5',
+              ),
+              label: label,
+              continueWatching: (rating: rating),
+            );
+            await compact('7.5');
+            final rated = tester.getSize(card);
+            final artwork = tester.getSize(find.byType(Image));
+            final line = tester.getSize(find.text('Rating 7.5')).height;
+            if (scale == 1) expect(rated.height, lessThan(fullHeight));
+            expect(find.textContaining('2026'), findsNothing);
+            final title = tester.widget<Text>(find.text(label));
+            expect(title.style, caption.style);
+            expect(title.maxLines, caption.maxLines);
+            expect(
+              tester.getRect(find.text(label)).bottom,
+              lessThanOrEqualTo(tester.getRect(find.text('Rating 7.5')).top),
+            );
+            for (final missing in [null, '   ']) {
+              await compact(missing);
+              expect(find.textContaining('Rating'), findsNothing);
+              expect(tester.getSize(find.byType(Image)), artwork);
+              expect(
+                tester.getSize(card).height,
+                closeTo(rated.height - line, .01),
+              );
+              expect(node.hasPrimaryFocus, isTrue);
+            }
           }
-          expect(identifier.overflow, isNot(TextOverflow.ellipsis));
-          expect(tester.widget<Text>(find.text(time)).maxLines, isNull);
-          final progress = tester.getRect(find.text(time));
-          expect(tester.getRect(label).bottom, lessThanOrEqualTo(progress.top));
-          expect(
-            tester
-                .getRect(find.byType(GcPosterCard))
-                .contains(progress.bottomRight),
-            isTrue,
-          );
-          expect(node.hasPrimaryFocus, isTrue);
         }
       },
     );
