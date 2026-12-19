@@ -102,7 +102,7 @@ void main() {
         // Existing library with retained static references and a previously
         // discarded relative path. Keep this database through normal refresh.
         const movie = 'https://image.tmdb.org/t/p/original/Film.png';
-        const series = 'https://image.tmdb.org/t/p/original/Show.png';
+        const series = 'https://image.tmdb.org/t/p/w780/Show.png';
         const control = 'https://static.example.org/art/one.png';
         for (final family in [LibraryKind.movies, LibraryKind.series]) {
           initial.beginSection(family)
@@ -137,6 +137,7 @@ void main() {
           'Show.png': _oversized(blue),
         };
         final originals = <String>{}, thumbnails = <String>{};
+        var largeSeriesRequests = 0;
         bool unavailable = true;
         final policy = OriginPolicy();
         NetworkClient create(OriginPolicy policy) => ScopedNetworkClient(
@@ -202,7 +203,8 @@ void main() {
               if (target.host == 'image.tmdb.org') {
                 final key = target.pathSegments.last;
                 final image = key == 'Film.png' ? coral : blue;
-                if (target.path.startsWith('/t/p/original/')) {
+                if (target.path.startsWith('/t/p/original/') ||
+                    target.path.startsWith('/t/p/w780/')) {
                   originals.add(key);
                   return ok(large[key]!);
                 }
@@ -212,6 +214,12 @@ void main() {
                     NetworkHeaders({}),
                     const Stream.empty(),
                   );
+                // A saved large width and a valid but oversized first
+                // thumbnail. Only the narrower rendition can be displayed.
+                if (target.path == '/t/p/w500/Show.png') {
+                  largeSeriesRequests++;
+                  return ok(large[key]!);
+                }
                 thumbnails.add(target.path);
                 return ok(image);
               }
@@ -371,7 +379,8 @@ void main() {
         }
         await openMovies();
         await verifyCard('Item 1', red);
-        expect(thumbnails, {'/t/p/w500/Film.png', '/t/p/w500/Show.png'});
+        expect(thumbnails, {'/t/p/w500/Film.png', '/t/p/w342/Show.png'});
+        expect(largeSeriesRequests, 1);
         expect(external, greaterThan(0));
         await close();
         await tester.runAsync(() async {
@@ -393,6 +402,7 @@ void main() {
         });
         handle.close();
         thumbnails.clear();
+        largeSeriesRequests = 0;
         await launch();
         await openMovies();
         for (final shelf in ['Movies', 'Series']) {
@@ -488,7 +498,8 @@ void main() {
             evidence: 'search-$label',
           );
         }
-        expect(thumbnails, {'/t/p/w500/Film.png', '/t/p/w500/Show.png'});
+        expect(thumbnails, {'/t/p/w500/Film.png', '/t/p/w342/Show.png'});
+        expect(largeSeriesRequests, 1);
         expect(originals, isEmpty);
         expect(unsafe, 0);
         expect(relative, greaterThan(0));
