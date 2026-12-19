@@ -935,6 +935,30 @@ void main() {
           return result.timeout(const Duration(seconds: 4));
         }
 
+        // The throttled range can start buffering again after open. A track
+        // reply alone does not mean the player can accept an attachment.
+        final playing = Completer<TracksChanged>();
+        final loaded = Completer<TracksChanged>();
+        if (attached) {
+          PlaybackPhase? phase;
+          TracksChanged? selected;
+          final watch = player.events.listen((event) {
+            if (event is PhaseChanged) phase = event.phase;
+            if (event is TracksChanged) {
+              selected = event;
+              if (event.subtitle == 3 && !loaded.isCompleted) {
+                loaded.complete(event);
+              }
+            }
+            if (event is PositionChanged &&
+                phase == PlaybackPhase.playing &&
+                selected?.subtitle == 2 &&
+                !playing.isCompleted) {
+              playing.complete(selected!);
+            }
+          });
+          addTearDown(watch.cancel);
+        }
         final generation = await player.open(
           MediaKind.onDemand,
           (_) async => MediaSource(
@@ -952,7 +976,10 @@ void main() {
 
         TracksChanged? external;
         if (attached) {
-          final ready = tracks.firstWhere((event) => event.subtitle == 3);
+          expect(
+            await playing.future.timeout(const Duration(seconds: 4)),
+            same(held),
+          );
           (player as SubtitleAttachment).attachSubtitle(
             SubtitleDocument.subRip(
               Uint8List.fromList(
@@ -961,7 +988,7 @@ void main() {
             ),
             expected: held,
           );
-          external = await ready.timeout(const Duration(seconds: 4));
+          external = await loaded.future.timeout(const Duration(seconds: 4));
           expect(external.subtitleFingerprint, isNotNull);
           timing.setSubtitleOffset(
             const Duration(seconds: 2),
