@@ -4,10 +4,11 @@
 #include <mpv/client.h>
 #include <mpv/render.h>
 #include <string.h>
+#include <time.h>
 
 enum Scenario { OPENING, ENDED, PLAYING, STALLED, REJECTED };
 static enum Scenario scenario;
-static int stops, waits, draws, detached, destroyed;
+static int stops, waits, sleeps, draws, detached, destroyed;
 static int64_t now;
 static mpv_event event;
 
@@ -25,17 +26,25 @@ static int fake_command(mpv_handle *m, uint64_t id, const char **args) {
 
 static int64_t clock_us(mpv_handle *m) { return now; }
 
-static mpv_event *next_event(mpv_handle *m, double timeout) {
-    if (!stops) return &event;
-    assert(!detached && timeout >= 0 && timeout <= 0.001 && ++waits <= 51);
+static int fake_sleep(const struct timespec *duration, struct timespec *remaining) {
+    assert(!detached && sleeps < waits);
+    assert(duration->tv_sec == 0 && duration->tv_nsec == 1000000);
+    sleeps++;
     now += 1000;
+    return 0;
+}
+
+static mpv_event *next_event(mpv_handle *m, double timeout) {
+    assert(timeout == 0);
+    if (!stops) return &event;
+    assert(!detached && ++waits <= 51);
     static int idle;
     static mpv_event_property property = {
         .name = "idle-active", .format = MPV_FORMAT_FLAG, .data = &idle
     };
     // The core only becomes idle after the second requested frame.
     idle = scenario == PLAYING && draws == 2;
-    event.event_id = MPV_EVENT_PROPERTY_CHANGE;
+    event.event_id = scenario == PLAYING ? MPV_EVENT_PROPERTY_CHANGE : MPV_EVENT_NONE;
     event.data = &property;
     return &event;
 }
@@ -59,6 +68,7 @@ static int fake_render(mpv_render_context *ctx, mpv_render_param *params) {
 static void detach(mpv_render_context *ctx) { assert(++detached == 1); }
 static void destroy(mpv_handle *m) { assert(detached && ++destroyed == 1); }
 
+#define nanosleep fake_sleep
 #define mpv_observe_property observe
 #define mpv_command_async fake_command
 #define mpv_get_time_us clock_us
@@ -71,7 +81,7 @@ static void destroy(mpv_handle *m) { assert(detached && ++destroyed == 1); }
 
 int main(void) {
     for (scenario = OPENING; scenario <= REJECTED; scenario++) {
-        stops = waits = draws = detached = destroyed = now = 0;
+        stops = waits = sleeps = draws = detached = destroyed = now = 0;
         Player *p = calloc(1, sizeof(*p));
         assert(p);
         p->mpv = (mpv_handle *)p;
@@ -90,9 +100,9 @@ int main(void) {
         gc_destroy(p);
         assert(detached && destroyed);
         assert(stops == (scenario != OPENING && scenario != ENDED));
-        if (scenario == PLAYING) assert(draws == 2 && waits == 2);
-        else if (scenario == STALLED) assert(draws == 2 && now == 50000);
-        else assert(!draws && !waits);
+        if (scenario == PLAYING) assert(draws == 2 && waits == 2 && !sleeps);
+        else if (scenario == STALLED) assert(draws == 2 && sleeps == 50 && now == 50000);
+        else assert(!draws && !waits && !sleeps);
     }
     return 0;
 }

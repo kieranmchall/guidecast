@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define API __attribute__((visibility("default")))
 #define CAPACITY (512 * 1024)
@@ -133,7 +134,14 @@ static void drain_output(Player *p) {
     int64_t start = mpv_get_time_us(p->mpv);
     while (mpv_get_time_us(p->mpv) - start < 50000) {
         if (p->render) gc_discard_update(p->render);
-        mpv_event *event = mpv_wait_event(p->mpv, 0.001);
+        // Render API threads may only poll libmpv with a zero timeout.
+        // Yield independently on an empty queue, without holding any lock.
+        mpv_event *event = mpv_wait_event(p->mpv, 0);
+        if (event->event_id == MPV_EVENT_NONE) {
+            const struct timespec delay = {0, 1000000};
+            nanosleep(&delay, NULL);
+            continue;
+        }
         if (event->event_id == MPV_EVENT_SHUTDOWN ||
             event->event_id == MPV_EVENT_QUEUE_OVERFLOW) return;
         if (event->event_id != MPV_EVENT_PROPERTY_CHANGE &&
