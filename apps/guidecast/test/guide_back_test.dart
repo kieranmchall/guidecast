@@ -40,6 +40,11 @@ void main() {
         ..stage([
           GuideStation('city'),
           GuideStation('lake'),
+          GuideStation('sport'),
+          GuideInterval('sport', at(-60), at(90), 'Match'),
+          GuideInterval('sport', at(0), at(30), 'Report'),
+          GuideInterval('sport', at(30), at(45), 'Analysis'),
+          GuideInterval('sport', at(90), at(120), 'Highlights'),
           GuideInterval('city', at(-30), at(90), 'City news'),
           GuideInterval('lake', at(-30), at(0), 'Afternoon'),
           GuideInterval('lake', at(0), at(30), 'Harbour'),
@@ -53,6 +58,7 @@ void main() {
           for (var i = 0; i < 50; i++) GroupRow('g$i', 'Region $i'),
           ListingRow('1', 'City TV', groups: ['g'], guideId: 'city'),
           ListingRow('2', 'Lake TV', groups: ['g'], guideId: 'lake'),
+          ListingRow('3', 'Sport', groups: ['g'], guideId: 'sport'),
         ])
         ..commit(success: now);
       for (final kind in [LibraryKind.movies, LibraryKind.series]) {
@@ -125,8 +131,12 @@ void main() {
       }
 
       GcTimeline grid() => tester.widget<GcTimeline>(find.byType(GcTimeline));
-      void check(String title, {bool group = false}) {
-        expect(grid().description, contains('Lake TV · $title'));
+      void check(
+        String title, {
+        bool group = false,
+        String channel = 'Lake TV',
+      }) {
+        expect(grid().description, contains('$channel · $title'));
         expect(grid().focusNode.hasPrimaryFocus, !group);
         expect(
           tester.widget<GcGroupsPane>(find.byType(GcGroupsPane)).selected,
@@ -186,6 +196,27 @@ void main() {
         expect(grid().start, start);
       }
 
+      // A long match resumes after two interruptions. Crossing the
+      // window boundary must not jump back over either interruption.
+      await key(LogicalKeyboardKey.arrowDown);
+      check('Report', channel: 'Sport');
+      for (final title in ['Analysis', 'Match', 'Highlights']) {
+        await key(right);
+        check(title, channel: 'Sport');
+      }
+      expect(grid().start, at(60));
+      for (final title in ['Match', 'Analysis', 'Report']) {
+        await key(tv ? null : left);
+        check(title, channel: 'Sport');
+        await capture('overlap-$title');
+      }
+      await key(left);
+      check('Report', channel: 'Sport', group: true);
+      await key(right);
+      check('Report', channel: 'Sport');
+      await key(LogicalKeyboardKey.arrowUp);
+      check('Harbour');
+
       // The programme becomes current between key down and release, before
       // the minute refresh. Its previous neighbour is now in the past.
       await key(right);
@@ -194,8 +225,10 @@ void main() {
       await tester.sendKeyUpEvent(left);
       await tester.pumpAndSettle();
       check('Crossing', group: true);
+      expect(grid().now, now);
       await key(right);
       check('Crossing');
+      expect(grid().now, now);
       await tester.sendKeyDownEvent(left);
       await tester.pump(const Duration(milliseconds: 500));
       await tester.sendKeyUpEvent(left);

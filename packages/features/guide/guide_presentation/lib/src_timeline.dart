@@ -6,6 +6,8 @@ final class _Refresh extends _Intent {}
 
 final class _StepBack extends _Intent {}
 
+enum _ScheduleEffect { focusGroup }
+
 final class _Move extends _Intent {
   _Move(this.direction);
   final GuideDirection direction;
@@ -39,7 +41,7 @@ typedef _GridState = ({
 });
 
 final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
-  _ScheduleBloc(this._window, this._activate, this._focusGroup)
+  _ScheduleBloc(this._window, this._activate)
     : super((view: null, logos: const {}, failed: false)) {
     on<_Intent>(
       _handle,
@@ -51,7 +53,8 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
     add(_Refresh());
   }
   final WatchGuideWindow _window;
-  final void Function() _focusGroup;
+  final _effects = StreamController<_ScheduleEffect>.broadcast();
+  Stream<_ScheduleEffect> get effects => _effects.stream;
   final void Function(ScheduleView, bool) _activate;
   late final StreamSubscription<void> _groups, _updates;
   late final Timer _tick;
@@ -76,6 +79,16 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
       logo = await _window.source.logo(id);
     } catch (_) {}
     _send(_Badge(id, logo, epoch));
+  }
+
+  ScheduleView _stepBack(ScheduleView previous) {
+    final next = _window.stepBack(previous);
+    if (next != null) return next;
+    // The clock may have crossed a boundary since the last minute tick.
+    // Restore the same selection with a current live marker.
+    final current = _window.read();
+    _effects.add(_ScheduleEffect.focusGroup);
+    return current;
   }
 
   void _handle(_Intent event, Emitter<_GridState> emit) {
@@ -107,7 +120,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
     }
     try {
       final view = switch (event) {
-        _StepBack() when previous != null => _window.stepBack(previous),
+        _StepBack() when previous != null => _stepBack(previous),
         _Move(:final direction) when previous != null => _window.move(
           previous,
           direction,
@@ -115,10 +128,6 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
         _Point(:final id, :final at) => _window.point(id, at),
         _ => _window.read(),
       };
-      if (view == null) {
-        _focusGroup();
-        return;
-      }
       final visible = view.channels.map((channel) => channel.id).toSet();
       _pending.removeWhere((id, _) => !visible.contains(id));
       if (event is _Refresh) _missingLogos.clear();
@@ -170,7 +179,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
     _closed = true;
     _tick.cancel();
     _window.source.cancelLogos();
-    await Future.wait([_updates.cancel(), _groups.cancel()]);
+    await Future.wait([_updates.cancel(), _groups.cancel(), _effects.close()]);
     await super.close();
   }
 }
@@ -221,6 +230,7 @@ class _BrowserState extends State<ScheduleBrowser> {
   final _grid = FocusNode();
   bool _entered = false, _available = false;
   late final _ScheduleBloc _bloc;
+  late final StreamSubscription<_ScheduleEffect> _effects;
   final _closeDetails = FocusNode();
 
   String? _detailChannel;
@@ -245,12 +255,21 @@ class _BrowserState extends State<ScheduleBrowser> {
       return true;
     }
     if (!_grid.hasPrimaryFocus || widget.exitToLibrary != null) return false;
+    final pane = context.findAncestorWidgetOfExactType<GcGroupsPane>();
+    if (pane == null || pane.failure != null) {
+      final view = _bloc.state.view;
+      if (view == null || !widget.window.canStepBack(view)) return false;
+    }
     _bloc._send(_StepBack());
     return true;
   }
 
-  void _focusGroup() {
-    if (mounted && _grid.hasPrimaryFocus) GcGroupsPane.focusSelected(context);
+  void _onEffect(_ScheduleEffect effect) {
+    if (!mounted || !_grid.hasPrimaryFocus) return;
+    switch (effect) {
+      case _ScheduleEffect.focusGroup:
+        GcGroupsPane.focusSelected(context);
+    }
   }
 
   @override
@@ -263,7 +282,8 @@ class _BrowserState extends State<ScheduleBrowser> {
       widget.window.startAt(slot.id, slot.at);
     }
     widget.navigation._back = _back;
-    _bloc = _ScheduleBloc(widget.window, _activate, _focusGroup);
+    _bloc = _ScheduleBloc(widget.window, _activate);
+    _effects = _bloc.effects.listen(_onEffect);
   }
 
   @override
@@ -280,6 +300,7 @@ class _BrowserState extends State<ScheduleBrowser> {
   @override
   void dispose() {
     widget.navigation._back = null;
+    _effects.cancel();
     _bloc.close();
     _grid.dispose();
     _closeDetails.dispose();

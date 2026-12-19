@@ -144,6 +144,68 @@ void main() {
     },
   );
 
+  test('a resumed show across the left edge does not hide interruptions', () {
+    DateTime at(int minutes) => DateTime.utc(2027, 1, 1, 20, minutes);
+    final source = _Source([
+      Programme('A', at(-60), at(90)),
+      Programme('B', at(0), at(30)),
+      Programme('D', at(30), at(45)),
+      Programme('C', at(90), at(120)),
+    ]);
+    final window = WatchGuideWindow(source, now: () => at(15));
+    addTearDown(window.dispose);
+    var view = window.read();
+    for (final title in ['D', 'A', 'C']) {
+      view = window.move(view, GuideDirection.later);
+      expect(view.selected?.show?.title, title);
+    }
+    expect(view.from, at(60));
+    for (final title in ['A', 'D', 'B']) {
+      view = window.stepBack(view)!;
+      expect(view.selected?.show?.title, title);
+      expect(view.channel, '0');
+    }
+    expect(view.anchor, at(15));
+    expect(window.stepBack(view), isNull);
+  });
+
+  test('a resumed first cell can start at an exact window boundary', () {
+    DateTime at(int minutes) => DateTime.utc(2027, 1, 1, 20, minutes);
+    final source = _Source([
+      Programme('C', at(0), at(20)),
+      Programme('A', at(20), at(120)),
+      Programme('B', at(30), at(60)),
+    ]);
+    final window = WatchGuideWindow(source, now: () => at(15));
+    addTearDown(window.dispose);
+    var view = window.read();
+    for (final title in ['A', 'B', 'A', 'A']) {
+      view = window.move(view, GuideDirection.later);
+      expect(view.selected?.show?.title, title);
+    }
+    expect(view.from, at(60));
+    for (final title in ['B', 'A', 'C']) {
+      view = window.stepBack(view)!;
+      expect(view.selected?.show?.title, title);
+    }
+    expect(view.anchor, at(15));
+    expect(window.stepBack(view), isNull);
+  });
+
+  test('a very long show bounds work and keeps unknown windows reachable', () {
+    final end = start.add(const Duration(days: 7));
+    final source = _Source([Programme('Marathon', start, end)]);
+    final window = WatchGuideWindow(source, now: () => start);
+    addTearDown(window.dispose);
+    final later = window.point('0', end);
+    source.calls = 0;
+    final previous = window.stepBack(later)!;
+    expect(previous.selected?.show?.title, 'Marathon');
+    expect(previous.anchor.isBefore(later.anchor), isTrue);
+    expect(previous.anchor.isAfter(start), isTrue);
+    expect(source.calls, lessThanOrEqualTo(3));
+  });
+
   test('held Back stops at the first interval and in an empty gap', () {
     final source = _Source();
     final window = WatchGuideWindow(source, now: () => start);

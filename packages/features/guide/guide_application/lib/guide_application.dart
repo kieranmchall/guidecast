@@ -233,6 +233,11 @@ final class WatchGuideWindow {
     return read();
   }
 
+  /// The host must be able to decline platform Back synchronously when
+  /// the group selector is unavailable.
+  bool canStepBack(ScheduleView view) =>
+      view.selected?.from.isAfter(_clock().toUtc()) == true;
+
   /// A short press walks back to the live interval. A null result hands
   /// focus back to the group without changing the selection or window.
   ScheduleView? stepBack(ScheduleView view) {
@@ -240,25 +245,56 @@ final class WatchGuideWindow {
     final selected = view.selected;
     if (selected == null || !selected.from.isAfter(now)) return null;
 
-    // Only the first cell can be clipped on the left. Within the window
-    // use the actual slot boundary, including any intervening overlaps.
-    final edge = selected.from == view.from
-        ? selected.show?.start ?? selected.from
-        : selected.from;
+    final edge = _visibleStart(view, selected, now);
     final earlier = edge.isAfter(now) ? edge.subtract(_epsilon) : now;
     _anchor = earlier;
     final window = earlier.isBefore(view.from) ? _read(now) : view;
     final previous = window._slotAt(earlier);
-
-    // Land at the actual instant in a live gap or show. A long broadcast
-    // can extend all the way back to now beyond the clipped left edge.
     if (previous != null &&
         (previous.contains(now) ||
-            previous.from == window.from &&
-                previous.show?.start.isAfter(now) == false)) {
+            previous.show?.start.isAfter(now) == false &&
+                !_visibleStart(window, previous, now).isAfter(now))) {
       _anchor = now;
     }
     return window.anchor == _anchor ? window : _read(now);
+  }
+
+  /// A show can resume after another show interrupts it. Only contiguous
+  /// resolved slots prove that it stayed visible across a window boundary.
+  /// Limit extra reads for very long broadcasts. A later press can continue
+  /// from the last verified boundary without skipping an unknown interval.
+  DateTime _visibleStart(ScheduleView view, GuideSlot slot, DateTime now) {
+    final show = slot.show;
+    var edge = slot.from;
+    if (show == null || edge != view.from) return edge;
+    const maxWindows = 2;
+    for (
+      var i = 0;
+      i < maxWindows && edge.isAfter(now) && edge.isAfter(show.start);
+      i++
+    ) {
+      final from = edge.subtract(_range);
+      final rows = source.readWindow(
+        _group,
+        _offset,
+        visibleRows + 1,
+        from,
+        edge,
+      );
+      final row = rows.where((row) => row.id == view.channel).firstOrNull;
+      final prior = row?.slots.lastOrNull;
+      final programme = prior?.show;
+      if (prior == null ||
+          prior.until != edge ||
+          programme == null ||
+          programme.start != show.start ||
+          programme.stop != show.stop ||
+          programme.title != show.title)
+        break;
+      edge = prior.from;
+      if (edge != from) break;
+    }
+    return edge;
   }
 
   /// Only held Back needs a listing boundary. A wheel or trackpad can
