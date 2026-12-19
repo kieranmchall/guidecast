@@ -8,6 +8,7 @@ import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
 import 'account.dart';
+import 'android_playback.dart';
 import 'android_storage.dart';
 import 'guidecast.dart';
 import 'main.dart' show GuidecastRoot;
@@ -45,7 +46,7 @@ Future<GcApp> androidTvApp({
           databasePath: '${home.path}/${host.libraryId}.sqlite',
           openVault: openVault,
           connect: connect,
-          createPlayer: (_) => _SetupPlayer(),
+          createPlayer: (_) => AndroidPlayback(_SetupPlayer()),
         ),
       ),
     );

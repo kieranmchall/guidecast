@@ -8,7 +8,7 @@ import 'package:database_core/database_core.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, MethodCall, MethodChannel, PlatformException;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show AppLifecycleState, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/account.dart';
 import 'package:guidecast/android_storage.dart';
@@ -221,6 +221,15 @@ void main() {
     final session = root.openSession!();
     addTearDown(session.close);
     expect(reads, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await expectLater(
+      session.player.open(MediaKind.live, (_) async {
+        resolutions++;
+        throw PlayerFailure.source;
+      }),
+      throwsA(PlayerFailure.cancelled),
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     for (final kind in MediaKind.values) {
       await expectLater(
         session.player.open(kind, (_) async {

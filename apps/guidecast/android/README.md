@@ -42,7 +42,7 @@ After the usual locked workspace bootstrap, run these from the repository root.
 
 ```sh
 python3 apps/guidecast/android/check.py
-(cd apps/guidecast && flutter test --no-pub test/android_contracts_test.dart test/android_storage_test.dart test/android_reset_test.dart test/android_remote_test.dart)
+(cd apps/guidecast && flutter test --no-pub test/android_contracts_test.dart test/android_storage_test.dart test/android_reset_test.dart test/android_remote_test.dart test/android_playback_test.dart)
 ```
 
 The Java checks use disposable JVM keys with the production encrypted file
@@ -61,6 +61,19 @@ a protected movie group must leave it locked. After unlocking, the test
 simulates Android suspending timers and checks that the first frame after
 five minutes away hides restricted titles and that returning requires a PIN.
 This covers Flutter input and lifecycle events in a widget test.
+
+The TV host stops its player and invalidates pending source lookups on Home,
+sleep or detach. A late selection cannot start a new lookup until the app
+resumes. Returning alone never reopens media. A restored session may
+start while the app is already hidden. The lifecycle observer only reports
+future transitions, so the Android player reads the current Flutter lifecycle
+state before subscribing. The design checks permit only this scheduler
+getter in that host file.
+
+The shared player contract and lifecycle tests exercise this guard with
+a scripted engine. The setup build still refuses foreground playback before
+resolving a source. Native audio focus loss and audible output require the
+Android engine integration.
 
 The reset test reopens a library with a pending reset, interrupts the first
 vault clear and uses Select to retry. It checks for a clean setup on relaunch

@@ -1,14 +1,22 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:test/test.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_platform/vault_platform.dart';
 
 import 'android_contracts.dart';
 import 'android_test_store.dart';
 
+// The host observes lifecycle changes. Keep its loopback contract server
+// reachable when initializing the test binding.
+class _Binding extends AutomatedTestWidgetsFlutterBinding {
+  @override
+  bool get overrideHttpClient => false;
+}
+
 void main() {
+  _Binding();
   final open = AndroidTestStore().open;
 
   androidContracts(() async => Directory.systemTemp, open);

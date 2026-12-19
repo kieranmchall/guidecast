@@ -303,6 +303,16 @@ class DesignRules extends GeneralizingAstVisitor<void> {
             node.parent is MethodInvocation)) {
       fail('colour', node, 'Use scheme roles instead of $name');
     }
+    // A restored TV session needs the current state before the first
+    // observer callback. Flutter declares this WidgetsBinding getter on
+    // SchedulerBinding. Keep the rest of the scheduler private to Flutter.
+    if (path == '$hostPath/lib/android_playback.dart' &&
+        uri.toString() == 'package:flutter/src/scheduler/binding.dart' &&
+        name == 'SchedulerBinding' &&
+        element is GetterElement &&
+        element.name == 'lifecycleState') {
+      return;
+    }
     // Only the Android storage bridge owns a platform channel. A different
     // host file, feature or a visual symbol still follows the ordinary rules.
     if (owner == 'flutter' &&
