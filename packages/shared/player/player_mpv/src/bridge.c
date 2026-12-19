@@ -14,6 +14,7 @@
 #define API __attribute__((visibility("default")))
 #define CAPACITY (512 * 1024)
 #define SEEK_REPLY 1u
+#define STOP_REPLY 2u
 #define SWITCHED_TO_SOFTWARE 2
 
 typedef struct {
@@ -24,7 +25,7 @@ typedef struct {
     atomic_bool redraw;
     pthread_mutex_t lock;
     pthread_cond_t ready;
-    int closed, eof, opened, fresh_frame;
+    int closed, eof, opened, fresh_frame, active_file;
     int64_t length, offset;
     size_t start, count;
     uint8_t bytes[CAPACITY];
@@ -117,8 +118,39 @@ static void redraw(void *cookie) {
     atomic_store(&((Player *)cookie)->redraw, 1);
 }
 
+// Stop is synchronous from the host's perspective. Request it before
+// detaching the renderer so the video thread can finish queued draws.
+// The deadline limits only waiting for the idle event. Never abandon the join,
+// free a live callback cookie or overlap this player with the next one.
+static void drain_output(Player *p) {
+    if (!p->active_file || (!p->render && !p->gpu)) return;
+    const char *stop[] = {"stop", NULL};
+    if (mpv_observe_property(p->mpv, STOP_REPLY, "idle-active", MPV_FORMAT_FLAG) < 0 ||
+        mpv_command_async(p->mpv, STOP_REPLY, stop) < 0) return;
+#ifdef __APPLE__
+    if (p->gpu) gc_gpu_drain(p->gpu);
+#endif
+    int64_t start = mpv_get_time_us(p->mpv);
+    while (mpv_get_time_us(p->mpv) - start < 50000) {
+        if (p->render) gc_discard_update(p->render);
+        mpv_event *event = mpv_wait_event(p->mpv, 0.001);
+        if (event->event_id == MPV_EVENT_SHUTDOWN ||
+            event->event_id == MPV_EVENT_QUEUE_OVERFLOW) return;
+        if (event->event_id != MPV_EVENT_PROPERTY_CHANGE &&
+            event->event_id != MPV_EVENT_COMMAND_REPLY) continue;
+        if (event->reply_userdata != STOP_REPLY) continue;
+        if (event->error < 0) return;
+        if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+            mpv_event_property *property = event->data;
+            if (property->format == MPV_FORMAT_FLAG && property->data &&
+                *(int *)property->data) return;
+        }
+    }
+}
+
 API void gc_destroy(Player *p) {
     cancel(p);
+    drain_output(p);
 #ifdef __APPLE__
     if (p->gpu) gc_gpu_close(p->gpu);
 #endif
@@ -190,6 +222,8 @@ error:
 API int gc_event(Player *p) {
     while (1) {
         mpv_event *event = mpv_wait_event(p->mpv, 0);
+        if (event->event_id == MPV_EVENT_END_FILE || event->event_id == MPV_EVENT_SHUTDOWN)
+            p->active_file = 0;
         // Queueing a seek does not prove that the player accepted it.
         if (event->event_id == MPV_EVENT_COMMAND_REPLY &&
             event->reply_userdata == SEEK_REPLY)
@@ -197,7 +231,7 @@ API int gc_event(Player *p) {
         if (event->error < 0) return -1;
         switch (event->event_id) {
         case MPV_EVENT_NONE: return 0;
-        case MPV_EVENT_START_FILE: return 1;
+        case MPV_EVENT_START_FILE: p->active_file = 1; return 1;
         case MPV_EVENT_PLAYBACK_RESTART: return 2;
         case MPV_EVENT_END_FILE:
             return ((mpv_event_end_file *)event->data)->reason == MPV_END_FILE_REASON_EOF ? 3 : -1;
