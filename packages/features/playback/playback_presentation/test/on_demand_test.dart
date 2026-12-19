@@ -4,7 +4,8 @@ import 'dart:typed_data';
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Offset, Size, ValueKey;
+import 'package:flutter/widgets.dart'
+    show AppLifecycleState, FocusManager, Offset, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
@@ -42,7 +43,12 @@ final class _Refusal implements OnDemandSession {
 }
 
 /// Keep reported time independent of commands to simulate delayed samples.
-final class _Screening implements OnDemandSession {
+final class _Screening implements OnDemandSession, PlaybackAccess {
+  bool allowed = true;
+  final changes = StreamController<void>.broadcast(sync: true);
+  @override
+  Stream<void> get accessChanges => changes.stream;
+  final picks = <PlaybackTrack>[];
   final events = StreamController<OnDemandProgress>();
   final seeks = <Duration>[];
   final pauses = <bool>[];
@@ -61,7 +67,10 @@ final class _Screening implements OnDemandSession {
       width: 1280,
       height: 720,
       fps: 24,
-      tracks: const [],
+      tracks: const [
+        PlaybackTrack('Audio 1', subtitle: false, selected: true),
+        PlaybackTrack('Subtitles off', subtitle: true, selected: true),
+      ],
     );
     report();
     return events.stream;
@@ -87,10 +96,64 @@ final class _Screening implements OnDemandSession {
   @override
   void seek(Duration position) => seeks.add(position);
   @override
-  void stop() => events.close();
+  void stop() {
+    events.close();
+    scheduleMicrotask(changes.close);
+  }
+
   @override
-  TrackResult selectTrack(PlaybackTrack choice) =>
-      fail('Unexpected track selection');
+  TrackResult selectTrack(PlaybackTrack choice) {
+    picks.add(choice);
+    return TrackResult.accepted;
+  }
+}
+
+class _Remote {
+  final bindings = <MediaCommands>[];
+  final states = <(bool, bool)>[];
+  int released = 0;
+
+  MediaControls connect(MediaCommands commands) {
+    bindings.add(commands);
+    return (
+      update: (paused, seekable) => states.add((paused, seekable)),
+      close: () => released++,
+    );
+  }
+}
+
+Future<({Future<void> done, WatchOnDemand watch})> _open(
+  WidgetTester tester,
+  _Screening session,
+  bool tv, {
+  _Remote? remote,
+  MediaControlsFactory? connect,
+}) async {
+  final app = GcApp(
+    tv: tv,
+    home: const GcStatus(message: 'Library'),
+  );
+  final factory = connect ?? remote?.connect;
+  await tester.pumpWidget(
+    factory == null ? app : PlaybackMediaScope(connect: factory, child: app),
+  );
+  final watch = WatchOnDemand(session);
+  final done = showOnDemand(
+    tester.element(find.text('Library')),
+    watch,
+    OnDemandTarget(
+      '42',
+      'Coastlines',
+      format: tv ? 'mkv' : 'mp4',
+      episode: tv
+          ? (id: '2', title: 'The crossing', number: 2, season: 1)
+          : null,
+    ),
+    (_) => const GcStatus(message: 'Synthetic picture'),
+    () => session.allowed,
+  );
+  await tester.pumpAndSettle();
+  return (done: done, watch: watch);
 }
 
 Future<void> _capture(WidgetTester tester, String name) async {
@@ -126,6 +189,427 @@ void main() {
   });
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform first picture press, held seeking, options and cancel',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final session = _Screening()
+          ..position = const Duration(minutes: 1)
+          ..duration = const Duration(minutes: 2);
+        final closed = await _open(tester, session, tv);
+        final choose = tv
+            ? LogicalKeyboardKey.select
+            : LogicalKeyboardKey.enter;
+        Future<void> press(LogicalKeyboardKey key) async {
+          await tester.sendKeyEvent(key);
+          await tester.pumpAndSettle();
+        }
+
+        const right = LogicalKeyboardKey.arrowRight;
+        const left = LogicalKeyboardKey.arrowLeft;
+        const down = LogicalKeyboardKey.arrowDown;
+        const back = LogicalKeyboardKey.escape;
+        void focused(String label) {
+          final node = FocusManager.instance.primaryFocus!.context!;
+          expect(
+            find.descendant(
+              of: find.byWidget(node.widget),
+              matching: find.text(label),
+            ),
+            findsOneWidget,
+          );
+        }
+
+        // Entry information is visible and the picture is already active.
+        await tester.sendKeyDownEvent(choose);
+        await tester.pumpAndSettle();
+        await tester.sendKeyRepeatEvent(choose);
+        await tester.sendKeyUpEvent(choose);
+        await tester.pumpAndSettle();
+        expect(session.pauses, [true]);
+        await tester.pump(GcVideoSlot.inactivity);
+        await tester.pumpAndSettle();
+        expect(find.text('Resume'), findsNothing);
+        await press(LogicalKeyboardKey.space);
+        expect(session.pauses, [true, false]);
+        await press(LogicalKeyboardKey.mediaPlayPause);
+        expect(session.pauses.last, isTrue);
+        await press(LogicalKeyboardKey.mediaPlay);
+        await press(LogicalKeyboardKey.mediaPause);
+        expect(session.pauses, [true, false, true, false, true]);
+
+        // A down event reveals a proposed time, before any player seek.
+        await tester.sendKeyDownEvent(right);
+        await tester.pumpAndSettle();
+        await _capture(tester, '$platform-direct-first');
+        expect(find.text('Seek to 1:10'), findsOneWidget);
+        expect(find.text('1:00'), findsOneWidget);
+        expect(session.seeks, isEmpty);
+        await tester.sendKeyUpEvent(right);
+        await tester.pumpAndSettle();
+        await press(right);
+        await press(LogicalKeyboardKey.mediaFastForward);
+        await press(LogicalKeyboardKey.mediaRewind);
+        expect(session.seeks.map((time) => time.inSeconds), [70, 80, 90, 80]);
+        await press(back);
+        expect(find.byType(GcSeekBar), findsNothing);
+
+        session.position = const Duration(seconds: 65);
+        session.report();
+        await tester.pump(const Duration(seconds: 3));
+        await tester.sendKeyDownEvent(right);
+        for (var i = 0; i < 3; i++) {
+          await tester.sendKeyRepeatEvent(right);
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('Seek to 1:45'), findsOneWidget);
+        expect(session.seeks, hasLength(4));
+        await _capture(tester, '$platform-direct-held');
+        await tester.sendKeyUpEvent(right);
+        await tester.pumpAndSettle();
+        expect(session.seeks, hasLength(5));
+        expect(session.seeks.last.inSeconds, 105);
+        expect(session.pauses.last, isTrue);
+        await press(down);
+        focused('Resume');
+        await _capture(tester, '$platform-direct-options');
+        expect(session.pauses, hasLength(5));
+        await press(right);
+        focused('Back 10 seconds');
+        await tester.sendKeyDownEvent(choose);
+        await tester.sendKeyRepeatEvent(choose);
+        await tester.pumpAndSettle();
+        expect(session.seeks, hasLength(5));
+        expect(find.text('Seek to 1:25'), findsOneWidget);
+        await tester.sendKeyUpEvent(choose);
+        await tester.pumpAndSettle();
+        expect(session.seeks.last.inSeconds, 85);
+        await press(right);
+        focused('Forward 10 seconds');
+        await press(choose);
+        expect(session.seeks.last.inSeconds, 95);
+        await press(right);
+        focused('Aspect ratio · Auto');
+        await press(right);
+        focused('Audio and subtitles');
+        await press(choose);
+        await press(right);
+        focused('Subtitles off');
+        await press(back);
+        focused('Audio and subtitles');
+        await press(choose);
+        await press(choose);
+        expect(session.picks.single.label, 'Audio 1');
+        expect(find.byType(GcSeekBar), findsNothing);
+        expect(session.pauses, hasLength(5));
+
+        final count = session.seeks.length;
+        await tester.sendKeyDownEvent(left);
+        await tester.pumpAndSettle();
+        await press(down);
+        await tester.sendKeyUpEvent(left);
+        await tester.pumpAndSettle();
+        expect(session.seeks, hasLength(count));
+        focused('Resume');
+        await press(back);
+        await tester.sendKeyDownEvent(right);
+        await tester.pumpAndSettle();
+        await press(back);
+        await tester.sendKeyUpEvent(right);
+        await tester.pumpAndSettle();
+        expect(session.seeks, hasLength(count));
+        await tester.tap(find.byType(GcVideoSlot));
+        await tester.pumpAndSettle();
+        focused('Resume');
+        final skip = find.text('Forward 10 seconds');
+        final finger = await tester.startGesture(tester.getCenter(skip));
+        await tester.pump(const Duration(milliseconds: 800));
+        expect(session.seeks, hasLength(count));
+        expect(find.textContaining('Seek to'), findsOneWidget);
+        await finger.cancel();
+        await tester.pumpAndSettle();
+        expect(session.seeks, hasLength(count));
+        final hold = await tester.startGesture(tester.getCenter(skip));
+        await tester.pump(const Duration(milliseconds: 800));
+        expect(session.seeks, hasLength(count));
+        await hold.up();
+        await tester.pumpAndSettle();
+        expect(session.seeks, hasLength(count + 1));
+
+        session.seekable = false;
+        session.report();
+        await tester.pumpAndSettle();
+        await press(back);
+        await press(right);
+        await press(LogicalKeyboardKey.mediaRewind);
+        expect(find.byType(GcSeekBar), findsNothing);
+        expect(session.seeks, hasLength(count + 1));
+        await press(down);
+        focused('Resume');
+        await press(choose);
+        expect(session.pauses.last, isFalse);
+        expect(session.opens, 1);
+        await press(back);
+        await press(back);
+        await closed.done;
+      },
+    );
+    testWidgets(
+      '$platform Mac registration errors keep local controls active',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        for (final (failure, code, guidance) in [
+          (MediaControlProblem.linkage, 'MC101', 'update Guidecast'),
+          (MediaControlProblem.unavailable, 'MC201', 'reopen Guidecast'),
+          (StateError('synthetic-private-error'), 'MC299', 'in-app controls'),
+        ]) {
+          final session = _Screening()..duration = const Duration(minutes: 2);
+          final closed = await _open(
+            tester,
+            session,
+            tv,
+            connect: (_) => throw failure,
+          );
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('($code)').hitTestable(), findsOneWidget);
+          expect(find.textContaining(guidance), findsOneWidget);
+          expect(find.textContaining('synthetic-private-error'), findsNothing);
+          expect(find.text('Pause').hitTestable(), findsOneWidget);
+          await _capture(tester, '$platform-$code');
+          await tester.sendKeyEvent(LogicalKeyboardKey.mediaPlayPause);
+          await tester.pumpAndSettle();
+          expect(session.pauses, [true]);
+          await tester.sendKeyEvent(
+            tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+          );
+          await tester.pumpAndSettle();
+          expect(session.pauses, [true, false]);
+          for (final key in [
+            LogicalKeyboardKey.arrowRight,
+            LogicalKeyboardKey.arrowRight,
+            tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+          ]) {
+            await tester.sendKeyEvent(key);
+            await tester.pumpAndSettle();
+          }
+          expect(session.seeks.single, const Duration(seconds: 10));
+          await tester.tap(find.text('Exit playback'));
+          await tester.pumpAndSettle();
+          await closed.done;
+        }
+      },
+    );
+
+    testWidgets('$platform pending skips survive same-tune buffering', (
+      tester,
+    ) async {
+      final session = _Screening()
+        ..position = const Duration(minutes: 1)
+        ..duration = const Duration(minutes: 2);
+      final remote = _Remote();
+      final closed = await _open(tester, session, tv, remote: remote);
+      final original = remote.bindings.single;
+      for (final keyboard in [false, true]) {
+        if (keyboard) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        } else {
+          original.skip(true);
+        }
+        await tester.pumpAndSettle();
+        expect(session.seeks.last.inSeconds, 70);
+        session.events.add((
+          information: null,
+          resumeFailure: null,
+          phase: OnDemandPhase.buffering,
+          position: session.position,
+          duration: session.duration,
+          seek: true,
+        ));
+        await tester.pumpAndSettle();
+        expect(remote.released, 0);
+        expect(remote.states.last, (false, false));
+        original.skip(true);
+        await tester.pump(const Duration(seconds: 3));
+        session.report();
+        await tester.pumpAndSettle();
+        if (keyboard) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        } else {
+          original.skip(true);
+        }
+        await tester.pumpAndSettle();
+        expect(session.seeks.map((t) => t.inSeconds), [70, 80]);
+        expect(remote.bindings.single, original);
+        expect(remote.states.last, (false, true));
+        session.seeks.clear();
+        session.position = const Duration(seconds: 80);
+        session.report();
+        session.position = const Duration(seconds: 60);
+        session.report();
+        await tester.pumpAndSettle();
+      }
+      session.information = const PlaybackInformation(
+        2,
+        'Replacement',
+        tracks: [],
+      );
+      session.report();
+      await tester.pumpAndSettle();
+      expect(remote.released, 1);
+      original.skip(true);
+      remote.bindings.last.skip(true);
+      await tester.pumpAndSettle();
+      expect(session.seeks.single.inSeconds, 70);
+      closed.watch.stop();
+      await tester.pumpAndSettle();
+      expect(remote.released, 2);
+      await tester.tap(find.text('Exit playback'));
+      await tester.pumpAndSettle();
+      await closed.done;
+    });
+
+    testWidgets('$platform system controls are scoped to one permitted tune', (
+      tester,
+    ) async {
+      final session = _Screening()
+        ..position = const Duration(minutes: 1)
+        ..duration = const Duration(minutes: 2);
+      final remote = _Remote();
+      final closed = await _open(tester, session, tv, remote: remote);
+      final commands = remote.bindings.single;
+      expect(remote.states.last, (false, true));
+
+      // Focused keyboard media events are already owned by this binding.
+      await tester.sendKeyEvent(LogicalKeyboardKey.mediaPlayPause);
+      await tester.sendKeyEvent(LogicalKeyboardKey.mediaFastForward);
+      await tester.pumpAndSettle();
+      expect(session.pauses, isEmpty);
+      expect(session.seeks, isEmpty);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(session.seeks, isEmpty);
+      commands.playback(true);
+      await tester.pumpAndSettle();
+      expect(session.pauses, [true]);
+      expect(remote.states.last, (true, true));
+      commands.skip(true);
+      commands.skip(true);
+      commands.skip(false);
+      await tester.pumpAndSettle();
+      expect(session.seeks.map((t) => t.inSeconds), [70, 80, 70]);
+      commands.seek(true, true);
+      await tester.pump(const Duration(milliseconds: 750));
+      expect(session.seeks, hasLength(3));
+      commands.seek(true, false);
+      await tester.pumpAndSettle();
+      expect(session.seeks.last.inSeconds, 100);
+      expect(session.seeks, hasLength(4));
+      expect(session.pauses, [true]);
+      commands.playback(null);
+      await tester.pumpAndSettle();
+      expect(session.pauses, [true, false]);
+      expect(remote.states.last, (false, true));
+      expect(remote.bindings, hasLength(1));
+
+      // A cancelled seek can leave its timeline visible until the idle
+      // deadline. Restore the picture if that timeline vanished while away.
+      expect(find.byType(GcSeekBar), findsOneWidget);
+      await tester.pump(GcVideoSlot.inactivity);
+      await tester.pumpAndSettle();
+      expect(find.byType(GcSeekBar), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      await tester.pump();
+      final picture = tester.widget<GcVideoSlot>(find.byType(GcVideoSlot));
+      expect(picture.focusNode?.hasPrimaryFocus, isTrue);
+      expect(session.seeks, hasLength(4));
+      expect(session.opens, 1);
+
+      // An old key-up or queued remote command cannot move another title.
+      commands.seek(false, true);
+      session.information = const PlaybackInformation(
+        2,
+        'Next synthetic episode',
+        tracks: const [],
+      );
+      session.report();
+      await tester.pumpAndSettle();
+      expect(remote.released, 1);
+      commands.seek(false, false);
+      commands.skip(true);
+      commands.playback(true);
+      await tester.pumpAndSettle();
+      expect(session.pauses, hasLength(2));
+      expect(session.seeks, hasLength(4));
+      final current = remote.bindings.last;
+      session.seekable = false;
+      session.report();
+      await tester.pumpAndSettle();
+      expect(remote.states.last, (false, false));
+      current.skip(true);
+      current.seek(false, true);
+      current.seek(false, false);
+      current.playback(true);
+      await tester.pumpAndSettle();
+      expect(session.seeks, hasLength(4));
+      expect(session.pauses.last, isTrue);
+
+      session.allowed = false;
+      session.changes.add(null);
+      current.playback(false);
+      await tester.pumpAndSettle();
+      await closed.done;
+      expect(session.pauses, hasLength(3));
+      expect(remote.released, 2);
+      expect(session.opens, 1);
+      expect(find.text('Library'), findsOneWidget);
+    });
+
+    testWidgets('$platform system ownership ends on host stop and exit', (
+      tester,
+    ) async {
+      for (final stop in [false, true]) {
+        final session = _Screening()..duration = const Duration(minutes: 2);
+        final remote = _Remote();
+        final closed = await _open(tester, session, tv, remote: remote);
+        final lateCommand = remote.bindings.single;
+        if (stop) {
+          closed.watch.stop();
+          await tester.pumpAndSettle();
+          expect(remote.released, 1);
+        }
+        if (!stop) {
+          await tester.pump(GcVideoSlot.inactivity);
+          await tester.pumpAndSettle();
+        }
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        if (find.byType(GcVideoSlot).evaluate().isNotEmpty) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+        }
+        await closed.done;
+        lateCommand.playback(false);
+        lateCommand.skip(true);
+        await tester.pumpAndSettle();
+        expect(session.pauses, isEmpty);
+        expect(session.seeks, isEmpty);
+        expect(remote.released, 1);
+      }
+    });
     testWidgets(
       '$platform on-demand timeline follows the player through pause and seek',
       (tester) async {
@@ -176,7 +660,7 @@ void main() {
         final choose = tv
             ? LogicalKeyboardKey.select
             : LogicalKeyboardKey.enter;
-        await press(choose);
+        await press(LogicalKeyboardKey.arrowDown);
         unavailable();
         session.duration = Duration.zero;
         await sample(Duration.zero);

@@ -42,7 +42,8 @@ export 'src/navigation.dart'
         GcScreenCheck,
         GcSectionsList;
 export 'src/release_probe.dart' show GcReleaseProbe;
-export 'src/seek_bar.dart' show GcSeekBar;
+export 'src/seek_bar.dart'
+    show GcSeekBar, GcSeekButton, GcSeekController, GcSeekSource;
 export 'src/timeline.dart'
     show GcGuideActions, GcTimeline, GcTimeRow, GcTimeCell, GcGuideViewport;
 export 'src/video.dart'

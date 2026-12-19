@@ -117,6 +117,9 @@ abstract final class GcFocus {
         target.findRenderObject()?.showOnScreen();
       }
     });
+    // Post-frame callbacks alone do not request a frame. A paused picture
+    // may have no other pending updates when the app regains focus.
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 }
 
