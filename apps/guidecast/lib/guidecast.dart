@@ -80,13 +80,27 @@ final class GuidecastSession {
     XtreamLive(player, vault, origins, database, interactive: true),
   );
 
-  // Optional, bounded support diagnostic. Never interrupt playback or
-  // expose system messages when the host declines the idle request.
+  // Settings can stay open across focus changes. Publish invalidations only,
+  // so a delayed listener always reads the current failure for this session.
+  final _activityChanges = StreamController<void>.broadcast();
+  Stream<void> get activityChanges => _activityChanges.stream;
   IdleActivityFailure? _activityFailure;
   IdleActivityFailure? get activityFailure => _activityFailure;
+
+  void _reportActivity(IdleActivityFailure? failure) {
+    // A later acquisition cannot establish release of an older token.
+    if (_activityChanges.isClosed ||
+        _activityFailure == IdleActivityFailure.release ||
+        failure == _activityFailure)
+      return;
+    _activityFailure = failure;
+    _activityChanges.add(null);
+  }
+
   _PlaybackObservations? _observations;
   void close() {
     _observations?.close();
+    unawaited(_activityChanges.close());
     playback.dispose();
     player.dispose();
     vault.close();
@@ -96,7 +110,7 @@ final class GuidecastSession {
 }
 
 typedef FocusedPlayback = void Function() Function(
-  void Function(IdleActivityFailure) report,
+  void Function(IdleActivityFailure?) report,
 );
 
 /// One picture callback serves the shared engine, across live, movie and
@@ -150,9 +164,7 @@ final class _PlaybackObservations {
   // sufficient. The first fresh picture and playing may arrive in either order.
   void _activity() {
     if (_generation != null && _confirmed && _playing) {
-      _endActivity ??= beginFocusedPlayback?.call(
-        (failure) => session._activityFailure = failure,
-      );
+      _endActivity ??= beginFocusedPlayback?.call(session._reportActivity);
     } else {
       _endActivity?.call();
       _endActivity = null;

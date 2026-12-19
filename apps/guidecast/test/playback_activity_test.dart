@@ -1,9 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
-import 'package:flutter/widgets.dart' show AppLifecycleState;
+import 'package:design_system/design_system.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/widgets.dart' show AppLifecycleState, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
+import 'package:guidecast/library.dart';
 import 'package:guidecast/playback_activity.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
@@ -14,12 +19,15 @@ import 'package:player_testing/player_testing.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
+import 'home_fixture.dart' show loadHomeFonts;
+
 final class _Viewing {
   final player = ScriptedPlayer();
   final frames = MpvDiagnostics();
   final activity = <bool>[];
   Object? failure;
   bool available = true;
+  bool failRelease = false;
   int requests = 0;
   late final session = GuidecastSession(
     OriginPolicy(),
@@ -41,7 +49,10 @@ final class _Viewing {
         if (failure case final error?) throw error;
         if (!available) return null;
         activity.add(true);
-        return () => activity.add(false);
+        return () {
+          activity.add(false);
+          if (failRelease) throw StateError('PRIVATE-MARKER');
+        };
       },
     ),
   );
@@ -56,6 +67,109 @@ final class _Viewing {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(loadHomeFonts);
+  for (final tv in [false, true]) {
+    final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform Settings alone shows idle failures and clears recovered requests',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(960, 540)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final focus = tester.binding.handleAppLifecycleStateChanged;
+        focus(AppLifecycleState.resumed);
+        final view = _Viewing()..failure = IdleActivityFailure.linkage;
+        final session = view.session;
+        final db = session.database;
+        final now = DateTime.utc(2027, 2, 5, 18);
+        for (final kind in LibraryKind.values) {
+          db.beginSection(kind)
+            ..stage([ListingRow('1', 'Local fixture', guideId: 'station')])
+            ..commit(success: now);
+        }
+        db.beginGuide(GuideSource.provider)
+          ..stage([
+            GuideStation('station'),
+            GuideInterval(
+              'station',
+              now,
+              now.add(const Duration(hours: 1)),
+              'Programme',
+            ),
+          ])
+          ..commit(now);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: SignedInLibrary(
+              now: () => now,
+              keepPlayingWhenHidden: true,
+              video: (_) => const GcStatus(message: 'Synthetic picture'),
+              openSession: () => session,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final generation = await view.open(
+          tv ? MediaKind.onDemand : MediaKind.live,
+        );
+        await tester.pump();
+        view.frames.onFirstFrame!(generation);
+        await tester.pumpAndSettle();
+        final notice = find.textContaining(RegExp(r'AW10[0-3]'));
+        expect(session.activityFailure, IdleActivityFailure.linkage);
+        expect(notice, findsNothing);
+        await tester.tap(find.text('Settings'));
+        await tester.pumpAndSettle();
+        void check(String code, String recovery) {
+          expect(notice, findsOneWidget);
+          expect(find.textContaining('($code)'), findsOneWidget);
+          expect(find.textContaining(recovery), findsOneWidget);
+          expect(find.bySemanticsLabel(RegExp(code)), findsOneWidget);
+          expect(find.textContaining('MARKER'), findsNothing);
+          expect(tester.takeException(), isNull);
+        }
+
+        check('AW101', 'Update Guidecast');
+        if (Platform.isLinux) {
+          await expectLater(
+            find.byType(GcApp),
+            matchesGoldenFile('goldens/${platform}_playback_activity.png'),
+          );
+        }
+        Future<void> retry(Object? error) async {
+          focus(AppLifecycleState.inactive);
+          view.failure = error;
+          focus(AppLifecycleState.resumed);
+          await tester.pumpAndSettle();
+        }
+
+        await retry(IdleActivityFailure.refused);
+        check('AW102', 'Switch back to Guidecast');
+        await retry(StateError('PRIVATE-MARKER'));
+        check('AW100', 'Pause and resume');
+        await retry(null);
+        expect(session.activityFailure, isNull);
+        expect(notice, findsNothing);
+        view.failRelease = true;
+        await retry(null);
+        check('AW103', 'Quit and reopen');
+        expect(view.player.commands, ['open']);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        final refresh = find.widgetWithText(GcButton, 'Refresh library');
+        expect(tester.widget<GcButton>(refresh).focusNode?.hasFocus, isTrue);
+        expect(refresh.hitTestable(), findsOneWidget);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+        await tester.pumpAndSettle();
+        expect(notice, findsNothing);
+      },
+    );
+  }
+
   testWidgets('private failure codes retain the stage without native text', (
     tester,
   ) async {
@@ -81,7 +195,7 @@ void main() {
       expect(failure.toString(), isNot(contains('MARKER')));
       expect(view.player.commands, ['open']);
     }
-    final errors = <IdleActivityFailure>[];
+    final errors = <IdleActivityFailure?>[];
     final close = beginFocusedPlayback(
       errors.add,
       acquire: () =>
@@ -89,8 +203,9 @@ void main() {
     );
     close();
     close();
-    expect(errors.single.stage, IdleActivityStage.release);
-    expect(errors.single.code, 'AW103');
+    expect(errors, [null, IdleActivityFailure.release]);
+    expect(errors.last!.stage, IdleActivityStage.release);
+    expect(errors.last!.code, 'AW103');
   });
 
   for (final kind in MediaKind.values) {

@@ -37,11 +37,19 @@ The native checks resolve both production symbols and verify the exact
 options, refusal, ownership and release using a substitute process object.
 They do not make the runner sleep or establish physical display behaviour.
 
-A failed idle request leaves playback running. The session records only a
-fixed private diagnostic. For `AW101` check the installed player binding.
-For a refusal (`AW102`) or an unexpected acquisition failure (`AW100`),
-return focus to the playing window to retry. For `AW103` the activity could
-not be released. Quit the app before retrying. Report the code if it recurs.
+A failed idle request leaves playback running. Open **Settings** to see
+the problem and its code under **Library and navigation**. No message
+appears over video. For `AW101` update Guidecast to restore Mac sleep
+controls. If the Mac declines the request (`AW102`), switch back to the
+playing window. For an unexpected acquisition failure (`AW100`), pause and
+resume the video. A successful request clears those notices. If a release
+fails (`AW103`), quit and reopen Guidecast. A new request cannot confirm
+release of the previous one. Report the code if the problem recurs.
+
+The signed-in Settings tests check each remedy, accessible code and retry
+using a synthetic player. The [desktop](goldens/desktop_playback_activity.png)
+and [compact TV](goldens/tv_playback_activity.png) captures exercise both
+layouts with the same injected Mac binding failure.
 
 ## One-window playback check
 
