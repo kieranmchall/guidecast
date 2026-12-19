@@ -6,6 +6,7 @@ import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'src/guide_queries.dart';
+import 'src/publication_checkpoint.dart';
 
 part 'src/home.dart';
 part 'channel_switching.dart';
@@ -337,7 +338,7 @@ T _storage<T>(T Function() operation) {
   }
 }
 
-final class _SqliteStore implements LocalDatabase {
+final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   _SqliteStore(this._db, this._path, this._onSearchTiming);
   final void Function(SearchSnapshotTiming)? _onSearchTiming;
   @override
@@ -360,6 +361,8 @@ final class _SqliteStore implements LocalDatabase {
   final Database _db;
   final _events = StreamController<DatabaseChange>.broadcast();
   SectionLoad? _pending;
+  @override
+  final readers = SnapshotReaders();
 
   static const _progressListing =
       '''
@@ -435,7 +438,7 @@ final class _SqliteStore implements LocalDatabase {
   BatchLoad<GuideEntry> beginGuideLoad(GuideSource source) {
     _check();
     if (_guide != null) throw DatabaseFailure.busy;
-    return _guide = _BackgroundLoad<GuideEntry>(_path, source, (published) {
+    return _guide = _BackgroundLoad<GuideEntry>(this, source, (published) {
       _guide = null;
       if (published && !_events.isClosed) _events.add(DatabaseChange.guide);
     });
@@ -1041,7 +1044,7 @@ final class _SqliteStore implements LocalDatabase {
   SectionLoad beginLoad(LibraryKind kind) {
     _check();
     if (_pending != null) throw DatabaseFailure.busy;
-    return _pending = _BackgroundLoad<LibraryRow>(_path, kind, (published) {
+    return _pending = _BackgroundLoad<LibraryRow>(this, kind, (published) {
       _pending = null;
       if (published && !_events.isClosed) _cataloguePublished();
     });

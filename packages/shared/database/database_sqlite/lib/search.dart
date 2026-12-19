@@ -54,10 +54,8 @@ final class _SqlSearch implements LibrarySearchIndex {
             offsets ??
             {for (final section in SearchSection.values) section: offset},
       );
-      final LibraryMatches result;
-      if (observe == null) {
-        result = await _snapshot(request);
-      } else {
+      final result = await store.readers.begin().run(() async {
+        if (observe == null) return _snapshot(request);
         final sent = Timeline.now;
         final (matches, marks) = await _timedSnapshot(request);
         observe((
@@ -70,8 +68,8 @@ final class _SqlSearch implements LibrarySearchIndex {
           closed: marks[4],
           received: Timeline.now,
         ));
-        result = matches;
-      }
+        return matches;
+      });
       store._check();
       if (stale) throw DatabaseFailure.finished;
       return result;

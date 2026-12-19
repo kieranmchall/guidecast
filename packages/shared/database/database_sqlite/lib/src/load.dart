@@ -2,6 +2,58 @@ part of '../database_sqlite.dart';
 
 enum _Command { abort }
 
+final class _Drain {
+  const _Drain(this.reply);
+  final SendPort reply;
+}
+
+Future<bool> _drain(SendPort replies) async {
+  final permit = ReceivePort();
+  try {
+    replies.send(_Drain(permit.sendPort));
+    // Never wait indefinitely for an unrelated or stalled reader. An
+    // expired request skips maintenance without forcing a reader to stop.
+    return await permit.first.timeout(
+          const Duration(milliseconds: 500),
+          onTimeout: () => false,
+        ) ==
+        true;
+  } finally {
+    permit.close();
+  }
+}
+
+/// SQLite's automatic checkpoint can leave a large committed publication
+/// entirely in the WAL when an older search pins a read mark. Closing the
+/// reader alone does not retry it. Give the existing writer one passive
+/// attempt after those searches release their snapshots. Other connections
+/// remain free to read and write, even when they keep the WAL pinned.
+Future<void> _checkpointPublication(Database db, SendPort replies) async {
+  // Older SQLite may interpret an unfamiliar checkpoint mode as PASSIVE.
+  // Only inspect NOOP status on the supported native engine generation.
+  if (sqlite3.version.versionNumber < 3054000) return;
+  try {
+    final rows = db.select('PRAGMA main.wal_checkpoint(NOOP)');
+    if (rows.length != 1) return;
+    final status = rows.single;
+    final log = status['log'];
+    final copied = status['checkpointed'];
+    // Respect the default 1,000-frame automatic checkpoint threshold.
+    if (status['busy'] != 0 ||
+        log is! int ||
+        copied is! int ||
+        copied < 0 ||
+        log - copied < 1000)
+      return;
+    if (await _drain(replies)) {
+      db.execute('PRAGMA main.wal_checkpoint(PASSIVE)');
+    }
+  } on SqliteException {
+    // A failed optional checkpoint leaves the committed WAL authoritative.
+    // Never report a rolled-back import or repeat the publication.
+  }
+}
+
 final class _Commit {
   const _Commit(this.success);
   final DateTime? success;
@@ -24,6 +76,7 @@ Future<void> _write(String path, Enum kind, SendPort replies) =>
           switch (message) {
             case _Commit(:final success):
               await tx.finish(success: success);
+              await _checkpointPublication(store._db, replies);
               return;
             case _Command.abort:
               return;
@@ -46,17 +99,19 @@ Future<void> _write(String path, Enum kind, SendPort replies) =>
     });
 
 final class _BackgroundLoad<T> implements BatchLoad<T> {
-  _BackgroundLoad(String path, Enum kind, this._release) {
+  _BackgroundLoad(_SqliteStore owner, Enum kind, this._release) {
     _replies.listen((message) {
       if (message is SendPort) {
         _port = message;
         if (_aborted) message.send(_Command.abort);
         _ready.complete();
+      } else if (message is _Drain) {
+        owner.readers.drain(_done, () => message.reply.send(true));
       } else {
         _ack?.complete();
       }
     });
-    _done = _write(path, kind, _replies.sendPort)
+    _done = _write(owner._path, kind, _replies.sendPort)
         .catchError((Object error) {
           _error = error is DatabaseFailure ? error : DatabaseFailure.storage;
         })
