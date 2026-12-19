@@ -173,11 +173,16 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     return _viewing == null ? (family: Family.live, id: live) : null;
   }
 
-  bool _allowed(GroupId item, Iterable<GroupId> groups) {
+  bool _allowed(
+    GroupId item,
+    Iterable<GroupId> groups, {
+    bool readOnly = false,
+  }) {
     final policy = _protection?.policy;
     if (!mounted || _resetting || _lockedOut || policy == null) return false;
-    // A database update can revalidate a playing title while occluded.
-    if (widget.keepPlayingWhenHidden && item == _playing) {
+    // A window can become visible before it becomes active. Keep the
+    // whole authorized guide visible, but gate new tunes separately.
+    if (widget.keepPlayingWhenHidden && (readOnly || item == _playing)) {
       return policy.mayContinue(item, groups);
     }
     return policy.mayOpen(item, groups);
@@ -190,7 +195,9 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   final _navigation = ScheduleNavigation();
   ExtraGuideBloc? _extra;
   ProtectionBloc? _protection;
-  bool _resetting = false, _failed = false, _lockedOut = false;
+  bool _resetting = false, _failed = false;
+  PinFailure? _lockFailure;
+  bool get _lockedOut => _lockFailure != null;
   Future<void>? _resetJob;
   String? _interrupted;
   Future<void>? _draining;
@@ -383,9 +390,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       var retained = false;
       try {
         retained = _protection!.policy.relock(playing: playing);
-        _lockedOut = false;
+        _lockFailure = null;
+      } on PinFailure catch (failure) {
+        _lockFailure = failure;
       } catch (_) {
-        _lockedOut = true;
+        _lockFailure = const PinFailure(PinStep.relock, PinCause.unknown);
       }
       if (!retained) {
         _watch?.stop();
@@ -596,15 +605,34 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           ],
         ),
       );
-    if (_lockedOut)
+    if (_lockFailure case final failure?) {
+      final recovery = switch (failure.cause) {
+        PinCause.busy => 'Local storage is busy. Wait a moment and retry.',
+        PinCause.storage =>
+          'Check free space and access to local storage, then retry.',
+        PinCause.closedDatabase ||
+        PinCause.migration ||
+        PinCause.finished => 'Reopen Guidecast and try again.',
+        _ =>
+          'Retry locking groups. If the problem continues, reopen Guidecast.',
+      };
       return GcPage(
         title: 'Library locked',
-        body: GcButton(
-          label: 'Retry locking groups',
-          autofocus: true,
-          onPressed: _relock,
+        body: GcForm(
+          children: [
+            GcStatus(
+              kind: GcStatusKind.error,
+              message: 'Couldn’t lock all groups. $recovery (${failure.code})',
+            ),
+            GcButton(
+              label: 'Retry locking groups',
+              autofocus: true,
+              onPressed: _relock,
+            ),
+          ],
         ),
       );
+    }
     final bloc = _bloc;
     if (bloc == null) {
       return GcPage(
@@ -865,7 +893,11 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                       favourite(Shelf.live, back, id, title, compact: compact),
                   onTune: (id, label) =>
                       selection.activate(id, label, widget.onTune ?? play),
-                  allowed: _available,
+                  allowed: (id) => _allowed(
+                    (family: Family.live, id: id),
+                    const [],
+                    readOnly: true,
+                  ),
                   notice: notice,
                 ),
               ),

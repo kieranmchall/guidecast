@@ -30,7 +30,8 @@ final class ManageProtection {
   bool mayOpen(GroupId item, Iterable<GroupId> memberships) =>
       _away == null && mayContinue(item, memberships);
 
-  /// Revalidate a running session even while new opens are suspended.
+  /// Recheck read-only projections and existing playback during suspension.
+  /// New selections must still use mayOpen.
   bool mayContinue(GroupId item, Iterable<GroupId> memberships) {
     try {
       return !_closed &&
@@ -176,8 +177,15 @@ final class ManageProtection {
     var retained = false;
     try {
       _store.relock();
-      retained = !_closed && playing != null && _store.accessible(playing);
+      // A failed optional read denies continuation. The grants are already
+      // revoked and the viewer should not have to retry a successful lock.
+      retained = playing != null && mayContinue(playing, const []);
       return retained;
+    } catch (error) {
+      throw PinFailure(
+        PinStep.relock,
+        error is PinCause ? error : PinCause.unknown,
+      );
     } finally {
       if (!retained) stop();
     }

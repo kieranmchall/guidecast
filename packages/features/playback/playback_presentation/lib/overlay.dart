@@ -146,7 +146,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       _result = TrackResult.accepted;
     });
     _bloc.menu(true);
-    GcFocus.afterLayout(_choice);
+    _focusAfterLayout(_choice);
   }
 
   void _closeTracks({bool showPicture = false}) {
@@ -155,7 +155,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
     if (showPicture) {
       _bloc.add(_OverlayIntent.dismiss);
     } else {
-      GcFocus.afterLayout(_returnTo);
+      _focusAfterLayout(_returnTo);
     }
   }
 
@@ -185,7 +185,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
                 _closeTracks(showPicture: true);
               } else {
                 setState(() => _result = result);
-                GcFocus.afterLayout(_choice);
+                _focusAfterLayout(_choice);
               }
             },
           ),
@@ -205,34 +205,33 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   bool _inactive = false;
   FocusNode? _deferredFocus;
 
-  void _focusAfterLayout(FocusNode node) {
-    if (_inactive && FocusManager.instance.rootScope.hasPrimaryFocus) {
-      _deferredFocus = node;
-      return;
-    }
+  void _focusAfterLayout(FocusNode node, {bool restoring = false}) {
     _deferredFocus = null;
-    GcFocus.afterLayout(node);
+    bool active() {
+      if (!mounted) return false;
+      if (_inactive) _deferredFocus = node;
+      return !_inactive;
+    }
+
+    // Check again at dispatch. A second app switch can arrive before
+    // layout, even during a previously deferred restoration.
+    if (!active()) return;
+    GcFocus.afterLayout(
+      node,
+      when: () =>
+          active() &&
+          (!restoring || FocusManager.instance.rootScope.hasPrimaryFocus),
+    );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _inactive = state != AppLifecycleState.resumed;
-    if (_inactive || _deferredFocus == null) return;
-    // Let Flutter restore any surviving control first. Don't queue an
-    // unconditional focus request across another rapid app switch.
-    Timer.run(() {
-      if (!mounted || _inactive) return;
-      final target = _deferredFocus;
-      _deferredFocus = null;
-      if (target == null || !FocusManager.instance.rootScope.hasPrimaryFocus)
-        return;
-      if (target.context != null && target.canRequestFocus) {
-        target.requestFocus();
-      } else {
-        // A hidden window can still be waiting for its first layout.
-        GcFocus.afterLayout(target);
-      }
-    });
+    final target = _deferredFocus;
+    if (!_inactive && target != null) {
+      // Let Flutter restore any surviving control before the fallback.
+      _focusAfterLayout(target, restoring: true);
+    }
   }
 
   bool _announced = false;
@@ -249,7 +248,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _announce();
     // A refusal can arrive before the modal's first frame.
-    if (widget.terminal) GcFocus.afterLayout(_primary);
+    if (widget.terminal) _focusAfterLayout(_primary);
     if (widget.submenu != null) _bloc.menu(true);
   }
 
@@ -266,7 +265,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
         _bloc.menu(false);
       } else if (widget.information?.tracks != oldWidget.information?.tracks) {
         _result = TrackResult.accepted;
-        GcFocus.afterLayout(_choice);
+        _focusAfterLayout(_choice);
       }
     }
     if (widget.information?.generation != oldWidget.information?.generation) {
@@ -279,7 +278,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
     if ((widget.submenu == null) != (oldWidget.submenu == null)) {
       _bloc.menu(widget.submenu != null);
       if (widget.submenu == null)
-        GcFocus.afterLayout(widget.returnFocus ?? _primary);
+        _focusAfterLayout(widget.returnFocus ?? _primary);
     }
     if (widget.message != oldWidget.message) {
       if (widget.message != null) _bloc.add(_OverlayIntent.dismiss);
@@ -290,7 +289,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
         !_choosing &&
         widget.submenu == null) {
       // The seek control and both skip actions may have lost focus together.
-      GcFocus.afterLayout(_primary);
+      _focusAfterLayout(_primary);
     }
   }
 

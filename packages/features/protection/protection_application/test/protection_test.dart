@@ -37,8 +37,13 @@ class Store implements ProtectionStore {
     grants.add(group);
   }
 
+  Object? relockError;
   @override
-  void relock() => grants.clear();
+  void relock() {
+    if (relockError case final error?) throw error;
+    grants.clear();
+  }
+
   @override
   Future<bool> configured() async => synthetic != null;
   @override
@@ -167,12 +172,48 @@ void main() {
     store.grants.add(a);
     expect(access.relock(playing: a), isFalse);
     expect(stopped, 1);
+    store.grants.add(a);
     store.failRead = true;
-    expect(() => access.relock(playing: b), throwsA(PinCause.storage));
+    expect(access.relock(playing: b), isFalse);
     expect(stopped, 2);
+    expect(access.access(a), Access.locked);
     store.failRead = false;
+    expect(access.mayOpen(b, []), isTrue);
     access.relock();
     expect(stopped, 3);
+  });
+
+  test('relock stops on every write failure and exposes only a safe code', () {
+    var stopped = 0;
+    final access = ManageProtection(store, stop: () => stopped++);
+    addTearDown(access.close);
+    store.protected.add(a);
+    for (final (error, cause, code) in [
+      (PinCause.invalidDatabase, PinCause.invalidDatabase, 'AC2611'),
+      (PinCause.busy, PinCause.busy, 'AC2612'),
+      (PinCause.closedDatabase, PinCause.closedDatabase, 'AC2613'),
+      (PinCause.finished, PinCause.finished, 'AC2614'),
+      (PinCause.storage, PinCause.storage, 'AC2615'),
+      (PinCause.migration, PinCause.migration, 'AC2616'),
+      (StateError('private synthetic marker'), PinCause.unknown, 'AC2699'),
+    ]) {
+      store.grants.add(a);
+      store.relockError = error;
+      final before = stopped;
+      expect(
+        () => access.relock(playing: b),
+        throwsA(
+          isA<PinFailure>()
+              .having((f) => f.step, 'operation', PinStep.relock)
+              .having((f) => f.cause, 'cause', cause)
+              .having((f) => f.toString(), 'redacted diagnostic', code),
+        ),
+      );
+      expect(stopped, before + 1);
+      store.relockError = null;
+      access.relock();
+      expect(access.access(a), Access.locked);
+    }
   });
 
   test(

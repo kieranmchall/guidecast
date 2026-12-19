@@ -103,10 +103,14 @@ class _FocusRingState extends State<FocusRing> {
 /// After a state change the target control may still be disabled until
 /// Flutter has built its next frame.
 abstract final class GcFocus {
-  static void afterLayout(FocusNode node) {
+  /// Recheck any transient condition immediately before dispatching focus.
+  static void afterLayout(FocusNode node, {bool Function()? when}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final target = node.context;
-      if (target != null && target.mounted && node.canRequestFocus) {
+      if (target != null &&
+          target.mounted &&
+          node.canRequestFocus &&
+          (when?.call() ?? true)) {
         node.requestFocus();
         target.findRenderObject()?.showOnScreen();
       }

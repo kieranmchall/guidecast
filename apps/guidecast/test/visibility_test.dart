@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -8,6 +9,8 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart'
     show AppLifecycleState, FocusManager, Size;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guide_presentation/guide_presentation.dart'
+    show ScheduleBrowser;
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
 import 'package:network_core/network_core.dart';
@@ -125,6 +128,10 @@ void main() {
                   guideId: 'a',
                   format: section == LibraryKind.movies ? 'mp4' : null,
                 ),
+                if (section == LibraryKind.live) ...[
+                  ListingRow('3', 'Second channel', groups: ['g']),
+                  ListingRow('4', 'Restricted channel', groups: ['other']),
+                ],
               ])
               ..commit(success: now);
           }
@@ -308,8 +315,26 @@ void main() {
                       }
                       await advance();
                       await send(inactive);
-                      if (!rapid)
+                      if (!rapid) {
+                        await tester.pumpAndSettle();
                         expect(find.text('Synthetic picture'), findsOneWidget);
+                        if (!visible && kind == LibraryKind.live) {
+                          expect(find.text('Second channel'), findsOneWidget);
+                          expect(find.text('Restricted channel'), findsNothing);
+                          expect(
+                            find.text('Updating visible channels…'),
+                            findsNothing,
+                          );
+                          // A stale activation cannot tune the visible second
+                          // channel until the window becomes active.
+                          final browser = tester.widget<ScheduleBrowser>(
+                            find.byType(ScheduleBrowser),
+                          );
+                          browser.onTune('3', 'Second channel');
+                          await tester.pump();
+                          uninterrupted();
+                        }
+                      }
                       await send(resumed);
                       expect(db.groupAccess(group), GroupAccess.unlocked);
                     case _Case.fullScreen:
@@ -362,22 +387,70 @@ void main() {
                 }
               }
               if (scenario == _Case.focus) {
+                void deactivate() =>
+                    tester.binding.handleAppLifecycleStateChanged(inactive);
+                Future<void> checkReturn({bool exit = false}) async {
+                  await tester.pumpAndSettle();
+                  expect(find.text('Exit playback'), findsNothing);
+                  expect(
+                    FocusManager.instance.rootScope.hasPrimaryFocus,
+                    isTrue,
+                  );
+                  await transition(resumed);
+                  await tester.pumpAndSettle();
+                  expect(find.text('Exit playback'), findsNothing);
+                  final slot = tester.widget<GcVideoSlot>(
+                    find.byType(GcVideoSlot),
+                  );
+                  expect(slot.focusNode?.hasPrimaryFocus, isTrue);
+                  expect(
+                    events().where((e) => e.startsWith('player.')).last,
+                    kind == LibraryKind.live
+                        ? 'player.playing'
+                        : 'player.paused',
+                  );
+                  uninterrupted();
+                  if (!exit) {
+                    await tester.tap(find.byType(GcVideoSlot));
+                    await tester.pumpAndSettle();
+                    expect(find.text('Exit playback'), findsOneWidget);
+                    return;
+                  }
+                  // Back from the focused picture exits the theatre without
+                  // relying on how different media handle their activation key.
+                  await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+                  await tester.pumpAndSettle();
+                  expect(find.byWidget(slot), findsNothing);
+                  if (kind == LibraryKind.live) {
+                    expect(find.text('Synthetic picture'), findsOneWidget);
+                    uninterrupted();
+                  } else {
+                    expect(player.commands, ['open', 'stop']);
+                  }
+                }
+
+                // The idle timer posts a request while active. A switch wins
+                // before the layout that would give the picture focus.
+                Timer(GcVideoSlot.inactivity, deactivate);
+                await tester.pump(GcVideoSlot.inactivity);
+                await checkReturn();
+
+                // The controls disappear while hidden. On the first resume
+                // the picture still needs layout, then we switch away again.
+                await transition(hidden);
+                await tester.pump(GcVideoSlot.inactivity);
+                await _send(tester, resumed);
+                Timer.run(deactivate);
+                await tester.pump(Duration.zero);
+                await checkReturn();
+
                 await transition(inactive);
                 await tester.pump(GcVideoSlot.inactivity);
                 await tester.pumpAndSettle();
-                expect(find.text('Exit playback'), findsNothing);
                 expect(FocusManager.instance.rootScope.hasPrimaryFocus, isTrue);
-                // Lose focus again before the first restored frame.
                 await _send(tester, resumed);
                 await transition(inactive);
-                expect(FocusManager.instance.rootScope.hasPrimaryFocus, isTrue);
-                await transition(resumed);
-                await tester.pumpAndSettle();
-                expect(find.text('Exit playback'), findsNothing);
-                await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-                await tester.pumpAndSettle();
-                expect(find.text('Exit playback'), findsOneWidget);
-                uninterrupted();
+                await checkReturn(exit: true);
               }
             case _Case.recorded:
             case _Case.native:
@@ -451,8 +524,11 @@ void main() {
                 expect(db.groupAccess(grant), GroupAccess.locked);
               await transition(resumed);
               await tester.pumpAndSettle();
-              if (db.failRelock)
+              if (db.failRelock) {
                 expect(find.text('Library locked'), findsOneWidget);
+                expect(find.textContaining('AC2615'), findsOneWidget);
+                expect(find.text('Synthetic picture'), findsNothing);
+              }
               db.failRelock = false;
               if (scenario == _Case.publicPlayback) uninterrupted();
             case _Case.otherPlatform:
