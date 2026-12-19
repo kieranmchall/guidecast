@@ -235,7 +235,9 @@ failure (TVM-COMMAND), an expired command deadline (TVM-DEADLINE),
 a missing terminal event after PENDING (TVM-ENDTIMEOUT),
 an invalid response (TVM-RESPONSE) or terminal payload (TVM-TERMINAL).
 The first PENDING reply starts a separate wait of one command deadline.
-Polling never extends it. Home and detach cancel that wait immediately.
+Close the protected input immediately and wake in-flight commands.
+Further polls stay local and cannot replace the event or extend the wait.
+Home and detach cancel that wait immediately.
 Discard the grant on these failures before starting another tune. The
 channel translates unknown duration to null for the Dart player.
 

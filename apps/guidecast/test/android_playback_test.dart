@@ -259,6 +259,8 @@ void main() {
         command = (_) async => ['PENDING', null, null];
         final reader = await ready();
         await reader.startSession(deadline: const Duration(milliseconds: 100));
+        command = (_) async => ['TVM-CLOSED', null, null];
+        expect((await reader.status()).result, AndroidMediaResult.pending);
         final end = await reader.terminal.timeout(const Duration(seconds: 2));
         expect(end?.code, 'TVM-ENDTIMEOUT');
         expect(end?.cleanup, isNull);
@@ -294,6 +296,91 @@ void main() {
         expect(releases, [reader.grantId]);
       });
     }
+
+    test(
+      'pending teardown suppresses late and new polls until cleanup arrives',
+      () async {
+        final late = Completer<Object?>();
+        final sent = Completer<void>();
+        var polls = 0;
+        command = (call) async {
+          if (call.method == 'start') return ['ACCEPTED', null, null];
+          polls++;
+          if (polls == 1) {
+            sent.complete();
+            return late.future;
+          }
+          if (polls == 2) return ['PENDING', null, null];
+          return ['TVM-CLOSED', null, null];
+        };
+        final reader = await ready();
+        await reader.startSession(deadline: deadline);
+        final first = reader.status();
+        await sent.future;
+        expect((await reader.status()).result, AndroidMediaResult.pending);
+        expect(
+          (await first.timeout(const Duration(seconds: 2))).result,
+          AndroidMediaResult.pending,
+        );
+        late.complete(['TVM-CLOSED', null, null]);
+        await Future<void>.delayed(Duration.zero);
+        expect((await reader.status()).result, AndroidMediaResult.pending);
+        expect((await reader.play()).result, AndroidMediaResult.pending);
+        expect(polls, 2);
+        expect(releases, isEmpty);
+        await terminal([reader.grantId, 'TVR73', null, 'BOTH']);
+        final result = await reader.terminal;
+        expect(result?.code, 'TVR73');
+        expect(result?.cleanup, AndroidMediaCleanup.both);
+        expect(releases, requests);
+      },
+    );
+
+    test('pending teardown closes blocked and queued reads without reporting transport failure', () async {
+      reply = (response) {
+        response.bufferOutput = false;
+        response.add([3]);
+        unawaited(response.flush());
+      };
+      command = (call) async => [
+        call.method == 'start' ? 'ACCEPTED' : 'PENDING',
+        null,
+        null,
+      ];
+      await tune();
+      final reader = player.readerFor(current);
+      final id = reader.grantId;
+      await reader.start();
+      await reader.startSession(deadline: deadline);
+      expect(await pull([id, 0, 1]), [3]);
+      final blocked = pull([id, 1, 1]);
+      expect(await pull([id, 1, 1]), 'BUSY');
+      expect((await reader.status()).result, AndroidMediaResult.pending);
+      expect(await blocked.timeout(const Duration(seconds: 2)), 'CLOSED');
+      expect(await pull([id, 1, 1]), 'CLOSED');
+      expect(reader.failure, isNull);
+      expect(releases, isEmpty);
+      await terminal([id, null, null, 'CLEAN']);
+      expect((await reader.terminal)?.cleanup, AndroidMediaCleanup.clean);
+      expect(releases, requests);
+      expect(hits, 1);
+    });
+
+    test('unknown duration is a valid live status', () async {
+      command = (call) async => [
+        'ACCEPTED',
+        null,
+        call.method == 'status' ? [false, true, false, false, 500, null] : null,
+      ];
+      final reader = await ready();
+      await reader.startSession(deadline: deadline);
+      final snapshot = (await reader.status()).status!;
+      expect(snapshot.durationMs, isNull);
+      expect(snapshot.positionMs, 500);
+      expect(snapshot.playing, isTrue);
+      expect(snapshot.seekable, isFalse);
+      expect(releases, isEmpty);
+    });
 
     test('pending teardown preserves the subsequent terminal cause', () async {
       command = (_) async => ['PENDING', null, null];

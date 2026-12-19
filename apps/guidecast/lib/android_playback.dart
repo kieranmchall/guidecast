@@ -211,8 +211,10 @@ final class AndroidMediaReader {
   bool get _active =>
       !_closed && _tune.active && _lease == AndroidPlayback._owner;
 
+  bool get _canRead => _active && _failure == null && _terminalTimer == null;
+
   Future<int> start() async {
-    if (!_active || _failure != null) throw PlayerFailure.cancelled;
+    if (!_canRead) throw PlayerFailure.cancelled;
     try {
       final length = await _input.start();
       if (!_active) throw PlayerFailure.cancelled;
@@ -225,15 +227,15 @@ final class AndroidMediaReader {
   }
 
   Future<Object> _pull(Object? request) async {
-    if (!_active || _failure != null) return 'CLOSED';
+    if (!_canRead) return 'CLOSED';
     if (request case [int id, int position, int count]) {
       if (id != grantId) return 'CLOSED';
       try {
         final bytes = await _input.read(position, count);
-        if (!_active) return 'CLOSED';
+        if (!_canRead) return 'CLOSED';
         return bytes ?? 'EOF';
       } on PlayerFailure catch (error) {
-        if (!_active) return 'CLOSED';
+        if (!_canRead) return 'CLOSED';
         if (error == PlayerFailure.unavailable) return 'BUSY';
         _failed(error);
         return 'PULL';
@@ -290,6 +292,8 @@ final class AndroidMediaReader {
   ]) async {
     if (!_active) throw PlayerFailure.cancelled;
     if (!_sent) throw PlayerFailure.unavailable;
+    const pending = AndroidMediaReply._(AndroidMediaResult.pending);
+    if (_terminalTimer != null) return pending;
     final cancelled = Completer<void>();
     _pending.add(cancelled);
     AndroidMediaReply reply;
@@ -310,19 +314,22 @@ final class AndroidMediaReader {
       _pending.remove(cancelled);
     }
     if (!_active) throw PlayerFailure.cancelled;
+    // A later CLOSED reply is not the outcome of a deferred terminal
+    // event. From the first PENDING, only that event or cancellation wins.
+    if (_terminalTimer != null) return pending;
     if (reply.result == AndroidMediaResult.pending) {
-      // Never extend this wait on subsequent status polls.
-      _terminalTimer ??= Timer(_deadline, () {
+      _terminalTimer = Timer(_deadline, () {
         if (!_active) return;
         _end.complete(const AndroidMediaEnd._('TVM-ENDTIMEOUT', null, null));
         close();
       });
+      _input.close();
+      _wakeCommands();
+      return pending;
     }
     if (reply.cleanup != null ||
         reply.result.fatal ||
-        (method == 'start' &&
-            reply.result != AndroidMediaResult.accepted &&
-            reply.result != AndroidMediaResult.pending)) {
+        (method == 'start' && reply.result != AndroidMediaResult.accepted)) {
       close();
     }
     return reply;
@@ -346,10 +353,15 @@ final class AndroidMediaReader {
     _terminalTimer?.cancel();
     _input.close();
     if (!_end.isCompleted) _end.complete(null);
+    _wakeCommands();
+    if (_sent) _lease.release();
+  }
+
+  void _wakeCommands() {
     for (final cancelled in _pending) {
       cancelled.complete();
     }
-    if (_sent) _lease.release();
+    _pending.clear();
   }
 }
 
