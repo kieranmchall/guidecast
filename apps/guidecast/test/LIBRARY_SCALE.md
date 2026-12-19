@@ -48,6 +48,30 @@ validates all three series against the aggregates and reports each input over
 500,000 microseconds before rounding. The default and seed commands keep
 their original output.
 
+### Windows connection cleanup comparison
+
+After all 300 search inputs, `windows_library_scale.dart` builds and runs
+a separate [AOT probe](../../../packages/shared/database/database_sqlite/test/close_comparison.dart).
+It replaces 100,000 synthetic movies in a fresh database through the normal
+background writer. Three independent readers run from the start of publication
+until it finishes, at most 512 attempts each, with 25 ms between attempts.
+
+* **search** uses the normal timed search, including the temporary grants
+  table and title folding callback. Discarded snapshots remain in the sample.
+* **file** opens the same database read-only and looks up a known ID without
+  registering a Dart callback.
+* **memory** exercises the same folding callback in a private in-memory
+  database without opening the published file.
+
+For each reader the verifier checks ordered worker entry, open, setup,
+query, transaction end and close timestamps. It reports the number of closes
+that began before publication finished, maximum transaction end and close
+durations, and the publication-relative start of the longest close. All
+values are microseconds. Every close over 500,000 microseconds gets its own
+line. The readers have different workloads. This diagnostic measures overlap
+and cannot identify the cause of a stall on its own. It leaves the original
+search latency target and checks unchanged.
+
 ### Cloud storage sample
 
 Guidecast `e1518963548043b075ffcb8f94cbb496662400fd` has no declared

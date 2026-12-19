@@ -1,0 +1,161 @@
+// Standalone AOT comparison on a fresh file. No host or external inputs.
+import 'dart:developer' show Timeline;
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:database_core/database_core.dart';
+import 'package:database_sqlite/database_sqlite.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+const _size = 100000;
+
+Future<BatchLoad<LibraryRow>> _stage(LocalDatabase db, String suffix) async {
+  final load = db.beginLoad(LibraryKind.movies);
+  try {
+    await load.add([for (var i = 0; i < 100; i++) GroupRow('g$i', 'Group $i')]);
+    for (var first = 1; first <= _size; first += ChannelBatch.maximum) {
+      await load.add([
+        for (
+          var id = first;
+          id <= _size && id < first + ChannelBatch.maximum;
+          id++
+        )
+          ListingRow(
+            '$id',
+            'Movie $id$suffix',
+            groups: ['g${id % 100}'],
+            format: 'mp4',
+          ),
+      ]);
+    }
+    return load;
+  } catch (_) {
+    load.rollback();
+    rethrow;
+  }
+}
+
+// A file reader without a Dart callback and a callback without a file.
+// Neither control carries a session grant or a production database handle.
+Future<List<int>> _control(String? path) => Isolate.run(() {
+  final start = Timeline.now;
+  final db = path == null
+      ? sqlite3.openInMemory()
+      : sqlite3.open(path, mode: OpenMode.readOnly);
+  final marks = [start, Timeline.now];
+  try {
+    db.execute('PRAGMA query_only=ON');
+    db.execute('BEGIN');
+    if (path == null) {
+      db.createFunction(
+        functionName: 'fold_title',
+        deterministic: true,
+        function: (args) => (args.single as String).toLowerCase(),
+      );
+    }
+    marks.add(Timeline.now);
+    final value = path == null
+        ? db.select("SELECT fold_title('Movie')").single.values.single
+        : db
+              .select(
+                "SELECT id FROM channels WHERE kind='movies' AND id='$_size'",
+              )
+              .single
+              .values
+              .single;
+    if (value != (path == null ? 'movie' : '$_size'))
+      throw StateError('Invalid control');
+    marks.add(Timeline.now);
+    db.execute('END');
+    marks.add(Timeline.now);
+  } finally {
+    db.close();
+  }
+  return marks..add(Timeline.now);
+});
+
+Future<String> _search(LocalDatabase db) async {
+  final page = await db.search.read('movie $_size', offset: 0, limit: 1);
+  final result = page.titles[LibraryKind.movies]!.single;
+  if (!page.visible || result.id != '$_size')
+    throw StateError('Missing fixture');
+  return result.title;
+}
+
+Future<void> main() async {
+  final root = Directory.systemTemp.createTempSync('close_control_');
+  final path = '${root.path}/library.sqlite';
+  final report = StringBuffer();
+  try {
+    final times = <SearchSnapshotTiming>[];
+    final db = openLocalDatabase(path, onSearchTiming: times.add);
+    try {
+      await (await _stage(db, '')).finish(success: DateTime.utc(2027));
+      if (await _search(db) != 'Movie $_size') throw StateError('Missing seed');
+      final replacement = await _stage(db, ' new');
+      times.clear();
+      var published = 0, stale = 0;
+      final standard = <List<int>>[],
+          file = <List<int>>[],
+          memory = <List<int>>[];
+      Future<void> read() async {
+        try {
+          final title = await _search(db);
+          if (title != 'Movie $_size' && title != 'Movie $_size new') {
+            throw StateError('Unexpected title');
+          }
+        } on DatabaseFailure catch (failure) {
+          if (failure != DatabaseFailure.finished || ++stale > 1) rethrow;
+        }
+        final t = times.single;
+        times.clear();
+        standard.add([
+          t.entered,
+          t.opened,
+          t.ready,
+          t.queried,
+          t.ended,
+          t.closed,
+        ]);
+      }
+
+      // Independent cadences so a slow close cannot pause both controls.
+      // Each role finishes its last in-flight read before cleanup.
+      Future<void> sample(Future<void> Function() run) async {
+        for (var i = 0; i < 512 && published == 0; i++) {
+          await run();
+          if (published == 0)
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+      }
+
+      final origin = Timeline.now;
+      await Future.wait([
+        replacement.finish(success: DateTime.utc(2027, 1, 2)).whenComplete(() {
+          published = Timeline.now;
+        }),
+        sample(read),
+        sample(() async => file.add(await _control(path))),
+        sample(() async => memory.add(await _control(null))),
+      ]);
+      if (db.count(LibraryKind.movies) != _size ||
+          await _search(db) != 'Movie $_size new') {
+        throw StateError('Replacement missing');
+      }
+      report.writeln(
+        '$_size ${published - origin} ${Timeline.now - origin} $stale',
+      );
+      for (final (role, rows) in [standard, file, memory].indexed) {
+        report.writeln('$role ${rows.length}');
+        for (final marks in rows) {
+          report.writeln(marks.map((t) => t - origin).join(' '));
+        }
+      }
+    } finally {
+      db.close();
+    }
+  } finally {
+    root.deleteSync(recursive: true);
+  }
+  stdout.write(report);
+}

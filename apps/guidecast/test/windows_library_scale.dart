@@ -4,27 +4,37 @@ import 'dart:convert';
 import 'dart:io';
 
 Future<void> main() async {
+  stdout.writeln('Running the synthetic AOT library benchmark');
+  final report = await _aot(
+    'apps/guidecast/test/library_scale_benchmark',
+    const ['--search-samples'],
+  );
+  stdout.writeln('Synthetic AOT SQLite storage and use cases only');
+  stdout.write(verifyReport(report));
+
+  // Build and run separately so controls cannot compete with the 300 searches.
+  final comparison = await _aot(
+    'packages/shared/database/database_sqlite/test/close_comparison',
+    const [],
+  );
+  stdout.write(verifyComparison(comparison));
+}
+
+Future<String> _aot(String target, List<String> arguments) async {
   final build = await (Directory('build')..createSync()).createTemp('scale_');
   try {
     final suffix = Platform.isWindows ? '.exe' : '';
     final sdk = File(Platform.resolvedExecutable).parent;
-    stdout.writeln('Building the synthetic AOT library benchmark');
     await runChecked('${sdk.path}/dart$suffix', [
       'build',
       'cli',
-      '--target=apps/guidecast/test/library_scale_benchmark.dart',
+      '--target=$target.dart',
       '--output=${build.absolute.path}',
       '--verbosity=error',
     ], const Duration(minutes: 3));
     final binary =
-        '${build.absolute.path}/bundle/bin/library_scale_benchmark$suffix';
-    stdout.writeln('Running the synthetic AOT library benchmark');
-    final report = await runChecked(binary, const [
-      '--search-samples',
-    ], const Duration(minutes: 5));
-    final evidence = verifyReport(report);
-    stdout.writeln('Synthetic AOT SQLite storage and use cases only');
-    stdout.write(evidence);
+        '${build.absolute.path}/bundle/bin/${target.split('/').last}$suffix';
+    return await runChecked(binary, arguments, const Duration(minutes: 5));
   } finally {
     await build.delete(recursive: true);
   }
@@ -204,4 +214,60 @@ String _summary(Iterable<int> values) {
   String ms(double p) =>
       (sorted[(sorted.length * p).ceil() - 1] / 1000).toStringAsFixed(2);
   return 'median=${ms(0.5)} p95=${ms(0.95)} max=${ms(1)} ms';
+}
+
+// Keep the diagnostic separate from the search latency target. All three
+// readers must enter during the same publication, but may finish after it.
+String verifyComparison(String report) {
+  final lines = const LineSplitter().convert(report).iterator;
+  Never reject() => throw StateError('Invalid SQLite close comparison');
+  List<int> row(int fields) {
+    if (!lines.moveNext() || lines.current.length > 80) reject();
+    final parts = lines.current.split(' ');
+    if (parts.length != fields ||
+        parts.any((n) => !RegExp(r'^\d{1,9}$').hasMatch(n)))
+      reject();
+    return parts.map(int.parse).toList();
+  }
+
+  final [size, publication, end, stale] = row(4);
+  if (size != 100000 || publication == 0 || end < publication || stale > 1)
+    reject();
+  final output = StringBuffer()
+    ..writeln(
+      'Close comparison movies=$size publication_us=$publication stale=$stale',
+    );
+  const roles = ['search', 'file', 'memory'];
+  for (final (role, name) in roles.indexed) {
+    final [tag, count] = row(2);
+    if (tag != role || count < 1 || count > 512) reject();
+    var last = 0, overlap = 0, maxEnd = 0, maxClose = 0, peakAt = 0;
+    for (var i = 0; i < count; i++) {
+      final marks = row(6);
+      if (marks.first >= publication && (i == 0 || i != count - 1)) reject();
+      for (final mark in marks) {
+        if (mark < last || mark > end) reject();
+        last = mark;
+      }
+      final [start, _, _, queried, ended, closed] = marks;
+      if (start == closed) reject();
+      if (ended < publication) overlap++;
+      if (ended - queried > maxEnd) maxEnd = ended - queried;
+      if (i == 0 || closed - ended > maxClose) {
+        maxClose = closed - ended;
+        peakAt = ended;
+      }
+      if (closed - ended > 500000) {
+        output.writeln(
+          'Slow close $name start_us=$ended close_us=${closed - ended}',
+        );
+      }
+    }
+    output.writeln(
+      'Close $name n=$count started_before_publish=$overlap '
+      'max_end_us=$maxEnd max_close_us=$maxClose peak_start_us=$peakAt',
+    );
+  }
+  if (lines.moveNext()) reject();
+  return output.toString();
 }

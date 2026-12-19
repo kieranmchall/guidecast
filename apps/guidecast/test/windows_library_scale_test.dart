@@ -60,6 +60,62 @@ String _report() {
 }
 
 void main() {
+  const comparison = '''
+100000 600000 900000 1
+0 2
+10 20 30 40 50 500050
+500060 500070 500080 500090 500100 500125
+1 1
+5 10 15 30 45 500046
+2 1
+1 2 3 4 700000 700011
+''';
+  test('compares independent readers and keeps END out of close time', () {
+    final report = verifyComparison(comparison.replaceAll('\n', '\r\n'));
+    expect(
+      report,
+      contains('Close comparison movies=100000 publication_us=600000 stale=1'),
+    );
+    expect(
+      report,
+      contains(
+        'Close search n=2 started_before_publish=2 max_end_us=10 max_close_us=500000 peak_start_us=50',
+      ),
+    );
+    expect(report, contains('Slow close file start_us=45 close_us=500001'));
+    expect(
+      report,
+      contains(
+        'Close memory n=1 started_before_publish=0 max_end_us=699996 max_close_us=11 peak_start_us=700000',
+      ),
+    );
+    expect('Slow close'.allMatches(report), hasLength(1));
+  });
+
+  test('incomplete, mistimed or untrusted control rows fail closed', () {
+    for (final (before, after) in [
+      ('100000 ', '10000 '),
+      ('600000 900000', '0 900000'),
+      ('600000 900000', '900001 900000'),
+      ('900000 1', '900000 2'),
+      ('\n0 2\n', '\n0 1\n'),
+      ('\n1 1\n', '\n2 1\n'),
+      ('\n2 1\n', '\n2 0\n'),
+      ('\n2 1\n', '\n2 513\n'),
+      ('10 20 30', '10 30 20'),
+      ('500060 ', '500049 '),
+      ('5 10 15 30 45 500046', '600000 600001 600002 600003 600004 600005'),
+      ('700000 700011', '700000 900001'),
+      ('700000 700011', '700011'),
+      ('700011', 'private'),
+      ('700011', '700011\nunexpected'),
+    ]) {
+      final changed = comparison.replaceFirst(before, after);
+      expect(changed, isNot(comparison));
+      expect(() => verifyComparison(changed), throwsStateError, reason: before);
+    }
+  });
+
   test(
     '500 ms is allowed but the next microsecond is a miss even if rounded away',
     () {
