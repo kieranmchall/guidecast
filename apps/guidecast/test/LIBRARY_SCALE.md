@@ -72,11 +72,17 @@ The refresh clock includes reading the relevant publication times before
 each attempt. A denied page can be discarded only if the corresponding
 committed time changed from the seed to the refresh and every replacement
 passes access with the exact fixture suffix change, IDs and programme slots.
+Before considering a retry the check verifies each expected ID, title,
+channel, slot, position and continuation against the synthetic query.
 Programme titles and channel names have separate publications. The benchmark
 waits for any outstanding publication acknowledgement in this case to avoid
 counting the same change twice. The rejected page, checks and wait count in
 the same input, with the original four-invalidation cap for the whole series.
-Unexplained denials, malformed pages and stale results after refresh fail.
+The report distinguishes malformed pages (`check-searchMalformed`), old
+post-refresh titles (`check-searchPostRefreshTitle`), denied access without
+a matching publication (`check-searchAccessDenied`) and an inaccessible or
+mismatched replacement (`check-searchReplacementRejected`). All four fail
+the check. The parser also recognises the original `check-searchPage` code.
 
 The verifier enforces ordered marks inside each publication. For a slow
 refresh input, `Writer overlap` gives each nonzero intersection of a writer

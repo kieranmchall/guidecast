@@ -26,7 +26,11 @@ enum ScaleCheck implements Exception {
   catalogue,
   guide,
   visibleGuide,
-  searchPage,
+  searchPage, // Accept the original AOT diagnostic from earlier runs.
+  searchMalformed,
+  searchPostRefreshTitle,
+  searchAccessDenied,
+  searchReplacementRejected,
   snapshotTimings,
   noOverlap,
 }

@@ -31,7 +31,7 @@ const scaleCounts = {
   LibraryKind.series: 20000,
 };
 const scaleSlots = 50;
-final _start = DateTime.utc(2027, 1, 10);
+final scaleGuideStart = DateTime.utc(2027, 1, 10);
 
 String _number(int id) => id.toString().padLeft(6, '0');
 
@@ -92,7 +92,7 @@ Future<void> populateScale(
       final station = 's$id';
       batch.add(GuideStation(station));
       for (var slot = 0; slot < scaleSlots; slot++) {
-        final from = _start.add(Duration(minutes: slot * 30));
+        final from = scaleGuideStart.add(Duration(minutes: slot * 30));
         final number = (id - 1) * scaleSlots + slot + 1;
         batch.add(
           GuideInterval(

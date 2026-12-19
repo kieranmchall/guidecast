@@ -95,6 +95,30 @@ void main() {
     );
   });
 
+  test('recognises precise and legacy scale page failures without raw text', () async {
+    for (final (check, code) in [
+      (ScaleCheck.searchPage, 'check-searchPage'),
+      (ScaleCheck.searchMalformed, 'check-searchMalformed'),
+      (ScaleCheck.searchPostRefreshTitle, 'check-searchPostRefreshTitle'),
+      (ScaleCheck.searchAccessDenied, 'check-searchAccessDenied'),
+      (ScaleCheck.searchReplacementRejected, 'check-searchReplacementRejected'),
+    ]) {
+      expect(scaleCause(check), code);
+      final diagnostics = ScaleDiagnostics();
+      await diagnostics.read(
+        Stream.value(
+          utf8.encode(
+            'scale-phase refresh\nscale-cause $code\nscale-cause check-home MARKER\n',
+          ),
+        ),
+      );
+      expect(
+        () => diagnostics.check(['--search-samples'], 1, timedOut: false),
+        failsWith('Scale standard phase=refresh exit cause=$code'),
+      );
+    }
+  });
+
   test('reports only exact phase and cause markers on a failed exit', () async {
     final diagnostics = ScaleDiagnostics();
     await diagnostics.read(

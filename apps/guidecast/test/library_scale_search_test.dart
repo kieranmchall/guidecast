@@ -20,6 +20,7 @@ void main() {
     writer.beginSection(LibraryKind.movies)
       ..stage([
         GroupRow('g', 'Synthetic'),
+        ListingRow('1', 'Movie 000001$suffix', groups: ['g']),
         ListingRow('100000', 'Movie 100000$suffix', groups: ['g']),
       ])
       ..commit(success: success);
@@ -41,7 +42,8 @@ void main() {
     addTearDown(() => search.retire());
   });
 
-  final failed = throwsA(ScaleCheck.searchPage);
+  final denied = throwsA(ScaleCheck.searchAccessDenied);
+  final badPage = throwsA(ScaleCheck.searchMalformed);
   for (final reader in ['one-shot', 'comparison', 'Windows']) {
     test('$reader rejects a page superseded after delivery', () async {
       if (reader == 'Windows') search = windowsSearch(db);
@@ -55,7 +57,7 @@ void main() {
         expect(check.validate(page, search, postRefresh: false), isFalse);
         final retry = ScalePageCheck(db, 1, refresh: true);
         // A stale result from a read launched AFTER commit is a hard failure.
-        expect(() => retry.validate(page, search, postRefresh: false), failed);
+        expect(() => retry.validate(page, search, postRefresh: false), denied);
         final replacement = await search.read(movie).first;
         expect(replacement.hits.single.title, 'Movie 100000 new');
         expect(retry.validate(replacement, search, postRefresh: false), isTrue);
@@ -75,31 +77,38 @@ void main() {
     () async {
       final check = ScalePageCheck(db, 1, refresh: true);
       final baseline = ScalePageCheck(db, 1, refresh: false);
+      final other = await search.read(SearchQuery('movie 000001')).first;
+      expect(search.allows(other.hits.single), isTrue);
       final page = await search.read(movie).first;
-      void fails() => expect(
+      void fails(ScaleCheck cause) => expect(
         () => check.validate(page, search, postRefresh: false),
-        failed,
+        throwsA(cause),
       );
       writer.beginSection(LibraryKind.series)
         ..stage([ListingRow('1', 'Series')])
         ..commit(success: scaleNow);
       publishMovies(' new', scaleSeedTime);
-      fails();
+      fails(ScaleCheck.searchAccessDenied);
       publishMovies(' unexpected', scaleNow);
-      fails();
+      fails(ScaleCheck.searchReplacementRejected);
       publishMovies(' new', scaleNow);
       db.setProtected(LibraryKey(LibraryKind.movies, 'g'), enabled: true);
-      fails();
+      fails(ScaleCheck.searchReplacementRejected);
       db.unlockGroup(LibraryKey(LibraryKind.movies, 'g'));
-      expect(() => baseline.validate(page, search, postRefresh: false), failed);
-      expect(() => check.validate(page, search, postRefresh: true), failed);
+      expect(() => baseline.validate(page, search, postRefresh: false), denied);
+      expect(
+        () => check.validate(page, search, postRefresh: true),
+        throwsA(ScaleCheck.searchPostRefreshTitle),
+      );
       for (final malformed in [
+        other,
+        SearchPage(true, hits: page.hits, continued: [SearchKind.movie]),
         SearchPage(false, hits: page.hits),
         SearchPage(true),
       ]) {
         expect(
           () => check.validate(malformed, search, postRefresh: false),
-          failed,
+          badPage,
         );
       }
     },
@@ -109,6 +118,7 @@ void main() {
     void channels(bool refresh) {
       writer.beginSection(LibraryKind.live)
         ..stage([
+          ListingRow('20000', 'Channel 020000${refresh ? ' new' : ''}'),
           ListingRow(
             '1',
             'Channel 000001${refresh ? ' new' : ''}',
@@ -122,11 +132,11 @@ void main() {
       writer.beginGuide(GuideSource.provider)
         ..stage([
           GuideStation('s1'),
-          for (var i = 1; i <= 13; i++)
+          for (var i = 1; i <= scaleSlots; i++)
             GuideInterval(
               's1',
-              scaleNow.add(Duration(hours: i)),
-              scaleNow.add(Duration(hours: i + 1)),
+              scaleGuideStart.add(Duration(minutes: (i - 1) * 30)),
+              scaleGuideStart.add(Duration(minutes: i * 30)),
               'Programme ${i.toString().padLeft(6, '0')}${refresh ? ' new' : ''}',
             ),
         ])
@@ -135,6 +145,15 @@ void main() {
 
     channels(false);
     guide(false);
+    for (final (index, query) in [
+      (0, 'programme 000050'),
+      (3, 'absent'),
+      (4, 'channel 020000'),
+    ]) {
+      final check = ScalePageCheck(db, index, refresh: true);
+      final page = await search.read(SearchQuery(query)).first;
+      expect(check.validate(page, search, postRefresh: false), isTrue);
+    }
     final next = SearchQuery('programme', offset: SearchQuery.limit);
     for (final publish in [channels, guide]) {
       final check = ScalePageCheck(db, 2, refresh: true);
@@ -143,11 +162,27 @@ void main() {
       expect(check.validate(page, search, postRefresh: false), isFalse);
       for (final malformed in [
         SearchPage(true, hits: page.hits),
+        SearchPage(true, hits: page.hits, continued: [SearchKind.movie]),
         SearchPage(true, hits: page.hits.reversed, continued: page.continued),
+        SearchPage(
+          true,
+          hits: [
+            page.hits.first,
+            page.hits[2],
+            page.hits[1],
+            ...page.hits.skip(3),
+          ],
+          continued: page.continued,
+        ),
+        SearchPage(
+          true,
+          hits: [page.hits.first, page.hits[2], ...page.hits.skip(2)],
+          continued: page.continued,
+        ),
       ]) {
         expect(
           () => check.validate(malformed, search, postRefresh: false),
-          failed,
+          badPage,
         );
       }
     }

@@ -247,6 +247,40 @@ final class ScalePageCheck {
     _ => (_db.lastSuccess(LibraryKind.live), null),
   };
 
+  // Reconstruct the exact row independently of the database. A similarly
+  // named or accessible replacement for another result cannot justify retry.
+  SearchHit _expected(int offset, bool newTitle, bool newChannel) {
+    final group = _index % 5;
+    final (kind, label, id) = switch (group) {
+      0 => (SearchKind.programme, 'Programme', 1 + _index * 199),
+      1 => (SearchKind.movie, 'Movie', 100000),
+      2 => (SearchKind.programme, 'Programme', 1),
+      _ => (SearchKind.channel, 'Channel', 20000),
+    };
+    final programme = kind == SearchKind.programme;
+    final slot = group == 2 ? SearchQuery.limit + offset : scaleSlots - 1;
+    final number = programme ? (id - 1) * scaleSlots + slot + 1 : id;
+    final start = scaleGuideStart.add(Duration(minutes: slot * 30));
+    return (
+      kind: kind,
+      id: '$id',
+      title:
+          '$label ${number.toString().padLeft(6, '0')}${newTitle ? ' new' : ''}',
+      channel: programme
+          ? 'Channel ${id.toString().padLeft(6, '0')}${newChannel ? ' new' : ''}'
+          : null,
+      start: programme ? start : null,
+      slot: programme
+          ? (
+              source: GuideSource.provider.name,
+              station: 's$id',
+              from: start,
+              until: start.add(const Duration(minutes: 30)),
+            )
+          : null,
+    );
+  }
+
   /// False discards a proven superseded page. A malformed page or an
   /// unexplained denial still fails the series, even during publication.
   bool validate(
@@ -257,16 +291,33 @@ final class ScalePageCheck {
     final group = _index % 5;
     if (!page.visible ||
         page.hits.length != [1, 1, SearchQuery.limit, 0, 1][group] ||
-        (postRefresh &&
-            !page.hits.every((hit) => hit.title.endsWith(' new'))) ||
+        page.more != (group == 2) ||
         (group == 2 &&
-            (!page.more ||
+            (page.continued.length != 1 ||
+                !page.continued.contains(SearchKind.programme) ||
                 !page.hits.first.title.startsWith('Programme 000007')))) {
-      throw ScaleCheck.searchPage;
+      throw ScaleCheck.searchMalformed;
+    }
+    if (page.hits.isEmpty) return true;
+    final first = page.hits.first;
+    final newTitle = first.title.endsWith(' new');
+    final newChannel = first.channel?.endsWith(' new') ?? false;
+    for (final (offset, hit) in page.hits.indexed) {
+      if (hit != _expected(offset, newTitle, newChannel)) {
+        throw ScaleCheck.searchMalformed;
+      }
+    }
+    if (postRefresh &&
+        !page.hits.every(
+          (hit) =>
+              hit.title.endsWith(' new') &&
+              (hit.channel == null || hit.channel!.endsWith(' new')),
+        )) {
+      throw ScaleCheck.searchPostRefreshTitle;
     }
     if (page.hits.every(search.allows)) return true;
     final before = _before;
-    if (before == null || postRefresh) throw ScaleCheck.searchPage;
+    if (before == null || postRefresh) throw ScaleCheck.searchAccessDenied;
 
     // A writer can commit before its notification reaches this isolate.
     // Require the precise seed-to-refresh transition for the rejected hits.
@@ -274,24 +325,15 @@ final class ScalePageCheck {
     final after = _generation();
     final title = before.$1 == scaleSeedTime && after.$1 == scaleNow;
     final channel = before.$2 == scaleSeedTime && after.$2 == scaleNow;
-    if (!title && !channel) throw ScaleCheck.searchPage;
-    final kind = switch (group) {
-      0 || 2 => SearchKind.programme,
-      1 => SearchKind.movie,
-      _ => SearchKind.channel,
-    };
-    for (final hit in page.hits) {
-      if (hit.kind != kind ||
-          (channel && hit.channel == null) ||
-          !search.allows((
-            kind: hit.kind,
-            id: hit.id,
-            title: title ? '${hit.title} new' : hit.title,
-            channel: channel ? '${hit.channel} new' : hit.channel,
-            start: hit.start,
-            slot: hit.slot,
-          ))) {
-        throw ScaleCheck.searchPage;
+    if (!title && !channel) throw ScaleCheck.searchAccessDenied;
+    if ((title && newTitle) || (channel && newChannel)) {
+      throw ScaleCheck.searchAccessDenied;
+    }
+    for (var offset = 0; offset < page.hits.length; offset++) {
+      if (!search.allows(
+        _expected(offset, title || newTitle, channel || newChannel),
+      )) {
+        throw ScaleCheck.searchReplacementRejected;
       }
     }
     return false;
