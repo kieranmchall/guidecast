@@ -1,8 +1,4 @@
-import 'package:catalogue_domain/catalogue_domain.dart';
-import 'package:catalogue_presentation/catalogue_presentation.dart'
-    show posterArtwork;
 import 'package:database_core/database_core.dart';
-import 'package:design_system/design_system.dart';
 import 'package:library_application/home.dart';
 import 'package:library_data/home.dart';
 import 'package:library_domain/home.dart';
@@ -40,14 +36,3 @@ SearchHit homeDestination(HomeCard card) => (
   start: null,
   slot: null,
 );
-
-/// The title and image projection shared by Home and Search.
-final class LocalPoster implements GcPosterLoader {
-  const LocalPoster(this.detail, this._read);
-  @override
-  final String? detail;
-  final Future<PosterResult?> Function(Future<void>) _read;
-  @override
-  get load =>
-      (Future<void> released) async => posterArtwork(await _read(released));
-}

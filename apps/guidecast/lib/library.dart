@@ -44,6 +44,7 @@ import 'package:vault_core/vault_core.dart' show VaultFailure;
 import 'channel_directory.dart';
 import 'guidecast.dart';
 import 'home.dart';
+import 'local_poster.dart';
 import 'search.dart';
 import 'video.dart';
 
