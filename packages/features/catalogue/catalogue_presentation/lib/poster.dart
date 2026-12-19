@@ -15,7 +15,17 @@ GcPosterArtwork? posterArtwork(PosterResult? result) {
         PosterCause.oversized => 'is too large. Refresh the library later.',
         PosterCause.denied =>
           'access was refused by the image service. Try again later.',
-        PosterCause.unsafe => 'was blocked for safety. Refresh the library.',
+        PosterCause.unsafe => 'was blocked for safety. Contact your provider.',
+        PosterCause.invalidReference => 'link is invalid. Refresh the library.',
+        PosterCause.privateReference =>
+          'link may contain private data. Contact your provider.',
+        PosterCause.blockedOrigin =>
+          'source is not allowed. Contact your provider.',
+        PosterCause.redirect =>
+          'redirect was blocked. Ask your provider for a direct link.',
+        PosterCause.nonPublicAddress =>
+          'server failed the public address check. Contact your provider.',
+        PosterCause.noAddress => 'server could not be found. Try again later.',
         PosterCause.corrupt => 'could not be decoded. Refresh the library.',
         PosterCause.offline => 'download failed. Check your connection.',
         PosterCause.timeout => 'download timed out. Try again later.',

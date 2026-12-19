@@ -125,6 +125,14 @@ final class XtreamTitles implements TitleRepository {
       }
       if (!visible(item)) throw ImportFailure.blocked;
       return result.takeBytes();
+    } on NetworkFailure catch (failure) {
+      if (artwork == null || failure != NetworkFailure.refused) rethrow;
+      throw switch (call.refusal) {
+        NetworkRefusal.redirectDisabled => PosterCause.redirect,
+        NetworkRefusal.nonPublicAddress => PosterCause.nonPublicAddress,
+        NetworkRefusal.noAddress => PosterCause.noAddress,
+        null => PosterCause.unsafe,
+      };
     } finally {
       _active.remove(call);
       artwork?.call = null;
@@ -323,15 +331,24 @@ final class XtreamTitles implements TitleRepository {
     _PosterLoad load,
     ProviderCredentials login,
   ) async {
-    final base = Uri.parse(login.server);
+    final base = Uri.tryParse(login.server);
+    if (base == null) throw PosterCause.vaultInvalid;
     NetworkRequest checked(String path) {
-      if (!ListingRow.publicArtwork(path) || login.containsCredential(path)) {
-        throw NetworkFailure.refused;
+      if (!ListingRow.publicArtwork(path)) throw PosterCause.unsafe;
+      if (login.containsCredential(path)) throw PosterCause.privateReference;
+      try {
+        final target = base.resolve(path);
+        if (login.containsCredential(target.toString())) {
+          throw PosterCause.privateReference;
+        }
+        return _policy.artwork(base, target);
+      } on FormatException {
+        // Port parsing can also fail lazily during the policy check.
+        throw PosterCause.invalidReference;
+      } on NetworkFailure catch (failure) {
+        if (failure != NetworkFailure.refused) rethrow;
+        throw PosterCause.blockedOrigin;
       }
-      final target = base.resolve(path);
-      if (login.containsCredential(target.toString()))
-        throw NetworkFailure.refused;
-      return _policy.artwork(base, target);
     }
 
     // Keep the saved path for identity and access. Only the anonymous request
@@ -371,7 +388,7 @@ final class XtreamTitles implements TitleRepository {
         NetworkFailure.closed ||
         NetworkFailure.cancelled => null,
         PosterCause reason => reason,
-        NetworkFailure.refused || FormatException() => PosterCause.unsafe,
+        NetworkFailure.refused => PosterCause.unsafe,
         NetworkFailure.tls => PosterCause.tls,
         NetworkFailure.offline => PosterCause.offline,
         NetworkFailure.timeout => PosterCause.timeout,

@@ -39,6 +39,36 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(connections, 0);
   });
+  test(
+    'Dio keeps DNS refusal details without connecting or retrying',
+    () async {
+      for (final mixed in [false, true]) {
+        var lookups = 0, connections = 0;
+        final limits = NetworkLimits();
+        final transport = DioTransport(
+          limits,
+          resolve: (_) async {
+            lookups++;
+            return mixed ? [public, InternetAddress.loopbackIPv4] : [];
+          },
+          connect: (_, _) async {
+            connections++;
+            throw NetworkFailure.offline;
+          },
+        );
+        final client = ScopedNetworkClient(transport, OriginPolicy(), limits);
+        addTearDown(client.close);
+        final call = client.send(NetworkRequest.anonymousArtwork(target));
+        await expectLater(call.response, throwsA(NetworkFailure.refused));
+        expect(
+          call.refusal,
+          mixed ? NetworkRefusal.nonPublicAddress : NetworkRefusal.noAddress,
+        );
+        expect(lookups, 1);
+        expect(connections, 0);
+      }
+    },
+  );
   test('no socket for mixed, special or empty artwork DNS answers', () async {
     var connections = 0;
     for (final address in [
@@ -68,7 +98,11 @@ void main() {
             throw NetworkFailure.offline;
           },
         ),
-        throwsA(NetworkFailure.refused),
+        throwsA(
+          address == null
+              ? NetworkRefusal.noAddress
+              : NetworkRefusal.nonPublicAddress,
+        ),
       );
     }
     expect(connections, 0);

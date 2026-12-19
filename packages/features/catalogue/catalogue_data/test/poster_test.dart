@@ -131,15 +131,79 @@ void main() {
           ProviderCredentials(login.server, marker, login.password),
         );
         final result = await titles.loadPoster(item);
-        expect(result!.failure, PosterCause.unsafe);
+        expect(result!.failure, PosterCause.privateReference);
         expect(
           result.failure!.code(result.stage),
-          marker == 'w500' ? 'AR204' : 'AR104',
+          marker == 'w500' ? 'AR220' : 'AR120',
         );
       }
       expect(requests, isEmpty);
     },
   );
+
+  test('missing, stale and rejected references never dispatch', () async {
+    const badPort = '9999999999999999999999999999999999999999';
+    const paths = [
+      (null, null),
+      ('http://static.example.org/img.jpg', 'AR121'),
+      ('https://static.example.org:9443/img.jpg', 'AR121'),
+      ('https://static.example.org:$badPort/img.jpg', 'AR119'),
+      ('https://127.0.0.1/img.jpg', 'AR121'),
+    ];
+    final stale = await saved();
+    db.beginSection(LibraryKind.movies)
+      ..stage([
+        for (final (i, row) in paths.indexed)
+          ListingRow('${i + 1}', 'Film', artwork: row.$1),
+      ])
+      ..commit();
+    await Future<void>.delayed(Duration.zero);
+    expect(await titles.loadPoster(stale), isNull);
+    final items = catalogue.read(Shelf.movies, 0, paths.length).items;
+    for (final (i, item) in items.indexed) {
+      final result = await titles.loadPoster(item);
+      if (paths[i].$2 == null) {
+        expect(result, isNull);
+      } else {
+        expect(result!.bytes, isNull);
+        expect(result.failure!.code(result.stage), paths[i].$2);
+      }
+    }
+    expect(requests, isEmpty);
+  });
+
+  test('only a policy refusal without detail keeps AR104', () async {
+    db.beginSection(LibraryKind.series)
+      ..stage([ListingRow('1', 'Show', artwork: '/art.png')])
+      ..commit();
+    await Future<void>.delayed(Duration.zero);
+    final item = catalogue.read(Shelf.series, 0, 1).items.single;
+    for (final (error, code) in [
+      (NetworkFailure.refused, 'AR104'),
+      (const FormatException('private-marker'), 'AR111'),
+      (NetworkFailure.offline, 'AR106'),
+      (NetworkFailure.tls, 'AR109'),
+    ]) {
+      reply = (_) => throw error;
+      final result = await titles.loadPoster(item);
+      expect(result!.failure!.code(result.stage), code);
+      expect(result.toString(), isNot(contains('private-marker')));
+    }
+    reply = (_) => NetworkResponse(
+      307,
+      NetworkHeaders({
+        'location': ['/private-marker.jpg'],
+      }),
+      const Stream.empty(),
+    );
+    final redirect = await titles.loadPoster(item);
+    expect(redirect!.failure!.code(redirect.stage), 'AR122');
+    expect(requests, hasLength(5));
+    expect(
+      requests.every((r) => r.uri.path == '/art.png' && !r.allowRedirects),
+      isTrue,
+    );
+  });
 
   test(
     'a missing rendition can use a bounded original once and cache it',
@@ -189,7 +253,7 @@ void main() {
       for (final (status, code) in [
         (401, 'AR203'),
         (403, 'AR203'),
-        (302, 'AR204'),
+        (302, 'AR222'),
         (503, 'AR210'),
         (200, 'AR218'),
       ]) {
@@ -198,6 +262,9 @@ void main() {
         await terminal(code);
       }
       for (final (cause, code) in [
+        (NetworkFailure.refused, 'AR204'),
+        (NetworkRefusal.nonPublicAddress, 'AR223'),
+        (NetworkRefusal.noAddress, 'AR224'),
         (NetworkFailure.offline, 'AR206'),
         (NetworkFailure.timeout, 'AR207'),
         (NetworkFailure.interrupted, 'AR208'),
@@ -216,7 +283,7 @@ void main() {
         ]),
       );
       await terminal('AR202');
-      expectAnonymous(List.filled(11, _small));
+      expectAnonymous(List.filled(14, _small));
     },
   );
 
