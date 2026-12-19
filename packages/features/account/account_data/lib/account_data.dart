@@ -29,6 +29,23 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
       VaultFailure.closed => LoginStorageCause.closed,
       VaultFailure.cleanupRequired => LoginStorageCause.pending,
       LoginStorageCause() => failure,
+      LoginVaultIssue() => switch (failure) {
+        LoginVaultIssue.channel => LoginStorageCause.channel,
+        LoginVaultIssue.reply => LoginStorageCause.reply,
+        LoginVaultIssue.fileAccess => LoginStorageCause.fileAccess,
+        LoginVaultIssue.fileDenied => LoginStorageCause.fileDenied,
+        LoginVaultIssue.fileRead => LoginStorageCause.fileRead,
+        LoginVaultIssue.fileWrite => LoginStorageCause.fileWrite,
+        LoginVaultIssue.envelope => LoginStorageCause.envelope,
+        LoginVaultIssue.keyMissing => LoginStorageCause.keyMissing,
+        LoginVaultIssue.keyDenied => LoginStorageCause.keyDenied,
+        LoginVaultIssue.keyAccess => LoginStorageCause.keyAccess,
+        LoginVaultIssue.keyCreate => LoginStorageCause.keyCreate,
+        LoginVaultIssue.authentication => LoginStorageCause.authentication,
+        LoginVaultIssue.decrypt => LoginStorageCause.decrypt,
+        LoginVaultIssue.encrypt => LoginStorageCause.encrypt,
+        LoginVaultIssue.decode => LoginStorageCause.decode,
+      },
       _ => LoginStorageCause.unknown,
     };
     final error = LoginStorageError(step, cause);
@@ -57,10 +74,20 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
     consentedHttp: [if (login.insecureOrigin != null) login.server],
   );
 
+  Future<ProviderCredentials> _readLogin() =>
+      detailedStorageErrors && _vault is LoginVault
+      ? _vault.readLogin()
+      : _vault.read(VaultKey.login);
+
+  Future<void> _saveLogin(ProviderCredentials candidate) =>
+      detailedStorageErrors && _vault is LoginVault
+      ? _vault.saveLogin(candidate)
+      : _vault.replace(candidate);
+
   @override
   Future<bool> restore() async {
     try {
-      final saved = await _vault.read(VaultKey.login);
+      final saved = await _readLogin();
       final login = Login(
         saved.server,
         saved.username,
@@ -70,6 +97,10 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
       _library = saved.library;
       _recovering = false;
       return true;
+    } on LoginVaultIssue catch (error) {
+      _retire();
+      _recovering = true;
+      _storage(LoginStorageStep.restore, error);
     } on VaultFailure catch (error) {
       _retire();
       if (error == VaultFailure.denied || error == VaultFailure.inaccessible) {
@@ -102,7 +133,7 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
   // Recheck before dispatch and after the network round trip.
   Future<ProviderCredentials> _savedLogin(ProviderLogin candidate) async {
     try {
-      final saved = await _vault.read(VaultKey.login);
+      final saved = await _readLogin();
       final original = Login(
         saved.server,
         saved.username,
@@ -151,7 +182,7 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
       try {
         final library = saved == null ? VaultAccount.generate() : saved.library;
         if (saved == null || saved.password != login.password)
-          await _vault.replace(
+          await _saveLogin(
             ProviderCredentials(
               login.server.toString(),
               login.username,
