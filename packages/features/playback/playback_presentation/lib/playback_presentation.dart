@@ -37,6 +37,18 @@ String _focusGuidance(AudioFocusProblem problem) => switch (problem) {
     'Previous audio is stopping. Wait a moment and retry.',
   AudioFocusProblem.cleanupFailed =>
     'Previous audio could not stop. Restart Guidecast.',
+  AudioFocusProblem.playerRelease =>
+    'The previous player could not close. Restart Guidecast.',
+  AudioFocusProblem.focusRelease =>
+    'Audio focus could not be released. Restart Guidecast.',
+  AudioFocusProblem.playerFocusRelease =>
+    'The player and audio focus could not be released. Restart Guidecast.',
+  AudioFocusProblem.textureRelease =>
+    'The video surface could not be released. Restart Guidecast.',
+  AudioFocusProblem.playerTextureRelease =>
+    'The player and video surface could not be released. Restart Guidecast.',
+  AudioFocusProblem.textureFocusRelease => 'The video surface and audio focus could not be released. Restart Guidecast.',
+  AudioFocusProblem.allRelease => 'The player, video surface and audio focus could not be released. Restart Guidecast.',
   AudioFocusProblem.channel =>
     'Guidecast could not reach the audio service. Reopen the app and retry.',
   AudioFocusProblem.reply =>
@@ -438,8 +450,7 @@ Future<void> showOnDemand(
                   retryableResponse ||
                   phase == OnDemandPhase.failed ||
                   phase == OnDemandPhase.ended ||
-                  focusProblem != null &&
-                      focusProblem != AudioFocusProblem.cleanupFailed ||
+                  focusProblem != null && !focusProblem.restartRequired ||
                   videoProblem != null ||
                   problem != null)
                 GcButton(
@@ -761,7 +772,7 @@ class _BrowserState extends State<LiveBrowser> {
             final status = state.status;
             final canRetry =
                 status == LiveStatus.failed &&
-                session.audioFocusProblem != AudioFocusProblem.cleanupFailed;
+                session.audioFocusProblem?.restartRequired != true;
             final generation = session.generation;
             // A pointer held across a tune must never activate the action
             // that replaced it, including a retry or a different channel.

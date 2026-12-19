@@ -13,7 +13,7 @@ import 'package:player_mpv/protected_media.dart';
 /// too, so a late selection cannot resolve a new source after that stop.
 final class AndroidPlayback
     with WidgetsBindingObserver
-    implements PlayerEngine {
+    implements PlayerEngine, BlockedCleanupSource {
   // A restored session can be created midway through a lifecycle change.
   AndroidPlayback(
     this._engine, {
@@ -49,6 +49,7 @@ final class AndroidPlayback
   // A failed acquire has no reader. Keep diagnostics on that tune so a
   // delayed error cannot inherit the next account's grant result.
   final _blocked = Expando<AndroidMediaCleanup>();
+  @override
   AndroidMediaCleanup? blockedCleanup(Tune tune) => _blocked[tune];
 
   AudioFocusLease? _focus;
@@ -381,7 +382,7 @@ final class AndroidMediaReader {
   }
 }
 
-enum AndroidMediaCleanup {
+enum AndroidMediaCleanup implements PlaybackCleanup {
   clean('CLEAN'),
   player('PLAYER'),
   platform('PLATFORM'),
@@ -394,21 +395,25 @@ enum AndroidMediaCleanup {
   const AndroidMediaCleanup(this._wire);
   final String _wire;
 
-  String? get playerCode =>
-      this == player || this == both || this == playerTexture || this == all
-      ? 'TVM-RELEASE'
-      : null;
-  String? get focusCode =>
-      this == platform || this == both || this == platformTexture || this == all
-      ? 'TVM-ABANDON'
-      : null;
-  String? get textureCode =>
+  @override
+  bool get playerFailed =>
+      this == player || this == both || this == playerTexture || this == all;
+  @override
+  bool get focusFailed =>
+      this == platform ||
+      this == both ||
+      this == platformTexture ||
+      this == all;
+  @override
+  bool get textureFailed =>
       this == texture ||
-          this == playerTexture ||
-          this == platformTexture ||
-          this == all
-      ? 'TVM-TEXTURE-RELEASE'
-      : null;
+      this == playerTexture ||
+      this == platformTexture ||
+      this == all;
+
+  String? get playerCode => playerFailed ? 'TVM-RELEASE' : null;
+  String? get focusCode => focusFailed ? 'TVM-ABANDON' : null;
+  String? get textureCode => textureFailed ? 'TVM-TEXTURE-RELEASE' : null;
 
   static AndroidMediaCleanup? _decode(Object? raw) {
     for (final value in values) {

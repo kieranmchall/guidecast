@@ -83,9 +83,17 @@ enum AudioFocusProblem {
   reply('FOCUS-REPLY'),
   timeout('FOCUS-TIMEOUT'),
   cleanupPending('FOCUS-CLOSING'),
-  cleanupFailed('FOCUS-RELEASE');
+  cleanupFailed('FOCUS-RELEASE', restartRequired: true),
+  playerRelease('TVM-RELEASE', restartRequired: true),
+  focusRelease('TVM-ABANDON', restartRequired: true),
+  playerFocusRelease('TVM-PLAYER-FOCUS', restartRequired: true),
+  textureRelease('TVM-TEXTURE-RELEASE', restartRequired: true),
+  playerTextureRelease('TVM-PLAYER-TEXTURE', restartRequired: true),
+  textureFocusRelease('TVM-TEXTURE-FOCUS', restartRequired: true),
+  allRelease('TVM-ALL-RELEASE', restartRequired: true);
 
-  const AudioFocusProblem(this.code);
+  const AudioFocusProblem(this.code, {this.restartRequired = false});
+  final bool restartRequired;
   final String code;
 }
 
@@ -108,6 +116,13 @@ enum OnDemandPhase {
   focusTimeout.focus(AudioFocusProblem.timeout),
   focusCleanupPending.focus(AudioFocusProblem.cleanupPending),
   focusCleanupFailed.focus(AudioFocusProblem.cleanupFailed),
+  playerRelease.focus(AudioFocusProblem.playerRelease),
+  focusRelease.focus(AudioFocusProblem.focusRelease),
+  playerFocusRelease.focus(AudioFocusProblem.playerFocusRelease),
+  textureRelease.focus(AudioFocusProblem.textureRelease),
+  playerTextureRelease.focus(AudioFocusProblem.playerTextureRelease),
+  textureFocusRelease.focus(AudioFocusProblem.textureFocusRelease),
+  allRelease.focus(AudioFocusProblem.allRelease),
   redirectBlocked,
   unsupported,
   rejected,

@@ -2,6 +2,19 @@ import 'dart:async';
 
 import 'player_core.dart';
 
+/// Resources whose previous release prevented a new playback grant.
+abstract interface class PlaybackCleanup {
+  bool get playerFailed;
+  bool get textureFailed;
+  bool get focusFailed;
+}
+
+/// Optional detail for PlayerFailure.focusCleanupFailed. The failed tune
+/// identifies the request even when another account has since opened.
+abstract interface class BlockedCleanupSource {
+  PlaybackCleanup? blockedCleanup(Tune tune);
+}
+
 enum AudioFocusDecision {
   granted(null),
   denied(PlayerFailure.focusDenied),

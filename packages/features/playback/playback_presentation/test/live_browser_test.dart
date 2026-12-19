@@ -584,6 +584,50 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Channel'), findsOneWidget);
       expect(feed.calls, ['41', '41', '41']);
+      for (final problem in [
+        AudioFocusProblem.playerRelease,
+        AudioFocusProblem.focusRelease,
+        AudioFocusProblem.playerFocusRelease,
+        AudioFocusProblem.textureRelease,
+        AudioFocusProblem.playerTextureRelease,
+        AudioFocusProblem.textureFocusRelease,
+        AudioFocusProblem.allRelease,
+      ]) {
+        await tester.tap(find.text('Channel'));
+        await tester.pumpAndSettle();
+        final attempts = feed.calls.length;
+        feed.audioFocusProblem = problem;
+        feed.current.add(LiveEvent.failed);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Restart Guidecast. (${problem.code})'),
+          findsOneWidget,
+        );
+        expect(find.text('Retry'), findsNothing);
+        expect(find.text('Exit playback'), findsOneWidget);
+        if (problem == AudioFocusProblem.textureRelease) {
+          expect(find.textContaining('audio'), findsNothing);
+          expect(find.textContaining('video surface'), findsOneWidget);
+        }
+        if (directory != null &&
+            (problem == AudioFocusProblem.textureRelease ||
+                problem == AudioFocusProblem.allRelease)) {
+          final shot = captureImage(tester.element(find.byType(GcApp)));
+          await tester.runAsync(() async {
+            final image = await shot;
+            final bytes = await image.toByteData();
+            image.dispose();
+            await File('$directory/$platform-live-${problem.name}.rgba')
+                .writeAsBytes(bytes!.buffer.asUint8List());
+          });
+        }
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Channel'), findsOneWidget);
+        expect(feed.calls, hasLength(attempts));
+      }
     });
     testWidgets(
       '$platform stop before the first full-screen frame restores the guide',

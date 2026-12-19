@@ -132,9 +132,10 @@ failure (TVM-TEXTURE-RELEASE) survives alongside player and audio cleanup
 failures and blocks another grant until restart. Silent cancellation
 retains these flags for subsequent blocked grants, including after
 replacement, Home, focus loss and explicit abandonment. AndroidPlayback
-exposes the exact blockedCleanup for the attempted tune. The shared
-restart message still needs distinct texture and audio guidance before
-production activation.
+exposes the exact blockedCleanup for the attempted tune. Live and
+on-demand playback identify which resources failed to close and direct
+the viewer to restart Guidecast. A blocked grant offers Exit without
+Retry. Older adapters without cleanup details keep the generic code.
 
 Stop and failed commands report cleanup independently of the operation.
 Natural end and player error revoke the input immediately, defer release
