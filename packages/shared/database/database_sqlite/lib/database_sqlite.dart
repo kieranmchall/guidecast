@@ -5,6 +5,7 @@ import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'src/guide_queries.dart';
+import 'src/guide_storage.dart';
 
 part 'src/home.dart';
 part 'channel_switching.dart';
@@ -21,7 +22,7 @@ LocalDatabase openLocalDatabase(String path) {
 }
 
 _SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
-  final db = _storage(
+  final db = (guide ? guideWrite : _storage)(
     () => sqlite3.open(
       path,
       mode: writer ? OpenMode.readWrite : OpenMode.readWriteCreate,
@@ -54,8 +55,10 @@ _SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
       );
     }
     return _SqliteStore(db, path);
-  } catch (_) {
+  } catch (error) {
     db.close();
+    if (guide && error is SqliteException)
+      throw guideStorageError(error.resultCode, writing: true);
     throw writer ? DatabaseFailure.storage : DatabaseFailure.migration;
   }
 }
@@ -782,7 +785,7 @@ final class _SqliteStore implements LocalDatabase {
   GuideSettings? guideSettings(String liveId) {
     final key = LibraryKey(LibraryKind.live, liveId);
     _check();
-    return _storage(() {
+    return guideRead(() {
       final row = _guideRows(
         '''
         SELECT m.source,m.station,m.minutes,
@@ -838,7 +841,7 @@ final class _SqliteStore implements LocalDatabase {
   List<StationMatch> findStations(String query, int offset) {
     _check();
     if (offset < 0 || query.length > 1024) throw DatabaseFailure.invalid;
-    return _storage(
+    return guideRead(
       () => List.unmodifiable(
         _db
             .select(
@@ -865,7 +868,7 @@ final class _SqliteStore implements LocalDatabase {
   @override
   String? guideIdFor(String liveId) {
     _check();
-    return _storage(
+    return guideRead(
       () =>
           _guideRows(
                 '''
@@ -888,7 +891,7 @@ final class _SqliteStore implements LocalDatabase {
       _db.execute('DELETE FROM staging_entries');
     }
 
-    _storage(() {
+    guideWrite(() {
       _db.execute(
         'CREATE TEMP TABLE IF NOT EXISTS staging_stations(channel TEXT PRIMARY KEY,occurrences INTEGER,label TEXT)',
       );
@@ -898,7 +901,7 @@ final class _SqliteStore implements LocalDatabase {
       clear();
     });
     final tx = GuideLoad(
-      (batch) => _storage(() {
+      (batch) => guideWrite(() {
         final station = _db.prepare(
           'INSERT INTO staging_stations VALUES(?,1,?) ON CONFLICT(channel) DO UPDATE SET occurrences=occurrences+1',
         );
@@ -926,7 +929,7 @@ final class _SqliteStore implements LocalDatabase {
         }
       }),
       (time) {
-        _storage(
+        guideWrite(
           () => _atomic(_db, () {
             _db.execute('DELETE FROM guide_stations WHERE source=?', [key]);
             _db.execute('DELETE FROM guide_entries WHERE source=?', [key]);
@@ -951,7 +954,7 @@ final class _SqliteStore implements LocalDatabase {
       },
       () {
         _guide = null;
-        _storage(clear);
+        guideWrite(clear);
       },
     );
     _guide = tx;
@@ -964,7 +967,7 @@ final class _SqliteStore implements LocalDatabase {
   @override
   DateTime? guideSuccess(GuideSource source) {
     _check();
-    return _storage(() {
+    return guideRead(() {
       final row = _db.select(
         'SELECT updated FROM guide_sources WHERE source=?',
         [source.name],
@@ -976,7 +979,7 @@ final class _SqliteStore implements LocalDatabase {
   @override
   bool hasStation(GuideSource source, String channel) {
     _check();
-    return _storage(
+    return guideRead(
       () => _guideRows(
         'SELECT 1 FROM guide_stations s WHERE source=? AND channel=? AND occurrences=1 AND $_visibleStation',
         [source.name, channel],
@@ -1009,7 +1012,7 @@ final class _SqliteStore implements LocalDatabase {
   @override
   List<GuideInterval> programmes(GuideWindow window) {
     _check();
-    return _storage(
+    return guideRead(
       () => List.unmodifiable(
         _guideRows(guideWindowSql, [
           window.source.name,

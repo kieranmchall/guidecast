@@ -9,6 +9,7 @@ import 'package:flutter/gestures.dart'
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'controls.dart';
 import 'focus.dart';
 import 'foundations.dart';
 import 'navigation.dart';
@@ -110,6 +111,7 @@ class GcTimeline extends StatefulWidget {
     this.details,
     this.detailsPanel,
     this.notice,
+    this.retryGuide,
   });
   final List<GcTimeRow> rows;
   final DateTime start, end, now;
@@ -124,6 +126,7 @@ class GcTimeline extends StatefulWidget {
   final Widget? favourite;
   final VoidCallback? returnToNow, shortBack, details;
   final String? notice;
+  final VoidCallback? retryGuide;
   final Widget? detailsPanel;
   @override
   State<GcTimeline> createState() => _TimeState();
@@ -134,6 +137,7 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
   GcTimeCell? _hovered;
   final _selected = GlobalKey();
   final _favourite = FocusNode();
+  final _retry = FocusNode();
 
   Timer? _backTimer;
   GuideBackButton? _backKey;
@@ -238,6 +242,7 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     _removeGroupHandler?.call();
     _cancelBack();
     _favourite.dispose();
+    _retry.dispose();
     super.dispose();
   }
 
@@ -294,11 +299,19 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     // The header action is inside the grid's focus bounds. Directional
     // traversal alone cannot reliably get back to the selected programme.
-    if (_favourite.hasFocus && key == LogicalKeyboardKey.arrowDown) {
+    if ((_favourite.hasFocus || _retry.hasFocus) &&
+        key == LogicalKeyboardKey.arrowDown) {
       node.requestFocus();
       return KeyEventResult.handled;
     }
     if (!node.hasPrimaryFocus) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.arrowUp &&
+        widget.up == null &&
+        widget.detailsPanel == null &&
+        widget.retryGuide != null) {
+      if (event is KeyDownEvent) _retry.requestFocus();
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.arrowDown && widget.down == null ||
         key == LogicalKeyboardKey.arrowUp && widget.up == null) {
       return KeyEventResult.handled;
@@ -573,6 +586,18 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
                                   ),
                                 ),
                         ),
+                        if (widget.detailsPanel == null &&
+                            widget.retryGuide != null)
+                          IntrinsicWidth(
+                            child: GcButton(
+                              label: 'Retry guide',
+                              focusNode: _retry,
+                              onPressed: () {
+                                widget.focusNode.requestFocus();
+                                widget.retryGuide?.call();
+                              },
+                            ),
+                          ),
                         if (widget.detailsPanel == null &&
                             widget.favourite != null)
                           Focus(

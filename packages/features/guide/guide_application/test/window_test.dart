@@ -7,6 +7,8 @@ import 'package:test/test.dart';
 final start = DateTime.utc(2026, 12, 31, 23, 50);
 
 class _Source implements ScheduleSource {
+  @override
+  GuideFailure? readFailure;
   _Source([this.listings]);
   final List<Programme>? listings;
   int calls = 0;

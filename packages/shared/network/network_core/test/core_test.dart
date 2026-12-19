@@ -43,6 +43,27 @@ class _SlowPosters implements NetworkTransport {
 }
 
 void main() {
+  test('Retry-After retains a bounded HTTP deadline and rejects ambiguity', () {
+    final now = DateTime.utc(2027);
+    DateTime? deadline(List<String> values) =>
+        NetworkHeaders({'Retry-After': values}).retryAfter(now);
+    expect(deadline([' 90 ']), now.add(const Duration(seconds: 90)));
+    expect(
+      deadline(['Fri, 01 Jan 2027 00:01:30 GMT']),
+      now.add(const Duration(seconds: 90)),
+    );
+    expect(deadline(['9' * 80]), DateTime.utc(9999, 12, 31));
+    for (final header in [
+      <String>[],
+      ['-1'],
+      ['1', '2'],
+      ['secret'],
+      ['Fri, 30 Feb 2027 12:34:56 GMT'],
+    ]) {
+      expect(deadline(header), isNull);
+    }
+  });
+
   final http = Uri.parse('http://provider.invalid:8080/base');
   final https = Uri.parse('https://provider.invalid');
   final policy = OriginPolicy(consentedHttp: [http]);
