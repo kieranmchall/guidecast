@@ -95,6 +95,7 @@ void main() {
         if (redirect != null) {
           response.statusCode = 302;
           response.headers.set('location', redirect!);
+          if (backoff) response.headers.set('retry-after', '60');
         } else if (rejection case final code? when path.endsWith('.m3u8')) {
           response.statusCode = code;
           if (backoff) response.headers.set('retry-after', '60');
@@ -251,6 +252,93 @@ void main() {
       expect(leaks, 0);
     },
   );
+
+  for (final scenario in [
+    'private',
+    'login',
+    'port',
+    'backoff',
+    'unsafeReopen',
+  ]) {
+    test(
+      'live refresh stops on $scenario without contacting a refused host',
+      () async {
+        final media = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => media.close(force: true));
+        final initial = fixtureDestination(media.port);
+        final changed = initial.replace(host: '93.184.216.35');
+        final blocked = changed.replace(host: '127.0.0.1');
+        final hits = <String>[];
+        redirect = initial.toString();
+        media.listen((request) async {
+          final response = request.response;
+          final path = request.uri.path;
+          hits.add(path);
+          try {
+            if (path == '/ticket') {
+              response.write(
+                '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:6,\npart.ts\n',
+              );
+              backoff = scenario == 'backoff';
+              redirect = switch (scenario) {
+                'private' => blocked.toString(),
+                'login' => changed.replace(path: '/synthetic').toString(),
+                'port' =>
+                  changed.replace(port: media.port == 80 ? 81 : 80).toString(),
+                _ => changed.toString(),
+              };
+            } else {
+              await response.addStream(
+                File('${directory.path}/stream.ts').openRead(),
+              );
+            }
+            await response.close();
+          } on IOException {
+            // A stopped tune cancels the current response.
+          }
+        });
+        final only = FixtureOnly(base, initial);
+        final fresh = scenario == 'unsafeReopen';
+        await IOOverrides.runWithIOOverrides(() async {
+          final player = createMpvPlayer(policy, silent: true);
+          addTearDown(player.dispose);
+          final session = PlaybackSession(
+            XtreamLive(player, vault, policy, db, interactive: true),
+          );
+          addTearDown(session.dispose);
+          final failures = <LiveRefreshFailure?>[];
+          final events = player.events.listen((event) {
+            if (event case PlaybackFailed(:final liveRefresh)) {
+              failures.add(liveRefresh);
+              if (fresh) redirect = blocked.toString();
+            }
+          });
+          addTearDown(events.cancel);
+          expect(await start(session, '1'), LiveStatus.playing);
+          final stopped = await session.states
+              .firstWhere(
+                (s) => s != LiveStatus.playing && s != LiveStatus.reconnecting,
+              )
+              .timeout(const Duration(seconds: 12));
+          expect(
+            stopped,
+            fresh
+                ? LiveStatus.failed
+                : scenario == 'backoff'
+                ? LiveStatus.providerLimit
+                : LiveStatus.redirectBlocked,
+          );
+          expect(session.reconnectProblem?.code, fresh ? 'H127' : null);
+          expect(failures, [
+            if (fresh) LiveRefreshFailure.providerHostChanged,
+            null,
+          ]);
+          expect(requests, hasLength(fresh ? 3 : 2));
+          expect(hits, ['/ticket', '/part.ts']);
+        }, only);
+      },
+    );
+  }
 
   for (final segment in [
     'ftp://example.invalid/part.ts',

@@ -13,8 +13,21 @@ Every tune rechecks visibility, including retries after catalogue refresh.
 Relocking or backgrounding stops playback. An unavailable or incompatible
 HLS manifest permits one direct MPEG-TS fallback. Up to two retries share the same
 budget, including fallback. A buffering event gets five seconds to recover.
-A refusal or authentication error ends the attempt immediately. Account
-settings displays the local account status. Credential changes belong to #23.
+A refusal or authentication error ends the attempt immediately.
+
+If a direct HLS playlist refresh from the provider changes only the media
+host after playback has shown a picture, Guidecast discards the redirect.
+An otherwise eligible interactive handoff can use the same retry budget
+to request the channel afresh from the original provider. The new tune
+checks access, consent, credentials and the new destination independently.
+It keeps the preview or full-screen view and the last successful channels.
+H226 identifies a failed recovery after this change. H127 identifies a
+blocked redirect while reopening. Retry asks the provider for the channel
+again. A server limit, explicit backoff or authentication failure ends
+automatic recovery.
+
+Account settings displays the local account status. Credential changes
+belong to #23.
 
 ## Movie and episode commands
 
