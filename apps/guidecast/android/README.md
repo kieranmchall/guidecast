@@ -82,6 +82,25 @@ cover ownership and stale callbacks. The setup build refuses playback before
 resolving a source, so it never requests audio focus. Actual Android focus
 delivery and audible output remain unverified until engine integration.
 
+The native focus owner now holds one lazy PCM16 output per grant. Only
+the current granted request can hand that output to a decoder. Home or
+sleep stops the native output when the activity stops, even if Flutter
+has yet to send its own stop. Returning only permits a new request.
+Loss, replacement and explicit abandonment pause the track, discard queued
+sound and release before relinquishing focus. A pending open cannot start
+playing after cancellation. An unfinished or failed release blocks a
+replacement.
+
+The Android AudioTrack adapter requests 100 to 250 ms of streaming buffer
+for mono or stereo PCM16 at 8 to 48 kHz. A decoder can offer up to 20 ms
+per nonblocking write and keeps the remaining bytes until accepted.
+Natural completion waits for the playback head to reach the submitted
+frame count. A stalled write or drain fails after two seconds of polling.
+JVM checks use a fake device for backpressure, cancellation, cleanup
+ordering and fixed failure codes. Neither the silent probe nor the setup
+player opens AudioTrack. Connecting the production decoder and surfacing
+its errors through the player remain part of the TV playback work.
+
 The video output owns one Flutter texture across preview and full screen.
 It binds the renderer to a fresh surface after Android reclaims the previous
 one. Cleanup invalidates outstanding frame callbacks before unbinding. Late

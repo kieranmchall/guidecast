@@ -83,7 +83,8 @@ public final class MainActivity extends FlutterActivity {
             probe = new VideoProbe(engine.getRenderer(), messenger);
         }
         audio = new MethodChannel(messenger, "guidecast.android/focus");
-        focus = new MediaFocus(new AudioService(app), id -> audio.invokeMethod("lost", id));
+        focus = new MediaFocus(new AudioService(app), id -> audio.invokeMethod("lost", id),
+                AndroidPcmTrack::new);
         audio.setMethodCallHandler((call, result) -> {
             if (!(call.arguments instanceof Number)) {
                 result.notImplemented();
@@ -128,7 +129,14 @@ public final class MainActivity extends FlutterActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (focus != null) focus.setForeground(true);
+    }
+
+    @Override
     protected void onStop() {
+        if (focus != null) focus.setForeground(false);
         if (probe != null) probe.close();
         super.onStop();
     }

@@ -30,7 +30,8 @@ public final class MediaFocusTest {
     public static void main(String[] args) {
         Audio audio = new Audio();
         List<Long> lost = new ArrayList<>();
-        MediaFocus focus = new MediaFocus(audio, lost::add);
+        MediaFocus focus = new MediaFocus(audio, lost::add, PcmOutputTest.Device::new);
+        focus.setForeground(true);
         check(focus.acquire(1) == MediaFocus.Result.GRANTED);
         Runnable old = audio.loss;
         check(focus.acquire(2) == MediaFocus.Result.GRANTED);
@@ -56,6 +57,7 @@ public final class MediaFocusTest {
         focus.detach();
         audio.loss.run();
         check(lost.equals(List.of(2L, 5L)) && audio.releases == 5);
+        focus.setForeground(true);
         audio.grant = MediaFocus.Result.UNAVAILABLE;
         check(focus.acquire(6) == MediaFocus.Result.UNAVAILABLE);
         check(audio.releases == 6);
