@@ -71,6 +71,40 @@ void main() {
     }
   });
 
+  testWidgets(
+    'short widescreen TV adapts without changing desktop or text scale',
+    (tester) async {
+      tester.view.devicePixelRatio = 2;
+      tester.view.physicalSize = const Size(1920, 1080);
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      const home = GcPage(
+        title: 'Page',
+        body: GcStatus(message: 'Test'),
+      );
+      Roles roles() => Roles.of(tester.element(find.text('Page')));
+      await tester.pumpWidget(const GcApp(tv: false, home: home));
+      expect(roles().posterWidth, 156);
+      expect(roles().sectionGap, 32);
+      await tester.pumpWidget(const GcApp(tv: true, home: home));
+      await tester.pumpAndSettle();
+      expect(roles().posterWidth, 116);
+      expect(roles().contentInsets.left, 24);
+      expect(roles().pageInsets.left, 48);
+      expect(roles().target, 48);
+      expect(roles().sectionGap, 12);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      await tester.pumpAndSettle();
+      expect(roles().posterWidth, 156);
+      expect(roles().timelineRow(tester.element(find.text('Page'))), 84);
+      tester.view.physicalSize = const Size(2560, 1440);
+      await tester.pumpAndSettle();
+      expect(roles().pageMargin, 48);
+      expect(roles().target, 64);
+      expect(roles().sectionGap, 32);
+    },
+  );
+
   testWidgets('one token moves content in both panel and message', (
     tester,
   ) async {

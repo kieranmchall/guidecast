@@ -1,4 +1,4 @@
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -30,6 +30,13 @@ const _artOpacity = 0.24;
 const _outline = 2.0;
 const _dialogLimit = 480.0;
 const _guidePreviewShare = 0.375;
+const _compactPreviewShare = 0.32;
+const _compactPreviewLimit = 240.0;
+const _compactGroupShare = 0.20;
+const _posterWidth = 156.0;
+const _compactPosterWidth = 116.0;
+const _largeTvHeight = 640.0;
+const _widescreen = 16 / 10;
 const _guideMaxRows = 64;
 const _summaryLines = 3;
 const _wideLayout = 800.0;
@@ -52,7 +59,44 @@ final scheme = ColorScheme.fromSeed(
 /// Material supplies typography and colour roles. Only this layer translates
 /// platform metrics into layout choices.
 class Roles extends ThemeExtension<Roles> {
-  const Roles({required this.tv, this.panelInset = _regular});
+  const Roles({
+    required this.tv,
+    this.compactTv = false,
+    this.posterWidth = _posterWidth,
+    this.panelInset = _regular,
+  });
+
+  // A TV can present the same short logical canvas at very different
+  // output resolutions. Use logical height and honour the viewer's text scale.
+  factory Roles.forViewport(BuildContext context, {required bool tv}) {
+    if (!tv) return const Roles(tv: false);
+    final size = MediaQuery.sizeOf(context);
+    if (size.aspectRatio < _widescreen || size.height >= _largeTvHeight) {
+      return const Roles(tv: true);
+    }
+    // Give enlarged captions more room, up to the regular TV card width.
+    final scale = MediaQuery.textScalerOf(context).scale(_baseFont) / _baseFont;
+    return Roles(
+      tv: true,
+      compactTv: true,
+      posterWidth: (_compactPosterWidth * scale).clamp(
+        _compactPosterWidth,
+        _posterWidth,
+      ),
+    );
+  }
+
+  final bool compactTv;
+  double get browseInset => compactTv ? _medium : panelInset;
+  double get railWidth => compactTv ? _jumbo : browse.rail;
+  double get groupShare => compactTv ? _compactGroupShare : browse.groupShare;
+  final double posterWidth;
+  TextStyle? pageTitle(TextTheme text) =>
+      compactTv ? text.titleLarge : text.headlineLarge;
+  TextStyle? sectionTitle(TextTheme text) =>
+      compactTv ? text.titleMedium : text.titleLarge;
+  TextStyle? navigationTitle(TextTheme text) =>
+      compactTv ? text.titleLarge : text.headlineSmall;
 
   final bool tv;
   final double panelInset;
@@ -118,7 +162,9 @@ class Roles extends ThemeExtension<Roles> {
     return (available + cardGap) / columns - cardGap;
   }
 
-  double guidePreviewWidth(double width) => width * _guidePreviewShare;
+  double guidePreviewWidth(double width) => compactTv
+      ? min(width * _compactPreviewShare, _compactPreviewLimit)
+      : width * _guidePreviewShare;
   int get summaryLines => _summaryLines;
   int guideRows(BuildContext context, BoxConstraints box) {
     final header =
@@ -143,7 +189,10 @@ class Roles extends ThemeExtension<Roles> {
   double get timelineInset => _unit;
   double get dialogLimit => _dialogLimit;
   double get pageMargin => tv ? _wide : _large;
-  double get target => tv ? _jumbo : _wide;
+  // Full-screen controls keep their normal TV safe area and wrap points.
+  EdgeInsets get contentInsets =>
+      compactTv ? const EdgeInsets.all(_large) : pageInsets;
+  double get target => tv && !compactTv ? _jumbo : _wide;
 
   // Fit short rails in grid steps. Tighten the gaps before scrolling,
   // but keep at least a desktop-sized hit target for every action.
@@ -155,9 +204,9 @@ class Roles extends ThemeExtension<Roles> {
     return (height: (units * _unit).clamp(_wide, target), gap: gap);
   }
 
-  double get sectionGap => _section;
+  double get sectionGap => compactTv ? _medium : _section;
   double get controlGap => _small;
-  double get cardGap => _regular;
+  double get cardGap => compactTv ? _medium : _regular;
   double get iconGap => _small;
   double get metadataGap => _unit;
   double get outline => _outline;
@@ -202,8 +251,12 @@ class Roles extends ThemeExtension<Roles> {
       : kThemeAnimationDuration;
 
   @override
-  Roles copyWith({double? panelInset}) =>
-      Roles(tv: tv, panelInset: panelInset ?? this.panelInset);
+  Roles copyWith({double? panelInset}) => Roles(
+    tv: tv,
+    compactTv: compactTv,
+    posterWidth: posterWidth,
+    panelInset: panelInset ?? this.panelInset,
+  );
 
   @override
   Roles lerp(Roles? other, double t) => other ?? this;
@@ -246,7 +299,6 @@ const browse = (
   groupRows: 32,
   groupEndAnchor: 1.0,
   choiceRows: 4,
-  posterWidth: 156.0,
   posterRatio: 2 / 3,
   posterCaption: 96.0,
   posterPixels: 320,
