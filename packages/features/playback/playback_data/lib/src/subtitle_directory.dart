@@ -84,6 +84,7 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
 
   /// The host must not replace this directory and discard a pending cleanup.
   bool get revocationPending => _revocationPending;
+  bool get isClosed => _closed;
 
   // Four confirmed files (at most 1 MiB), plus one pending selection.
   // A digest alone is insufficient. Check the item and video as well.

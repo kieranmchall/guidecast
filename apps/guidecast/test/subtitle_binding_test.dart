@@ -27,6 +27,7 @@ import 'package:vault_testing/vault_testing.dart';
 
 final class _ArchiveFailure implements LocalDatabase {
   Object? error;
+  void Function()? onRevoke;
   @override
   late final subtitleChoices = SubtitleChoices(
     read: (_) => null,
@@ -34,6 +35,7 @@ final class _ArchiveFailure implements LocalDatabase {
     archiveSample: () => null,
     revokeArchive: () {
       if (error case final failure?) throw failure;
+      onRevoke?.call();
     },
   );
   @override
@@ -41,6 +43,20 @@ final class _ArchiveFailure implements LocalDatabase {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       fail('Unexpected database call');
+}
+
+final class _CleanupFailure implements SubtitleArchive {
+  int attempts = 0;
+
+  @override
+  void clear() {
+    attempts++;
+    throw StateError('private-marker');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      fail('Unexpected archive access');
 }
 
 final class _Service implements SubtitleAuthenticator {
@@ -203,6 +219,43 @@ void main() {
     },
   );
 
+  for (final cleanup in [false, true]) {
+    test('relock with no service retries at shutdown, cleanup=$cleanup', () {
+      final temp = Directory.systemTemp.createTempSync('subtitle-relock-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final open = libraryOpener(temp);
+      final first = open();
+      _seed(first.database, DateTime.utc(2030));
+      final key = (item: ProgressKey.movie('1'), fingerprint: 'a' * 64);
+      final link = (nonce: 'b' * 64, proof: 'c' * 64);
+      first.database.subtitleChoices.save(
+        key,
+        SubtitleChoice.file(_digest, binding: link),
+      );
+      first.close();
+      final second = open();
+      final db = _ArchiveFailure()
+        ..onRevoke = second.database.subtitleChoices.revokeArchive
+        ..error = DatabaseFailure.busy;
+      final archive = _CleanupFailure();
+      final session = localSession(
+        db,
+        _Prepared(),
+        FakeVaultStore(),
+        archive: cleanup ? archive : null,
+      );
+      expect(session.revokeSubtitleAccess, throwsA(DatabaseFailure.busy));
+      expect(second.database.subtitleChoices.read(key)?.binding, link);
+      db.error = null;
+      session.close();
+      second.close();
+      final third = open();
+      addTearDown(third.close);
+      expect(third.database.subtitleChoices.read(key)?.binding, isNull);
+      expect(archive.attempts, cleanup ? 2 : 0);
+    });
+  }
+
   test('archive evicts the same slot as SQLite after reopening', () {
     final temp = Directory.systemTemp.createTempSync('archive-order-');
     addTearDown(() => temp.deleteSync(recursive: true));
@@ -335,12 +388,26 @@ void main() {
     );
     SessionSubtitleDirectory? open() =>
         session.openSubtitleDirectory(onDemand, () => DateTime.utc(2030));
-    expect(open(), isNotNull);
-    db.error = DatabaseFailure.busy;
-    expect(session.revokeSubtitleAccess, throwsA(DatabaseFailure.busy));
-    expect(open(), isNull);
-    db.error = null;
-    session.revokeSubtitleAccess();
+    void failedRelock({SessionSubtitleDirectory? closeBeforeRetry}) {
+      db.error = DatabaseFailure.busy;
+      expect(session.revokeSubtitleAccess, throwsA(DatabaseFailure.busy));
+      expect(open(), isNull);
+      if (closeBeforeRetry != null) {
+        closeBeforeRetry.close();
+        expect(closeBeforeRetry.revocationPending, isTrue);
+        expect(open(), isNull);
+      }
+      db.error = null;
+      session.revokeSubtitleAccess();
+    }
+
+    var revoked = 0;
+    db.onRevoke = () => revoked++;
+    failedRelock();
+    open()!.close();
+    failedRelock();
+    failedRelock(closeBeforeRetry: open()!);
+    expect(revoked, 3);
     expect(open(), isNotNull);
     session.subtitleAccountChanging(true);
     expect(open(), isNull);

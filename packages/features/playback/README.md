@@ -117,7 +117,9 @@ reads or new writes. Relock also revokes access when the current host
 has no subtitle service. If local revocation fails, the directory blocks
 reuse and retries revocation on relock, before a new search or at shutdown.
 An unsuccessful check prevents service dispatch (OS630–OS636). A healthy
-shutdown preserves approved restart files. The host refuses a replacement
+shutdown preserves approved restart files. Without a service, or after the
+directory closes, the host retains any pending revocation and retries before
+closing the library database. The host refuses a replacement
 directory during cleanup, account changes and shutdown. If both durable
 revocation and private file cleanup fail through process exit, the pending
 state cannot survive in memory. Missing or damaged files leave

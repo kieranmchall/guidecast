@@ -109,20 +109,33 @@ final class GuidecastSession {
   SessionSubtitleDirectory? _directory;
   PreparedSubtitleSource? _preparedSubtitles;
   bool _changingSubtitles = false, _retiredSubtitles = false;
+  bool _hostRevocationPending = false;
   Object _subtitleRevision = Object();
+
+  // A closed directory no longer accepts relock events. Preserve any
+  // outstanding revocation when the host takes responsibility again.
+  SessionSubtitleDirectory? _activeDirectory() {
+    final directory = _directory;
+    if (directory == null || !directory.isClosed) return directory;
+    if (directory.revocationPending) _hostRevocationPending = true;
+    _directory = null;
+    return null;
+  }
 
   SessionSubtitleDirectory? openSubtitleDirectory(
     XtreamOnDemandSession onDemand,
     DateTime Function() now,
   ) {
+    final directory = _activeDirectory();
     if (_changingSubtitles ||
         _retiredSubtitles ||
-        _directory?.revocationPending == true) {
+        _hostRevocationPending ||
+        directory?.revocationPending == true) {
       return null;
     }
     final search = subtitleSearch;
     if (search == null || subtitleAuthenticator == null) return null;
-    _directory?.close();
+    directory?.close();
     return _directory = SessionSubtitleDirectory(
       onDemand,
       now,
@@ -167,7 +180,7 @@ final class GuidecastSession {
       return;
     }
     try {
-      if (_directory case final directory?) {
+      if (_activeDirectory() case final directory?) {
         directory.accountChanging(true);
       } else {
         _revokeWithoutDirectory();
@@ -199,7 +212,7 @@ final class GuidecastSession {
 
   void revokeSubtitleAccess() {
     if (_retiredSubtitles) return;
-    if (_directory case final directory?) {
+    if (_activeDirectory() case final directory?) {
       directory.revokeAccess();
     } else {
       _revokeWithoutDirectory();
@@ -209,7 +222,9 @@ final class GuidecastSession {
   // A previous launch may have approved reuse with a different configuration.
   void _revokeWithoutDirectory() {
     try {
+      _hostRevocationPending = true;
       database.subtitleChoices.revokeArchive();
+      _hostRevocationPending = false;
     } finally {
       try {
         _subtitleArchive?.clear();
@@ -222,10 +237,19 @@ final class GuidecastSession {
   void clearSubtitleArchive() => _subtitleArchive?.clear();
 
   void retirePreparedSubtitles() {
-    // Ordinary shutdown releases only the in-memory playback scope.
     _retiredSubtitles = true;
     _changingSubtitles = true;
-    _directory?.close();
+    final directory = _activeDirectory();
+    if (_hostRevocationPending) {
+      try {
+        _revokeWithoutDirectory();
+      } catch (_) {
+        // The caller saw the original failure. Continue closing the vault
+        // and database even if this final cleanup attempt also fails.
+      }
+    }
+    directory?.close();
+    if (directory?.revocationPending == true) _hostRevocationPending = true;
     _directory = null;
     _invalidatePrepared();
     _preparedSubtitles = null;
