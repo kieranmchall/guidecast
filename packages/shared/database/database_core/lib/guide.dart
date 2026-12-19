@@ -66,6 +66,10 @@ final class GuideWindow {
   final int limit;
 }
 
+/// A guide writer positively identified exhausted storage. Generic I/O
+/// errors remain DatabaseFailure.storage.
+enum GuideWriteFailure implements Exception { full }
+
 /// Stage an isolated snapshot. A failed batch invalidates the whole load.
 final class GuideLoad implements BatchLoad<GuideEntry> {
   @override

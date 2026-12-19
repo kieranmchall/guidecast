@@ -58,7 +58,11 @@ final class _BackgroundLoad<T> implements BatchLoad<T> {
     });
     _done = _write(path, kind, _replies.sendPort)
         .catchError((Object error) {
-          _error = error is DatabaseFailure ? error : DatabaseFailure.storage;
+          _error = switch (error) {
+            DatabaseFailure() => error,
+            GuideWriteFailure() => error,
+            _ => DatabaseFailure.storage,
+          };
         })
         .whenComplete(() {
           _replies.close();
@@ -73,7 +77,7 @@ final class _BackgroundLoad<T> implements BatchLoad<T> {
   late final Future<void> _done;
   SendPort? _port;
   Completer<void>? _ack;
-  DatabaseFailure? _error;
+  Exception? _error;
   bool _aborted = false;
   bool _committing = false;
 

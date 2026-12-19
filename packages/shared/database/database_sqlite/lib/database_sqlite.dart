@@ -21,7 +21,7 @@ LocalDatabase openLocalDatabase(String path) {
 }
 
 _SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
-  final db = _storage(
+  final db = (guide ? _guideStorage : _storage)(
     () => sqlite3.open(
       path,
       mode: writer ? OpenMode.readWrite : OpenMode.readWriteCreate,
@@ -54,8 +54,9 @@ _SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
       );
     }
     return _SqliteStore(db, path);
-  } catch (_) {
+  } catch (error) {
     db.close();
+    if (guide && error is SqliteException) throw _guideError(error);
     throw writer ? DatabaseFailure.storage : DatabaseFailure.migration;
   }
 }
@@ -363,6 +364,24 @@ ArtworkRejection? _rejection(Row row) => switch (row['artwork']) {
 };
 String? _reference(Row row) =>
     _rejection(row) == null ? row['artwork'] as String? : null;
+
+Exception _guideError(SqliteException error) => switch (error.resultCode) {
+  SqlError.SQLITE_FULL => GuideWriteFailure.full,
+  SqlError.SQLITE_BUSY || SqlError.SQLITE_LOCKED => DatabaseFailure.busy,
+  _ => DatabaseFailure.storage,
+};
+
+T _guideStorage<T>(T Function() operation) {
+  try {
+    return operation();
+  } on SqliteException catch (error) {
+    throw _guideError(error);
+  } on DatabaseFailure {
+    rethrow;
+  } catch (_) {
+    throw DatabaseFailure.storage;
+  }
+}
 
 T _storage<T>(T Function() operation) {
   try {
@@ -888,7 +907,7 @@ final class _SqliteStore implements LocalDatabase {
       _db.execute('DELETE FROM staging_entries');
     }
 
-    _storage(() {
+    _guideStorage(() {
       _db.execute(
         'CREATE TEMP TABLE IF NOT EXISTS staging_stations(channel TEXT PRIMARY KEY,occurrences INTEGER,label TEXT)',
       );
@@ -898,7 +917,7 @@ final class _SqliteStore implements LocalDatabase {
       clear();
     });
     final tx = GuideLoad(
-      (batch) => _storage(() {
+      (batch) => _guideStorage(() {
         final station = _db.prepare(
           'INSERT INTO staging_stations VALUES(?,1,?) ON CONFLICT(channel) DO UPDATE SET occurrences=occurrences+1',
         );
@@ -926,7 +945,7 @@ final class _SqliteStore implements LocalDatabase {
         }
       }),
       (time) {
-        _storage(
+        _guideStorage(
           () => _atomic(_db, () {
             _db.execute('DELETE FROM guide_stations WHERE source=?', [key]);
             _db.execute('DELETE FROM guide_entries WHERE source=?', [key]);
@@ -951,7 +970,7 @@ final class _SqliteStore implements LocalDatabase {
       },
       () {
         _guide = null;
-        _storage(clear);
+        _guideStorage(clear);
       },
     );
     _guide = tx;

@@ -117,7 +117,8 @@ class _Call implements NetworkCall {
   }
 
   bool _retry(NetworkRequest request) {
-    if (!request.safe || _retries >= limits.maxRetries) return false;
+    if (!request.allowRetries || !request.safe || _retries >= limits.maxRetries)
+      return false;
     _stopHop();
     _backoff = Timer(limits.delayFor(_retries++), () => _attempt(request));
     return true;
@@ -180,6 +181,7 @@ class _Call implements NetworkCall {
           NetworkRequest(
             target,
             method: request.method,
+            allowRetries: request.allowRetries,
             headers: request.headers,
           ),
         );

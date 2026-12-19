@@ -26,6 +26,8 @@ final class LocalSchedule implements ScheduleSource {
   final _cache = <String, Uint8List?>{};
   final _pending = <String, Completer<NetworkRequest?>>{};
   bool _reading = false;
+  @override
+  GuideFailure? readFailure;
   static const _maxBytes = 256 * 1024;
   @override
   Stream<void> get changes => _db.changes.map<void>((event) {
@@ -53,6 +55,7 @@ final class LocalSchedule implements ScheduleSource {
     DateTime until,
   ) {
     try {
+      readFailure = null;
       final id = onlyChannel;
       final rows = id == null
           ? _db.listings(
@@ -93,7 +96,8 @@ final class LocalSchedule implements ScheduleSource {
         List<Programme> shows;
         try {
           shows = _guide.read(row.id, from, until);
-        } on GuideFailure {
+        } on GuideFailure catch (error) {
+          readFailure ??= error;
           shows = const [];
         }
         // The ordinary window is capped. Dense feeds can fill it with
@@ -127,8 +131,8 @@ final class LocalSchedule implements ScheduleSource {
         ));
       }
       return List.unmodifiable(channels);
-    } on DatabaseFailure {
-      throw GuideFailure.storage;
+    } catch (error) {
+      throw _readError(error);
     }
   }
 

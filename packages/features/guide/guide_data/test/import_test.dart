@@ -17,6 +17,25 @@ const row =
 const feed =
     '<?xml version="1.0"?><!DOCTYPE tv SYSTEM "xmltv.dtd"><tv><channel id="a"/>$row</tv>';
 
+final class _BrokenWriter implements LocalDatabase, BatchLoad<GuideEntry> {
+  _BrokenWriter(this.error, {required this.commit});
+  final Object error;
+  final bool commit;
+  @override
+  BatchLoad<GuideEntry> beginGuideLoad(GuideSource source) => this;
+  @override
+  Future<void> add(List<GuideEntry> rows) async {
+    if (!commit) throw error;
+  }
+
+  @override
+  Future<void> finish({DateTime? success}) async => throw error;
+  @override
+  void rollback() {}
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw error;
+}
+
 void main() {
   final start = DateTime.utc(2026, 10, 25, 0, 30);
   final end = start.add(const Duration(hours: 1));
@@ -29,6 +48,7 @@ void main() {
       ..stage([
         ListingRow('1', 'News', guideId: 'a'),
         ListingRow('2', 'Not found', guideId: 'A'),
+        ListingRow('3', 'Unmapped'),
       ])
       ..commit();
     vault = FakeVaultStore().open(VaultAccount.generate());
@@ -56,6 +76,165 @@ void main() {
     );
     addTearDown(network.close);
     return ProviderGuide(db, network, vault, now: () => start);
+  }
+
+  ProviderGuide failing(
+    FakeNetworkTransport transport, {
+    LocalDatabase? database,
+  }) {
+    final network = ScopedNetworkClient(
+      transport,
+      OriginPolicy(),
+      NetworkLimits(),
+    );
+    addTearDown(network.close);
+    return ProviderGuide(database ?? db, network, vault, now: () => start);
+  }
+
+  test('actual unmapped channel has no warning and no network traffic', () {
+    final transport = FakeNetworkTransport(
+      (_, _) => throw StateError('unexpected'),
+    );
+    final guide = failing(transport);
+    expect(guide.read('3', start, end), isEmpty);
+    expect(transport.requests, 0);
+  });
+
+  test(
+    'overlapping refresh callers share the publication and result',
+    () async {
+      final transport = FakeNetworkTransport(
+        (_, _) => NetworkResponse(
+          200,
+          NetworkHeaders({}),
+          Stream.value(utf8.encode(feed)),
+        ),
+      );
+      final guide = failing(transport);
+      await Future.wait([guide.refresh(), guide.refresh()]);
+      expect(transport.requests, 1);
+      expect(guide.lastSuccess, start);
+    },
+  );
+
+  test('a simultaneous extra guide load is busy before any request', () async {
+    final transport = FakeNetworkTransport(
+      (_, _) => throw StateError('unexpected'),
+    );
+    final guide = failing(transport);
+    final other = db.beginGuide(GuideSource.extra);
+    await expectLater(guide.refresh(), throwsA(GuideFailure.stageBusy));
+    expect(transport.requests, 0);
+    other.rollback();
+  });
+
+  for (final (cause, staging, commit) in [
+    (DatabaseFailure.busy, GuideFailure.stageBusy, GuideFailure.commitBusy),
+    (GuideWriteFailure.full, GuideFailure.stageFull, GuideFailure.commitFull),
+    (DatabaseFailure.storage, GuideFailure.stage, GuideFailure.commit),
+    (
+      StateError('https://marker.invalid/private?token=secret'),
+      GuideFailure.stage,
+      GuideFailure.commit,
+    ),
+  ]) {
+    test(
+      'writer distinguishes preparation and commit for ${cause.runtimeType} $staging',
+      () async {
+        for (final atCommit in [true, false]) {
+          final guide = failing(
+            FakeNetworkTransport(
+              (_, _) => NetworkResponse(
+                200,
+                NetworkHeaders({}),
+                Stream.value(utf8.encode(feed)),
+              ),
+            ),
+            database: _BrokenWriter(cause, commit: atCommit),
+          );
+          await expectLater(
+            guide.refresh(),
+            throwsA(atCommit ? commit : staging),
+          );
+          expect(
+            () => guide.lastSuccess,
+            throwsA(
+              cause == DatabaseFailure.busy
+                  ? GuideFailure.readBusy
+                  : GuideFailure.read,
+            ),
+          );
+        }
+      },
+    );
+  }
+
+  for (final (status, error) in [
+    (401, GuideFailure.denied),
+    (403, GuideFailure.denied),
+    (408, GuideFailure.timeout),
+    (404, GuideFailure.response),
+    (503, GuideFailure.outage),
+    (429, GuideFailure.limited),
+  ]) {
+    test('$status reaches guide without nested transport retries', () async {
+      final transport = FakeNetworkTransport(
+        (_, _) =>
+            NetworkResponse(status, NetworkHeaders({}), const Stream.empty()),
+      );
+      await expectLater(failing(transport).refresh(), throwsA(error));
+      expect(transport.requests, 1);
+    });
+  }
+
+  for (final (error, expected) in [
+    (NetworkFailure.timeout, GuideFailure.timeout),
+    (NetworkFailure.refused, GuideFailure.refused),
+    (NetworkFailure.tls, GuideFailure.tls),
+    (NetworkFailure.cancelled, GuideFailure.cancelled),
+    (NetworkFailure.interrupted, GuideFailure.interrupted),
+    (NetworkFailure.invalidResponse, GuideFailure.response),
+  ]) {
+    test('$error maps without redispatch or credential diagnostics', () async {
+      final transport = FakeNetworkTransport((_, _) => throw error);
+      await expectLater(failing(transport).refresh(), throwsA(expected));
+      expect(transport.requests, 1);
+    });
+  }
+
+  for (final value in ['3600', HttpDate.format(end)]) {
+    test(
+      'Retry-After survives a checked redirect and reaches the scheduler ($value)',
+      () async {
+        final transport = FakeNetworkTransport((request, count) {
+          expect(request.allowRetries, isFalse);
+          return count == 1
+              ? NetworkResponse(
+                  302,
+                  NetworkHeaders({
+                    'Location': ['/next'],
+                  }),
+                  const Stream.empty(),
+                )
+              : NetworkResponse(
+                  503,
+                  NetworkHeaders({
+                    'Retry-After': [value],
+                  }),
+                  const Stream.empty(),
+                );
+        });
+        await expectLater(
+          failing(transport).refresh(),
+          throwsA(
+            isA<GuideRetryAfter>()
+                .having((v) => v.failure, 'cause', GuideFailure.outage)
+                .having((v) => v.until, 'minimum', end),
+          ),
+        );
+        expect(transport.requests, 2);
+      },
+    );
   }
 
   for (final text in [
@@ -231,7 +410,14 @@ void main() {
         feed.replaceFirst('</title>', '</other>'),
       ]) {
         final next = xml(broken);
-        await expectLater(next.refresh(), throwsA(GuideFailure.invalid));
+        await expectLater(
+          next.refresh(),
+          throwsA(
+            broken.contains('20260230')
+                ? GuideFailure.timestamp
+                : GuideFailure.invalid,
+          ),
+        );
         expect(next.read('1', start, end).single.title, 'Été & Fall');
         expect(next.lastSuccess, start);
       }

@@ -2,9 +2,42 @@ import 'dart:io';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('busy guide publication survives the writer isolate and preserves the previous snapshot', () async {
+    final dir = Directory.systemTemp.createTempSync('guidecast_busy_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final path = '${dir.path}/guide.sqlite';
+    final db = openLocalDatabase(path);
+    addTearDown(db.close);
+    final at = DateTime.utc(2027);
+    final end = at.add(const Duration(hours: 1));
+    const source = GuideSource.provider;
+    db.beginSection(LibraryKind.live)
+      ..stage([ListingRow('1', 'One', guideId: 's')])
+      ..commit();
+    Future<void> publish(String title, DateTime time) async {
+      final load = db.beginGuideLoad(source);
+      await load.add([GuideStation('s'), GuideInterval('s', at, end, title)]);
+      await load.finish(success: time);
+    }
+
+    await publish('First', at);
+    final locker = sqlite3.open(path);
+    addTearDown(locker.close);
+    locker.execute('BEGIN IMMEDIATE');
+    await expectLater(publish('Next', end), throwsA(DatabaseFailure.busy));
+    final window = GuideWindow(source, 's', at, end);
+    expect(db.programmes(window).single.title, 'First');
+    expect(db.guideSuccess(source), at);
+    locker.execute('ROLLBACK');
+    await publish('Next', end);
+    expect(db.programmes(window).single.title, 'Next');
+    expect(db.guideSuccess(source), end);
+  });
+
   test(
     'prepared guide reads always apply current grants and publications',
     () async {

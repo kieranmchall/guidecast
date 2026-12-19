@@ -1,11 +1,68 @@
 import 'dart:typed_data';
 
+/// Stable provider guide diagnostics. No payload, identifiers or free text.
 enum GuideFailure implements Exception {
-  unavailable,
-  denied,
-  invalid,
-  storage,
-  cancelled,
+  commitFull('GD101'),
+  commitBusy('GD102', transient: true),
+  read('GD103'),
+  timeout('GD104', transient: true),
+  denied('GD105'),
+  invalid('GD106'),
+  stageFull('GD107'),
+  stageBusy('GD108', transient: true),
+  stage('GD109'),
+  commit('GD110'),
+  unavailable('GD111', transient: true),
+  outage('GD112', transient: true),
+  limited('GD113', transient: true),
+  interrupted('GD114', transient: true),
+  refused('GD115'),
+  tls('GD116'),
+  response('GD117'),
+  download('GD118'),
+  parsing('GD119'),
+  timestamp('GD120'),
+  limit('GD121'),
+  credentials('GD122'),
+  cancelled('GD123'),
+  refresh('GD124'),
+  readBusy('GD125'),
+  readInvalid('GD126'),
+  loginMissing('GD127'),
+  loginDenied('GD128'),
+  loginInvalid('GD129'),
+  loginCleanup('GD130'),
+  loginUnavailable('GD131'),
+  storage('GD132'),
+  stageInvalid('GD133'),
+  readClosed('GD134'),
+  stageClosed('GD135'),
+  commitClosed('GD136'),
+  serviceClosed('GD137');
+
+  const GuideFailure(this.code, {this.transient = false});
+  final String code;
+  final bool transient;
+
+  bool get blocked => switch (this) {
+    denied ||
+    refused ||
+    tls ||
+    cancelled ||
+    serviceClosed ||
+    loginDenied ||
+    loginMissing ||
+    loginInvalid ||
+    loginCleanup => true,
+    _ => false,
+  };
+}
+
+/// A parsed server minimum. Never carry the original response header.
+final class GuideRetryAfter implements Exception {
+  const GuideRetryAfter(this.failure, this.until);
+  final GuideFailure failure;
+  final DateTime until;
 }
 
 final class Programme {
@@ -90,6 +147,8 @@ typedef GuideChannel = ({
 });
 
 abstract interface class ScheduleSource {
+  /// A failed programme read can coexist with visible, tunable channels.
+  GuideFailure? get readFailure;
   bool hasEarlier(String id, DateTime before);
   Stream<void> get changes;
   List<GuideChannel> readWindow(

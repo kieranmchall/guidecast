@@ -37,12 +37,12 @@ final class _Badge extends _Intent {
 typedef _GridState = ({
   ScheduleView? view,
   Map<String, Uint8List?> logos,
-  bool failed,
+  GuideFailure? failure,
 });
 
 final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
   _ScheduleBloc(this._window, this._activate)
-    : super((view: null, logos: const {}, failed: false)) {
+    : super((view: null, logos: const {}, failure: null)) {
     on<_Intent>(
       _handle,
       transformer: (events, mapper) => events.asyncExpand(mapper),
@@ -114,7 +114,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
       emit((
         view: previous,
         logos: Map.unmodifiable({...state.logos, event.id: event.bytes}),
-        failed: false,
+        failure: state.failure,
       ));
       return;
     }
@@ -144,7 +144,11 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
           unawaited(_logo(id, request));
         }
       }
-      emit((view: view, logos: Map.unmodifiable(logos), failed: false));
+      emit((
+        view: view,
+        logos: Map.unmodifiable(logos),
+        failure: _window.source.readFailure,
+      ));
       // Clicking an unfocused current cell is already a tune request.
       // Revalidate the displayed interval after reading the new selection.
       if (event case _Point(:final id, liveSlot: final slot?)) {
@@ -169,8 +173,8 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
         // into playback. Also account for movement queued before activation.
         _activate(view, event.watch && previous.live && view.live);
       }
-    } on GuideFailure {
-      emit((view: null, logos: const {}, failed: true));
+    } on GuideFailure catch (error) {
+      emit((view: null, logos: const {}, failure: _readFailure(error)));
     }
   }
 
@@ -233,7 +237,7 @@ class ScheduleBrowser extends StatefulWidget {
   final Widget Function(String id, String title, {required bool compact})?
   favourite;
   final ScheduleNavigation navigation;
-  final String? notice;
+  final GuideNotice? notice;
   final void Function(String id, String label) onTune;
   @override
   State<ScheduleBrowser> createState() => _BrowserState();
@@ -415,6 +419,14 @@ class _BrowserState extends State<ScheduleBrowser> {
             view.channels.any((row) => !widget.allowed(row.id))) {
           return const GcStatus(message: 'Updating visible channels…');
         }
+        final notice =
+            widget.notice ??
+            (state.failure == null
+                ? null
+                : (
+                    text: _explain(_readFailure(state.failure!)),
+                    retry: () => bloc._send(_Refresh()),
+                  ));
         if (current == null) {
           // The final favourite may disappear behind the theatre. Keep
           // the real preview, Back shortcut and focus target without
@@ -432,6 +444,8 @@ class _BrowserState extends State<ScheduleBrowser> {
               end: view.until,
               now: view.now,
               description: 'No channels in this group.',
+              notice: notice?.text,
+              retryGuide: notice?.retry,
               preview: widget.preview,
               openPreview: (
                 key: ValueKey(action.generation),
@@ -464,11 +478,9 @@ class _BrowserState extends State<ScheduleBrowser> {
           }
           return GcSectionsList(
             children: [
-              if (state.failed)
-                const GcStatus(
-                  message: 'Guide unavailable. Check local storage.',
-                ),
-              if (widget.notice case final text?) GcStatus(message: text),
+              if (notice != null) GcStatus(message: notice.text),
+              if (notice?.retry case final retry?)
+                GcButton(label: 'Retry guide', onPressed: retry),
             ],
           );
         }
@@ -536,7 +548,8 @@ class _BrowserState extends State<ScheduleBrowser> {
           now: data.now,
           description: description,
           synopsis: data.selected?.show?.description,
-          notice: widget.notice,
+          notice: notice?.text,
+          retryGuide: notice?.retry,
           preview: widget.preview,
           openPreview: previewAction == null
               ? null
