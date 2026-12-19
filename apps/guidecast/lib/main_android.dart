@@ -12,10 +12,14 @@ import 'main.dart' show GuidecastRoot;
 
 Future<void> main() async => runApp(await androidTvApp());
 
-Future<GcApp> androidTvApp() async {
+Future<GcApp> androidTvApp({
+  Future<Directory> Function() applicationDirectory =
+      androidApplicationDirectory,
+  CredentialVault Function(VaultAccount) openVault = openAndroidVault,
+}) async {
   try {
-    final home = await androidApplicationDirectory();
-    final host = AccountHost(home, openVault: openAndroidVault);
+    final home = await applicationDirectory();
+    final host = AccountHost(home, openVault: openVault);
     return GcApp(
       tv: true,
       home: GuidecastRoot(
@@ -29,7 +33,7 @@ Future<GcApp> androidTvApp() async {
           host.activePolicy,
           account: host.account,
           databasePath: '${home.path}/${host.libraryId}.sqlite',
-          openVault: openAndroidVault,
+          openVault: openVault,
           createPlayer: (_) => _SetupPlayer(),
         ),
       ),

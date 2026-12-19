@@ -6,9 +6,14 @@ import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:guidecast/account.dart';
+import 'package:guidecast/main.dart' show GuidecastRoot;
+import 'package:guidecast/main_android.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_dio/network_dio.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:protection_application/protection_application.dart';
+import 'package:protection_data/protection_data.dart';
+import 'package:protection_domain/protection_domain.dart';
 import 'package:test/test.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
@@ -71,7 +76,7 @@ void androidContracts(
     databaseContract(() => open('library'));
 
     test(
-      'consented login and library survive offline host replacement',
+      'offline TV reopen preserves consent, preferences and PIN restrictions',
       () async {
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() => server.close(force: true));
@@ -102,21 +107,133 @@ void androidContracts(
         );
         final scope = account.libraryId;
         final library = open(scope);
-        final key = LibraryKey(LibraryKind.movies, '1');
-        library.beginSection(LibraryKind.movies)
-          ..stage([ListingRow('1', 'Synthetic')])
+        const movies = LibraryKind.movies;
+        const group = (family: Family.movies, id: 'private');
+        const item = (family: Family.movies, id: '1');
+        const unlock = (action: Action.unlock, group: group);
+        const position = Duration(minutes: 7);
+        final movie = ProgressKey.movie(item.id);
+        final restricted = LibraryKey(movies, group.id);
+        library.beginSection(movies)
+          ..stage([
+            GroupRow('public', 'Public'),
+            GroupRow(group.id, 'Protected'),
+            ListingRow(item.id, 'Shared movie', groups: ['public', group.id]),
+            ListingRow('2', 'Public movie', groups: ['public']),
+          ])
           ..commit();
-        library.save(key, enabled: true);
+        library.changeGroup(restricted, GroupChange.up);
+        library.changeGroup(restricted, GroupChange.hide);
+        library.save(movie.listing, enabled: true);
+        final writer = library.progress.begin(movie);
+        expect(
+          writer.save(WatchProgress.resume(position, DateTime.utc(2026))),
+          isTrue,
+        );
+        writer.close();
+        final vault = openVault(account.account);
+        addTearDown(vault.close);
+        final policy = ManageProtection(
+          SecureProtection(library, vault),
+          stop: () {},
+        );
+        const pin = '0472';
+        expect(
+          await policy.submit(
+            (action: Action.setPin, group: null),
+            next: pin,
+            confirmation: pin,
+          ),
+          Decision.accepted,
+        );
+        expect(
+          await policy.submit((
+            action: Action.protect,
+            group: group,
+          ), current: pin),
+          Decision.accepted,
+        );
+        expect(
+          await policy.submit(unlock, current: '1234'),
+          Decision.incorrect,
+        );
+        policy.close();
+        vault.close();
         library.close();
         account.close();
         await server.close(force: true);
-        final fresh = AccountHost(home, openVault: openVault);
-        addTearDown(fresh.close);
+
+        // Reopen through the shipped TV session factory. A new empty SQLite
+        // file or a lost library handle must never count as a successful lock.
+        final app = await androidTvApp(
+          applicationDirectory: () async => home,
+          openVault: openVault,
+        );
+        final fresh = app.home as GuidecastRoot;
+        addTearDown(fresh.onClose);
         expect(await fresh.signIn.restore(), isA<SignedIn>());
-        expect(fresh.libraryId == scope, isTrue);
-        expect(open(fresh.libraryId).isSaved(key), isTrue);
+        final session = fresh.openSession!();
+        addTearDown(session.close);
+        expect(
+          (await session.vault.read(VaultKey.login)).library?.id == scope,
+          isTrue,
+        );
+        expect(session.origins.allows(Uri.parse(origin)), isTrue);
+        expect(
+          session.origins.allows(Uri.parse('http://unapproved.invalid')),
+          isFalse,
+        );
+        final db = session.database;
+        final restored = ManageProtection(
+          SecureProtection(db, session.vault),
+          stop: () {},
+        );
+        addTearDown(restored.close);
+        expect(await restored.configured(), isTrue);
+        expect(db.pinAttempts.failures, 1);
+        expect(db.count(movies), 2);
+        expect(db.isSaved(movie.listing), isTrue);
+        final groups = db.groups(LibraryPage(movies, includeHidden: true));
+        expect(groups.map((g) => g.id), [group.id, 'public']);
+        expect(groups.first.hidden, isTrue);
+        final favourites = LibraryPage(movies, group: LibraryPage.favourites);
+        void expectLocked() {
+          expect(restored.access(group), Access.locked);
+          expect(restored.mayOpen(item, const []), isFalse);
+          expect(
+            db.listings(LibraryPage(movies, group: 'public')).single.id,
+            '2',
+          );
+          expect(db.listings(favourites), isEmpty);
+          expect(db.progress.read(movie), isNull);
+          expect(db.search.listing(movie.listing), isNull);
+        }
+
+        expectLocked();
+        expect(
+          await restored.submit(unlock, current: '1234'),
+          Decision.incorrect,
+        );
+        expect(db.pinAttempts.failures, 2);
+        expectLocked();
+        expect(await restored.submit(unlock, current: pin), Decision.accepted);
+        expect(db.pinAttempts.failures, 0);
+        expect(restored.mayOpen(item, const []), isTrue);
+        expect(db.listings(favourites).single.id, item.id);
+        expect(db.progress.read(movie)?.position, position);
+        expect(db.search.listing(movie.listing)?.title, 'Shared movie');
+        restored.relock();
+        expectLocked();
+        await session.vault.delete(VaultKey.verifier);
+        await expectLater(restored.configured(), throwsA(PinCause.missing));
+        expect(
+          await restored.submit(unlock, current: pin),
+          Decision.unavailable,
+        );
+        expectLocked();
         expect(calls, 1);
       },
+      timeout: const Timeout(Duration(minutes: 3)),
     );
   });
 }

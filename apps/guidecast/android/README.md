@@ -42,15 +42,24 @@ After the usual locked workspace bootstrap, run these from the repository root.
 
 ```sh
 python3 apps/guidecast/android/check.py
-(cd apps/guidecast && flutter test --no-pub test/android_contracts_test.dart test/android_storage_test.dart)
+(cd apps/guidecast && flutter test --no-pub test/android_contracts_test.dart test/android_storage_test.dart test/android_reset_test.dart)
 ```
 
 The Java checks use disposable JVM keys with the production encrypted file
 store. They cover denial, missing keys, tampering, interrupted replacement
 and repeated reset. The Flutter checks simulate the channel, text input and
-remote. They exercise the shared vault, network and file-backed SQLite suites,
-including a loopback sign-in followed by an offline reopen with a saved item.
-The SDK integration test dependency is development-only.
+remote. They exercise the shared vault, network and file-backed SQLite suites.
+After a consented loopback sign-in, the tests stop the server and reopen the
+TV host against the same files. They verify group order, hidden preferences,
+PIN attempts, a favourite and watch progress. A movie in both a public and
+a protected group stays inaccessible until unlocked, including through
+search and favourites. A missing verifier keeps protection in force.
+
+The reset test reopens a library with a pending reset, interrupts the first
+vault clear and uses Select to retry. It checks for a clean setup on relaunch
+and republishes the same IDs to detect stale preferences or history.
+These checks use one app revision. Installation of a signed update remains
+a separate device check. The SDK integration test dependency is development-only.
 
 ## Unsigned build
 
@@ -133,16 +142,22 @@ test signing setup. The unsigned build helper cannot perform these steps.
 1. Run the Flutter integration target
    `apps/guidecast/integration_test/android_contracts_test.dart` on each device
    using the lab's signed test harness. This binds the same three suites to
-   Android Keystore, SQLite and loopback networking. Confirm ciphertext
+   Android Keystore, SQLite and loopback networking. It also runs the offline
+   reopen and reset scenarios in isolated directories. Confirm ciphertext
    placement, interrupted cleanup and retry. Check an actual Keystore denial
    separately and verify that restoration stays blocked.
 2. Install a trusted build on an empty profile. Launch from TV Home using a
    basic remote. Enter synthetic details through the system keyboard. Close
    and reopen the keyboard, decline an insecure origin and confirm zero
-   requests, then sign in against the controlled fixture and save an item.
+   requests, then sign in against the controlled fixture. Save a movie,
+   change the group order, hide a group and protect the movie's group.
+   Use a disposable fixture with seeded progress for the history check
+   because this setup build has no playback binding.
 3. Stop the app, disconnect the fixture, reopen and confirm the local library.
    Update in place with the next build using the same identity. Preserve app
-   data during the update and verify the login, saved item and locks offline.
+   data during the update and verify the login, saved item, group order,
+   hidden preferences, progress and locks offline. Check a wrong PIN, a
+   correct PIN and relocking with the same protected favourite.
 4. Confirm cloud backup and device transfer exclude the installation. A fresh
    destination must open setup without the account, catalog or verifier.
    Exercise reset only on the disposable profile and verify a clean relaunch.

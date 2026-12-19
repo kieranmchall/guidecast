@@ -6,30 +6,10 @@ import 'package:vault_core/vault_core.dart';
 import 'package:vault_platform/vault_platform.dart';
 
 import 'android_contracts.dart';
+import 'android_test_store.dart';
 
 void main() {
-  final store = <(String, String), Uint8List>{};
-  CredentialVault open(VaultAccount account) => createAndroidVault(account, (
-    action,
-    id,
-    slot,
-    value,
-  ) async {
-    final key = (id, slot);
-    switch (action) {
-      case 'read':
-        return Uint8List.fromList(store[key] ?? (throw VaultFailure.missing));
-      case 'replace':
-        store[key] = Uint8List.fromList(value!);
-      case 'delete':
-        store.remove(key);
-      case 'clear':
-        store.removeWhere((entry, _) => entry.$1 == id);
-      default:
-        throw VaultFailure.failed;
-    }
-    return Uint8List(0);
-  });
+  final open = AndroidTestStore().open;
 
   androidContracts(() async => Directory.systemTemp, open);
 
