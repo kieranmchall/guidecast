@@ -897,6 +897,14 @@ void main() {
         );
         await tester.pumpAndSettle();
         for (final entry in {
+          OnDemandPhase.focusDenied:
+              'Audio focus denied. Stop other audio and retry. (FOCUS-DENIED)',
+          OnDemandPhase.focusService: 'Audio service unavailable. Restart the TV and try again. (FOCUS-SERVICE)',
+          OnDemandPhase.focusNative: 'The TV could not request audio focus. Restart Guidecast and retry. (FOCUS-NATIVE)',
+          OnDemandPhase.focusChannel: 'Guidecast could not reach the audio service. Reopen the app and retry. (FOCUS-CHANNEL)',
+          OnDemandPhase.focusReply: 'Audio focus could not be confirmed. Reopen the app and retry. (FOCUS-REPLY)',
+          OnDemandPhase.focusTimeout:
+              'Audio focus timed out. Wait a moment and retry. (FOCUS-TIMEOUT)',
           OnDemandPhase.redirectBlocked: 'Playback blocked by security policy.',
           OnDemandPhase.rejected: 'Provider login rejected.',
           OnDemandPhase.refused: 'Server refused playback.',
@@ -925,7 +933,12 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(find.text(entry.value), findsOneWidget);
-          final recoverable = entry.key == OnDemandPhase.videoDraw;
+          if (entry.key.audioFocusProblem == AudioFocusProblem.channel) {
+            await _capture(tester, '${platform}-focus-channel');
+          }
+          final recoverable =
+              entry.key.audioFocusProblem != null ||
+              entry.key == OnDemandPhase.videoDraw;
           expect(
             find.text('Retry'),
             recoverable ? findsOneWidget : findsNothing,

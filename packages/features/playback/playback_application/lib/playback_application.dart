@@ -111,6 +111,9 @@ final class PlaybackSession {
   LiveStatus _status = LiveStatus.idle;
   LiveStatus get status => _status;
   LiveChannel? _channel;
+  AudioFocusProblem? _audioFocusProblem;
+  AudioFocusProblem? get audioFocusProblem =>
+      _status == LiveStatus.failed ? _audioFocusProblem : null;
   VideoProblem? _videoProblem;
   VideoProblem? get videoProblem =>
       _status == LiveStatus.failed ? _videoProblem : null;
@@ -200,6 +203,7 @@ final class PlaybackSession {
   void tune(LiveChannel channel) {
     if (_states.isClosed) return;
     _release();
+    _audioFocusProblem = null;
     _videoProblem = null;
     _restriction = null;
     _issues.clear();
@@ -220,8 +224,10 @@ final class PlaybackSession {
 
   void retry() {
     if (_status != LiveStatus.failed || _channel == null) return;
-    if (_videoProblem == null) return tune(_channel!);
-    // A display failure must not switch back to an already rejected format.
+    if (_videoProblem == null && _audioFocusProblem == null)
+      return tune(_channel!);
+    // Output setup cannot make an already rejected format playable.
+    _audioFocusProblem = null;
     _videoProblem = null;
     _publish(LiveStatus.loading);
     _start();
@@ -271,6 +277,11 @@ final class PlaybackSession {
             _finish(LiveStatus.blocked);
           }
         case LiveEvent.failed:
+          if (_transport case AudioFocusFailureSource(
+            :final audioFocusProblem,
+          )) {
+            _audioFocusProblem = audioFocusProblem;
+          }
           if (_transport case VideoFailureSource(:final videoProblem)) {
             _videoProblem = videoProblem;
           }

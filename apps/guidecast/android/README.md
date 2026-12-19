@@ -71,8 +71,11 @@ state before subscribing. The design checks permit only this scheduler
 getter in that host file.
 
 The Android host takes media audio focus only after a source resolves and
-before loading it. A denied, missing or late grant cancels the selection.
-Permanent loss, transient loss and duck requests stop playback and cancel
+before loading it. A failed initial request stops before media loading. The
+viewer can retry manually. The message distinguishes a denial, missing audio
+service, native error, broken channel, invalid response and timeout. No native
+error details cross the bridge. After a grant, permanent loss, transient loss
+and duck requests stop playback and cancel
 live retries. A gain alone never reopens media. The shared player contract
 and lifecycle tests exercise this guard with a scripted engine. JVM checks
 cover ownership and stale callbacks. The setup build refuses playback before

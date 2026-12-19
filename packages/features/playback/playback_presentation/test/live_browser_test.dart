@@ -10,7 +10,10 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_presentation/playback_presentation.dart';
 
-final class _Feed implements LiveTransport, VideoFailureSource {
+final class _Feed
+    implements LiveTransport, VideoFailureSource, AudioFocusFailureSource {
+  @override
+  AudioFocusProblem? audioFocusProblem;
   @override
   VideoProblem? videoProblem;
   @override
@@ -474,6 +477,64 @@ void main() {
         expect(find.textContaining('VIDEO-DRAW'), findsNothing);
       },
     );
+    testWidgets('$platform audio focus failure requires an explicit retry', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      final feed = _Feed();
+      final session = PlaybackSession(feed);
+      addTearDown(session.dispose);
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: LiveBrowser(
+            session: session,
+            surface: (_) => const GcStatus(message: 'Test signal'),
+            channels: (play, preview) => GcButton(
+              label: 'Channel',
+              onPressed: () => play('41', 'Channel'),
+            ),
+            openSettings: () => fail('Unexpected account route'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Channel'));
+      feed.audioFocusProblem = AudioFocusProblem.denied;
+      feed.current.add(LiveEvent.failed);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 20));
+      expect(feed.calls, ['41']);
+      expect(
+        find.text(
+          'Audio focus denied. Stop other audio and retry. (FOCUS-DENIED)',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Retry'), findsOneWidget);
+      expect(find.text('Exit playback'), findsOneWidget);
+      final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+      if (directory != null) {
+        final shot = captureImage(tester.element(find.byType(GcApp)));
+        await tester.runAsync(() async {
+          final image = await shot;
+          final bytes = await image.toByteData();
+          image.dispose();
+          await File('$directory/$platform-focus-denied.rgba')
+              .writeAsBytes(bytes!.buffer.asUint8List());
+        });
+      }
+      await tester.sendKeyEvent(
+        tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+      );
+      await tester.pumpAndSettle();
+      expect(feed.calls, ['41', '41']);
+      expect(find.textContaining('FOCUS-'), findsNothing);
+    });
     testWidgets(
       '$platform stop before the first full-screen frame restores the guide',
       (tester) async {

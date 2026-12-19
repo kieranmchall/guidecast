@@ -26,6 +26,23 @@ part 'media_controls.dart';
 String _displayError(VideoProblem problem) =>
     'Video output failed (${problem.code}). Retry playback or exit.';
 
+String _focusGuidance(AudioFocusProblem problem) => switch (problem) {
+  AudioFocusProblem.denied => 'Audio focus denied. Stop other audio and retry.',
+  AudioFocusProblem.service =>
+    'Audio service unavailable. Restart the TV and try again.',
+  AudioFocusProblem.native =>
+    'The TV could not request audio focus. Restart Guidecast and retry.',
+  AudioFocusProblem.channel =>
+    'Guidecast could not reach the audio service. Reopen the app and retry.',
+  AudioFocusProblem.reply =>
+    'Audio focus could not be confirmed. Reopen the app and retry.',
+  AudioFocusProblem.timeout =>
+    'Audio focus timed out. Wait a moment and retry.',
+};
+
+String _focusMessage(AudioFocusProblem problem) =>
+    '${_focusGuidance(problem)} (${problem.code})';
+
 sealed class _PlayerCommand {}
 
 enum _Control implements _PlayerCommand { play, advance, startOver }
@@ -334,7 +351,10 @@ Future<void> showOnDemand(
           final problem = progress.resumeFailure;
           final kind = item.episode == null ? 'movie' : 'episode';
           final videoProblem = phase.videoProblem;
-          final message = videoProblem != null
+          final focusProblem = phase.audioFocusProblem;
+          final message = focusProblem != null
+              ? _focusMessage(focusProblem)
+              : videoProblem != null
               ? _displayError(videoProblem)
               : switch (phase) {
                   OnDemandPhase.loading => 'Opening $kind…',
@@ -378,6 +398,7 @@ Future<void> showOnDemand(
             controls: (primary) => [
               if (phase == OnDemandPhase.failed ||
                   phase == OnDemandPhase.ended ||
+                  focusProblem != null ||
                   videoProblem != null ||
                   problem != null)
                 GcButton(
@@ -704,6 +725,8 @@ class _BrowserState extends State<LiveBrowser> {
                   'The streaming server is limiting requests. Try again later.',
                 LiveStatus.blocked =>
                   'Stream refused. Check your server settings.',
+                LiveStatus.failed when session.audioFocusProblem != null =>
+                  _focusMessage(session.audioFocusProblem!),
                 LiveStatus.failed =>
                   session.videoProblem != null
                       ? _displayError(session.videoProblem!)

@@ -7,21 +7,21 @@ void main() {
   test(
     'replacing a pending focus request abandons only the old token',
     () async {
-      final old = Completer<bool>();
+      final old = Completer<AudioFocusDecision>();
       final abandoned = <int>[];
       final first = AudioFocusLease(
         acquire: (_) => old.future,
         abandon: abandoned.add,
       );
       first.release();
-      expect(await first.granted, isFalse);
+      expect(await first.decision, AudioFocusDecision.cancelled);
       final next = AudioFocusLease(
-        acquire: (_) async => true,
+        acquire: (_) async => AudioFocusDecision.granted,
         abandon: abandoned.add,
       );
-      expect(await next.granted, isTrue);
+      expect(await next.decision, AudioFocusDecision.granted);
       expect(next.id, isNot(first.id));
-      old.complete(true);
+      old.complete(AudioFocusDecision.granted);
       await Future<void>.delayed(Duration.zero);
       first.release();
       expect(abandoned, [first.id]);
@@ -30,15 +30,20 @@ void main() {
     },
   );
 
-  test('absent and failed grants are redacted and abandoned once', () async {
-    for (final request in <Future<bool?> Function(int)>[
-      (_) async => null,
-      (_) => throw StateError('private marker'),
-      (_) async => false,
-    ]) {
+  test('failed requests retain a safe decision and abandon once', () async {
+    for (final expected in AudioFocusDecision.values.where(
+      (d) => d.failure != null,
+    )) {
       final abandoned = <int>[];
-      final lease = AudioFocusLease(acquire: request, abandon: abandoned.add);
-      expect(await lease.granted, isFalse);
+      final lease = AudioFocusLease(
+        acquire: (_) async {
+          if (expected == AudioFocusDecision.channelFailure)
+            throw StateError('private marker');
+          return expected;
+        },
+        abandon: abandoned.add,
+      );
+      expect(await lease.decision, expected);
       lease.release();
       expect(abandoned, [lease.id]);
     }

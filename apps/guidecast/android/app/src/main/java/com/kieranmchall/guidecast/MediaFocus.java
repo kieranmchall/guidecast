@@ -4,8 +4,10 @@ import java.util.function.LongConsumer;
 
 /** One active media request. All calls, including Android callbacks, run on the main thread. */
 final class MediaFocus {
+    enum Result { GRANTED, DENIED, UNAVAILABLE, NATIVE_FAILURE }
+
     interface Platform {
-        boolean acquire(Runnable lost);
+        Result acquire(Runnable lost);
         void abandon();
     }
 
@@ -18,17 +20,19 @@ final class MediaFocus {
         this.interrupted = interrupted;
     }
 
-    boolean acquire(long id) {
-        if (id <= 0) return false;
+    Result acquire(long id) {
+        if (id <= 0) return Result.NATIVE_FAILURE;
         abandon(active);
         active = id;
+        Result result;
         try {
-            if (platform.acquire(() -> lost(id)) && id == active) return true;
+            result = platform.acquire(() -> lost(id));
         } catch (RuntimeException unavailable) {
-            // Return only the grant decision across the boundary.
+            result = Result.NATIVE_FAILURE;
         }
-        abandon(id);
-        return false;
+        if (id != active) return Result.DENIED;
+        if (result != Result.GRANTED) abandon(id);
+        return result;
     }
 
     void abandon(long id) {

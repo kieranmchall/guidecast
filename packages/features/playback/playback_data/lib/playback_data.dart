@@ -60,6 +60,12 @@ final class _TrackBinding {
         PlayerFailure.cancelled => TrackResult.cancelled,
         PlayerFailure.closed => TrackResult.closed,
         PlayerFailure.unavailable => TrackResult.unavailable,
+        PlayerFailure.focusDenied => TrackResult.focusDenied,
+        PlayerFailure.focusService => TrackResult.focusService,
+        PlayerFailure.focusNative => TrackResult.focusNative,
+        PlayerFailure.focusChannel => TrackResult.focusChannel,
+        PlayerFailure.focusReply => TrackResult.focusReply,
+        PlayerFailure.focusTimeout => TrackResult.focusTimeout,
         PlayerFailure.unsupported => TrackResult.unsupported,
         PlayerFailure.refused => TrackResult.refused,
         PlayerFailure.redirectBlocked => TrackResult.redirectBlocked,
@@ -205,6 +211,12 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
         PlayerFailure.videoSurface => OnDemandPhase.videoSurface,
         PlayerFailure.videoDraw => OnDemandPhase.videoDraw,
         PlayerFailure.videoOutput => OnDemandPhase.videoOutput,
+        PlayerFailure.focusDenied => OnDemandPhase.focusDenied,
+        PlayerFailure.focusService => OnDemandPhase.focusService,
+        PlayerFailure.focusNative => OnDemandPhase.focusNative,
+        PlayerFailure.focusChannel => OnDemandPhase.focusChannel,
+        PlayerFailure.focusReply => OnDemandPhase.focusReply,
+        PlayerFailure.focusTimeout => OnDemandPhase.focusTimeout,
         PlayerFailure.authentication => OnDemandPhase.rejected,
         PlayerFailure.refused ||
         PlayerFailure.redirectBlocked => OnDemandPhase.redirectBlocked,
@@ -464,7 +476,14 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
 
 /// Borrows the host's one engine. Never save an address between attempts.
 final class XtreamLive
-    implements LiveTransport, VideoFailureSource, LiveAccess {
+    implements
+        LiveTransport,
+        VideoFailureSource,
+        AudioFocusFailureSource,
+        LiveAccess {
+  AudioFocusProblem? _audioFocusProblem;
+  @override
+  AudioFocusProblem? get audioFocusProblem => _audioFocusProblem;
   VideoProblem? _videoProblem;
   @override
   VideoProblem? get videoProblem => _videoProblem;
@@ -714,6 +733,15 @@ final class XtreamLive
   }
 
   LiveEvent _failure(Object error) {
+    _audioFocusProblem = switch (error) {
+      PlayerFailure.focusDenied => AudioFocusProblem.denied,
+      PlayerFailure.focusService => AudioFocusProblem.service,
+      PlayerFailure.focusNative => AudioFocusProblem.native,
+      PlayerFailure.focusChannel => AudioFocusProblem.channel,
+      PlayerFailure.focusReply => AudioFocusProblem.reply,
+      PlayerFailure.focusTimeout => AudioFocusProblem.timeout,
+      _ => null,
+    };
     _videoProblem = switch (error) {
       PlayerFailure.videoRegistry => VideoProblem.videoRegistry,
       PlayerFailure.videoContext => VideoProblem.videoContext,
@@ -744,6 +772,7 @@ final class XtreamLive
 
   void _release() {
     _tracks = null;
+    _audioFocusProblem = null;
     _videoProblem = null;
     _information = null;
     _incompatibility = null;

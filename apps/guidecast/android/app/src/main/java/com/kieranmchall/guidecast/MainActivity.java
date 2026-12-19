@@ -24,16 +24,18 @@ public final class MainActivity extends FlutterActivity {
     private MediaFocus focus;
 
     private static final class AudioService implements MediaFocus.Platform {
-        private final AudioManager manager;
+        private final Context app;
+        private AudioManager manager;
         private AudioFocusRequest request;
 
         AudioService(Context app) {
-            manager = app.getSystemService(AudioManager.class);
+            this.app = app;
         }
 
         @Override
-        public boolean acquire(Runnable lost) {
-            if (manager == null) return false;
+        public MediaFocus.Result acquire(Runnable lost) {
+            manager = app.getSystemService(AudioManager.class);
+            if (manager == null) return MediaFocus.Result.UNAVAILABLE;
             request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -45,7 +47,8 @@ public final class MainActivity extends FlutterActivity {
                         if (change < 0) lost.run();
                     })
                     .build();
-            return manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            return manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                    ? MediaFocus.Result.GRANTED : MediaFocus.Result.DENIED;
         }
 
         @Override
@@ -83,7 +86,7 @@ public final class MainActivity extends FlutterActivity {
             }
             long id = ((Number) call.arguments).longValue();
             if ("acquire".equals(call.method)) {
-                result.success(focus.acquire(id));
+                result.success(focus.acquire(id).name());
             } else if ("abandon".equals(call.method)) {
                 focus.abandon(id);
                 result.success(null);

@@ -5,7 +5,10 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:test/test.dart';
 
-class _Transport implements LiveTransport, VideoFailureSource {
+class _Transport
+    implements LiveTransport, VideoFailureSource, AudioFocusFailureSource {
+  @override
+  AudioFocusProblem? audioFocusProblem;
   @override
   VideoProblem? videoProblem;
   @override
@@ -162,6 +165,28 @@ void main() {
       });
     },
   );
+
+  test('focus failure waits for manual retry and keeps the current format', () {
+    fakeAsync((time) {
+      session.tune(channel);
+      transport.attempts.single.add(LiveEvent.incompatible);
+      time.elapse(const Duration(seconds: 1));
+      transport.audioFocusProblem = AudioFocusProblem.timeout;
+      transport.attempts.last.add(LiveEvent.failed);
+      time.elapse(const Duration(minutes: 1));
+      expect(session.status, LiveStatus.failed);
+      expect(session.audioFocusProblem?.code, 'FOCUS-TIMEOUT');
+      expect(transport.active, isFalse);
+      expect(transport.calls, [LiveFormat.hls, LiveFormat.transportStream]);
+      session.retry();
+      expect(transport.calls, [
+        LiveFormat.hls,
+        LiveFormat.transportStream,
+        LiveFormat.transportStream,
+      ]);
+      expect(session.audioFocusProblem, isNull);
+    });
+  });
 
   test(
     'lost output stops retries and manual recovery keeps the current format',

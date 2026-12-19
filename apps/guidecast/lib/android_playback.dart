@@ -52,7 +52,14 @@ final class AndroidPlayback
       if (!tune.active || _disposed || _suspended)
         throw PlayerFailure.cancelled;
       final lease = _focus = _owner = AudioFocusLease(
-        acquire: (id) => _channel.invokeMethod<bool>('acquire', id),
+        acquire: (id) async =>
+            switch (await _channel.invokeMethod<Object>('acquire', id)) {
+              'GRANTED' => AudioFocusDecision.granted,
+              'DENIED' => AudioFocusDecision.denied,
+              'UNAVAILABLE' => AudioFocusDecision.unavailable,
+              'NATIVE_FAILURE' => AudioFocusDecision.nativeFailure,
+              _ => AudioFocusDecision.invalidReply,
+            },
         abandon: (id) => unawaited(_abandon(id)),
       );
       _channel.setMethodCallHandler((call) async {
@@ -62,8 +69,11 @@ final class AndroidPlayback
       });
       // End-of-media, replacement and driver failure also end the lease.
       unawaited(tune.cancelled.then((_) => _release(lease)));
-      if (!await lease.granted) _interrupt(lease, tune);
+      final result = await lease.decision;
       if (_focus != lease || !tune.active) throw PlayerFailure.cancelled;
+      // A failed initial request is actionable. Leave ordinary focus loss
+      // and supersession on the separate, silent stop path.
+      if (result.failure case final failure?) throw failure;
       return source;
     });
   }

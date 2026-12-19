@@ -14,6 +14,16 @@ import 'private_playback_fixture.dart' show alternateHost, simulatedHost;
 const _head = '0000000000000000000000000000000000000000';
 
 void main() {
+  test('audio focus failures preserve the fixed verifier vocabulary', () {
+    final causes = PlayerFailure.values.where(
+      (cause) => cause.name.startsWith('focus'),
+    );
+    expect(causes, hasLength(6));
+    for (final cause in causes) {
+      expect(playbackFailure(cause, false), Outcome.failed);
+      expect(playbackFailure(cause, null), Outcome.failed);
+    }
+  });
   test('output failure categories remain distinct and contain no raw text', () {
     final causes = PlayerFailure.values.where(
       (cause) => cause.name.startsWith('video'),

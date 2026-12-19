@@ -1,11 +1,20 @@
 import 'dart:async';
 
+import 'package:database_core/database_core.dart';
+import 'package:database_testing/database_testing.dart';
 import 'package:flutter/services.dart' show MethodCall, MethodChannel;
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/android_playback.dart';
+import 'package:network_core/network_core.dart';
+import 'package:playback_application/playback_application.dart';
+import 'package:playback_data/playback_data.dart';
+import 'package:playback_domain/playback_domain.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_testing/player_testing.dart';
+
+import 'package:vault_core/vault_core.dart';
+import 'package:vault_testing/vault_testing.dart';
 
 Future<MediaSource> _movie(Tune _) async =>
     MediaSource(Uri.parse('https://example.invalid/movie'), StreamFormat.mkv);
@@ -20,7 +29,7 @@ void main() {
   final messenger = binding.defaultBinaryMessenger;
   final requests = <int>[];
   final releases = <int>[];
-  late Future<bool> Function() grant;
+  late Future<Object?> Function() grant;
   var interruptions = 0;
   AndroidPlayback guard(ScriptedPlayer delegate) =>
       AndroidPlayback(delegate, onLiveInterruption: () => interruptions++);
@@ -37,7 +46,7 @@ void main() {
     interruptions = 0;
     requests.clear();
     releases.clear();
-    grant = () async => true;
+    grant = () async => 'GRANTED';
     messenger.setMockMethodCallHandler(channel, (call) async {
       final request = call.arguments as int;
       if (call.method == 'acquire') {
@@ -114,21 +123,31 @@ void main() {
     });
   }
 
-  testWidgets('a denied, missing or late grant cannot start sound', (
+  testWidgets('focus acquisition preserves the failure without a retry', (
     tester,
   ) async {
     final delegate = ScriptedPlayer();
     final player = guard(delegate);
     addTearDown(player.dispose);
-    for (final response in <Future<bool> Function()>[
-      () async => false,
-      () async => throw StateError('private marker'),
-      () => Completer<bool>().future,
-    ]) {
-      grant = response;
+    final events = <PlayerFailure>[];
+    final listener = player.events.listen((e) {
+      if (e is PlaybackFailed) events.add(e.failure);
+    });
+    addTearDown(listener.cancel);
+    final cases = <PlayerFailure, Future<Object?> Function()>{
+      PlayerFailure.focusDenied: () async => 'DENIED',
+      PlayerFailure.focusService: () async => 'UNAVAILABLE',
+      PlayerFailure.focusNative: () async => 'NATIVE_FAILURE',
+      PlayerFailure.focusChannel: () async =>
+          throw StateError('private marker'),
+      PlayerFailure.focusReply: () async => 'private marker',
+      PlayerFailure.focusTimeout: () => Completer<String>().future,
+    };
+    for (final entry in cases.entries) {
+      grant = entry.value;
       final check = expectLater(
         player.open(MediaKind.live, _live),
-        throwsA(PlayerFailure.cancelled),
+        throwsA(entry.key),
       );
       await tester.pump();
       await tester.pump(const Duration(seconds: 3));
@@ -136,8 +155,88 @@ void main() {
       expect(delegate.commands, isEmpty);
       expect(releases, requests);
     }
-    expect(interruptions, 3);
+    expect(requests.length, cases.length);
+    expect(events, cases.keys.toList());
+    expect(interruptions, 0);
+    grant = () async => null;
+    await expectLater(
+      player.open(MediaKind.onDemand, _movie),
+      throwsA(PlayerFailure.focusReply),
+    );
+    expect(delegate.commands, isEmpty);
   });
+
+  testWidgets(
+    'live and movie acquisition retain focus codes without automatic retries',
+    (tester) async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      for (final kind in [LibraryKind.live, LibraryKind.movies]) {
+        db.beginSection(kind)
+          ..stage([ListingRow('1', 'Synthetic', format: 'mp4')])
+          ..commit();
+      }
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+      );
+      final delegate = ScriptedPlayer();
+      late final PlaybackSession session;
+      final player = AndroidPlayback(
+        delegate,
+        onLiveInterruption: () => session.stop(),
+      );
+      addTearDown(player.dispose);
+      session = PlaybackSession(XtreamLive(player, vault, OriginPolicy(), db));
+      addTearDown(session.dispose);
+      final movie = XtreamOnDemandSession(player, db, vault, OriginPolicy());
+      addTearDown(movie.stop);
+      final cases = <String, Future<Object?> Function()>{
+        'FOCUS-DENIED': () async => 'DENIED',
+        'FOCUS-SERVICE': () async => 'UNAVAILABLE',
+        'FOCUS-NATIVE': () async => 'NATIVE_FAILURE',
+        'FOCUS-CHANNEL': () async => throw StateError('private marker'),
+        'FOCUS-REPLY': () async => null,
+        'FOCUS-TIMEOUT': () => Completer<String>().future,
+      };
+      for (final entry in cases.entries) {
+        grant = entry.value;
+        session.tune(LiveChannel('1'));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 10));
+        expect(session.status, LiveStatus.failed);
+        expect(session.audioFocusProblem?.code, entry.key);
+        expect(session.videoProblem, isNull);
+        session.stop();
+        final result = movie
+            .play(
+              const OnDemandTarget('1', 'Synthetic', format: 'mp4'),
+              () => true,
+            )
+            .last;
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 10));
+        expect((await result).phase.audioFocusProblem?.code, entry.key);
+        expect(delegate.commands, isEmpty);
+      }
+      expect(requests.length, cases.length * 2);
+      expect(releases, requests);
+      grant = () async => 'GRANTED';
+      session.tune(LiveChannel('1'));
+      await tester.pump();
+      expect(session.status, LiveStatus.playing);
+      expect(session.audioFocusProblem, isNull);
+      delegate.stall();
+      await tester.pump();
+      expect(session.status, LiveStatus.reconnecting);
+      await notify('lost', requests.last);
+      await tester.pump(const Duration(minutes: 1));
+      expect(session.status, LiveStatus.idle);
+      expect(delegate.commands, ['open', 'stop']);
+      expect(requests.length, cases.length * 2 + 1);
+    },
+  );
 
   testWidgets('old grant and loss cannot affect a replacement tune', (
     tester,
@@ -145,7 +244,7 @@ void main() {
     final delegate = ScriptedPlayer();
     final player = guard(delegate);
     addTearDown(player.dispose);
-    final delayed = Completer<bool>();
+    final delayed = Completer<String>();
     grant = () => delayed.future;
     final cancelled = expectLater(
       player.open(MediaKind.live, _live),
@@ -153,10 +252,10 @@ void main() {
     );
     await tester.pump();
     final old = requests.single;
-    grant = () async => true;
+    grant = () async => 'GRANTED';
     await player.open(MediaKind.onDemand, _movie);
     await cancelled;
-    delayed.complete(true);
+    delayed.complete('GRANTED');
     await notify('lost', old);
     await tester.pump();
     expect(delegate.commands, ['open']);
@@ -178,7 +277,7 @@ void main() {
       final delegate = ScriptedPlayer();
       final player = guard(delegate);
       addTearDown(player.dispose);
-      final delayed = Completer<bool>();
+      final delayed = Completer<String>();
       grant = () => delayed.future;
       final cancelled = expectLater(
         player.open(MediaKind.live, _live),
@@ -197,7 +296,7 @@ void main() {
       }
       await cancelled;
       expect(releases, [request]);
-      delayed.complete(true);
+      delayed.complete('GRANTED');
       await tester.pump();
       expect(delegate.commands, isEmpty);
       expect(interruptions, interruption == 'loss' ? 1 : 0);
