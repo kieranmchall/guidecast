@@ -7,6 +7,7 @@ import 'package:database_core/database_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'src/guide_queries.dart';
+import 'src/guide_storage.dart';
 import 'src/publication_checkpoint.dart';
 
 part 'src/home.dart';
@@ -37,7 +38,7 @@ _SqliteStore _connect(
   bool guide = false,
   void Function(SearchSnapshotTiming)? onSearchTiming,
 }) {
-  final db = _storage(
+  final db = (guide ? guideWrite : _storage)(
     () => sqlite3.open(
       path,
       mode: writer ? OpenMode.readWrite : OpenMode.readWriteCreate,
@@ -70,8 +71,10 @@ _SqliteStore _connect(
       );
     }
     return _SqliteStore(db, path, onSearchTiming);
-  } catch (_) {
+  } catch (error) {
     db.close();
+    if (guide && error is SqliteException)
+      throw guideStorageError(error.resultCode, writing: true);
     throw writer ? DatabaseFailure.storage : DatabaseFailure.migration;
   }
 }
@@ -810,7 +813,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   GuideSettings? guideSettings(String liveId) {
     final key = LibraryKey(LibraryKind.live, liveId);
     _check();
-    return _storage(() {
+    return guideRead(() {
       final row = _guideRows(
         '''
         SELECT m.source,m.station,m.minutes,
@@ -866,7 +869,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   List<StationMatch> findStations(String query, int offset) {
     _check();
     if (offset < 0 || query.length > 1024) throw DatabaseFailure.invalid;
-    return _storage(
+    return guideRead(
       () => List.unmodifiable(
         _db
             .select(
@@ -893,7 +896,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   @override
   String? guideIdFor(String liveId) {
     _check();
-    return _storage(
+    return guideRead(
       () =>
           _guideRows(
                 '''
@@ -916,7 +919,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
       _db.execute('DELETE FROM staging_entries');
     }
 
-    _storage(() {
+    guideWrite(() {
       _db.execute(
         'CREATE TEMP TABLE IF NOT EXISTS staging_stations(channel TEXT PRIMARY KEY,occurrences INTEGER,label TEXT)',
       );
@@ -926,7 +929,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
       clear();
     });
     final tx = GuideLoad(
-      (batch) => _storage(() {
+      (batch) => guideWrite(() {
         final station = _db.prepare(
           'INSERT INTO staging_stations VALUES(?,1,?) ON CONFLICT(channel) DO UPDATE SET occurrences=occurrences+1',
         );
@@ -954,7 +957,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
         }
       }),
       (time) {
-        _storage(
+        guideWrite(
           () => _atomic(_db, () {
             _db.execute('DELETE FROM guide_stations WHERE source=?', [key]);
             _db.execute('DELETE FROM guide_entries WHERE source=?', [key]);
@@ -979,7 +982,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
       },
       () {
         _guide = null;
-        _storage(clear);
+        guideWrite(clear);
       },
     );
     _guide = tx;
@@ -992,7 +995,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   @override
   DateTime? guideSuccess(GuideSource source) {
     _check();
-    return _storage(() {
+    return guideRead(() {
       final row = _db.select(
         'SELECT updated FROM guide_sources WHERE source=?',
         [source.name],
@@ -1004,7 +1007,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   @override
   bool hasStation(GuideSource source, String channel) {
     _check();
-    return _storage(
+    return guideRead(
       () => _guideRows(
         'SELECT 1 FROM guide_stations s WHERE source=? AND channel=? AND occurrences=1 AND $_visibleStation',
         [source.name, channel],
@@ -1037,7 +1040,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   @override
   List<GuideInterval> programmes(GuideWindow window) {
     _check();
-    return _storage(
+    return guideRead(
       () => List.unmodifiable(
         _guideRows(guideWindowSql, [
           window.source.name,

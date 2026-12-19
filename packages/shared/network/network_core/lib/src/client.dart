@@ -58,6 +58,24 @@ final class ScopedNetworkClient implements NetworkClient {
   }
 }
 
+final class _Deferred implements DeferredRedirect {
+  _Deferred(
+    this._client,
+    this._original,
+    this._target,
+    this._hops,
+    this._clock,
+    this.until,
+  );
+  final ScopedNetworkClient _client;
+  final Uri _original, _target;
+  final int _hops;
+  final DateTime Function() _clock;
+  @override
+  final DateTime until;
+  bool _used = false;
+}
+
 class _Call implements NetworkCall {
   _Call(this.client);
   final ScopedNetworkClient client;
@@ -70,6 +88,7 @@ class _Call implements NetworkCall {
   bool _finished = false;
   int _retries = 0;
   int _redirects = 0;
+  late final Uri _original;
   Set<Uri>? _posterVisits;
 
   @override
@@ -82,6 +101,7 @@ class _Call implements NetworkCall {
   void cancel() => fail(NetworkFailure.cancelled);
 
   void start(NetworkRequest request) {
+    _original = request.uri;
     _deadline = Timer(limits.budget, () => fail(NetworkFailure.timeout));
     unawaited(_attempt(request));
   }
@@ -117,7 +137,8 @@ class _Call implements NetworkCall {
   }
 
   bool _retry(NetworkRequest request) {
-    if (!request.safe || _retries >= limits.maxRetries) return false;
+    if (!request.allowRetries || !request.safe || _retries >= limits.maxRetries)
+      return false;
     _stopHop();
     _backoff = Timer(limits.delayFor(_retries++), () => _attempt(request));
     return true;
@@ -126,6 +147,24 @@ class _Call implements NetworkCall {
   Future<void> _attempt(NetworkRequest request) async {
     if (_finished) return;
     try {
+      // A resumed import presents the freshly constructed original request
+      // solely for validation. Never send it again to rediscover the target.
+      if (request.resume case final token?) {
+        if (token is! _Deferred || token._used) throw NetworkFailure.refused;
+        token._used = true;
+        if (!identical(client, token._client) ||
+            request.uri != token._original ||
+            request.method != NetworkMethod.get ||
+            request.headers.isNotEmpty ||
+            !request.allowRedirects ||
+            request.callerRetryClock == null ||
+            token._clock().toUtc().isBefore(token.until) ||
+            !client._policy.allowsForwarding(request.uri, token._target)) {
+          throw NetworkFailure.refused;
+        }
+        _redirects = token._hops;
+        request = NetworkRequest(token._target, callerRetryClock: token._clock);
+      }
       final poster = request.poster;
       if (poster != null) {
         if (!poster.active()) throw NetworkFailure.cancelled;
@@ -150,9 +189,9 @@ class _Call implements NetworkCall {
         return _expose(reply);
       }
       if (const {301, 302, 303, 307, 308}.contains(reply.status)) {
-        _stopHop();
         final locations = reply.headers['location'];
         if (poster != null) {
+          _stopHop();
           if (locations.length != 1 || locations.single.contains(',')) {
             throw NetworkRefusal.redirectAmbiguous;
           }
@@ -176,10 +215,42 @@ class _Call implements NetworkCall {
           throw NetworkFailure.refused;
         }
         final target = client._policy.redirect(request.uri, locations.single);
+        // Validate every hop before offering a deferred retry. A blocked
+        // redirect must never become a retryable response.
+        if (request.callerRetryClock case final clock?) {
+          final now = clock().toUtc();
+          final until = reply.headers.retryAfter(now);
+          if (until != null && until.isAfter(now)) {
+            if (request.method != NetworkMethod.get ||
+                request.headers.isNotEmpty)
+              throw NetworkFailure.refused;
+            // Release the transport during the wait. Neither the Location
+            // nor the response body is needed outside the checked client.
+            _response.complete(
+              NetworkResponse(
+                reply.status,
+                NetworkHeaders({}),
+                const Stream.empty(),
+                deferred: _Deferred(
+                  client,
+                  _original,
+                  target,
+                  _redirects,
+                  clock,
+                  until,
+                ),
+              ),
+            );
+            _finish();
+            return;
+          }
+        }
+        _stopHop();
         return await _attempt(
           NetworkRequest(
             target,
             method: request.method,
+            callerRetryClock: request.callerRetryClock,
             headers: request.headers,
           ),
         );

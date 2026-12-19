@@ -8,6 +8,77 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets(
+    'compact guide header hides retry in details and restores grid focus',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(960, 540);
+      addTearDown(tester.view.reset);
+      final grid = FocusNode();
+      addTearDown(grid.dispose);
+      final start = DateTime.utc(2027);
+      var retries = 0;
+      Future<void> render(bool details) async {
+        await tester.pumpWidget(
+          GcApp(
+            tv: true,
+            home: GcGuideViewport(
+              child: GcTimeline(
+                focusNode: grid,
+                start: start,
+                now: start,
+                end: start.add(const Duration(hours: 1)),
+                description: 'Current programme',
+                notice: 'Guide download timed out. Check connection.',
+                retryGuide: () => retries++,
+                detailsPanel: details
+                    ? const GcStatus(message: 'Details')
+                    : null,
+                earlier: () {},
+                later: () {},
+                up: null,
+                down: null,
+                activate: () => fail('Unexpected tune'),
+                rows: [
+                  GcTimeRow(
+                    label: 'Channel',
+                    cells: [
+                      GcTimeCell(
+                        from: start,
+                        until: start.add(const Duration(hours: 1)),
+                        title: 'Current programme',
+                        selected: true,
+                        unscheduled: false,
+                        choose: () => fail('Unexpected tune'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        grid.requestFocus();
+        await tester.pump();
+      }
+
+      await render(true);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(find.text('Retry guide'), findsNothing);
+      expect(grid.canRequestFocus, isFalse);
+      expect(retries, 0);
+      await render(false);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(retries, 1);
+      expect(grid.hasPrimaryFocus, isTrue);
+    },
+  );
+
   testWidgets('a held preview tap cannot transfer to a replacement tune', (
     tester,
   ) async {

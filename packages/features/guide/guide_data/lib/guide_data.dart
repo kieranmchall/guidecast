@@ -14,6 +14,21 @@ part 'src/xmltv.dart';
 part 'src/schedule.dart';
 part 'src/extra.dart';
 
+GuideFailure _readError(Object error) => switch (error) {
+  DatabaseFailure.busy => GuideFailure.readBusy,
+  DatabaseFailure.invalid => GuideFailure.readInvalid,
+  DatabaseFailure.closed => GuideFailure.readClosed,
+  _ => GuideFailure.read,
+};
+
+GuideFailure _stageError(Object error) => switch (error) {
+  DatabaseFailure.busy => GuideFailure.stageBusy,
+  GuideWriteFailure.full => GuideFailure.stageFull,
+  DatabaseFailure.invalid => GuideFailure.stageInvalid,
+  DatabaseFailure.closed => GuideFailure.stageClosed,
+  _ => GuideFailure.stage,
+};
+
 final class ProviderGuide implements GuideRepository, CorrectionRepository {
   ProviderGuide(
     this._db,
@@ -26,12 +41,19 @@ final class ProviderGuide implements GuideRepository, CorrectionRepository {
   final CredentialVault _vault;
   final DateTime Function() _now;
   static const _source = GuideSource.provider;
-  late final _transfer = GuideTransfer(_network);
+  late final _transfer = GuideTransfer(_network, now: _now);
+  Future<void>? _pending;
   BatchLoad<GuideEntry>? _load;
   bool _closed = false;
 
   @override
-  DateTime? get lastSuccess => _db.guideSuccess(_source);
+  DateTime? get lastSuccess {
+    try {
+      return _db.guideSuccess(_source);
+    } catch (error) {
+      throw _readError(error);
+    }
+  }
 
   Station _station(StationKey key) =>
       (feed: ScheduleFeed.values.byName(key.source.name), id: key.id);
@@ -39,6 +61,16 @@ final class ProviderGuide implements GuideRepository, CorrectionRepository {
 
   @override
   ScheduleCorrection settings(String live) {
+    try {
+      return _settings(live);
+    } on GuideFailure {
+      rethrow;
+    } catch (error) {
+      throw _readError(error);
+    }
+  }
+
+  ScheduleCorrection _settings(String live) {
     final value = _db.guideSettings(live);
     if (value == null) throw GuideFailure.denied;
     final manual = value.manual;
@@ -143,34 +175,62 @@ final class ProviderGuide implements GuideRepository, CorrectionRepository {
   @override
   List<Programme> read(String channel, DateTime from, DateTime until) {
     try {
-      final rule = settings(channel);
+      final rule = _settings(channel);
       final key = rule.selected;
       if (rule.missing || key == null) return const [];
       return _list(rule, key, from, until);
-    } on DatabaseFailure {
-      throw GuideFailure.storage;
-    } on GuideFailure catch (e) {
-      if (e == GuideFailure.denied) return const [];
-      rethrow;
+    } catch (error) {
+      // Locked and unmapped channels have no public listings.
+      if (error == GuideFailure.denied) return const [];
+      throw _readError(error);
     }
   }
 
   @override
-  Future<void> refresh() async {
+  Future<void> refresh() =>
+      _pending ??= _refresh().whenComplete(() => _pending = null);
+
+  Future<void> _refresh() async {
     if (_closed) throw GuideFailure.cancelled;
-    if (_load != null) throw GuideFailure.storage;
     try {
-      final tx = _load = _db.beginGuideLoad(_source);
-      final credentials = await _vault.read(VaultKey.login);
-      await _transfer.import(credentials, tx);
-      await tx.finish(success: _now().toUtc());
-    } on VaultFailure {
-      throw GuideFailure.denied;
-    } on DatabaseFailure catch (error) {
+      final BatchLoad<GuideEntry> tx;
+      try {
+        tx = _load = _db.beginGuideLoad(_source);
+      } catch (error) {
+        throw _stageError(error);
+      }
+
+      final ProviderCredentials credentials;
+      try {
+        credentials = await _vault.read(VaultKey.login);
+      } catch (error) {
+        throw switch (error) {
+          VaultFailure.missing => GuideFailure.loginMissing,
+          VaultFailure.denied => GuideFailure.loginDenied,
+          VaultFailure.invalid => GuideFailure.loginInvalid,
+          VaultFailure.cleanupRequired => GuideFailure.loginCleanup,
+          VaultFailure.inaccessible => GuideFailure.loginUnavailable,
+          VaultFailure.closed => GuideFailure.loginClosed,
+          _ => GuideFailure.credentials,
+        };
+      }
+      await _transfer._import(credentials, tx);
       if (_closed) throw GuideFailure.cancelled;
-      throw error == DatabaseFailure.invalid
-          ? GuideFailure.invalid
-          : GuideFailure.storage;
+      try {
+        await tx.finish(success: _now().toUtc());
+      } catch (error) {
+        throw switch (error) {
+          DatabaseFailure.busy => GuideFailure.commitBusy,
+          GuideWriteFailure.full => GuideFailure.commitFull,
+          DatabaseFailure.closed => GuideFailure.commitClosed,
+          // GuideLoad validates usable stations and spans before publishing.
+          DatabaseFailure.invalid => GuideFailure.invalid,
+          _ => GuideFailure.commit,
+        };
+      }
+    } catch (_) {
+      if (_closed) throw GuideFailure.cancelled;
+      rethrow;
     } finally {
       final previous = _load;
       _load = null;
@@ -189,14 +249,18 @@ final class ProviderGuide implements GuideRepository, CorrectionRepository {
 /// Stream only validated batches to the caller. Private verification can
 /// discard these as they arrive, without persisting a real schedule.
 final class GuideTransfer {
-  GuideTransfer(this._network);
+  GuideTransfer(this._network, {DateTime Function() now = DateTime.now})
+    : _now = now;
+  final DateTime Function() _now;
   GuideDataProblem? _problem;
   GuideDataProblem? get problem => _problem;
   final NetworkClient _network;
   NetworkCall? _call;
+  DeferredRedirect? _deferred;
   bool _closed = false;
   void cancel() {
     _closed = true;
+    _deferred = null;
     _call?.cancel();
   }
 
@@ -204,7 +268,30 @@ final class GuideTransfer {
     if (_closed) throw GuideFailure.cancelled;
   }
 
+  /// Preserve the standalone verifier's fixed transport categories.
+  /// The repository consumes the precise reasons from [_import] directly.
   Future<void> import(
+    ProviderCredentials credentials,
+    BatchLoad<GuideEntry> tx,
+  ) async {
+    try {
+      await _import(credentials, tx);
+    } on GuideRetryAfter {
+      throw GuideFailure.unavailable;
+    } on GuideFailure catch (error) {
+      throw switch (error) {
+        GuideFailure.denied || GuideFailure.cancelled => error,
+        GuideFailure.invalid ||
+        GuideFailure.timestamp ||
+        GuideFailure.limit ||
+        GuideFailure.parsing ||
+        GuideFailure.loginInvalid => GuideFailure.invalid,
+        _ => GuideFailure.unavailable,
+      };
+    }
+  }
+
+  Future<void> _import(
     ProviderCredentials credentials,
     BatchLoad<GuideEntry> tx,
   ) async {
@@ -221,43 +308,90 @@ final class GuideTransfer {
         uri,
         SecretEchoCheck([credentials.username, credentials.password]),
         tx,
+        provider: true,
       );
     } on FormatException {
-      throw GuideFailure.invalid;
+      throw GuideFailure.loginInvalid;
     }
   }
 
   Future<void> _fetch(
     Uri uri,
     SecretEchoCheck echoes,
-    BatchLoad<GuideEntry> tx,
-  ) async {
+    BatchLoad<GuideEntry> tx, {
+    bool provider = false,
+  }) async {
     _check();
-    if (_call != null) throw GuideFailure.unavailable;
+    if (_call != null) throw GuideFailure.download;
     _problem = null;
+    var parsing = false;
     try {
-      final call = _call = _network.send(NetworkRequest(uri));
+      final pending = _deferred;
+      if (pending != null && _now().toUtc().isBefore(pending.until))
+        throw GuideRetryAfter(GuideFailure.redirectWait, pending.until);
+      _deferred = null;
+      final call = _call = _network.send(
+        NetworkRequest(
+          uri,
+          callerRetryClock: provider ? _now : null,
+          resume: pending,
+        ),
+      );
       final response = await call.response;
-      if (response.status == 401 || response.status == 403)
-        throw GuideFailure.denied;
-      if (response.status != 200) throw GuideFailure.unavailable;
+      _check();
+      if (provider && response.deferred != null) {
+        _deferred = response.deferred;
+        throw GuideRetryAfter(
+          GuideFailure.redirectWait,
+          response.deferred!.until,
+        );
+      }
+      if (response.status != 200) {
+        final failure = switch (response.status) {
+          401 || 403 => GuideFailure.denied,
+          408 || 504 => GuideFailure.timeout,
+          429 => GuideFailure.limited,
+          500 || 502 || 503 => GuideFailure.outage,
+          _ => GuideFailure.response,
+        };
+        if (provider && failure.transient) {
+          final until = response.headers.retryAfter(_now().toUtc());
+          if (until != null) throw GuideRetryAfter(failure, until);
+        }
+        throw failure;
+      }
+      parsing = true;
       await _parse(response.bytes, echoes, tx);
       _check();
     } on GuideDataProblem catch (problem) {
       if (_closed) throw GuideFailure.cancelled;
       _problem = problem;
-      throw GuideFailure.invalid;
+      if (!provider) throw GuideFailure.invalid;
+      throw switch (problem) {
+        GuideDataProblem.document => GuideFailure.invalid,
+        GuideDataProblem.timestamp => GuideFailure.timestamp,
+        GuideDataProblem.limit => GuideFailure.limit,
+      };
     } on GuideFailure {
       rethrow;
-    } on NetworkFailure {
-      throw _closed ? GuideFailure.cancelled : GuideFailure.unavailable;
-    } on DatabaseFailure catch (error) {
+    } on GuideRetryAfter {
+      rethrow;
+    } on NetworkFailure catch (error) {
       if (_closed) throw GuideFailure.cancelled;
-      throw error == DatabaseFailure.invalid
-          ? GuideFailure.invalid
-          : GuideFailure.storage;
-    } catch (_) {
-      throw _closed ? GuideFailure.cancelled : GuideFailure.invalid;
+      throw switch (error) {
+        NetworkFailure.timeout => GuideFailure.timeout,
+        NetworkFailure.offline => GuideFailure.unavailable,
+        NetworkFailure.interrupted => GuideFailure.interrupted,
+        NetworkFailure.invalidResponse => GuideFailure.response,
+        NetworkFailure.cancelled => GuideFailure.cancelled,
+        NetworkFailure.closed => GuideFailure.serviceClosed,
+        NetworkFailure.refused => GuideFailure.refused,
+        NetworkFailure.tls => GuideFailure.tls,
+      };
+    } catch (error) {
+      if (_closed) throw GuideFailure.cancelled;
+      if (parsing && error is FormatException) throw GuideFailure.invalid;
+      throw parsing ? GuideFailure.parsing : GuideFailure.download;
     } finally {
       _call?.cancel();
       _call = null;
