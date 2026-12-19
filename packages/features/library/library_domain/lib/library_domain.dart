@@ -2,7 +2,8 @@ enum GroupFamily { live, movies, series }
 
 enum ChannelGroupOperation {
   memberships('CG1'),
-  position('CG2');
+  position('CG2'),
+  sidebar('CG3');
 
   const ChannelGroupOperation(this.prefix);
   final String prefix;
@@ -36,7 +37,11 @@ abstract interface class ChannelGroupRepository {
 
 enum GroupAction { up, down, hide, restore }
 
-enum GroupFailure implements Exception { unavailable }
+final class GroupFailure implements Exception {
+  const GroupFailure(this.cause);
+  static const unavailable = GroupFailure(ChannelGroupCause.unknown);
+  final ChannelGroupCause cause;
+}
 
 typedef Group = ({String id, String title, bool hidden});
 

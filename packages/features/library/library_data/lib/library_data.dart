@@ -1,6 +1,16 @@
 import 'package:database_core/database_core.dart';
 import 'package:library_domain/library_domain.dart';
 
+ChannelGroupCause _channelGroupCause(Object error) => switch (error) {
+  DatabaseFailure.invalid => ChannelGroupCause.invalid,
+  DatabaseFailure.busy => ChannelGroupCause.busy,
+  DatabaseFailure.closed => ChannelGroupCause.closed,
+  DatabaseFailure.finished => ChannelGroupCause.finished,
+  DatabaseFailure.storage => ChannelGroupCause.storage,
+  DatabaseFailure.migration => ChannelGroupCause.migration,
+  _ => ChannelGroupCause.unknown,
+};
+
 final class StoredChannelGroups implements ChannelGroupRepository {
   StoredChannelGroups(this._database);
   final LocalDatabase _database;
@@ -22,15 +32,7 @@ final class StoredChannelGroups implements ChannelGroupRepository {
     try {
       return query();
     } catch (error) {
-      throw ChannelGroupFailure(operation, switch (error) {
-        DatabaseFailure.invalid => ChannelGroupCause.invalid,
-        DatabaseFailure.busy => ChannelGroupCause.busy,
-        DatabaseFailure.closed => ChannelGroupCause.closed,
-        DatabaseFailure.finished => ChannelGroupCause.finished,
-        DatabaseFailure.storage => ChannelGroupCause.storage,
-        DatabaseFailure.migration => ChannelGroupCause.migration,
-        _ => ChannelGroupCause.unknown,
-      });
+      throw ChannelGroupFailure(operation, _channelGroupCause(error));
     }
   }
 
@@ -64,10 +66,11 @@ final class StoredGroups implements GroupRepository {
   final LocalDatabase _database;
   final LibraryKind _kind;
 
-  T _guard<T>(T Function() read) {
+  T _guard<T>(T Function() read, {bool lookup = false}) {
     try {
       return read();
-    } on DatabaseFailure {
+    } on DatabaseFailure catch (failure) {
+      if (lookup) throw GroupFailure(_channelGroupCause(failure));
       throw GroupFailure.unavailable;
     }
   }
@@ -96,6 +99,7 @@ final class StoredGroups implements GroupRepository {
               )
               .map((row) => (id: row.id, title: row.title, hidden: row.hidden)),
         ),
+        lookup: true,
       );
   @override
   int? index(String id, {required bool includeHidden}) => _guard(
@@ -103,6 +107,7 @@ final class StoredGroups implements GroupRepository {
       LibraryKey(_kind, id),
       includeHidden: includeHidden,
     ),
+    lookup: true,
   );
   @override
   void change(String id, GroupAction action) => _guard(

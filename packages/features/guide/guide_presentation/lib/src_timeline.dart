@@ -194,6 +194,8 @@ final class ScheduleNavigation {
   bool Function()? _back;
   void Function(String, String, int, DateTime)? _reveal;
 
+  bool get mounted => _reveal != null;
+
   /// Move an existing guide, without consuming the Home autoplay shortcut.
   bool reveal(String group, String channel, int index, DateTime now) {
     final move = _reveal;
@@ -535,7 +537,6 @@ class _BrowserState extends State<ScheduleBrowser> {
           current.id,
           () =>
               mounted &&
-              bloc._epoch == epoch &&
               bloc.state.view?.channel == current.id &&
               widget.allowed(current.id),
         );

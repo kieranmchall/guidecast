@@ -61,6 +61,21 @@ final class OrganiseGroups {
   List<Group> editable(int offset, int limit) =>
       _store.read(offset, limit, includeHidden: true);
 
+  /// Validate the exact destination on a separate cursor before committing
+  /// any selection. A failed page read must leave the original rail intact.
+  GroupView? selectExact(String id) {
+    if (_managing) return null;
+    final next = OrganiseGroups(_store, favouritesGroup: favouritesGroup)
+      ..select(id);
+    final page = next.read();
+    if (page.selected != id) return null;
+    _offset = next._offset;
+    _selectedIndex = next._selectedIndex;
+    _selected = id;
+    _editing = null;
+    return page;
+  }
+
   void select(String? id) {
     if (_managing) {
       // Favourites is a filter, never a provider group the editor may mutate.

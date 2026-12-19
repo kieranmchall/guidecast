@@ -2,9 +2,11 @@ import 'dart:io';
 
 import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
+import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show FocusManager, Size;
+import 'package:flutter/widgets.dart'
+    show AppLifecycleState, FocusManager, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
@@ -77,6 +79,9 @@ void main() {
       'refresh',
       'hidden',
       'relock',
+      'lockFailure',
+      'railFailure',
+      'unsave',
     ]) {
       testWidgets('$platform channel group $scenario', (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -86,7 +91,10 @@ void main() {
         addTearDown(tester.view.reset);
         final dir = Directory.systemTemp.createTempSync('channel-group-');
         addTearDown(() => dir.deleteSync(recursive: true));
-        final db = openLocalDatabase('${dir.path}/db');
+        final memory = scenario == 'lockFailure' || scenario == 'railFailure'
+            ? MemoryDatabase()
+            : null;
+        final db = memory ?? openLocalDatabase('${dir.path}/db');
         for (final kind in [LibraryKind.movies, LibraryKind.series]) {
           db.beginSection(kind)
             ..stage([GroupRow('g', 'Group')])
@@ -104,7 +112,8 @@ void main() {
         final network = FakeNetworkTransport(
           (_, _) => throw NetworkFailure.offline,
         );
-        final player = await mountHome(tester, tv, db, network);
+        var now = homeDate;
+        final player = await mountHome(tester, tv, db, network, now: () => now);
         Future<void> press(LogicalKeyboardKey key) async {
           await tester.sendKeyEvent(key);
           await tester.pumpAndSettle();
@@ -155,7 +164,57 @@ void main() {
           );
         }
 
-        if (scenario == 'home' || scenario == 'relock') {
+        if (scenario == 'lockFailure') {
+          final key = LibraryKey(live, 'coast');
+          db.setProtected(key, enabled: true);
+          db.unlockGroup(key);
+          await tester.pumpAndSettle();
+          await tap(find.text('Live TV'));
+          await tap(find.text('Favourites'));
+          grid().focusNode.requestFocus();
+          await tester.pumpAndSettle();
+          await press(LogicalKeyboardKey.arrowDown);
+          check(LibraryPage.favourites);
+          await tap(find.byTooltip(show));
+          focused('Coast');
+          memory!.failRelock = true;
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          now = now.add(const Duration(minutes: 5));
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Library locked'), findsOneWidget);
+          expect(db.groupAccess(key), GroupAccess.unlocked);
+          expect(find.text('Choose channel group'), findsNothing);
+          expect(find.text('Coast'), findsNothing);
+          expect(find.text('Port'), findsNothing);
+          focused('Retry locking groups');
+          expect(player.commands, isEmpty);
+          memory.failRelock = false;
+        } else if (scenario == 'railFailure') {
+          await tap(find.widgetWithText(GcChannelCard, 'Twin'));
+          await press(select);
+          await tap(find.text(show));
+          focused('Coast');
+          memory!.failGroupIndex = true;
+          await press(select);
+          expect(
+            find.text('Library busy. Try again shortly. (CG302)'),
+            findsOneWidget,
+          );
+          await press(select);
+          expect(find.byType(PlaybackOverlay), findsOneWidget);
+          expect(player.commands, ['open']);
+          memory.failGroupIndex = false;
+          await press(LogicalKeyboardKey.escape);
+          await press(LogicalKeyboardKey.escape);
+          check(LibraryPage.favourites);
+          expect(find.byTooltip(back), findsNothing);
+          expect(player.commands, ['open']);
+        } else if (scenario == 'home' || scenario == 'relock') {
           await tap(find.widgetWithText(GcChannelCard, 'Twin'));
           expect(find.byType(PlaybackOverlay), findsOneWidget);
           expect(player.commands, ['open']);
@@ -269,6 +328,19 @@ void main() {
             expect(FocusManager.instance.primaryFocus, same(opener));
             await tap(find.byTooltip(show));
             focused('Coast');
+            db.beginGuide(GuideSource.provider)
+              ..stage([
+                GuideStation('a'),
+                GuideInterval(
+                  'a',
+                  homeDate,
+                  homeDate.add(const Duration(hours: 1)),
+                  'Coastal news',
+                ),
+              ])
+              ..commit(homeDate);
+            await tester.pumpAndSettle();
+            focused('Coast');
             await press(select);
             expect(find.text('Choose channel group'), findsNothing);
           }
@@ -290,7 +362,15 @@ void main() {
             expect(find.text('Choose channel group'), findsNothing);
             await tap(find.byTooltip(show));
           }
-          if (scenario == 'refresh' || scenario == 'hidden') {
+          if (scenario == 'unsave') {
+            await press(select);
+            check('coast');
+            expect(find.byTooltip(back), findsOneWidget);
+            await tap(find.byTooltip('Remove from favourites · Twin'));
+            expect(db.isSaved(LibraryKey(live, '3')), isFalse);
+            expect(find.byTooltip(back), findsNothing);
+            expect(selected(), 'coast');
+          } else if (scenario == 'refresh' || scenario == 'hidden') {
             expect(selected(), LibraryPage.favourites);
             expect(find.text('Choose channel group'), findsNothing);
           } else {

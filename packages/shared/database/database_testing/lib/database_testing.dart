@@ -432,8 +432,10 @@ final class MemoryDatabase implements LocalDatabase {
     _ordered(page.kind, page.includeHidden).skip(page.offset).take(page.limit),
   );
 
+  bool failGroupIndex = false;
   @override
   int? groupIndex(LibraryKey key, {required bool includeHidden}) {
+    if (failGroupIndex) throw DatabaseFailure.busy;
     final i = _ordered(
       key.kind,
       includeHidden,

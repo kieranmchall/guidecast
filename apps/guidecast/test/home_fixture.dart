@@ -32,8 +32,9 @@ Future<ScriptedPlayer> mountHome(
   WidgetTester tester,
   bool tv,
   LocalDatabase db,
-  FakeNetworkTransport network,
-) async {
+  FakeNetworkTransport network, {
+  DateTime Function()? now,
+}) async {
   db.beginGuide(GuideSource.provider)
     ..stage([
       GuideStation('a'),
@@ -56,7 +57,7 @@ Future<ScriptedPlayer> mountHome(
     GcApp(
       tv: tv,
       home: SignedInLibrary(
-        now: () => homeDate,
+        now: now ?? () => homeDate,
         video: (_) => const GcStatus(message: 'Synthetic picture'),
         openSession: () => GuidecastSession(
           OriginPolicy(),

@@ -170,6 +170,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   String? _liveGroup, _favouriteAnchor;
   late FindChannelGroup _channelGroups;
   final _groupNavigation = GroupNavigation();
+  final _groupPicker = ChannelGroupPicker();
 
   Future<bool> _showChannelGroup(
     BuildContext context,
@@ -179,26 +180,32 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   }) {
     final source = _liveGroup;
     final session = _session;
-    return ChannelGroupPicker.open(
-      context,
-      _channelGroups,
-      channel,
-      returnGroup: returning ? StoredFavourites.group : null,
-      current: () =>
-          mounted &&
-          identical(session, _session) &&
-          _liveGroup == source &&
-          current(),
-      reveal: (group, index) {
-        if (!_groupNavigation.reveal(group)) return false;
-        if (source == StoredFavourites.group) {
-          _favouriteAnchor = _window?.selectedChannel ?? channel;
-        }
-        if (returning) _favouriteAnchor = null;
-        _liveGroup = group;
-        return _navigation.reveal(group, channel, index, widget.now());
-      },
-    );
+    final owner = session?.playback.states.listen((_) {
+      if (!current()) _groupPicker.invalidate();
+    });
+    return _groupPicker
+        .open(
+          context,
+          _channelGroups,
+          channel,
+          returnGroup: returning ? StoredFavourites.group : null,
+          current: () =>
+              mounted &&
+              identical(session, _session) &&
+              _liveGroup == source &&
+              current(),
+          reveal: (group, index) {
+            if (!_navigation.mounted || !_groupNavigation.reveal(group))
+              return false;
+            if (source == StoredFavourites.group) {
+              _favouriteAnchor = _window?.selectedChannel ?? channel;
+            }
+            if (returning) _favouriteAnchor = null;
+            _liveGroup = group;
+            return _navigation.reveal(group, channel, index, widget.now());
+          },
+        )
+        .whenComplete(() => owner?.cancel());
   }
 
   ({GroupId item, ViewingSession recorder})? _viewing;
@@ -445,6 +452,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   void _relock({GroupId? playing}) {
     if (!mounted || _resetting) return;
+    _groupPicker.invalidate();
     _viewing?.recorder.flush();
     setState(() {
       var retained = false;
@@ -556,6 +564,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   void _shutdown() {
     if (_draining != null) return;
+    _groupPicker.invalidate(disposing: true);
     final pin = _protection;
     try {
       pin?.policy.close();
@@ -591,6 +600,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       if (state == AppLifecycleState.hidden ||
           state == AppLifecycleState.paused ||
           state == AppLifecycleState.detached) {
+        _groupPicker.invalidate();
         if (widget.keepPlayingWhenHidden && state == AppLifecycleState.hidden) {
           _viewing?.recorder.flush();
         } else {
@@ -1019,6 +1029,15 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                     }
                     final anchor = _favouriteAnchor;
                     if (anchor == null) return null;
+                    try {
+                      if (_favourites.saved(favouriteId(Shelf.live, anchor)) !=
+                          true) {
+                        _favouriteAnchor = null;
+                        return null;
+                      }
+                    } on FavouriteFailure {
+                      return null;
+                    }
                     return (
                       label: 'Return to Favourites',
                       returning: true,

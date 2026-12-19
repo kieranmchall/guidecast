@@ -41,7 +41,8 @@ void main() {
     await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Guide')));
     final context = tester.element(find.byType(GcStatus));
     final visits = <(String, int)>[];
-    Future<bool> open() => ChannelGroupPicker.open(
+    final picker = ChannelGroupPicker();
+    Future<bool> open() => picker.open(
       context,
       lookup,
       'private-marker',
