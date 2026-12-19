@@ -31,8 +31,8 @@ foreach ($suite in @(
 
 Push-Location -LiteralPath $AppRoot
 try {
-    flutter test --no-pub --reporter expanded test/windows_setup_test.dart test/sign_in_test.dart test/catalogue_test.dart test/protection_test.dart
-    if ($LASTEXITCODE -ne 0) { throw 'Windows setup checks failed.' }
+    flutter test --no-pub --reporter expanded test/windows_setup_test.dart test/windows_viewing_test.dart test/sign_in_test.dart test/catalogue_test.dart test/protection_test.dart
+    if ($LASTEXITCODE -ne 0) { throw 'Windows setup or synthetic viewing checks failed.' }
 } finally {
     Pop-Location
 }
@@ -73,4 +73,4 @@ try {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 }
 Write-Host 'Staged release host imports and native asset bindings passed.'
-Write-Host 'Windows contracts, host setup and unsigned x64 runner passed. Installer and media not exercised.'
+Write-Host 'Windows contracts, host setup, synthetic viewing and unsigned x64 runner passed. Installer and media not exercised.'
