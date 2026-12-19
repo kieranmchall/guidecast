@@ -209,25 +209,42 @@ void main() {
       ]) {
         final (kind, section, title) = entry;
         await tap(section);
+        Future<void> openPoster() async {
+          if (tv) {
+            expect(focused(title), isTrue);
+            await key(choose);
+          } else {
+            await tap(title);
+          }
+        }
+
+        void expectStatus(String status) {
+          expect(find.bySemanticsLabel('$title\n$status'), findsOneWidget);
+        }
+
         if (tv) {
           await key(LogicalKeyboardKey.arrowRight);
           expect(focused(title), isTrue);
           await key(LogicalKeyboardKey.arrowRight);
-          await key(choose);
-          expect(find.text('Close'), findsNothing);
-        } else {
-          await tap('Add to favourites · $title');
+          expect(focused('Other'), isTrue);
+          await key(LogicalKeyboardKey.arrowLeft);
         }
-        expect(savedIn(kind), isTrue);
-        await tap(title);
-        await tap('Remove from favourites');
+        expectStatus('Not in favourites');
+        await openPoster();
         expect(savedIn(kind), isFalse);
         await tap('Add to favourites');
         await key(LogicalKeyboardKey.escape);
-        expect(
-          find.byTooltip('Remove from favourites · $title'),
-          findsOneWidget,
-        );
+        expect(savedIn(kind), isTrue);
+        expectStatus('In favourites');
+        await openPoster();
+        expect(savedIn(kind), isTrue);
+        await tap('Remove from favourites');
+        await key(LogicalKeyboardKey.escape);
+        expect(savedIn(kind), isFalse);
+        expectStatus('Not in favourites');
+        await openPoster();
+        await tap('Add to favourites');
+        await key(LogicalKeyboardKey.escape);
         await tap('Favourites');
         expect(find.text('Other'), findsNothing);
         expect(find.text(title), findsOneWidget);
@@ -240,7 +257,9 @@ void main() {
       expect(find.text('Hill'), findsNothing);
       publish(LibraryKind.series, 'Hill restored');
       await tester.pumpAndSettle();
-      await tap('Remove from favourites · Hill restored');
+      await tap('Hill restored');
+      await tap('Remove from favourites');
+      await key(LogicalKeyboardKey.escape);
       expect(focused('All visible'), isTrue);
       expect(find.text('Hill restored'), findsNothing);
       expect(savedIn(LibraryKind.series), isFalse);

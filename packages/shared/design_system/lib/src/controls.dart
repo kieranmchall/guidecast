@@ -433,7 +433,7 @@ class _ChoicesState extends State<GcChoices> {
   }
 }
 
-/// The same saved state has a poster-sized control and a labelled action.
+/// Favourites actions for the compact Live TV header and labelled details.
 class GcFavourite extends StatelessWidget {
   const GcFavourite({
     super.key,
