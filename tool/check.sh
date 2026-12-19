@@ -10,6 +10,11 @@ dart format --output=none --set-exit-if-changed .
 dart analyze --fatal-infos
 dart run tool/check_design.dart
 
+# Flutter tests can resolve dart:ui even if the standalone storage probe
+# cannot. Compile its real entry point without running the large import.
+dart compile kernel --no-link-platform --no-embed-sources \
+  --output=.dart_tool/library_scale.dill apps/guidecast/test/library_scale_benchmark.dart
+
 # Run every workspace suite, including all consumers of shared components.
 while IFS= read -r package; do
   [[ -d "$package/test" ]] || continue

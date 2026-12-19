@@ -10,7 +10,7 @@ import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show FocusNode, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:guidecast/home.dart';
+import 'package:guidecast/local_poster.dart';
 import 'package:library_domain/home.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
