@@ -786,7 +786,7 @@ class GcCollection extends StatelessWidget {
   Widget build(BuildContext context) {
     final roles = Roles.of(context);
     if (feed case final GcPosterFeed posters) {
-      return CustomScrollView(
+      final grid = CustomScrollView(
         primary: false,
         key: PageStorageKey((section, group)),
         // Avoid both platform bounce and the stretch painted over a clamped
@@ -877,6 +877,7 @@ class GcCollection extends StatelessWidget {
           if (footer != null) SliverToBoxAdapter(child: footer),
         ],
       );
+      return ListViewport(child: grid);
     }
     return ListViewport(
       child: ListView.builder(
@@ -1225,9 +1226,11 @@ class _EditorState extends State<_GroupEditor> {
                         _reveal();
                       },
                     },
-                    child: SingleChildScrollView(
-                      child: ListFocus.column(
-                        child: FocusRing.retainActionFocus(widget.menu),
+                    child: ListViewport(
+                      child: SingleChildScrollView(
+                        child: ListFocus.column(
+                          child: FocusRing.retainActionFocus(widget.menu),
+                        ),
                       ),
                     ),
                   ),

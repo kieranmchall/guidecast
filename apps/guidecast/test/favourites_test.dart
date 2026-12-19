@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent, Offset;
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show FocusManager, Size;
 import 'package:flutter_test/flutter_test.dart';
@@ -159,6 +160,18 @@ void main() {
         }
         await key(LogicalKeyboardKey.arrowRight);
         expect(grid.hasPrimaryFocus, isFalse);
+        final star = FocusManager.instance.primaryFocus;
+        final point = tester.getCenter(find.text('Shore TV').last);
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: point,
+            scrollDelta: const Offset(0, 120),
+          ),
+        );
+        await tester.trackpadFlingFrom(point, const Offset(0, -180), 1200);
+        await tester.pumpAndSettle();
+        expect(FocusManager.instance.primaryFocus, same(star));
+        expect(find.byTooltip('Add to favourites · Shore TV'), findsOneWidget);
         await key(choose);
         expect(savedIn(LibraryKind.live), isTrue);
         await key(LogicalKeyboardKey.arrowDown);

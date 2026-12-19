@@ -389,6 +389,8 @@ void main() {
     testWidgets(
       '$platform station picker reaches paging without leaving on repeated Down',
       (tester) async {
+        final paging = ValueNotifier(false);
+        addTearDown(paging.dispose);
         await mount(
           tester,
           GcPage(
@@ -400,17 +402,71 @@ void main() {
                   menu: true,
                   children: [button('First station'), button('Second station')],
                 ),
-                GcGuideActions(children: [button('More stations')]),
+                ValueListenableBuilder<bool>(
+                  valueListenable: paging,
+                  builder: (_, show, _) => GcGuideActions(
+                    children: [if (show) button('More stations')],
+                  ),
+                ),
+                button('Apply offsets'),
               ],
             ),
           ),
         );
+        paging.value = true;
+        await tester.pumpAndSettle();
         node(tester, 'First station').requestFocus();
         await tester.pumpAndSettle();
         await edge(tester, up, 'First station');
         await press(tester, down, 'Second station');
         await edge(tester, down, 'Second station');
         await press(tester, right, 'More stations');
+      },
+    );
+
+    testWidgets(
+      '$platform mixed-axis wheel momentum stays in a narrow browser',
+      (tester) async {
+        final menu = FocusNode();
+        addTearDown(menu.dispose);
+        final feed = _Library();
+        for (final editor in [false, true]) {
+          await mount(
+            tester,
+            GcBrowseShell(
+              key: ValueKey(editor),
+              section: GcSymbol.movies,
+              memory: GcBrowseMemory(),
+              items: const [],
+              child: editor
+                  ? GcGroupsPane.editor(
+                      title: 'Manage groups',
+                      selected: 'g1',
+                      groups: feed,
+                      select: (_) {},
+                      menuFocus: menu,
+                      menu: GcButton(
+                        label: 'Manage',
+                        focusNode: menu,
+                        onPressed: () {},
+                      ),
+                    )
+                  : GcCollection(section: GcSymbol.movies, feed: feed),
+            ),
+          );
+          tester.view.physicalSize = const Size(660, 720);
+          await tester.pumpAndSettle();
+          final item = find.text(editor ? 'Manage' : 'Film 0');
+          final origin = tester.getCenter(item);
+          expect(item.hitTestable(), findsOneWidget);
+          for (final dy in [-180.0, -60.0, -30.0]) {
+            await tester.sendEventToBinding(
+              PointerScrollEvent(position: origin, scrollDelta: Offset(15, dy)),
+            );
+            await tester.pumpAndSettle();
+            expect(tester.getCenter(item), origin);
+          }
+        }
       },
     );
 

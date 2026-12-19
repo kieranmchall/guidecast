@@ -280,13 +280,15 @@ class _TimeState extends State<GcTimeline> with WidgetsBindingObserver {
     GestureBinding.instance.pointerSignalResolver.register(event, (_) {
       // Own both ends of the timeline, including residual wheel momentum.
       event.respond(allowPlatformDefault: false);
-      action?.call();
+      // Changing channels would replace the keyed action under focus.
+      if (!_favourite.hasFocus) action?.call();
     });
   }
 
   double _drag = browse.first.toDouble();
 
   void _pan(double delta, bool horizontal) {
+    if (_favourite.hasFocus) return;
     final threshold = Roles.of(context).timelineRow(context);
     _drag += delta;
     while (_drag.abs() >= threshold) {

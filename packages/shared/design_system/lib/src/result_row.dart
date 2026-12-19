@@ -24,6 +24,17 @@ class GcResultRow extends StatefulWidget {
     this.programmes = false,
   });
 
+  /// Keep one focused card mounted while its row scrolls away. The
+  /// feed must also retain its record until blur or query invalidation.
+  static Widget retainFocus(Widget child, void Function(bool) changed) => Focus(
+    key: child.key,
+    canRequestFocus: false,
+    onFocusChange: changed,
+    child: Builder(
+      builder: (context) => _GroupRow(Focus.of(context).hasFocus, child),
+    ),
+  );
+
   final String title;
   final GcResultFeed feed;
   final GcResultMemory memory;

@@ -146,9 +146,18 @@ class ListFocus extends StatelessWidget {
     if (siblings.any((node) => node.rect.center.dx >= bounds.right)) {
       return KeyEventResult.ignored;
     }
-    final action = siblings
-        .where((node) => node.rect.top >= bounds.bottom)
-        .firstOrNull;
+    // A page control can be inserted before an already attached field.
+    // Focus tree attachment order is not necessarily screen order.
+    FocusNode? action;
+    for (final node in siblings) {
+      final rect = node.rect;
+      if (rect.top < bounds.bottom) continue;
+      if (action == null ||
+          rect.top < action.rect.top ||
+          rect.top == action.rect.top && rect.left < action.rect.left) {
+        action = node;
+      }
+    }
     if (action == null) return KeyEventResult.ignored;
     action.requestFocus();
     action.context?.findRenderObject()?.showOnScreen();

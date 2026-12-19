@@ -168,7 +168,7 @@ class _SearchState extends State<LibrarySearch> {
       posters: posters,
       programmes: kind == SearchKind.programme,
       feed: _Matches(row.count, (index) {
-        final hit = row.at(index);
+        final hit = row.at(index) ?? _bloc.search.retained(view, kind, index);
         if (hit == null) return null;
         final focus = hit == _anchor ? _opener : null;
         final prior = _cards[hit];
@@ -208,8 +208,13 @@ class _SearchState extends State<LibrarySearch> {
             onPressed: open,
           ),
         };
-        _cards[hit] = (card: card, focus: focus);
-        return card;
+        final owner = _bloc.search;
+        final tracked = GcResultRow.retainFocus(
+          card,
+          (active) => owner.focus(query, hit, index, active),
+        );
+        _cards[hit] = (card: tracked, focus: focus);
+        return tracked;
       }, (first, last) => _bloc.search.reveal(view, kind, first, last)),
     );
   }
@@ -235,7 +240,7 @@ class _SearchState extends State<LibrarySearch> {
             _cards.clear();
           }
           bool contains(SearchHit? hit) =>
-              hit != null && view.rows[hit.kind]?.hits.contains(hit) == true;
+              hit != null && _bloc.search.contains(view, hit);
           _cards.removeWhere((hit, _) => !contains(hit));
           if (view.phase != SearchPhase.loading) {
             if (!contains(_anchor)) _anchor = null;
