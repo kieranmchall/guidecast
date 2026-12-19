@@ -188,7 +188,7 @@ foreach ($contract in 'conio', 'convert', 'environment', 'filesystem', 'heap', '
 function Assert-GuidecastImports([string]$Path, [string]$Stage, [string[]]$Table) {
     $imports = @(foreach ($line in $Table) {
         if ($line -notmatch '^\s*DLL Name\b') { continue }
-        $match = [regex]::Match($line, '(?i)^\s*DLL Name:\s*([a-z0-9][a-z0-9_.-]*\.(dll|drv))\s*$')
+        $match = [regex]::Match($line, '(?i)^\s*DLL Name:\s*([a-z0-9][a-z0-9_.-]*\.(dll|drv))\z')
         if (-not $match.Success) { throw 'Invalid native import name.' }
         $match.Groups[1].Value
     })

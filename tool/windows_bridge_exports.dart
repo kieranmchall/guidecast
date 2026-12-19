@@ -70,10 +70,12 @@ List<String> _symbols(String bindings, String bridge) {
 }
 
 List<String> _normalise(List<String> output) {
-  final spaces = RegExp(r'[ \t]+');
+  // LineSplitter already consumed LF or CRLF. GNU objdump pads columns on
+  // the left, but whitespace after the last symbol belongs to its PE name.
+  final spaces = RegExp(r'[ \t]+(?=\S)');
   return [
     for (final line in output)
-      line.trim().replaceAll(spaces, ' ').replaceAll('[ ', '['),
+      line.trimLeft().replaceAll(spaces, ' ').replaceAll('[ ', '['),
   ];
 }
 

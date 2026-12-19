@@ -226,12 +226,13 @@ API int gc_external(Player *p, int index) {
         '  [   0] +base[   1] 0000 gc_attach', '  [   1] +base[   2] 0001 gc_external'
     )
     Invoke-GuidecastExports "$root/native.dart" "$root/bridge.c" $definition -Table $exports
-    foreach ($bad in 'missing', 'extra', 'wrong-case', 'unnamed', 'forwarder', 'malformed', 'alias') {
+    foreach ($bad in 'missing', 'extra', 'wrong-case', 'suffix', 'unnamed', 'forwarder', 'malformed', 'alias') {
         $invalid = $exports.Clone()
         switch ($bad) {
             'missing' { $invalid[-1] = '' }
             'extra' { $invalid += '  [   2] +base[   3] 0002 gc_other' }
             'wrong-case' { $invalid[-1] = $invalid[-1].Replace('gc_external', 'gc_External') }
+            'suffix' { $invalid[-1] += ' ' }
             'unnamed' { $invalid[1] = '  Export Address Table 00000003' }
             'forwarder' { $invalid[6] = '  [   0] +base[   1] 00001000 Forwarder RVA' }
             'malformed' { $invalid[-1] = 'gc_external' }
@@ -269,6 +270,17 @@ API int gc_external(Player *p, int index) {
         '[Ordinal/Name Pointer] Table', '[0] mpv_command_async', '[1] mpv_create', '[2] mpv_set_option_string'
     )
     Assert-GuidecastDecoderSymbols $oldImports $oldExports
+    # The final space or tab belongs to the symbol, even on a padded row.
+    $oldSpaced = $oldExports.Clone()
+    $oldSpaced[7] = '  [   1] mpv_create '
+    Assert-Refused 'Windows decoder exports do not match the media bridge imports.' {
+        Assert-GuidecastDecoderSymbols $oldImports $oldSpaced
+    }
+    $oldSpaced = $oldImports.Clone()
+    $oldSpaced[3] += "`t"
+    Assert-Refused 'Windows decoder exports do not match the media bridge imports.' {
+        Assert-GuidecastDecoderSymbols $oldSpaced $oldExports
+    }
     $oldExports[6] = '[0] mpv_unknown'
     Assert-Refused 'Windows decoder exports do not match the media bridge imports.' {
         Assert-GuidecastDecoderSymbols $oldImports $oldExports
@@ -276,7 +288,8 @@ API int gc_external(Player *p, int index) {
     Assert-Refused 'Missing Windows decoder export table.' {
         Assert-GuidecastDecoderSymbols $imports $null
     }
-    foreach ($bad in 'wrong-dll', 'ordinal', 'no-create', 'absent', 'case', 'forwarder', 'zero', 'ambiguous') {
+    foreach ($bad in 'wrong-dll', 'ordinal', 'no-create', 'absent', 'case', 'import-suffix',
+             'export-suffix', 'forwarder', 'zero', 'ambiguous') {
         $calls = $imports.Clone()
         $symbols = $decoder.Clone()
         switch ($bad) {
@@ -285,6 +298,8 @@ API int gc_external(Player *p, int index) {
             'no-create' { $calls[3] = '00006048 <none> 0002 mpv_set_option_string' }
             'absent' { $symbols[8] = '[0] +base[1] 0000 mpv_unknown' }
             'case' { $symbols[9] = '[1] +base[2] 0001 MPV_Create' }
+            'import-suffix' { $calls[3] += "`t" }
+            'export-suffix' { $symbols[9] = '  [   1] +base[   2]  0001 mpv_create ' }
             'forwarder' { $symbols[2] = '[0] +base[1] 00001000 Forwarder RVA -- other.mpv_command_async' }
             'zero' { $symbols[3] = '[1] +base[2] 00000000 Export RVA' }
             'ambiguous' { $symbols[10] = '[2] +base[3] 0002 mpv_create' }
@@ -309,6 +324,9 @@ API int gc_external(Player *p, int index) {
     Assert-Refused 'No native import table.' { Assert-GuidecastImports 'test.dll' $stage @('other text') }
     Assert-Refused 'Invalid native import name.' {
         Assert-GuidecastImports 'test.dll' $stage ($table + 'DLL Name: ../other.dll')
+    }
+    Assert-Refused 'Invalid native import name.' {
+        Assert-GuidecastImports 'test.dll' $stage ($table + 'DLL Name: KERNEL32.dll ')
     }
     # MSVC is installed on the build PC. Its runtime still has to be staged.
     Remove-Item -LiteralPath "$stage/msvcp140.dll"
