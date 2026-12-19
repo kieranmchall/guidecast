@@ -46,6 +46,7 @@ import 'channel_directory.dart';
 import 'guidecast.dart';
 import 'home.dart';
 import 'local_poster.dart';
+import 'playback_settings.dart';
 import 'search.dart';
 import 'video.dart';
 
@@ -1019,7 +1020,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       builder: (challenge) => GuidecastNavigation(
         challenge: challenge,
         groupEditor: groupEditor,
-        libraryProgress: LibraryProgress(bloc: bloc),
+        libraryProgress: PlaybackSettings(
+          session: _session!,
+          child: LibraryProgress(bloc: bloc),
+        ),
         account: _account(protection),
         protection: ProtectionSettings(
           bloc: protection,

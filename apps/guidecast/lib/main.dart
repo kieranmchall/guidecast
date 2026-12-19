@@ -20,6 +20,7 @@ import 'account.dart';
 import 'guidecast.dart';
 import 'library.dart';
 import 'media_controls.dart';
+import 'playback_activity.dart';
 
 void main() {
   try {
@@ -40,6 +41,7 @@ void main() {
             openSession: () => GuidecastSession(
               host.activePolicy,
               account: host.account,
+              beginFocusedPlayback: beginFocusedPlayback,
               databasePath: '${folder.path}/${host.libraryId}.sqlite',
             ),
           ),
