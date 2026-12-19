@@ -129,6 +129,11 @@ final class XtreamTitles implements TitleRepository {
       if (artwork == null || failure != NetworkFailure.refused) rethrow;
       throw switch (call.refusal) {
         NetworkRefusal.redirectDisabled => PosterCause.redirect,
+        NetworkRefusal.redirectLoop => PosterCause.redirectLoop,
+        NetworkRefusal.redirectLimit => PosterCause.redirectLimit,
+        NetworkRefusal.redirectDowngrade => PosterCause.redirectDowngrade,
+        NetworkRefusal.redirectAmbiguous => PosterCause.redirectAmbiguous,
+        NetworkRefusal.privateReference => PosterCause.privateReference,
         NetworkRefusal.nonPublicAddress => PosterCause.nonPublicAddress,
         NetworkRefusal.noAddress => PosterCause.noAddress,
         null => PosterCause.unsafe,
@@ -333,6 +338,12 @@ final class XtreamTitles implements TitleRepository {
   ) async {
     final base = Uri.tryParse(login.server);
     if (base == null) throw PosterCause.vaultInvalid;
+    final access = PosterAccess(
+      provider: base,
+      active: () => !load.result.isCompleted && visible(load.item),
+      publicReference: ListingRow.publicArtwork,
+      containsCredential: login.containsCredential,
+    );
     NetworkRequest checked(String path) {
       if (!ListingRow.publicArtwork(path)) throw PosterCause.unsafe;
       if (login.containsCredential(path)) throw PosterCause.privateReference;
@@ -341,13 +352,13 @@ final class XtreamTitles implements TitleRepository {
         if (login.containsCredential(target.toString())) {
           throw PosterCause.privateReference;
         }
-        return _policy.artwork(base, target);
+        if (!_policy.allowsPoster(access, target)) {
+          throw PosterCause.blockedOrigin;
+        }
+        return NetworkRequest.anonymousArtwork(target, poster: access);
       } on FormatException {
         // Port parsing can also fail lazily during the policy check.
         throw PosterCause.invalidReference;
-      } on NetworkFailure catch (failure) {
-        if (failure != NetworkFailure.refused) rethrow;
-        throw PosterCause.blockedOrigin;
       }
     }
 
@@ -355,7 +366,8 @@ final class XtreamTitles implements TitleRepository {
     // for an exact TMDB original gets a width, without cropping the image.
     final original = checked(load.path);
     final uri = original.uri;
-    final key = original.publicArtwork && uri.origin == 'https://image.tmdb.org'
+    final key =
+        uri.origin != base.origin && uri.origin == 'https://image.tmdb.org'
         ? _tmdbOriginal.firstMatch(uri.path)?.group(1)
         : null;
     if (key != null) {

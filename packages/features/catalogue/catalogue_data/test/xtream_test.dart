@@ -191,7 +191,7 @@ void main() {
       expect(arrivals, isNot(contains(12)));
     },
   );
-  test('independent artwork checks discard oversized, redirected and late responses', () async {
+  test('independent artwork checks discard oversized, unsafe redirects and late responses', () async {
     final db = MemoryDatabase();
     addTearDown(db.close);
     final vault = FakeVaultStore().open(VaultAccount.generate());
@@ -229,7 +229,7 @@ void main() {
           return NetworkResponse(
             302,
             NetworkHeaders({
-              'location': ['/redirect.png'],
+              'location': ['/live/redirect.png'],
             }),
             const Stream.empty(),
           );

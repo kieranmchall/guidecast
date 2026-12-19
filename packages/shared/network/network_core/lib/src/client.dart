@@ -70,6 +70,7 @@ class _Call implements NetworkCall {
   bool _finished = false;
   int _retries = 0;
   int _redirects = 0;
+  Set<Uri>? _posterVisits;
 
   @override
   Future<NetworkResponse> get response => _response.future;
@@ -125,16 +126,44 @@ class _Call implements NetworkCall {
   Future<void> _attempt(NetworkRequest request) async {
     if (_finished) return;
     try {
-      if (!client._policy.allows(request.uri) ||
+      final poster = request.poster;
+      if (poster != null) {
+        if (!poster.active()) throw NetworkFailure.cancelled;
+        if (poster.containsCredential(request.uri.toString())) {
+          throw NetworkRefusal.privateReference;
+        }
+        if (!client._policy.allowsPoster(poster, request.uri)) {
+          throw NetworkFailure.refused;
+        }
+        _posterVisits ??= {request.uri};
+      } else if (!client._policy.allows(request.uri) ||
           request.publicArtwork &&
-              !client._policy.allowsPublicArtwork(request.uri))
+              !client._policy.allowsPublicArtwork(request.uri)) {
         throw NetworkFailure.refused;
+      }
       final abort = _abort = Completer<void>();
       final reply = await client._transport.dispatch(request, abort.future);
       if (_finished) return;
       if (const {301, 302, 303, 307, 308}.contains(reply.status)) {
         _stopHop();
         final locations = reply.headers['location'];
+        if (poster != null) {
+          if (locations.length != 1 || locations.single.contains(',')) {
+            throw NetworkRefusal.redirectAmbiguous;
+          }
+          if (++_redirects > 2 || _redirects > limits.maxRedirects) {
+            throw NetworkRefusal.redirectLimit;
+          }
+          final target = client._policy.posterRedirect(
+            poster,
+            request.uri,
+            locations.single,
+          );
+          if (!_posterVisits!.add(target)) throw NetworkRefusal.redirectLoop;
+          return await _attempt(
+            NetworkRequest.anonymousArtwork(target, poster: poster),
+          );
+        }
         if (!request.allowRedirects) throw NetworkRefusal.redirectDisabled;
         if (!request.safe ||
             locations.length != 1 ||

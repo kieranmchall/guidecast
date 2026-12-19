@@ -31,6 +31,59 @@ final class OriginPolicy {
       allows(destination) &&
       source.origin == destination.origin;
 
+  /// This exception is only for pinned, anonymous poster GETs. Always compare
+  /// the provider host with the original account, including after a CDN hop.
+  bool allowsPoster(PosterAccess access, Uri target) {
+    final provider = access.provider;
+    if (!allows(provider) ||
+        !_valid(target) ||
+        target.hasQuery ||
+        target.authority.contains('@') ||
+        !_staticImage.hasMatch(target.path) ||
+        !access.publicReference(target.toString())) {
+      return false;
+    }
+    if (target.host == provider.host) {
+      return target.origin == provider.origin ||
+          (provider.scheme == 'http' &&
+              target.scheme == 'https' &&
+              target.port == 443);
+    }
+    // An absolute DNS name and its spelling without the final dot must
+    // never turn an unapproved provider port into an external image host.
+    if (provider.host == '${target.host}.') return false;
+    return target.port == (target.scheme == 'http' ? 80 : 443) &&
+        _publicImageHost(target.host);
+  }
+
+  // Check the raw spelling before Uri.resolve can normalise an ambiguous
+  // authority, backslash, escape, empty user info or malformed port away.
+  static final _posterLocation = RegExp(
+    r'^(?:(?:https?:)?//[a-z0-9.-]+(?::[0-9]{1,5})?/|/?)'
+    r'(?:[a-z0-9_-]+/|\.\.?/)*[a-z0-9_.-]+$',
+    caseSensitive: false,
+  );
+
+  Uri posterRedirect(PosterAccess access, Uri source, String location) {
+    if (location.length > 1024 || !_posterLocation.hasMatch(location)) {
+      throw NetworkRefusal.redirectDisabled;
+    }
+    try {
+      final target = source.resolve(location);
+      if (source.scheme == 'https' && target.scheme == 'http') {
+        throw NetworkRefusal.redirectDowngrade;
+      }
+      if (access.containsCredential(location) ||
+          access.containsCredential(target.toString())) {
+        throw NetworkRefusal.privateReference;
+      }
+      if (allowsPoster(access, target)) return target;
+    } on FormatException {
+      // Never retain the parser's diagnostic or the Location.
+    }
+    throw NetworkRefusal.redirectDisabled;
+  }
+
   /// Callers validate the stored reference and check for provider echoes.
   /// External images use a distinct, pinned transport with no redirects.
   NetworkRequest artwork(Uri source, Uri target) {
@@ -53,9 +106,11 @@ final class OriginPolicy {
       target.port == 443 &&
       !target.hasQuery &&
       !target.authority.contains('@') &&
-      _hostCandidate(target.host) &&
-      RegExp(r'\.[a-z]{2,63}$').hasMatch(target.host) &&
+      _publicImageHost(target.host) &&
       _staticImage.hasMatch(target.path);
+
+  static bool _publicImageHost(String host) =>
+      _hostCandidate(host) && RegExp(r'\.[a-z]{2,63}$').hasMatch(host);
 
   static final _staticImage = RegExp(
     r'^/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:png|jpe?g|webp|gif|avif)$',
