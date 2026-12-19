@@ -1,6 +1,8 @@
 # Android TV setup
 
-This host targets Android TV 8.0 (API 26) and newer on 32-bit and 64-bit ARM.
+This host supports Android TV and Fire TV from Android 7.1 (API 25) on
+32-bit and 64-bit ARM. The pinned Flutter toolchain keeps compile and target
+SDKs at 36. Android release lint treats unguarded newer APIs as fatal.
 The entry point is `lib/main_android.dart`. It opens the existing sign-in and
 library screens through `GuidecastRoot`. The TV home screen uses the Leanback
 launcher and banner. A touch screen is optional. Use Up and Down to move
@@ -31,9 +33,15 @@ record. A missing key for existing ciphertext, a damaged envelope or an
 invalid GCM tag marks the record invalid. Denial and temporary unavailability
 are separate errors. None generate a replacement key or fall back to a
 plaintext store. An interrupted clear leaves a pending marker that blocks
-reads and writes until cleanup succeeds. Android secure-window and autofill
-settings reduce disclosure through screenshots, recents and saved input.
+reads and writes until cleanup succeeds. All supported versions use a secure
+window to reduce disclosure through screenshots and recents. On API 26 and
+later the activity also excludes its view tree from Android autofill.
 Use a trusted system keyboard.
+
+The setup host uses API 23 Android Keystore parameters and API 21
+`android.system.Os` calls for file type checks, atomic rename and directory
+sync. The JVM test backend alone uses `java.nio.file`. The release host
+does not require a desugared filesystem provider.
 
 ## Local verification
 
@@ -75,9 +83,10 @@ bash apps/guidecast/android/build_unsigned.sh 1
 ```
 
 Use a larger positive build number for each update. Both splits use that
-number as the version code, with Flutter's ABI offsets disabled. In each
-merged manifest the helper checks that TV Home can resolve an enabled,
-exported activity without a caller permission, URI or MIME type. Touchscreen
+number as the version code, with Flutter's ABI offsets disabled. The helper
+requires minimum SDK 25 and target SDK 36 in each merged manifest. It also
+checks that TV Home can resolve an enabled, exported activity without a
+caller permission, URI or MIME type. Touchscreen
 and simulated touch (`faketouch`) must be explicitly optional at the top level,
 as must any direct multitouch declarations. Android requires every member
 of a feature group. If groups are present, at least one must work without
@@ -86,7 +95,11 @@ alternative that needs neither a finger nor a stylus.
 
 Each split must contain one copy each of `libapp.so`, `libflutter.so` and
 `libsqlite3.so` directly under `lib/<abi>/`. The helper checks the ARM ELF
-headers of all native libraries and the absence of signing blocks.
+headers of all native libraries and the absence of signing blocks. It checks
+the Android ELF notes in Flutter and SQLite for a minimum API of 25 or lower.
+The pinned Flutter engine reports 21 on ARMv7 and 24 on ARM64. Both SQLite
+3.9.3 assets report 24. These are link-time requirements. They do not
+establish runtime behaviour on the Fire TV.
 For each APK, AAPT2 resolves the manifest's transfer policy through the
 compiled resource table. The check requires a single default XML file and
 verifies all nine domain exclusions for both cloud backup and device
@@ -122,8 +135,8 @@ python3 -B apps/guidecast/android/verify_update.py "$APK_DIRECTORY" 1 2 "$CERTIF
 
 The read-only helper checks for an increasing version, reruns the package,
 TV manifest, native library and transfer policy checks on both files, and
-requires a single matching certificate. It verifies the v2 signer on API 26
-and checks API 26 and later together to detect a changed signer on newer TVs.
+requires a single matching certificate. It verifies the v2 signer on API 25
+and checks API 25 and later together to detect a changed signer on newer TVs.
 It rejects rotation, ambiguous SDK reports and changes during inspection.
 Success prints two `SHA256SUMS` lines for the final bytes. Keep these with
 the corresponding private downloads and verify them before installation.
@@ -133,9 +146,11 @@ The local tests use synthetic ZIPs and simulated SDK reports. The unsigned
 job exercises only actual rejection. A signed pair, private distribution
 and an in-place device upgrade remain unverified until tested separately.
 
-## Device evidence still required
+## Post-merge device checks
 
-Repeat the following on an API 26 armeabi-v7a TV and an arm64-v8a TV.
+Repeat the following on the API 25 armeabi-v7a Fire TV Stick 4K and a newer
+arm64-v8a Android TV. Keep #228 open until the owner records the results.
+Private signing and delivery are tracked separately in #192.
 Use an isolated lab profile, synthetic fixtures and an authorized external
 test signing setup. The unsigned build helper cannot perform these steps.
 
@@ -158,8 +173,9 @@ test signing setup. The unsigned build helper cannot perform these steps.
    empty profile. Launch from TV Home using a basic physical remote.
    Enter synthetic details through the system keyboard. Close
    and reopen the keyboard, decline an insecure origin and confirm zero
-   requests, then sign in against the controlled fixture. Save a movie,
-   change the group order, hide a group and protect the movie's group.
+   requests, then sign in and finish the initial import from a controlled
+   fixture. Save a movie, change the group order, hide a group and
+   protect the movie's group.
    Use a disposable fixture with seeded progress for the history check
    because this setup build has no playback binding.
 3. Stop the app, disconnect the fixture, reopen and confirm the local library.
@@ -169,7 +185,9 @@ test signing setup. The unsigned build helper cannot perform these steps.
    correct PIN and relocking with the same protected favourite.
 4. Confirm cloud backup and device transfer exclude the installation. A fresh
    destination must open setup without the account, catalog or verifier.
-   Exercise reset only on the disposable profile and verify a clean relaunch.
+   Interrupt a staged vault replacement on a disposable profile and check
+   that the previously committed record still opens. Exercise reset only on
+   that profile and verify a clean relaunch.
 
 Record only revision, OS, ABI, build number, stage and sanitized outcomes.
 Physical remote input, native Keystore behavior, signed upgrades, backup
