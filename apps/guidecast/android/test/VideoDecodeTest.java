@@ -92,6 +92,35 @@ public final class VideoDecodeTest {
             check(broken.failures.equals(List.of(stage)));
             check(broken.opens == 1 && broken.releases == 1 && broken.submissions == 0);
         }
+        checkClose();
         System.out.println("Android decoder flow, cleanup and redaction checks passed.");
+    }
+
+    private static void checkClose() {
+        for (String outcome : List.of("RELEASED", "CODEC_RELEASE", "CODEC_RELEASE_TIMEOUT",
+                "CODEC_DETACHED")) {
+            ProbeClose session = new ProbeClose(9);
+            List<String> replies = new ArrayList<>();
+            List<Runnable> barrier = new ArrayList<>(), deadline = new ArrayList<>();
+            session.await(replies::add);
+            session.begin(barrier::add, deadline::add);
+            session.begin(barrier::add, deadline::add);
+            check(replies.isEmpty() && barrier.size() == 1 && deadline.size() == 1);
+            if (outcome.equals("CODEC_RELEASE")) session.releaseFailed();
+            if (outcome.equals("CODEC_RELEASE_TIMEOUT")) deadline.get(0).run();
+            if (outcome.equals("CODEC_DETACHED")) session.detach();
+            barrier.get(0).run();
+            deadline.get(0).run();
+            session.detach();
+            check(replies.equals(List.of(outcome)));
+            check(session.reusable() == outcome.equals("RELEASED"));
+        }
+        // Auto-close can finish before the client asks. Never forget its failure.
+        ProbeClose auto = new ProbeClose(10);
+        auto.releaseFailed();
+        auto.begin(Runnable::run, ignored -> { throw new AssertionError(); });
+        List<String> replies = new ArrayList<>();
+        auto.await(replies::add);
+        check(replies.equals(List.of("CODEC_RELEASE")));
     }
 }

@@ -95,6 +95,9 @@ The synthetic pictures alternate every five frames at ten frames per second.
 The probe takes no audio focus and accepts no external bytes, files or URLs.
 It stops on close, backgrounding or after 120 ticks per binding. A single
 codec thread serialises release and rebind without waiting on the UI thread.
+The close reply waits for queued codec releases, including those from earlier
+bindings. Release failure, engine detachment and a two-second release timeout
+are separate outcomes. None is a successful teardown.
 
 The integration target waits for submission, then checks that the decoder's
 frame-rendered timestamps advance into a different picture at each step from

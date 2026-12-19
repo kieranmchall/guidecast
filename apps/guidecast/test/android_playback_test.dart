@@ -74,6 +74,7 @@ void main() {
       var timestamp = 0;
       messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
         commands.add(call.method);
+        if (call.method == 'close') return 'RELEASED';
         if (call.method == 'rendered') return timestamp += 500000;
         if (call.method == 'start') {
           await videoEvent('SUBMITTED', [call.arguments, 0, 160, 96]);
@@ -135,6 +136,7 @@ void main() {
         final probe = _Probe();
         addTearDown(probe.close);
         messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
+          if (call.method == 'close') return 'RELEASED';
           if (call.method == 'start') await videoEvent(error.key, probe.id);
           return true;
         });
@@ -149,6 +151,7 @@ void main() {
         addTearDown(probe.close);
         await probe.start();
         messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
+          if (call.method == 'close') return 'RELEASED';
           if (call.method == 'rendered') return 100000;
           return true;
         });
@@ -157,6 +160,44 @@ void main() {
         await expectLater(probe.advance(), throwsA(_Failure.output));
       },
     );
+
+    test('close awaits the codec release and rejects stale events', () async {
+      final probe = _Probe();
+      await probe.start();
+      final result = Completer<String>();
+      var finished = false;
+      messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
+        expect(call.method, 'close');
+        expect(call.arguments, probe.id);
+        return result.future;
+      });
+      final pending = probe.close();
+      expect(probe.close(), same(pending));
+      final observed = pending.then((_) => finished = true);
+      await videoEvent('SUBMITTED', [probe.id, 0, 160, 96]);
+      await Future<void>.delayed(Duration.zero);
+      expect(finished, isFalse);
+      result.complete('RELEASED');
+      await observed;
+      expect(finished, isTrue);
+    });
+
+    for (final error in {
+      'CODEC_RELEASE': _Failure.release,
+      'CODEC_RELEASE_TIMEOUT': _Failure.releaseTimeout,
+      'CODEC_DETACHED': _Failure.detached,
+      'private marker': _Failure.channel,
+    }.entries) {
+      test('close preserves ${error.value.name} after submission', () async {
+        final probe = _Probe();
+        await probe.start();
+        messenger.setMockMethodCallHandler(
+          _Probe.channel,
+          (call) async => error.key,
+        );
+        await expectLater(probe.close(), throwsA(error.value));
+      });
+    }
 
     test('missing frame and missing close reply have bounded waits', () async {
       final probe = _Probe(budget: Duration.zero);
@@ -472,6 +513,8 @@ enum _Failure {
   input,
   output,
   release,
+  releaseTimeout,
+  detached,
   stalled,
   timeout,
   channel,
@@ -523,7 +566,7 @@ final class _Probe {
         if (!_ready.isCompleted) _ready.complete(failure);
       }
     });
-    await _command('start');
+    if (await _command('start') != true) throw _Failure.channel;
     final failure = await _ready.future.timeout(
       budget,
       onTimeout: () => _Failure.timeout,
@@ -559,12 +602,9 @@ final class _Probe {
     throw _Failure.stalled;
   }
 
-  Future<void> _command(String command) async {
+  Future<Object?> _command(String command) async {
     try {
-      if (await channel.invokeMethod<bool>(command, id).timeout(budget) !=
-          true) {
-        throw _Failure.channel;
-      }
+      return await channel.invokeMethod<Object>(command, id).timeout(budget);
     } on TimeoutException {
       throw _Failure.timeout;
     } catch (_) {
@@ -572,12 +612,25 @@ final class _Probe {
     }
   }
 
-  Future<void> close() async {
-    if (_closed) return;
+  Future<void>? _closing;
+  Future<void> close() => _closing ??= _finish();
+
+  Future<void> _finish() async {
     _closed = true;
-    channel.setMethodCallHandler(null);
     feed.close();
-    await _command('close');
+    try {
+      final reply = await _command('close');
+      if (reply != 'RELEASED') {
+        throw switch (reply) {
+          'CODEC_RELEASE' => _Failure.release,
+          'CODEC_RELEASE_TIMEOUT' => _Failure.releaseTimeout,
+          'CODEC_DETACHED' => _Failure.detached,
+          _ => _Failure.channel,
+        };
+      }
+    } finally {
+      channel.setMethodCallHandler(null);
+    }
   }
 }
 
@@ -588,7 +641,9 @@ void androidTextureContract() {
     tester,
   ) async {
     final probe = _Probe();
-    addTearDown(probe.close);
+    addTearDown(() async {
+      if (!probe._closed) await probe.close();
+    });
     final original = await tester.runAsync(() async {
       await probe.start();
       return probe.feed.frames.first.timeout(_Probe.deadline);
@@ -618,6 +673,6 @@ void androidTextureContract() {
     await tester.pumpWidget(
       GcApp(tv: true, home: GcVideoPicture.placeholder('Done')),
     );
-    await probe.close();
+    await tester.runAsync(probe.close);
   });
 }

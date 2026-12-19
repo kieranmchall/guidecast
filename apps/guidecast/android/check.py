@@ -153,6 +153,7 @@ def sources():
                         ANDROID / "test/VaultStoreTest.java", native / "MediaFocus.java",
                         ANDROID / "test/MediaFocusTest.java", native / "VideoOutput.java",
                         ANDROID / "test/VideoOutputTest.java", native / "VideoDecode.java",
+                        native / "ProbeClose.java",
                         ANDROID / "test/VideoDecodeTest.java"], check=True)
         subprocess.run(["java", "-cp", work, APP + ".VideoDecodeTest"], check=True,
                        timeout=10)
