@@ -11,13 +11,17 @@ final class MemoryDatabase implements LocalDatabase {
   final _events = StreamController<DatabaseChange>.broadcast();
   final _firstSeen = <LibraryKey, int>{};
   @override
-  List<ListingRow> recentTitles(LibraryKind kind, int limit) =>
-      _recent(this, kind, limit);
+  List<ListingRow> recentTitles(
+    LibraryKind kind,
+    int limit, {
+    int offset = 0,
+  }) => _recent(this, kind, limit, offset);
   @override
   List<UnfinishedRow> unfinishedTitles(
     int limit, {
+    int offset = 0,
     bool Function(UnfinishedRow)? supported,
-  }) => _unfinished(this, limit, supported);
+  }) => _unfinished(this, limit, offset, supported);
 
   final _progress = <ProgressKey, WatchProgress>{};
   bool _progressAllowed(ProgressKey key) {

@@ -137,22 +137,36 @@ void main() {
     network = FakeNetworkTransport((_, _) => throw NetworkFailure.offline);
   });
 
-  // Several unfinished episodes share a series title. Match the episode
-  // identity in the saved order without relying on an episode caption.
-  Finder cardFor(ProgressKey key) {
-    final rows = db
-        .unfinishedTitles(6)
-        .where((row) => row.title == _show)
-        .toList();
+  // The same series can appear at multiple positions. Use its typed listing
+  // and episode in the saved order, including positions beyond the preview.
+  Finder cardFor(WidgetTester tester, ProgressKey key) {
+    final rows = db.unfinishedTitles(ChannelPage.maximum);
     final index = rows.indexWhere(
       (row) => row.listing == key.listing && row.episodeId == key.episodeId,
     );
     expect(index, isNonNegative);
+    final shelf = find.byKey(const ValueKey(HomeShelf.unfinished));
+    // This fixture starts at the first card. Its original six positions
+    // must still be mounted, and TV also caches the seventh on relaunch.
     final cards = find.descendant(
-      of: find.byKey(const ValueKey(HomeShelf.unfinished)),
-      matching: find.widgetWithText(GcPosterCard, _show),
+      of: shelf,
+      matching: find.byType(GcPosterCard),
     );
-    expect(cards, findsNWidgets(rows.length));
+    final labels = tester
+        .widgetList<GcPosterCard>(cards)
+        .map((card) => card.label)
+        .toList();
+    expect(labels.length, inInclusiveRange(6, rows.length));
+    final mounted = rows.take(labels.length);
+    expect(labels, mounted.map((row) => row.title));
+    expect(
+      find.descendant(
+        of: shelf,
+        matching: find.widgetWithText(GcPosterCard, _show),
+      ),
+      findsNWidgets(mounted.where((row) => row.title == _show).length),
+    );
+    expect(labels[index], _show);
     return cards.at(index);
   }
 
@@ -248,7 +262,7 @@ void main() {
       (tester) async {
         _seed(db);
         await launch(tester);
-        final card = cardFor(_last);
+        final card = cardFor(tester, _last);
         expect(find.text('Safe haven'), findsNothing);
         final opener = tester.widget<GcPosterCard>(card).focusNode!;
         opener.requestFocus();
@@ -334,7 +348,15 @@ void main() {
           db.progress.read(_earlier)!.position,
           const Duration(seconds: 74),
         );
-        final resumed = cardFor(_earlier);
+        final savedRows = db.unfinishedTitles(ChannelPage.maximum);
+        expect(savedRows, hasLength(7));
+        expect(
+          savedRows
+              .where((row) => row.listing == _earlier.listing)
+              .map((row) => row.episodeId),
+          [_earlier.episodeId, _watched.episodeId, _last.episodeId],
+        );
+        final resumed = cardFor(tester, _earlier);
         await tester.tap(resumed);
         await tester.pumpAndSettle();
         _focused('Resume from 01:14');
@@ -385,7 +407,7 @@ void main() {
         _seed(db, long: true);
         await launch(tester);
         Future<void> chooseEarlier() async {
-          await tester.tap(cardFor(_last));
+          await tester.tap(cardFor(tester, _last));
           await tester.pumpAndSettle();
           await browse(tester);
           await press(tester, down);
@@ -417,7 +439,7 @@ void main() {
 
         db.cacheEpisodes('1', _show, _episodes());
         await tester.pumpAndSettle();
-        await tester.tap(cardFor(_last));
+        await tester.tap(cardFor(tester, _last));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Back to episodes'));
         await tester.pumpAndSettle();

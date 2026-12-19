@@ -332,16 +332,17 @@ final class _SqliteStore implements LocalDatabase {
   @override
   List<UnfinishedRow> unfinishedTitles(
     int limit, {
+    int offset = 0,
     bool Function(UnfinishedRow)? supported,
   }) {
     _check();
-    return _storage(() => _unfinished(_db, limit, supported));
+    return _storage(() => _unfinished(_db, limit, offset, supported));
   }
 
   @override
-  List<ListingRow> recentTitles(LibraryKind kind, int limit) {
+  List<ListingRow> recentTitles(LibraryKind kind, int limit, {int offset = 0}) {
     _check();
-    return _storage(() => _recent(_db, kind, limit));
+    return _storage(() => _recent(_db, kind, limit, offset));
   }
 
   final String _path;

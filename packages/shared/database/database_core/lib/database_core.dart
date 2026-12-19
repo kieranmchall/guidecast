@@ -149,12 +149,13 @@ final class CatalogueTransaction {
 abstract interface class LocalDatabase {
   ProgressStore get progress;
 
-  /// Filter access and availability before applying the limit.
+  /// Filter access and availability before applying the offset and limit.
   List<UnfinishedRow> unfinishedTitles(
     int limit, {
+    int offset = 0,
     bool Function(UnfinishedRow)? supported,
   });
-  List<ListingRow> recentTitles(LibraryKind kind, int limit);
+  List<ListingRow> recentTitles(LibraryKind kind, int limit, {int offset = 0});
 
   /// Protection is independent of group order and hidden status. Grants
   /// expire with this handle and must never be persisted or shared.
