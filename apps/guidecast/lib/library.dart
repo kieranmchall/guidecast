@@ -448,59 +448,49 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     }
   }
 
-  Widget _settings(ProtectionBloc protection) {
-    final locks = ProtectionSettings(
-      bloc: protection,
-      reset: _reset,
-      relock: _relock,
-    );
+  Widget? _account(ProtectionBloc protection) {
     final editor = widget.editor;
-    if (editor == null) return locks;
+    if (editor == null) return null;
     final policy = protection.policy;
-    return GcForm(
-      children: [
-        AccountSettings(
-          editor: editor,
-          guard: () {
-            final active = policy.accountGuard();
-            return () => mounted && !_resetting && !_lockedOut && active();
-          },
-          authorize: (pin) async {
-            try {
-              return switch (await policy.authorizeAccount(pin)) {
-                Decision.accepted => null,
-                Decision.invalid => EditIssue.pinRequired,
-                Decision.incorrect || Decision.mismatch => EditIssue.wrongPin,
-                Decision.throttled => EditIssue.throttled,
-                Decision.cancelled => EditIssue.cancelled,
-                Decision.unavailable => EditIssue.pinUnavailable,
-              };
-            } on PinFailure catch (failure) {
-              return _AccountPinFailure(failure);
-            }
-          },
-          clear: () {
-            setState(() => _resetting = true);
-            return _resetJob = _clear();
-          },
-          complete: (result) {
-            if (!mounted) return;
-            if (result == AccountChange.replaced) {
-              widget.onReplaced?.call();
-            } else {
-              widget.onReset?.call();
-            }
-          },
-          interrupted: (issue) {
-            if (!mounted) return;
-            setState(() {
-              _interrupted ??= issue.code;
-              _failed = true;
-            });
-          },
-        ),
-        locks,
-      ],
+    return AccountSettings(
+      editor: editor,
+      guard: () {
+        final active = policy.accountGuard();
+        return () => mounted && !_resetting && !_lockedOut && active();
+      },
+      authorize: (pin) async {
+        try {
+          return switch (await policy.authorizeAccount(pin)) {
+            Decision.accepted => null,
+            Decision.invalid => EditIssue.pinRequired,
+            Decision.incorrect || Decision.mismatch => EditIssue.wrongPin,
+            Decision.throttled => EditIssue.throttled,
+            Decision.cancelled => EditIssue.cancelled,
+            Decision.unavailable => EditIssue.pinUnavailable,
+          };
+        } on PinFailure catch (failure) {
+          return _AccountPinFailure(failure);
+        }
+      },
+      clear: () {
+        setState(() => _resetting = true);
+        return _resetJob = _clear();
+      },
+      complete: (result) {
+        if (!mounted) return;
+        if (result == AccountChange.replaced) {
+          widget.onReplaced?.call();
+        } else {
+          widget.onReset?.call();
+        }
+      },
+      interrupted: (issue) {
+        if (!mounted) return;
+        setState(() {
+          _interrupted ??= issue.code;
+          _failed = true;
+        });
+      },
     );
   }
 
@@ -660,36 +650,57 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       key(item.id.shelf, item.id.providerId),
       item.groups.map((id) => key(item.id.shelf, id)),
     );
+    String title(Shelf shelf) => switch (shelf) {
+      Shelf.live => 'Live TV',
+      Shelf.movies => 'Movies',
+      Shelf.series => 'Series',
+    };
+    bool locked(Shelf shelf, String id) =>
+        protection.policy.access(key(shelf, id)) == Access.locked;
+    void select(Shelf shelf, String? id) {
+      if (shelf == Shelf.live) {
+        _liveGroup = id;
+        _window?.selectGroup(id);
+      }
+      bloc.add(SelectGroup(shelf, id));
+    }
+
     Widget groups(Shelf shelf, FocusNode back, Widget child) => LibraryGroups(
       key: ValueKey(shelf),
       groups: _groups[shelf]!,
-      sidebarTitle: switch (shelf) {
-        Shelf.live => 'Live TV',
-        Shelf.movies => 'Movies',
-        Shelf.series => 'Series',
-      },
-      locked: (id) => protection.policy.access(key(shelf, id)) == Access.locked,
+      sidebarTitle: title(shelf),
+      locked: (id) => locked(shelf, id),
       unlock: (id) => protection.ask(Action.unlock, key(shelf, id)),
-      protection: (id) {
-        final target = key(shelf, id);
-        final locked = protection.policy.access(target) != Access.unprotected;
-        return GcButton(
-          label: locked ? 'Remove protection' : 'Protect group',
-          kind: GcButtonKind.secondary,
-          onPressed: () =>
-              protection.ask(locked ? Action.remove : Action.protect, target),
-        );
-      },
       back: back,
-      select: (id) {
-        if (shelf == Shelf.live) {
-          _liveGroup = id;
-          _window?.selectGroup(id);
-        }
-        bloc.add(SelectGroup(shelf, id));
-      },
+      select: (id) => select(shelf, id),
       child: child,
     );
+    Widget groupEditor(GroupLibrary library, void Function() done) {
+      final shelf = switch (library) {
+        GroupLibrary.live => Shelf.live,
+        GroupLibrary.movies => Shelf.movies,
+        GroupLibrary.series => Shelf.series,
+      };
+      return LibraryGroups.editor(
+        key: ValueKey(library),
+        groups: _groups[shelf]!,
+        sidebarTitle: title(shelf),
+        locked: (id) => locked(shelf, id),
+        select: (id) => select(shelf, id),
+        done: done,
+        protection: (id) {
+          final target = key(shelf, id);
+          final locked = protection.policy.access(target) != Access.unprotected;
+          return GcButton(
+            label: locked ? 'Remove protection' : 'Protect group',
+            kind: GcButtonKind.secondary,
+            onPressed: () =>
+                protection.ask(locked ? Action.remove : Action.protect, target),
+          );
+        },
+      );
+    }
+
     final selection = SelectProgramme(_session!.playback, _available);
     OnDemandTarget target(Listing item) =>
         OnDemandTarget(item.id.providerId, item.title, format: item.format);
@@ -857,7 +868,13 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       reset: _reset,
       builder: (challenge) => GuidecastNavigation(
         challenge: challenge,
-        protection: _settings(protection),
+        groupEditor: groupEditor,
+        account: _account(protection),
+        protection: ProtectionSettings(
+          bloc: protection,
+          reset: _reset,
+          relock: _relock,
+        ),
         extraGuide: ExtraGuideSettings(bloc: _extra!),
         leaveGuide: () {
           if (_navigation.back()) return true;

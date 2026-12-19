@@ -225,9 +225,8 @@ void main() {
         final window = WatchGuideWindow(fixture.schedule(db), now: () => _now)
           ..selectGroup('g');
         addTearDown(window.dispose);
-        final back = FocusNode(), manage = FocusNode();
+        final back = FocusNode();
         addTearDown(back.dispose);
-        addTearDown(manage.dispose);
         await tester.pumpWidget(
           GcApp(
             tv: tv,
@@ -248,8 +247,6 @@ void main() {
                 back: back,
                 groups: _Groups(),
                 select: window.selectGroup,
-                manage: () {},
-                manageFocus: manage,
                 child: GcGuideViewport(
                   child: ScheduleBrowser(
                     window: window,

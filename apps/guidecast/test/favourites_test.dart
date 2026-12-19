@@ -187,12 +187,21 @@ void main() {
       for (var i = 0; i < 6; i++) {
         await key(LogicalKeyboardKey.arrowDown);
       }
-      await key(LogicalKeyboardKey.arrowRight);
+      expect(find.text('Manage groups'), findsNothing);
+      await key(choose);
       expect(focused('Manage groups'), isTrue);
       await key(choose);
+      expect(focused('Live TV'), isTrue);
+      await key(choose);
+      expect(find.text('Manage Live TV'), findsOneWidget);
       expect(find.text('Favourites'), findsNothing);
       await tap('Done');
+      expect(focused('Live TV'), isTrue);
+      await key(LogicalKeyboardKey.escape);
+      expect(focused('Manage groups'), isTrue);
+      await tap('Live TV');
       expect(find.text('Other'), findsNothing);
+      expect(focused('Favourites'), isTrue);
       await key(LogicalKeyboardKey.arrowRight);
       await key(LogicalKeyboardKey.keyI);
       await key(LogicalKeyboardKey.arrowUp);

@@ -330,11 +330,29 @@ void main() {
                 .isNotEmpty;
       }
 
+      Future<void> manage() async {
+        expect(find.text('Manage groups'), findsNothing);
+        await tap('Settings');
+        expect(focused('Manage groups'), isTrue);
+        await tap('Manage groups');
+        expect(focused('Live TV'), isTrue);
+        await tap('Movies');
+        expect(find.text('Manage Movies'), findsOneWidget);
+      }
+
+      Future<void> done() async {
+        await tap('Done');
+        expect(focused('Movies'), isTrue);
+        await key(LogicalKeyboardKey.escape);
+        expect(focused('Manage groups'), isTrue);
+        await tap('Movies');
+      }
+
       await tap('Movies');
       await tap('Travel');
       expect(find.text('Travel film'), findsOneWidget);
       expect(find.text('Drama film'), findsNothing);
-      await tap('Manage groups');
+      await manage();
       await key(LogicalKeyboardKey.arrowRight);
       expect(focused('Hide group'), isTrue);
       await key(LogicalKeyboardKey.arrowDown);
@@ -345,7 +363,7 @@ void main() {
       await key(choose);
       expect(focused('Restore group'), isTrue);
       await capture('groups_editor');
-      await tap('Done');
+      await done();
       expect(find.text('Travel'), findsNothing);
       expect(find.text('Travel film'), findsNothing);
       expect(find.text('Drama film'), findsOneWidget);
@@ -357,6 +375,8 @@ void main() {
         'Nature',
       ]);
       await key(LogicalKeyboardKey.arrowUp);
+      expect(focused('Favourites'), isTrue);
+      await key(LogicalKeyboardKey.arrowUp);
       await capture('groups_browse');
       expect(focused('Nature'), isTrue);
       await key(choose);
@@ -367,7 +387,7 @@ void main() {
       expect(find.text('Wildlife film'), findsOneWidget);
       publish(['Nature', 'Wildlife', 'Drama', 'Travel']);
       await tester.pumpAndSettle();
-      await tap('Manage groups');
+      await manage();
       expect(find.text('Hidden'), findsOneWidget);
       await tap('Travel');
       await tap('Restore group');
@@ -377,7 +397,7 @@ void main() {
       await tap('Reset provider order');
       await tap('Reset groups');
       expect(db.groups(LibraryPage(movie)).first.id, 'Nature');
-      await tap('Done');
+      await done();
       await tap('All visible');
       expect(find.text('Travel film'), findsOneWidget);
       publish(['A', 'B', 'C', 'D', 'E', 'F', 'G']);
@@ -398,7 +418,7 @@ void main() {
       await tap('Movies');
       publish([for (int i = 1; i <= 75; i++) 'Station$i']);
       await tester.pumpAndSettle();
-      await tap('Manage groups');
+      await manage();
       await tester.scrollUntilVisible(
         find.text('Station75'),
         350,
@@ -417,14 +437,14 @@ void main() {
       await tap('Move up');
       await key(LogicalKeyboardKey.arrowLeft);
       await capture('groups_long');
-      await tap('Done');
-      await tap('Manage groups');
+      await done();
+      await manage();
       expect(find.text('Station75').hitTestable(), findsOneWidget);
       expect(find.text('Hidden').hitTestable(), findsOneWidget);
       expect(find.text('Restore group'), findsOneWidget);
       await tap('Restore group');
       expect(db.groups(LibraryPage(movie, offset: 73)).first.id, 'Station75');
-      await tap('Done');
+      await done();
       await tap('Home');
       expect(find.textContaining('Movies · 75 saved'), findsOneWidget);
       await tap('Live TV');

@@ -34,6 +34,28 @@ class _Groups implements GroupRepository {
 
 void main() {
   test(
+    'remounting the editor keeps its cursor independent of the selected filter',
+    () {
+      final use = OrganiseGroups(_Groups())
+        ..select('9')
+        ..setManaging(true);
+      expect(use.read().editing?.id, '9');
+      use
+        ..select('13')
+        ..setManaging(true)
+        ..setManaging(false);
+      expect(use.read().editing, isNull);
+      expect(use.read().selected, '9');
+      use.setManaging(true);
+      expect(use.read().editing?.id, '13');
+      use
+        ..setManaging(false)
+        ..select('6')
+        ..setManaging(true);
+      expect(use.read().editing?.id, '6');
+    },
+  );
+  test(
     'the editor skips the virtual favourites filter and restores it on exit',
     () {
       final groups = _Groups();
@@ -42,13 +64,13 @@ void main() {
       expect(use.read().selected, '15');
       use.select('@favourites');
       expect(use.read().selected, '@favourites');
-      use.manage();
+      use.setManaging(true);
       use.select('@favourites');
       expect(use.read().editing?.id, '0');
-      use.manage();
+      use.setManaging(false);
       expect(use.read().selected, '@favourites');
       groups.rows.clear();
-      use.manage();
+      use.setManaging(true);
       use.select('@favourites');
       expect(use.read().editing, isNull);
     },
@@ -75,7 +97,7 @@ void main() {
       expect(use.read().selected, '1');
       groups.rows.removeAt(1);
       expect(use.read().selected, '2');
-      use.manage();
+      use.setManaging(true);
       final id = use.read().rows.last.id;
       use.select(id);
       use.edit(id, GroupAction.down);
@@ -85,7 +107,7 @@ void main() {
       expect(moved.previous, isTrue);
       use.page(false);
       expect(use.read().editing, isNull);
-      use.manage();
+      use.setManaging(false);
       expect(use.read().selected, '2');
     },
   );
