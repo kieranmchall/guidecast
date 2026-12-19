@@ -490,8 +490,9 @@ final class XtreamTitles implements TitleRepository {
     caseSensitive: false,
   );
   static final _sensitive = RegExp(
-    r'token|secret|private|password|passwd|credential|session|auth|key|'
-    r'signature|bearer|access|hmac|signed|jwt',
+    r'token|secret|private|pass|credential|session|auth|key|'
+    r'signature|bearer|access|hmac|signed|jwt|cookie|login|user|nonce|'
+    r'pwd|sid|otp|(?:^|[.-])(?:pin|uid|usr|sig|sess|sso)(?:[.0-9-]|$)',
     caseSensitive: false,
   );
 
@@ -525,6 +526,22 @@ final class XtreamTitles implements TitleRepository {
           for (final part in parts) _artWord.hasMatch(part) ? part : '…',
           name + file.substring(dot),
         ].join('/');
+  }
+
+  bool _currentArtwork(Listing item, int generation) {
+    if (generation != _generation || !visible(item)) return false;
+    // Publication is synchronous, but the change stream may still be queued.
+    // Compare the full reference in data, never the masked display text.
+    final original = _references[item]?.$1;
+    if (original == null) return false;
+    try {
+      final row = _db.search.listing(
+        LibraryKey(_kind(item.id.shelf), item.id.providerId),
+      );
+      return row != null && row.title == item.title && row.artwork == original;
+    } catch (_) {
+      return false;
+    }
   }
 
   bool _transient(PosterCause cause) => switch (cause) {
@@ -592,9 +609,8 @@ final class XtreamTitles implements TitleRepository {
           localAddress: source == null
               ? null
               : (
-                  reveal: () => generation == _generation && visible(item)
-                      ? source
-                      : null,
+                  reveal: () =>
+                      _currentArtwork(item, generation) ? source : null,
                   revoked: _revoked.stream,
                 ),
         );

@@ -494,6 +494,10 @@ void main() {
         ),
         ('$host/r4nd0m/private-marker.jpg', 'AR131', '$host/…/….jpg'),
         ('https://sessionid.example.org:9443/img.jpg', 'AR131', null),
+        ('https://pwd-synthetic.example.org:9443/img.jpg', 'AR131', null),
+        ('https://cdn.sid-123456.example.org:9443/img.jpg', 'AR131', null),
+        ('https://OTP-123456.example.org:9443/img.jpg', 'AR131', null),
+        ('https://user-synthetic.example.org:9443/img.jpg', 'AR131', null),
         ('$host/example-password.jpg', 'AR138', null),
         ('$host/poster.jpg?token=fixture', 'AR137', null),
       ];
@@ -519,6 +523,11 @@ void main() {
           cases[i].$2,
           reason: 'case $i',
         );
+        expect(
+          result.localAddress == null,
+          cases[i].$3 == null,
+          reason: 'case $i',
+        );
         expect(result.localAddress?.reveal(), cases[i].$3);
         expect('$result ${result.localAddress}', isNot(contains('://')));
         expect(
@@ -529,6 +538,35 @@ void main() {
       expect(requests, isEmpty);
     },
   );
+
+  for (final replacement in [
+    'https://static.example.org:9443/art/new.png',
+    null,
+  ]) {
+    test(
+      'same-title artwork ${replacement == null ? "removal" : "replacement"} immediately blocks old reveal',
+      () async {
+        void publish(String? artwork) {
+          db.beginSection(LibraryKind.series)
+            ..stage([ListingRow('1', 'Show', artwork: artwork)])
+            ..commit();
+        }
+
+        publish('https://static.example.org:9443/art/old.png');
+        await Future<void>.delayed(Duration.zero);
+        final item = catalogue.read(Shelf.series, 0, 1).items.single;
+        final action = (await titles.loadPoster(item))!.localAddress!;
+        expect(action.reveal(), isNotNull);
+        final revoked = action.revoked.first;
+        publish(replacement);
+        // No event loop turn. Both file names would mask to the same text.
+        expect(action.reveal() == null, isTrue);
+        await revoked;
+        expect(action.reveal(), isNull);
+        expect(requests, isEmpty);
+      },
+    );
+  }
 
   test(
     'relock and removal revoke retained actions without a request',
