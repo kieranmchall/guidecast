@@ -916,6 +916,15 @@ void main() {
       ('#EXTM3U\n#EXT-X-DISCONTINUITY', 'discontinuity'),
       ('#EXTM3U\n#EXT-X-MAP:marker', 'initMap'),
       ('#EXTM3U\n#EXTINF:2,\npart.ts\n#EXT-X-marker', 'unknownFeature'),
+      (
+        '#EXTM3U\n#EXTINF:2,\npart.ts\n#EXT-X-PROGRAM-DATE-TIME-X:marker',
+        'unknownFeature',
+      ),
+      (
+        '#EXTM3U\n#EXTINF:2,\n#EXT-X-PROGRAM-DATE-TIME:2026-12-17T19:40:00Z\n'
+            '# marker\npart.ts\n#EXT-X-KEY:URI="marker"',
+        'key',
+      ),
     ].indexed) {
       test('manifest $index $code', () async {
         reply = body;

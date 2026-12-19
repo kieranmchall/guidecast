@@ -26,6 +26,10 @@ void main() {
       LiveCause.unknownFeature: '19',
       LiveCause.trackLimit: '20',
       LiveCause.frameLimit: '21',
+      LiveCause.emptyInput: '22',
+      LiveCause.playerError: '23',
+      LiveCause.startupTimeout: '24',
+      LiveCause.earlyEnd: '25',
     };
     expect(suffix.keys, unorderedEquals(LiveCause.values));
     final codes = <String>{};

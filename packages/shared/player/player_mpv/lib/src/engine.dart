@@ -398,9 +398,25 @@ final class _Playback {
     engine.fail(tune, _output.failure);
   }
 
-  void _decodeFailed() {
+  // Record only what the player observed before first playback. An
+  // unsuccessful open cannot establish a codec or authentication failure.
+  bool _emptyInput = false;
+  bool _played = false;
+  bool get _openingLive => tune.kind == MediaKind.live && !_played;
+
+  void _startupFailed(UnsupportedCause cause) {
+    if (!tune.active) return;
     if (_recovery.waiting) return _outputFailed();
-    engine.fail(tune, PlayerFailure.decode);
+    UnsupportedMedia? detail;
+    if (_openingLive) {
+      detail = UnsupportedMedia(
+        input.source.format,
+        UnsupportedOperation.open,
+        _emptyInput ? UnsupportedCause.emptyInput : cause,
+      );
+      engine._diagnostics?._unsupported = detail;
+    }
+    engine.fail(tune, PlayerFailure.decode, unsupported: detail);
   }
 
   final _pictures = FrameSequence();
@@ -461,7 +477,10 @@ final class _Playback {
       }
       _readOutput();
       if (_retried) _recovery.begin(paused: true);
-      _deadline = Timer(_timeout, _decodeFailed);
+      _deadline = Timer(
+        _timeout,
+        () => _startupFailed(UnsupportedCause.startupTimeout),
+      );
       _clock = Timer.periodic(_poll, _tick);
     } catch (error) {
       _failure(error, MediaOperation.open);
@@ -535,6 +554,7 @@ final class _Playback {
           final bytes = await input.next();
           if (!tune.active) return;
           if (bytes == null) {
+            _emptyInput = _offset == 0;
             _feed(handle, requested, _buffer, 0);
             return;
           }
@@ -571,7 +591,10 @@ final class _Playback {
             _ready = true;
             if (_observations.due(timer.tick)) _observe();
           }
+        } else if (event == -1 && _openingLive) {
+          return _startupFailed(UnsupportedCause.playerError);
         } else if (event == 3) {
+          if (_openingLive) return _startupFailed(UnsupportedCause.earlyEnd);
           if (_recovery.waiting) return _outputFailed();
           return engine.ended(tune);
         } else if (handleSeekReply(event, engine, tune, engine._diagnostics)) {
@@ -720,7 +743,10 @@ final class _Playback {
       2 => PlaybackPhase.buffering,
       _ => PlaybackPhase.playing,
     };
-    if (phase == PlaybackPhase.playing) _deadline?.cancel();
+    if (phase == PlaybackPhase.playing) {
+      _played = true;
+      _deadline?.cancel();
+    }
     _recovery.pause(phase == PlaybackPhase.paused);
     if (_phase != phase) {
       _phase = phase;
