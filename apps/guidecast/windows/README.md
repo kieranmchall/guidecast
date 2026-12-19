@@ -29,6 +29,16 @@ System sleep can leave window visibility unchanged. The Windows runner forwards 
 
 The [native contract](test/power_lifecycle_test.cpp) exercises synthetic power and activation messages in Windows CI. The [Flutter suite](../test/windows_sleep_test.dart) replays lifecycle messages against live preview, expanded live TV, a movie with a pending seek and a paused episode. It also checks foreground retuning and elapsed-time relocking before the first frame. These checks do not suspend the machine or measure native media teardown, OS delivery timing or compositor output.
 
+The [Windows texture contract](../../../packages/shared/player/player_mpv/test/windows_texture_test.cpp) uses the [player adapter](../../../packages/shared/player/player_mpv/src/windows_texture.h) and Flutter’s generated texture registrar header. After the host build, Windows CI uses the Windows SDK’s software D3D11 device (WARP) to draw alternating red and blue frames at 480p, 720p, 1080p and 2160p. It calls the Flutter surface callback directly, copies the returned texture to staging memory and checks pixels across the image. A held 4K frame must survive a resize and a burst of updates. Stop rejects new requests and preserves an outstanding loan until release.
+
+This test does not register a texture with a running Flutter engine, exercise a hardware GPU or load libmpv. The Windows app still uses software presentation. To repeat the native test on Windows after building the host, run these commands from the repository root.
+
+```powershell
+cmake -S apps/guidecast/windows/test -B apps/guidecast/build/windows/texture-test -G 'Visual Studio 17 2022' -A x64
+cmake --build apps/guidecast/build/windows/texture-test --config Release --target windows_texture
+./apps/guidecast/build/windows/texture-test/Release/windows_texture.exe
+```
+
 The host test uses the Windows vault and a loopback server that shuts down before offline restore. It reopens the same data directory to simulate replacement of the app and exercises extra guide removal and database rollback. The helper checks the version, architecture and unsigned status of a release runner built from `lib/main_windows.dart`. That runner alone lacks the decoder. Do not distribute it.
 
 Every staged host, including the release build in Windows CI, must contain the [player hook](../../../packages/shared/player/player_mpv/hook/build.dart) binding for `package:player_mpv/src/engine.dart` in the `windows_x64` section of `NativeAssetsManifest.json`. Staging requires exactly `["system", "guidecast_mpv.dll"]`. A missing entry, a different mode or name, or any directory in the name stops staging. Only the two storage bindings change in the staged copy. The host-only installer tests carry the player mapping without shipping a decoder or invoking playback.
