@@ -8,7 +8,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_sqlite/database_sqlite.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show FocusManager, Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/account.dart';
 import 'package:guidecast/main.dart';
@@ -668,6 +668,22 @@ void main() {
           });
         }
 
+        void expectResetWarning() {
+          expect(
+            find.textContaining('saved login, subtitle session, PIN'),
+            findsOneWidget,
+          );
+          expect(find.text('Erase and sign out'), findsOneWidget);
+          final focus = FocusManager.instance.primaryFocus!.context!;
+          expect(
+            find.descendant(
+              of: find.byWidget(focus.widget),
+              matching: find.text('Cancel'),
+            ),
+            findsOneWidget,
+          );
+        }
+
         final activate = tv
             ? LogicalKeyboardKey.select
             : LogicalKeyboardKey.enter;
@@ -680,7 +696,7 @@ void main() {
         await press(next);
         await capture('recovery');
         await press(activate);
-        expect(find.text('Erase and sign out'), findsOneWidget);
+        expectResetWarning();
         await capture('confirm');
         // Select on the default action must cancel.
         await press(activate);
@@ -700,6 +716,7 @@ void main() {
         store.failure = null;
         expect((await vault.read(VaultKey.login)).library?.id == id.id, isTrue);
         await vault.read(VaultKey.verifier);
+        await vault.read(VaultKey.openSubtitles);
         store.failure = VaultFailure.inaccessible;
         await press(next);
         await press(activate);
@@ -722,6 +739,7 @@ void main() {
         expect(find.byType(GcPasswordField), findsNothing);
         await capture('resume');
         await press(activate);
+        expectResetWarning();
         await press(activate);
         expect(find.textContaining('SR00'), findsOneWidget);
         await press(activate);

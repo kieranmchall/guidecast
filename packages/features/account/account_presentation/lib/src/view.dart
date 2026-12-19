@@ -62,7 +62,7 @@ class _SignInPageState extends State<SignInPage> {
       final erase = await GcConfirmation.ask(
         context,
         title: 'Sign out and erase all local data?',
-        message: 'This is a full reset, like Forgot PIN. It permanently removes your saved login, PIN, restrictions, settings, favourites, history, artwork, listings and TV guides from this device. You will need to sign in again.',
+        message: 'This is a full reset, like Forgot PIN. It permanently removes your saved login, subtitle session, PIN, restrictions, settings, favourites, history, artwork, listings and TV guides from this device. You will need to sign in again.',
         cancel: 'Cancel',
         confirm: 'Erase and sign out',
       );
