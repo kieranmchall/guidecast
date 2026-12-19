@@ -330,16 +330,6 @@ void _migrate(Database db) {
   });
 }
 
-T _storage<T>(T Function() operation) {
-  try {
-    return operation();
-  } on DatabaseFailure {
-    rethrow;
-  } catch (_) {
-    throw DatabaseFailure.storage;
-  }
-}
-
 // Stable, non-URL tags in the existing nullable column. Previous nulls and
 // validated references read unchanged. Unknown text still requires validation.
 const _invalidArtwork = '!invalid', _privateArtwork = '!private';
@@ -350,6 +340,16 @@ ArtworkRejection? _rejection(Row row) => switch (row['artwork']) {
 };
 String? _reference(Row row) =>
     _rejection(row) == null ? row['artwork'] as String? : null;
+
+T _storage<T>(T Function() operation) {
+  try {
+    return operation();
+  } on DatabaseFailure {
+    rethrow;
+  } catch (_) {
+    throw DatabaseFailure.storage;
+  }
+}
 
 final class _SqliteStore implements LocalDatabase {
   _SqliteStore(this._db, this._path);
