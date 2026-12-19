@@ -208,9 +208,31 @@ reply. These codes never include platform exception text or reply contents.
 The Flutter loopback and JVM channel tests exercise the
 two sides separately. The JVM session suite uses scripted Media3,
 Android and Flutter interfaces to check native commands and lifecycle.
-There is no start command on the Flutter channel or setup host
-activation yet. Keep the setup player disabled until the PlayerEngine
-binding, integrated runtime checks and user-facing recovery are ready.
+MainActivity installs the setup-only Media3Host. It accepts focus requests
+and rejects every media command. The separate playback constructor needs
+a host-supplied surface for the grant. No Flutter message can enable this
+constructor or supply a surface. Keep the setup player disabled until the
+PlayerEngine binding, rendering, integrated runtime checks and user-facing
+recovery are ready.
+
+AndroidMediaReader.startSession follows a successful reader start. The
+focus channel carries only the increasing grant ID, format (ts for live
+TS and supported HLS, mp4 or mkv for files) and validated byte count or
+-1 for sequential input. Play, pause, status and stop take only the ID.
+Seek adds a millisecond position. Android checks each command against
+the active grant. A replacement, abandonment, focus loss, Home or detach
+retires the previous session. A pending command is cancelled on the Dart
+side and its late response cannot affect a subsequent tune.
+
+Observe the reader's terminal future before startup. A PENDING reply means
+teardown is in progress and the terminal event owns the result. The event
+contains the grant ID, player code, optional input refusal and cleanup.
+A natural end has no player or input code. A cancelled future result is
+null. Preserve the typed Dart reader failure for transport errors. Separate
+codes identify surface lookup failure (TVM-TARGET), command delivery
+failure (TVM-COMMAND), a five-second command deadline (TVM-DEADLINE),
+an invalid response (TVM-RESPONSE) or terminal payload (TVM-TERMINAL).
+Discard the grant on these failures before starting another tune.
 
 The separate debug probe below exercises the existing
 surface and lifecycle tests. It does not establish Media3 playback,

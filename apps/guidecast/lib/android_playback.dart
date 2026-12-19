@@ -89,8 +89,16 @@ final class AndroidPlayback
         abandon: (id) => unawaited(_abandon(id)),
       );
       _channel.setMethodCallHandler((call) async {
-        if (call.method == 'lost' && call.arguments == lease.id) {
+        if (call.method == 'lost' &&
+            call.arguments is int &&
+            call.arguments == lease.id) {
           _interrupt(lease, tune);
+        }
+        if (call.method == 'terminal') {
+          final reader = _reader;
+          if (reader != null && reader._lease == lease) {
+            reader._terminal(call.arguments);
+          }
         }
         if (call.method == 'read') {
           final reader = _reader;
@@ -112,6 +120,7 @@ final class AndroidPlayback
           lease,
           tune,
           ProtectedMedia(tune, policy, source),
+          source.format,
         );
       }
       return source;
@@ -175,11 +184,20 @@ final class AndroidPlayback
 }
 
 /// One Media3 source. The driver starts it in load and closes it in release.
-/// Only grantId and the validated length are needed to prepare native input.
+/// Native startup receives a grant, an allowlisted format and a validated length.
 /// Keep transport failures here for SessionPlayer.fail, including the original
 /// stage and cause. Never pass an exception or a source through the channel.
 final class AndroidMediaReader {
-  AndroidMediaReader._(this._lease, this._tune, this._input);
+  AndroidMediaReader._(this._lease, this._tune, this._input, this._format);
+  final StreamFormat _format;
+  int? _length;
+  bool _sent = false;
+  final _end = Completer<AndroidMediaEnd?>();
+  final _pending = <Completer<void>>{};
+
+  /// Null indicates cancellation or a synchronous command failure.
+  Future<AndroidMediaEnd?> get terminal => _end.future;
+
   final AudioFocusLease _lease;
   final Tune _tune;
   final ProtectedMedia _input;
@@ -192,11 +210,11 @@ final class AndroidMediaReader {
       !_closed && _tune.active && _lease == AndroidPlayback._owner;
 
   Future<int> start() async {
-    if (!_active) throw PlayerFailure.cancelled;
+    if (!_active || _failure != null) throw PlayerFailure.cancelled;
     try {
       final length = await _input.start();
       if (!_active) throw PlayerFailure.cancelled;
-      return length;
+      return _length = length;
     } on PlayerFailure catch (error) {
       if (!_active) throw PlayerFailure.cancelled;
       if (error != PlayerFailure.unavailable) _failed(error);
@@ -205,7 +223,7 @@ final class AndroidMediaReader {
   }
 
   Future<Object> _pull(Object? request) async {
-    if (!_active) return 'CLOSED';
+    if (!_active || _failure != null) return 'CLOSED';
     if (request case [int id, int position, int count]) {
       if (id != grantId) return 'CLOSED';
       try {
@@ -230,12 +248,283 @@ final class AndroidMediaReader {
       unsupported: _input.unsupported,
       liveRefresh: _input.liveRefresh,
     );
+    // An active session will report the native refusal and cleanup too.
+    // Keep that callback registered while the input is already closed.
+    if (_sent) {
+      _input.close();
+    } else {
+      close();
+    }
+  }
+
+  Future<AndroidMediaReply> startSession() async {
+    if (!_active) throw PlayerFailure.cancelled;
+    final length = _length;
+    if (length == null || _sent) throw PlayerFailure.unavailable;
+    final format = switch (_format) {
+      StreamFormat.transportStream || StreamFormat.hls => 'ts',
+      StreamFormat.mp4 => 'mp4',
+      StreamFormat.mkv => 'mkv',
+    };
+    _sent = true;
+    return _command('start', [format, length]);
+  }
+
+  Future<AndroidMediaReply> play() => _command('play');
+  Future<AndroidMediaReply> pause() => _command('pause');
+  Future<AndroidMediaReply> seek(Duration position) {
+    if (position.isNegative) return Future.error(PlayerFailure.unsupported);
+    return _command('seek', [position.inMilliseconds]);
+  }
+
+  Future<AndroidMediaReply> status() => _command('status');
+  Future<AndroidMediaReply> stop() => _command('stop');
+
+  Future<AndroidMediaReply> _command(
+    String method, [
+    List<Object> args = const [],
+  ]) async {
+    if (!_active) throw PlayerFailure.cancelled;
+    if (!_sent) throw PlayerFailure.unavailable;
+    final cancelled = Completer<void>();
+    _pending.add(cancelled);
+    AndroidMediaReply reply;
+    try {
+      final raw = await Future.any<Object?>([
+        AndroidPlayback._channel.invokeMethod<Object>(method, [
+          grantId,
+          ...args,
+        ]),
+        cancelled.future.then<Object?>((_) => null),
+      ]).timeout(const Duration(seconds: 5));
+      reply = AndroidMediaReply._decode(method, raw);
+    } on TimeoutException {
+      reply = const AndroidMediaReply._(AndroidMediaResult.timeout);
+    } catch (_) {
+      reply = const AndroidMediaReply._(AndroidMediaResult.channel);
+    } finally {
+      _pending.remove(cancelled);
+    }
+    if (!_active) throw PlayerFailure.cancelled;
+    if (reply.cleanup != null ||
+        reply.result.fatal ||
+        (method == 'start' &&
+            reply.result != AndroidMediaResult.accepted &&
+            reply.result != AndroidMediaResult.pending)) {
+      close();
+    }
+    return reply;
+  }
+
+  void _terminal(Object? value) {
+    if (!_active ||
+        !_sent ||
+        value is! List ||
+        value.isEmpty ||
+        value.first is! int ||
+        value.first != grantId)
+      return;
+    _end.complete(AndroidMediaEnd._decode(value));
     close();
   }
 
   void close() {
+    if (_closed) return;
     _closed = true;
     _input.close();
+    if (!_end.isCompleted) _end.complete(null);
+    for (final cancelled in _pending) {
+      cancelled.complete();
+    }
+    if (_sent) _lease.release();
+  }
+}
+
+enum AndroidMediaCleanup {
+  clean('CLEAN'),
+  player('PLAYER'),
+  platform('PLATFORM'),
+  both('BOTH');
+
+  const AndroidMediaCleanup(this._wire);
+  final String _wire;
+
+  String? get playerCode =>
+      this == player || this == both ? 'TVM-RELEASE' : null;
+  String? get focusCode =>
+      this == platform || this == both ? 'TVM-ABANDON' : null;
+
+  static AndroidMediaCleanup? _decode(Object? raw) {
+    for (final value in values) {
+      if (value._wire == raw) return value;
+    }
+    return null;
+  }
+}
+
+/// Only fixed command results cross the adapter. A successful dispatch
+/// establishes neither active playback nor a visible frame.
+enum AndroidMediaResult {
+  accepted('ACCEPTED'),
+  pending('PENDING'),
+  closed('TVM-CLOSED', fatal: true),
+  busy('TVM-BUSY'),
+  invalid('TVM-INPUT'),
+  started('TVM-STARTED'),
+  notStarted('TVM-NOTSTARTED'),
+  invalidPosition('TVM-POSITION'),
+  unseekable('TVM-UNSEEKABLE'),
+  sequential('TVM-SEQUENTIAL'),
+  detached('TVM-NOSURFACE'),
+  target('TVM-TARGET', fatal: true),
+  source('TVM-FACTORY', fatal: true),
+  engine('TVM-ENGINE', fatal: true),
+  surface('TVM-SURFACE', fatal: true),
+  invalidSurface('TVM-INVALIDSURFACE', fatal: true),
+  prepare('TVM-PREPARE', fatal: true),
+  play('TVM-PLAY', fatal: true),
+  pause('TVM-PAUSE', fatal: true),
+  seek('TVM-SEEK', fatal: true),
+  status('TVM-STATUS', fatal: true),
+  channel('TVM-COMMAND', fatal: true),
+  timeout('TVM-DEADLINE', fatal: true),
+  malformed('TVM-RESPONSE', fatal: true);
+
+  const AndroidMediaResult(this.code, {this.fatal = false});
+  final String code;
+  final bool fatal;
+
+  bool _valid(String method, bool released) => switch (this) {
+    accepted => released == (method == 'stop'),
+    pending || closed || invalid => !released,
+    busy || started => !released && method == 'start',
+    notStarted => !released && method != 'start',
+    invalidPosition ||
+    unseekable ||
+    sequential => !released && method == 'seek',
+    detached => !released && method == 'play',
+    target ||
+    source ||
+    engine ||
+    surface ||
+    invalidSurface ||
+    prepare => released && method == 'start',
+    play => released && (method == 'play' || method == 'start'),
+    pause => released && method == 'pause',
+    seek => released && method == 'seek',
+    status => released && method == 'status',
+    channel || timeout || malformed => false,
+  };
+}
+
+typedef AndroidMediaStatus = ({
+  bool buffering,
+  bool playing,
+  bool paused,
+  bool seekable,
+  int positionMs,
+  int durationMs,
+});
+
+final class AndroidMediaReply {
+  const AndroidMediaReply._(this.result, [this.cleanup, this.status]);
+  final AndroidMediaResult result;
+  final AndroidMediaCleanup? cleanup;
+  final AndroidMediaStatus? status;
+
+  static AndroidMediaReply _decode(String method, Object? raw) {
+    const bad = AndroidMediaReply._(AndroidMediaResult.malformed);
+    if (raw case [String code, final cleanup, final snapshot]) {
+      final cause = AndroidMediaResult.values.firstWhere(
+        (value) => value.code == code,
+        orElse: () => AndroidMediaResult.malformed,
+      );
+      final released = AndroidMediaCleanup._decode(cleanup);
+      if (cleanup != null && released == null) return bad;
+      if (!cause._valid(method, released != null)) return bad;
+      if (cause == AndroidMediaResult.accepted && method == 'status') {
+        if (snapshot case [
+          bool buffering,
+          bool playing,
+          bool paused,
+          bool seekable,
+          int position,
+          int duration,
+        ]) {
+          if (released != null ||
+              position < 0 ||
+              duration < -1 ||
+              (playing && (paused || buffering)))
+            return bad;
+          return AndroidMediaReply._(cause, null, (
+            buffering: buffering,
+            playing: playing,
+            paused: paused,
+            seekable: seekable,
+            positionMs: position,
+            durationMs: duration,
+          ));
+        }
+        return bad;
+      }
+      if (snapshot != null) return bad;
+      return AndroidMediaReply._(cause, released);
+    }
+    return bad;
+  }
+}
+
+final class AndroidMediaEnd {
+  const AndroidMediaEnd._(this.code, this.refusal, this.cleanup);
+  final String? code;
+  final String? refusal;
+  final AndroidMediaCleanup? cleanup;
+
+  static const _refusals = {
+    'TVM-CLOSED',
+    'TVM-METHOD',
+    'TVM-HEADERS',
+    'TVM-ROLE',
+    'TVM-KEY',
+    'TVM-LOAD',
+    'TVM-SOURCE',
+    'TVM-RANGE',
+    'TVM-READ',
+    'TVM-BUSY',
+    'TVM-INPUT',
+    'TVM-PULL',
+    'TVM-POST',
+    'TVM-DISPATCH',
+    'TVM-SEND',
+    'TVM-CHANNEL',
+    'TVM-HANDLER',
+    'TVM-REPLY',
+    'TVM-DRAIN',
+    'TVM-COUNT',
+    'TVM-SHORT',
+    'TVM-INTERRUPTED',
+  };
+
+  static final _failure = RegExp(
+    r'^TV[PR](0[1-9]|1[0-9]|2[0-8]|3[1-4]|4[1-6]|5[1-4]|6[0-8]|7[1-3]|99)$',
+  );
+
+  static AndroidMediaEnd _decode(Object? raw) {
+    if (raw case [int _, final code, final refusal, final cleanup]) {
+      final result = AndroidMediaCleanup._decode(cleanup);
+      if (result != null) {
+        if (code == null && refusal == null)
+          return AndroidMediaEnd._(null, null, result);
+        if (code is String &&
+            code.length == 5 &&
+            _failure.hasMatch(code) &&
+            (refusal == null ||
+                refusal is String && _refusals.contains(refusal))) {
+          return AndroidMediaEnd._(code, refusal as String?, result);
+        }
+      }
+    }
+    return const AndroidMediaEnd._('TVM-TERMINAL', null, null);
   }
 }
 

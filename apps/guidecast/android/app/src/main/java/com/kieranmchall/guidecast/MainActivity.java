@@ -18,10 +18,11 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
 
+@androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class MainActivity extends FlutterActivity {
     private MethodChannel storage;
     private MethodChannel audio;
-    private PlaybackFocus focus;
+    private Media3Host playback;
     private VideoProbe probe;
 
     private static final class AudioService implements PlaybackFocus.Platform {
@@ -96,22 +97,8 @@ public final class MainActivity extends FlutterActivity {
             probe = new VideoProbe(engine.getRenderer(), messenger);
         }
         audio = new MethodChannel(messenger, "guidecast.android/focus");
-        focus = new PlaybackFocus(new AudioService(app), id -> audio.invokeMethod("lost", id));
-        audio.setMethodCallHandler((call, result) -> {
-            if (!(call.arguments instanceof Number)) {
-                result.notImplemented();
-                return;
-            }
-            long id = ((Number) call.arguments).longValue();
-            if ("acquire".equals(call.method)) {
-                result.success(focus.acquire(id).name());
-            } else if ("abandon".equals(call.method)) {
-                focus.abandon(id);
-                result.success(null);
-            } else {
-                result.notImplemented();
-            }
-        });
+        playback = Media3Host.setup(new AudioService(app), audio);
+        audio.setMethodCallHandler(playback);
         storage = new MethodChannel(messenger, "guidecast.android/storage",
                 StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue());
         storage.setMethodCallHandler((call, result) -> {
@@ -145,12 +132,12 @@ public final class MainActivity extends FlutterActivity {
     @Override
     protected void onStart() {
         super.onStart();
-        if (focus != null) focus.setForeground(true);
+        if (playback != null) playback.setForeground(true);
     }
 
     @Override
     protected void onStop() {
-        if (focus != null) focus.setForeground(false);
+        if (playback != null) playback.setForeground(false);
         if (probe != null) probe.close();
         super.onStop();
     }
@@ -158,7 +145,7 @@ public final class MainActivity extends FlutterActivity {
     @Override
     public void cleanUpFlutterEngine(FlutterEngine engine) {
         if (probe != null) probe.detach();
-        if (focus != null) focus.detach();
+        if (playback != null) playback.detach();
         if (audio != null) audio.setMethodCallHandler(null);
         if (storage != null) storage.setMethodCallHandler(null);
         super.cleanUpFlutterEngine(engine);

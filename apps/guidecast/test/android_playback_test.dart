@@ -36,6 +36,7 @@ void main() {
   final requests = <int>[];
   final releases = <int>[];
   late Future<Object?> Function() grant;
+  late Future<Object?> Function(MethodCall) command;
   var interruptions = 0;
   AndroidPlayback guard(ScriptedPlayer delegate) =>
       AndroidPlayback(delegate, onLiveInterruption: () => interruptions++);
@@ -53,7 +54,9 @@ void main() {
     requests.clear();
     releases.clear();
     grant = () async => 'GRANTED';
+    command = (_) async => throw StateError('unexpected command');
     messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.arguments is List) return command(call);
       final request = call.arguments as int;
       if (call.method == 'acquire') {
         requests.add(request);
@@ -88,7 +91,10 @@ void main() {
 
     Future<void> tune([StreamFormat format = StreamFormat.transportStream]) =>
         HttpOverrides.runWithHttpOverrides(() async {
-          await player.open(MediaKind.live, (tune) async {
+          final kind = format == StreamFormat.mp4 || format == StreamFormat.mkv
+              ? MediaKind.onDemand
+              : MediaKind.live;
+          await player.open(kind, (tune) async {
             current = tune;
             return MediaSource(root, format, permitsHandoff: (_) => false);
           });
@@ -110,6 +116,231 @@ void main() {
       );
       addTearDown(player.dispose);
     });
+
+    Future<void> terminal(List<Object?> fields) =>
+        messenger.handlePlatformMessage(
+          channel.name,
+          channel.codec.encodeMethodCall(MethodCall('terminal', fields)),
+          null,
+        );
+
+    Future<AndroidMediaReader> ready([
+      StreamFormat format = StreamFormat.transportStream,
+    ]) async {
+      reply = (response) {
+        response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        response.contentLength = 2;
+        response.add([3, 4]);
+        unawaited(response.close());
+      };
+      await tune(format);
+      final reader = player.readerFor(current);
+      await reader.start();
+      return reader;
+    }
+
+    test(
+      'grant, format and verified length are the only native startup inputs',
+      () async {
+        final calls = <List<Object?>>[];
+        command = (call) async {
+          calls.add([call.method, ...call.arguments as List]);
+          return switch (call.method) {
+            'status' => [
+              'ACCEPTED',
+              null,
+              [false, true, false, true, 1300, 9000],
+            ],
+            'stop' => ['ACCEPTED', 'CLEAN', null],
+            _ => ['ACCEPTED', null, null],
+          };
+        };
+        for (final format in [
+          StreamFormat.mp4,
+          StreamFormat.mkv,
+          StreamFormat.transportStream,
+        ]) {
+          calls.clear();
+          final reader = await ready(format);
+          final id = reader.grantId;
+          await expectLater(reader.play(), throwsA(PlayerFailure.unavailable));
+          expect(
+            (await reader.startSession()).result,
+            AndroidMediaResult.accepted,
+          );
+          await expectLater(
+            reader.startSession(),
+            throwsA(PlayerFailure.unavailable),
+          );
+          await reader.pause();
+          await expectLater(
+            reader.seek(const Duration(microseconds: -1)),
+            throwsA(PlayerFailure.unsupported),
+          );
+          await reader.seek(const Duration(milliseconds: 1300));
+          await reader.play();
+          final snapshot = (await reader.status()).status!;
+          expect(snapshot.playing, isTrue);
+          expect(snapshot.positionMs, 1300);
+          expect((await reader.stop()).cleanup, AndroidMediaCleanup.clean);
+          expect(await reader.terminal, isNull);
+          await expectLater(reader.play(), throwsA(PlayerFailure.cancelled));
+          final live = format == StreamFormat.transportStream;
+          expect(calls, [
+            ['start', id, live ? 'ts' : format.name, live ? -1 : 2],
+            ['pause', id],
+            ['seek', id, 1300],
+            ['play', id],
+            ['status', id],
+            ['stop', id],
+          ]);
+          expect(releases, requests);
+        }
+        expect(hits, 3);
+      },
+    );
+
+    for (final action in ['loss', 'replacement', 'sleep', 'dispose']) {
+      test('pending startup is cancelled immediately on $action', () async {
+        final waiting = Completer<Object?>();
+        final sent = Completer<void>();
+        command = (call) {
+          sent.complete();
+          return waiting.future;
+        };
+        final reader = await ready();
+        final cancelled = expectLater(
+          reader.startSession(),
+          throwsA(PlayerFailure.cancelled),
+        );
+        await sent.future;
+        switch (action) {
+          case 'loss':
+            await notify('lost', reader.grantId);
+          case 'replacement':
+            await tune();
+          case 'sleep':
+            transition(AppLifecycleState.paused);
+          case 'dispose':
+            player.dispose();
+        }
+        await cancelled.timeout(const Duration(seconds: 2));
+        expect(await reader.terminal, isNull);
+        waiting.complete(['ACCEPTED', null, null]);
+        await terminal([reader.grantId, 'TVR73', null, 'BOTH']);
+        expect(releases, [reader.grantId]);
+        if (action == 'replacement')
+          expect(player.readerFor(current).grantId, isNot(reader.grantId));
+      });
+    }
+
+    test('native terminal event is scoped, typed and delivered once', () async {
+      command = (_) async => ['ACCEPTED', null, null];
+      final reader = await ready();
+      final id = reader.grantId;
+      await reader.startSession();
+      await terminal([id + 1, 'TVR73', null, 'PLAYER']);
+      await terminal([id.toDouble(), null, null, 'CLEAN']);
+      expect(releases, isEmpty);
+      await terminal([id, 'TVR73', null, 'BOTH']);
+      await terminal([id, null, null, 'CLEAN']);
+      final end = (await reader.terminal)!;
+      expect(end.code, 'TVR73');
+      expect(end.cleanup?.playerCode, 'TVM-RELEASE');
+      expect(end.cleanup?.focusCode, 'TVM-ABANDON');
+      expect(releases, [id]);
+      expect(await pull([id, 0, 1]), 'CLOSED');
+    });
+
+    test('pending teardown preserves the subsequent terminal cause', () async {
+      command = (_) async => ['PENDING', null, null];
+      final reader = await ready();
+      expect((await reader.startSession()).result, AndroidMediaResult.pending);
+      expect((await reader.status()).result, AndroidMediaResult.pending);
+      expect(releases, isEmpty);
+      await terminal([reader.grantId, 'TVP73', null, 'PLAYER']);
+      expect((await reader.terminal)?.code, 'TVP73');
+      expect(releases, requests);
+    });
+
+    test(
+      'a wrong-stage response cannot be mistaken for a command result',
+      () async {
+        command = (_) async => ['TVM-SEEK', 'CLEAN', null];
+        final reader = await ready();
+        expect(
+          (await reader.startSession()).result,
+          AndroidMediaResult.malformed,
+        );
+        expect(releases, requests);
+      },
+    );
+
+    test(
+      'synchronous native failures retain cleanup and stop subsequent reads',
+      () async {
+        command = (_) async => ['TVM-TARGET', 'BOTH', null];
+        final reader = await ready();
+        final failure = await reader.startSession();
+        expect(failure.result, AndroidMediaResult.target);
+        expect(failure.cleanup?.playerCode, 'TVM-RELEASE');
+        expect(failure.cleanup?.focusCode, 'TVM-ABANDON');
+        expect(await reader.terminal, isNull);
+        expect(await pull([reader.grantId, 0, 1]), 'CLOSED');
+        expect(releases, requests);
+      },
+    );
+
+    test('a malformed playback snapshot ends the affected grant', () async {
+      command = (call) async => [
+        'ACCEPTED',
+        null,
+        call.method == 'status' ? [false, true, true, false, 0, -1] : null,
+      ];
+      final reader = await ready();
+      await reader.startSession();
+      expect((await reader.status()).result, AndroidMediaResult.malformed);
+      expect(releases, requests);
+    });
+
+    test('natural completion is distinct from cancellation', () async {
+      command = (_) async => ['ACCEPTED', null, null];
+      final reader = await ready();
+      await reader.startSession();
+      await terminal([reader.grantId, null, null, 'CLEAN']);
+      final end = (await reader.terminal)!;
+      expect(end.code, isNull);
+      expect(end.cleanup, AndroidMediaCleanup.clean);
+      expect(releases, requests);
+    });
+
+    test('malformed terminal payload cannot inject a diagnostic', () async {
+      command = (_) async => ['ACCEPTED', null, null];
+      final reader = await ready();
+      await reader.startSession();
+      await terminal([reader.grantId, 'TVP18', 'private-marker', 'CLEAN']);
+      final end = (await reader.terminal)!;
+      expect(end.code, 'TVM-TERMINAL');
+      expect(end.refusal, isNull);
+      expect(releases, requests);
+    });
+
+    for (final failure in ['TVM-COMMAND', 'TVM-RESPONSE', 'TVM-DEADLINE']) {
+      test('native command fails closed with $failure', () async {
+        final waiting = Completer<Object?>();
+        command = (call) async {
+          if (failure == 'TVM-COMMAND') throw StateError('private-marker');
+          if (failure == 'TVM-DEADLINE') return waiting.future;
+          return ['private-marker', null, null];
+        };
+        final reader = await ready();
+        final reply = await reader.startSession();
+        expect(reply.result.code, failure);
+        expect(releases, requests);
+        expect(await reader.terminal, isNull);
+        waiting.complete(['ACCEPTED', null, null]);
+      });
+    }
 
     test('focus refusal and a pending grant cannot open media', () async {
       final waiting = Completer<String>();
@@ -192,10 +423,17 @@ void main() {
           }
           unawaited(response.close());
         };
+        command = (call) async {
+          expect(call.arguments, [requests.single, 'ts', -1]);
+          return ['ACCEPTED', null, null];
+        };
         await tune(StreamFormat.hls);
         final reader = player.readerFor(current);
         await reader.start();
+        await reader.startSession();
         expect(await pull([reader.grantId, 0, 1]), 'PULL');
+        await terminal([reader.grantId, 'TVP20', 'TVM-PULL', 'CLEAN']);
+        expect((await reader.terminal)?.refusal, 'TVM-PULL');
         expect(reader.failure?.failure, PlayerFailure.providerLimit);
         expect(reader.failure?.inputProblem, (
           operation: InputOperation.segment,
@@ -890,6 +1128,7 @@ void main() {
       expect(requests.length, cases.length * 2);
       expect(releases, requests);
       grant = () async => 'GRANTED';
+      command = (_) async => throw StateError('unexpected command');
       session.tune(LiveChannel('1'));
       await tester.pump();
       expect(session.status, LiveStatus.playing);
@@ -920,6 +1159,7 @@ void main() {
     await tester.pump();
     final old = requests.single;
     grant = () async => 'GRANTED';
+    command = (_) async => throw StateError('unexpected command');
     await player.open(MediaKind.onDemand, _movie);
     await cancelled;
     delayed.complete('GRANTED');

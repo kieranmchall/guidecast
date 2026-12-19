@@ -166,6 +166,7 @@ def sources():
                         ANDROID / "test/ControlledMediaTest.java",
                         native / "Media3Input.java", ANDROID / "test/Media3InputTest.java",
                         native / "Media3Failure.java", ANDROID / "test/Media3FailureTest.java",
+                        native / "Media3Host.java", ANDROID / "test/Media3HostTest.java",
                         native / "Media3Session.java", ANDROID / "test/Media3SessionTest.java",
                         *sorted((ANDROID / "test/framework/io").rglob("*.java")),
                         *sorted((ANDROID / "test/framework/androidx").rglob("*.java")),
@@ -178,6 +179,8 @@ def sources():
                         ANDROID / "test/legacy/AndroidAudioDecode.java", ANDROID / "test/AndroidAudioDecodeTest.java",
                         ANDROID / "test/legacy/PcmOutput.java", ANDROID / "test/PcmOutputTest.java",
                         ANDROID / "test/VideoDecodeTest.java"], check=True)
+        subprocess.run(["java", "-cp", work, APP + ".Media3HostTest"], check=True,
+                       timeout=10)
         subprocess.run(["java", "-cp", work, APP + ".Media3SessionTest"], check=True,
                        timeout=10)
         subprocess.run(["java", "-cp", work, APP + ".Media3FailureTest"], check=True,
