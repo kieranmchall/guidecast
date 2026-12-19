@@ -256,9 +256,11 @@ final class GuideTransfer {
   GuideDataProblem? get problem => _problem;
   final NetworkClient _network;
   NetworkCall? _call;
+  DeferredRedirect? _deferred;
   bool _closed = false;
   void cancel() {
     _closed = true;
+    _deferred = null;
     _call?.cancel();
   }
 
@@ -324,14 +326,28 @@ final class GuideTransfer {
     _problem = null;
     var parsing = false;
     try {
+      final pending = _deferred;
+      if (pending != null && _now().toUtc().isBefore(pending.until))
+        throw GuideRetryAfter(GuideFailure.redirectWait, pending.until);
+      _deferred = null;
       final call = _call = _network.send(
-        NetworkRequest(uri, callerRetryClock: provider ? _now : null),
+        NetworkRequest(
+          uri,
+          callerRetryClock: provider ? _now : null,
+          resume: pending,
+        ),
       );
       final response = await call.response;
       _check();
+      if (provider && response.deferred != null) {
+        _deferred = response.deferred;
+        throw GuideRetryAfter(
+          GuideFailure.redirectWait,
+          response.deferred!.until,
+        );
+      }
       if (response.status != 200) {
         final failure = switch (response.status) {
-          301 || 302 || 303 || 307 || 308 => GuideFailure.redirectWait,
           401 || 403 => GuideFailure.denied,
           408 || 504 => GuideFailure.timeout,
           429 => GuideFailure.limited,

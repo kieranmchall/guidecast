@@ -231,6 +231,89 @@ void main() {
     expect(transport.requests, 0);
   });
 
+  for (final scenario in [
+    'success',
+    'cancellation',
+    'replaced login',
+    'closed',
+    'redirect limit',
+    'refusal',
+  ]) {
+    test(
+      'deferred redirect goes directly to the validated hop: $scenario',
+      () async {
+        var now = start;
+        final paths = <String>[];
+        final transport = FakeNetworkTransport((request, _) {
+          paths.add(request.uri.path);
+          if (request.uri.path == '/base/xmltv.php' ||
+              scenario == 'redirect limit' ||
+              scenario == 'refusal') {
+            return NetworkResponse(
+              302,
+              NetworkHeaders({
+                'Location': [
+                  scenario == 'refusal' && paths.length > 1
+                      ? 'https://other.invalid/no'
+                      : '/next',
+                ],
+                'Retry-After': ['120'],
+              }),
+              const Stream.empty(),
+            );
+          }
+          expect(request.uri.query, isEmpty);
+          return NetworkResponse(
+            200,
+            NetworkHeaders({}),
+            Stream.value(utf8.encode(feed)),
+          );
+        });
+        final network = ScopedNetworkClient(
+          transport,
+          OriginPolicy(),
+          NetworkLimits(maxRedirects: scenario == 'redirect limit' ? 1 : 3),
+        );
+        addTearDown(network.close);
+        final guide = ProviderGuide(db, network, vault, now: () => now);
+        await expectLater(guide.refresh(), throwsA(isA<GuideRetryAfter>()));
+        now = now.add(const Duration(seconds: 119));
+        await expectLater(guide.refresh(), throwsA(isA<GuideRetryAfter>()));
+        expect(paths, ['/base/xmltv.php']);
+        now = now.add(const Duration(seconds: 1));
+        if (scenario == 'cancellation') guide.cancel();
+        if (scenario == 'closed') network.close();
+        if (scenario == 'replaced login') {
+          await vault.replace(
+            ProviderCredentials(
+              'https://example.invalid/base',
+              'new-user',
+              'new-password',
+            ),
+          );
+        }
+        if (scenario == 'success') {
+          await guide.refresh();
+          expect(guide.lastSuccess, now);
+          expect(guide.read('1', start, end).single.title, 'Été & Fall');
+        } else {
+          final failure = switch (scenario) {
+            'cancellation' => GuideFailure.cancelled,
+            'closed' => GuideFailure.serviceClosed,
+            _ => GuideFailure.refused,
+          };
+          await expectLater(guide.refresh(), throwsA(failure));
+          expect(guide.lastSuccess, isNull);
+        }
+        expect(paths, [
+          '/base/xmltv.php',
+          if (['success', 'redirect limit', 'refusal'].contains(scenario))
+            '/next',
+        ]);
+      },
+    );
+  }
+
   for (final allowed in [true, false]) {
     test(
       'redirect delay never dispatches early or overrides refusal, allowed=$allowed',

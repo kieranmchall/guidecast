@@ -124,12 +124,19 @@ final class PosterAccess {
   final bool Function(String) containsCredential;
 }
 
+/// A one-use, client-bound redirect. The target and original request remain
+/// private to the networking layer, even when the caller schedules the wait.
+abstract interface class DeferredRedirect {
+  DateTime get until;
+}
+
 final class NetworkRequest {
   NetworkRequest(
     this.uri, {
     this.method = NetworkMethod.get,
     this.allowRedirects = true,
     this.callerRetryClock,
+    this.resume,
     Map<String, String> headers = const {},
     List<int>? body,
   }) : publicArtwork = false,
@@ -161,6 +168,7 @@ final class NetworkRequest {
       method = NetworkMethod.get,
       allowRedirects = false,
       callerRetryClock = null,
+      resume = null,
       headers = RequestHeaders(const {}),
       body = null;
 
@@ -174,6 +182,7 @@ final class NetworkRequest {
   /// Retry-After, across header and body failures.
   final DateTime Function()? callerRetryClock;
   bool get allowRetries => callerRetryClock == null;
+  final DeferredRedirect? resume;
   final RequestHeaders headers;
   final List<int>? body;
 
@@ -184,7 +193,8 @@ final class NetworkRequest {
 }
 
 final class NetworkResponse {
-  const NetworkResponse(this.status, this.headers, this.bytes);
+  const NetworkResponse(this.status, this.headers, this.bytes, {this.deferred});
+  final DeferredRedirect? deferred;
   final int status;
   final NetworkHeaders headers;
 
