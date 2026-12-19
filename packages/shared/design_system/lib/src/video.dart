@@ -8,6 +8,7 @@ import 'controls.dart';
 import 'focus.dart';
 import 'foundations.dart';
 import 'layout.dart';
+import 'seek_bar.dart';
 
 /// Supplied by the host. The engine owns only the pixels, never the controls.
 typedef GcVideoSurface = Widget Function(BuildContext context);
@@ -515,10 +516,15 @@ class GcTransportBar extends StatelessWidget {
                   // Keep action state (including the painted focus ring) with
                   // its button when a late duration adds or removes seeking.
                   for (final action in actions)
-                    IntrinsicWidth(
-                      key: action.key == null ? null : ValueKey(action.key),
-                      child: action,
-                    ),
+                    // A transport error needs its own line so it cannot split
+                    // the buttons that share horizontal focus traversal.
+                    if (action is GcStatus && action.kind == GcStatusKind.error)
+                      action
+                    else
+                      IntrinsicWidth(
+                        key: action.key == null ? null : ValueKey(action.key),
+                        child: action,
+                      ),
                 ],
               ),
             ),
@@ -537,7 +543,19 @@ class GcPlaybackInput extends StatefulWidget {
     required this.child,
     required this.activity,
     this.stepChannel,
+    this.onDemand,
   });
+
+  /// Supplied only during active movie or episode playback. The platform
+  /// session owns dedicated media keys if one has been registered.
+  final ({
+    FocusNode picture,
+    GcSeekController? timeline,
+    void Function(bool? paused) playback,
+    VoidCallback options,
+    bool systemMedia,
+  })?
+  onDemand;
 
   /// Set only for a live picture without an open controls menu.
   final void Function(bool forward)? stepChannel;
@@ -547,12 +565,71 @@ class GcPlaybackInput extends StatefulWidget {
   State<GcPlaybackInput> createState() => _PlaybackInputState();
 }
 
-class _PlaybackInputState extends State<GcPlaybackInput> {
+class _PlaybackInputState extends State<GcPlaybackInput>
+    with WidgetsBindingObserver {
   final _focus = FocusNode(canRequestFocus: false);
   final _keys = <LogicalKeyboardKey>{};
   final _pointers = <int>{};
   final _stepping = <LogicalKeyboardKey>{};
   void _notify() => widget.activity(_keys.isNotEmpty || _pointers.isNotEmpty);
+  bool get _modified =>
+      HardwareKeyboard.instance.isAltPressed ||
+      HardwareKeyboard.instance.isControlPressed ||
+      HardwareKeyboard.instance.isMetaPressed ||
+      HardwareKeyboard.instance.isShiftPressed;
+
+  bool _playback(KeyEvent event) {
+    final controls = widget.onDemand;
+    if (controls == null || !_focus.hasFocus) return false;
+    final key = event.logicalKey;
+    final timeline = controls.timeline;
+    final direct =
+        controls.picture.hasFocus || timeline?.focus.hasFocus == true;
+    final media = const [
+      LogicalKeyboardKey.mediaPlayPause,
+      LogicalKeyboardKey.mediaPlay,
+      LogicalKeyboardKey.mediaPause,
+      LogicalKeyboardKey.mediaRewind,
+      LogicalKeyboardKey.mediaFastForward,
+    ].contains(key);
+    if (media && controls.systemMedia) return true;
+    if (!media && !direct) return false;
+    if (_modified || event.synthesized) {
+      timeline?.cancel();
+      return false;
+    }
+
+    if (key == LogicalKeyboardKey.arrowDown) {
+      if (event is KeyDownEvent) {
+        timeline?.cancel();
+        controls.options();
+      }
+      return true;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.mediaFastForward ||
+        key == LogicalKeyboardKey.mediaRewind) {
+      if (timeline != null) {
+        event.seek(
+          timeline,
+          key == LogicalKeyboardKey.arrowRight ||
+              key == LogicalKeyboardKey.mediaFastForward,
+        );
+      }
+      return true;
+    }
+    if (!media && !activationKeys.contains(key)) return false;
+    if (event is KeyDownEvent) {
+      controls.playback(switch (key) {
+        LogicalKeyboardKey.mediaPlay => false,
+        LogicalKeyboardKey.mediaPause => true,
+        _ => null,
+      });
+    }
+    return true;
+  }
+
   KeyEventResult _key(KeyEvent event) {
     final key = event.logicalKey;
     if (event is KeyUpEvent) {
@@ -569,10 +646,7 @@ class _PlaybackInputState extends State<GcPlaybackInput> {
         if (event is KeyDownEvent) _stepping.remove(key);
         if (step != null &&
             (event is KeyDownEvent || _stepping.contains(key)) &&
-            !HardwareKeyboard.instance.isAltPressed &&
-            !HardwareKeyboard.instance.isControlPressed &&
-            !HardwareKeyboard.instance.isMetaPressed &&
-            !HardwareKeyboard.instance.isShiftPressed) {
+            !_modified) {
           _stepping.add(key);
           step(key == LogicalKeyboardKey.arrowDown);
           return KeyEventResult.handled;
@@ -581,27 +655,40 @@ class _PlaybackInputState extends State<GcPlaybackInput> {
       }
       if (event is KeyRepeatEvent &&
           {
-            LogicalKeyboardKey.select,
-            LogicalKeyboardKey.enter,
-            LogicalKeyboardKey.numpadEnter,
-            LogicalKeyboardKey.space,
+            if (widget.onDemand?.timeline?.repeatingActivation != true)
+              ...activationKeys,
             LogicalKeyboardKey.escape,
             LogicalKeyboardKey.goBack,
             LogicalKeyboardKey.browserBack,
           }.contains(key))
         return KeyEventResult.handled;
     }
-    return KeyEventResult.ignored;
+    return _playback(event) ? KeyEventResult.handled : KeyEventResult.ignored;
+  }
+
+  void _lostFocus() {
+    if (widget.onDemand == null) return;
+    widget.onDemand?.timeline?.cancel();
+    _keys.clear();
+    _pointers.clear();
+    _notify();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _lostFocus();
   }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addEarlyKeyEventHandler(_key);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeEarlyKeyEventHandler(_key);
     _focus.dispose();
     super.dispose();
@@ -616,6 +703,9 @@ class _PlaybackInputState extends State<GcPlaybackInput> {
   Widget build(BuildContext context) => Focus(
     focusNode: _focus,
     canRequestFocus: false,
+    onFocusChange: (focused) {
+      if (!focused && mounted) _lostFocus();
+    },
     child: Listener(
       onPointerDown: (event) {
         _pointers.add(event.pointer);

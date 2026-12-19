@@ -293,7 +293,7 @@ void main() {
           session.tick(2);
           await tester.pumpAndSettle();
         }
-        await press(activate);
+        await press(LogicalKeyboardKey.arrowDown);
         await press(LogicalKeyboardKey.arrowRight);
         await press(LogicalKeyboardKey.arrowRight);
         await press(activate);

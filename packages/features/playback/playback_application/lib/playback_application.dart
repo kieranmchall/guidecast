@@ -68,10 +68,10 @@ final class WatchOnDemand {
     });
   }
 
-  void toggle(OnDemandProgress progress) {
+  void toggle(OnDemandProgress progress, {bool? paused}) {
     if (progress.phase == OnDemandPhase.playing ||
         progress.phase == OnDemandPhase.paused) {
-      _session.pause(progress.phase == OnDemandPhase.playing);
+      _session.pause(paused ?? progress.phase == OnDemandPhase.playing);
     }
   }
 

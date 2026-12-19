@@ -500,7 +500,7 @@ void main() {
         await tap('Episode 2 · Eclipse');
       }
       await tap(tv ? 'Play episode' : 'Play');
-      await activate();
+      await controls.openOptions();
       await tap('Audio and subtitles');
       await tap('Search OpenSubtitles');
       expect(service.queries, isEmpty);
@@ -585,7 +585,7 @@ void main() {
       expect(find.text('Cancel download'), findsNothing);
       expect(player.commands, ['open']);
       expect(player.seeks, isEmpty);
-      await activate();
+      await controls.openOptions();
       await tap('Audio and subtitles');
       final selection = find.widgetWithText(GcButton, 'Subtitle 2');
       expect(tester.widget<GcButton>(selection).selected, isTrue);
@@ -738,6 +738,11 @@ final class _Controls {
     await tester.ensureVisible(target);
     await tester.pumpAndSettle();
     await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openOptions() async {
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pumpAndSettle();
   }
 
@@ -1073,7 +1078,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
     String stage, {
     String focus = 'Audio 1',
   }) async {
-    await controls.activate();
+    await controls.openOptions();
     await tap('Audio and subtitles');
     expect(
       tester.widget<GcButton>(find.widgetWithText(GcButton, selected)).selected,
@@ -1083,7 +1088,7 @@ Future<void> _replay(WidgetTester tester, bool tv) async {
   }
 
   Future<void> choose(String caption) async {
-    await controls.activate();
+    await controls.openOptions();
     await tap('Audio and subtitles');
     await tap('Search OpenSubtitles');
     await controls.activate();

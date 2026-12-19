@@ -1,8 +1,17 @@
 part of 'playback_presentation.dart';
 
-enum _Layer { hidden, information, controls }
+enum _Layer { hidden, information, controls, timeline }
 
-enum _OverlayIntent { enter, reveal, dismiss, activity, hold, release, expire }
+enum _OverlayIntent {
+  enter,
+  reveal,
+  timeline,
+  dismiss,
+  activity,
+  hold,
+  release,
+  expire,
+}
 
 /// Visibility is independent of media events. Position ticks never extend
 /// the deadline, and no overlay intent can send a playback command.
@@ -18,6 +27,8 @@ final class _OverlayBloc extends Bloc<_OverlayIntent, _Layer> {
           emit(_Layer.information);
         case _OverlayIntent.reveal:
           emit(_Layer.controls);
+        case _OverlayIntent.timeline:
+          emit(_Layer.timeline);
         case _OverlayIntent.dismiss:
           emit(_Layer.hidden);
         case _OverlayIntent.expire:
@@ -58,6 +69,8 @@ class PlaybackOverlay extends StatefulWidget {
     required this.controls,
     this.message,
     this.timeline,
+    this.playback,
+    this.systemMedia = false,
     this.information,
     this.switching,
     this.selectTrack,
@@ -74,6 +87,8 @@ class PlaybackOverlay extends StatefulWidget {
   final List<Widget> Function(FocusNode primary) controls;
   final String? message;
   final GcSeekBar? timeline;
+  final void Function(bool? paused)? playback;
+  final bool systemMedia;
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
@@ -194,6 +209,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
 
   late FocusNode _returnTo;
   void _openTracks(FocusNode opener) {
+    widget.timeline?.controller.cancel();
     _returnTo = opener;
     setState(() {
       _choosing = true;
@@ -283,7 +299,11 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       node,
       when: () =>
           active() &&
-          (!restoring || FocusManager.instance.rootScope.hasPrimaryFocus),
+          // Desktop parks focus at the root. A disappearing timeline on
+          // mobile can instead leave the playback route itself focused.
+          (!restoring ||
+              FocusManager.instance.rootScope.hasPrimaryFocus ||
+              node.nearestScope?.hasPrimaryFocus == true),
     );
   }
 
@@ -305,9 +325,32 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
     _bloc.add(_OverlayIntent.enter);
   }
 
+  bool _keysHeld = false, _seeking = false;
+  void _activity() {
+    if (!_bloc.isClosed) {
+      _bloc.add(
+        _keysHeld || _seeking ? _OverlayIntent.hold : _OverlayIntent.release,
+      );
+    }
+  }
+
+  void _timelineChanged() {
+    final holding = widget.timeline?.controller.holding == true;
+    if (_seeking == holding) return;
+    _seeking = holding;
+    _activity();
+    if (holding &&
+        !_choosing &&
+        widget.submenu == null &&
+        (_bloc.state == _Layer.hidden || _bloc.state == _Layer.information)) {
+      _bloc.add(_OverlayIntent.timeline);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    widget.timeline?.controller.addListener(_timelineChanged);
     WidgetsBinding.instance.addObserver(this);
     _announce();
     // A refusal can arrive before the modal's first frame.
@@ -318,6 +361,11 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(PlaybackOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.timeline?.controller != widget.timeline?.controller) {
+      oldWidget.timeline?.controller.removeListener(_timelineChanged);
+      widget.timeline?.controller.addListener(_timelineChanged);
+      _timelineChanged();
+    }
     if (_choosing) {
       if (widget.submenu != null ||
           widget.message != null ||
@@ -372,7 +420,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
       _focusAfterLayout(widget.terminal ? _primary : _picture);
     } else if (oldWidget.timeline != null &&
         widget.timeline == null &&
-        _bloc.state == _Layer.controls &&
+        (_bloc.state == _Layer.controls || _bloc.state == _Layer.timeline) &&
         !_choosing &&
         widget.submenu == null) {
       // The seek control and both skip actions may have lost focus together.
@@ -382,6 +430,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    widget.timeline?.controller.removeListener(_timelineChanged);
     WidgetsBinding.instance.removeObserver(this);
     _lookup?.close();
     _lookupButton.dispose();
@@ -405,6 +454,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   }
 
   void _back() {
+    widget.timeline?.controller.cancel();
     if (_lookup != null) {
       _leaveSearch();
     } else if (_choosing) {
@@ -421,11 +471,13 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) => BlocConsumer<_OverlayBloc, _Layer>(
     bloc: _bloc,
-    listener: (_, layer) => _focusAfterLayout(
-      layer == _Layer.controls || widget.terminal ? _primary : _picture,
-    ),
+    listener: (_, layer) => _focusAfterLayout(switch (layer) {
+      _Layer.timeline => widget.timeline?.controller.focus ?? _primary,
+      _Layer.controls => _primary,
+      _ => widget.terminal ? _primary : _picture,
+    }),
     builder: (_, layer) {
-      final visible = layer == _Layer.controls;
+      final visible = layer == _Layer.controls || layer == _Layer.timeline;
       final info = widget.terminal || layer == _Layer.hidden
           ? null
           : widget.information;
@@ -441,16 +493,36 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
           !widget.terminal &&
           widget.submenu == null &&
           !_choosing;
+      final playback = widget.playback;
+      void options() {
+        if (visible) {
+          _primary.requestFocus();
+        } else {
+          _bloc.add(_OverlayIntent.reveal);
+        }
+      }
+
       return GcBack(
         onBack: _back,
         child: GcPlaybackInput(
+          onDemand: playback == null || _choosing || widget.submenu != null
+              ? null
+              : (
+                  picture: _picture,
+                  timeline: widget.timeline?.controller,
+                  playback: playback,
+                  options: options,
+                  systemMedia: widget.systemMedia,
+                ),
           stepChannel: allowStep && !visible
               ? (forward) {
                   if (_picture.hasFocus) switching.step(forward: forward);
                 }
               : null,
-          activity: (held) =>
-              _bloc.add(held ? _OverlayIntent.hold : _OverlayIntent.release),
+          activity: (held) {
+            _keysHeld = held;
+            _activity();
+          },
           child: GcVideoSlot(
             surface: widget.surface,
             information: info == null || _lookup != null
@@ -537,6 +609,8 @@ class AspectPlayback extends StatefulWidget {
     required this.exit,
     this.message,
     this.timeline,
+    this.playback,
+    this.systemMedia = false,
     this.information,
     this.switching,
     this.selectTrack,
@@ -551,6 +625,8 @@ class AspectPlayback extends StatefulWidget {
   final void Function() exit;
   final String? message;
   final GcSeekBar? timeline;
+  final void Function(bool? paused)? playback;
+  final bool systemMedia;
   final PlaybackInformation? information;
   final ChannelSwitching? switching;
   final TrackResult Function(PlaybackTrack)? selectTrack;
@@ -703,6 +779,8 @@ class _AspectState extends State<AspectPlayback> {
           exit: widget.exit,
           message: widget.message,
           timeline: widget.timeline,
+          playback: widget.playback,
+          systemMedia: widget.systemMedia,
           information: widget.information,
           switching: widget.switching,
           selectTrack: widget.selectTrack,
