@@ -327,6 +327,14 @@ try {
         Assert-GuidecastProfile
         Write-Host 'Both installed hosts restored the synthetic library offline and released their locks.'
 
+        # Reopen the upgraded profile with an offline correction. The fixture
+        # checks the saved projection only after the real process releases it.
+        Invoke-GuidecastFixture correct
+        Test-InstalledGuidecast -SignedIn
+        Invoke-GuidecastFixture reopen
+        if ($listener.Pending()) { throw 'Unexpected synthetic connection.' }
+        Write-Host 'Offline guide remapping, refresh rollback, relocking and storage checks passed.'
+
         $before = @(Get-InstalledHashes)
         Invoke-GuidecastSetup $older 7
         if (Compare-Object -ReferenceObject $before -DifferenceObject @(Get-InstalledHashes)) {
