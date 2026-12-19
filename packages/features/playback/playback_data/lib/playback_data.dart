@@ -22,7 +22,8 @@ final class _TrackBinding {
     this.allowed,
     this.active, {
     bool timing = false,
-    bool allowOff = false,
+    this.exactSubtitles = false,
+    this.restoreReply = false,
   }) {
     final caps = event.capabilities;
     void add(
@@ -45,7 +46,7 @@ final class _TrackBinding {
     }
 
     add(caps.audio, event.audio, event.audioLanguages, false);
-    if (allowOff || caps.subtitles.isNotEmpty) {
+    if (exactSubtitles || caps.subtitles.isNotEmpty) {
       _ids[PlaybackTrack(
             'Subtitles off',
             subtitle: true,
@@ -56,6 +57,8 @@ final class _TrackBinding {
     }
   }
   final TracksChanged event;
+  final bool exactSubtitles, restoreReply;
+  TrackResult? get manualProblem => restoreReply ? null : problem;
   TrackResult? get pauseProblem => switch (event.deferredPauseFailure) {
     DeferredPauseFailure.pause => TrackResult.pauseRejected,
     DeferredPauseFailure.resume => TrackResult.resumeRejected,
@@ -310,7 +313,7 @@ final class XtreamOnDemandSession
           information = information?.withTracks(
             binding.choices,
             savedSubtitleProblem: saved?.problem,
-            trackProblem: binding.problem,
+            trackProblem: binding.manualProblem,
             pauseProblem: binding.pauseProblem,
             restoreFailures: failures,
           );
@@ -470,7 +473,7 @@ final class XtreamOnDemandSession
             event.generation,
             item.identity,
             tracks: _tracks?.choices,
-            trackProblem: _tracks?.problem,
+            trackProblem: _tracks?.manualProblem,
             pauseProblem: _tracks?.pauseProblem,
             codec: video.codec?.label,
             width: video.width,
@@ -492,11 +495,12 @@ final class XtreamOnDemandSession
             () =>
                 phase == OnDemandPhase.playing || phase == OnDemandPhase.paused,
             timing: _engine is SubtitleTiming,
-            allowOff: saved != null && event.videoFingerprint != null,
+            exactSubtitles: saved != null && event.videoFingerprint != null,
+            restoreReply: _selections?.awaitingSubtitle == true,
           );
           information = information?.withTracks(
             tracks.choices,
-            trackProblem: tracks.problem,
+            trackProblem: tracks.manualProblem,
             pauseProblem: tracks.pauseProblem,
           );
           seek = capabilities.seek;

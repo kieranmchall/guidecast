@@ -28,7 +28,11 @@ Map<PlaybackTrack, String> _resumeKeys(_TrackBinding binding) {
       if (entry.key.subtitle != subtitles) continue;
       final id = entry.value;
       if (id == null) {
-        keys[entry.key] = 'off';
+        // Match Off across submission and readback only for the same video.
+        // This scoped key is never copied into the per-item checkpoint.
+        keys[entry.key] = binding.exactSubtitles
+            ? 'off:${event.videoFingerprint}'
+            : 'off';
         continue;
       }
       final key = fingerprints[id];
@@ -73,9 +77,11 @@ final class _ResumeSelections {
   // A file matches only by its digest, never by a tune-local number or
   // embedded metadata. Only the video-specific store can restore it.
   String? _external;
+  bool awaitingSubtitle = false;
   void preferSavedSubtitle() => _restore.remove(true);
 
   void attached(_TrackBinding tracks, String digest) {
+    awaitingSubtitle = false;
     preferSavedSubtitle();
     _pending.remove(true);
     _external = digest;
@@ -90,6 +96,7 @@ final class _ResumeSelections {
     final subtitle = choice.subtitle;
     _restore.remove(subtitle);
     if (subtitle) {
+      awaitingSubtitle = false;
       final digest = tracks.event.attachedSubtitles[tracks._ids[choice]];
       if (digest != null) return attached(tracks, digest);
       _external = null;
@@ -102,6 +109,10 @@ final class _ResumeSelections {
   }
 
   void observe(_TrackBinding tracks) {
+    if (tracks.restoreReply) {
+      awaitingSubtitle = false;
+      if (tracks.problem case final failure?) _failures[true] = failure;
+    }
     _confirm(tracks, false);
     _confirm(tracks, true);
   }
@@ -125,8 +136,11 @@ final class _ResumeSelections {
       return;
     }
     _pending.remove(subtitle);
+    // Explicit Off belongs to the exact file when the store is available.
+    // Clear any previous embedded choice without applying Off to a remake.
+    final scopedOff = tracks.exactSubtitles && event.subtitle == null;
     _saved = subtitle
-        ? (audio: _saved.audio, subtitle: key)
+        ? (audio: _saved.audio, subtitle: scopedOff ? null : key)
         : (audio: key, subtitle: _saved.subtitle);
     final cleared = _failures.remove(subtitle) != null;
     history.rememberTracks(_saved);
@@ -147,6 +161,13 @@ final class _ResumeSelections {
       if (!choice.selected) {
         final result = tracks.send(engine, choice);
         if (result == TrackResult.cancelled) continue;
+        // The native driver drains an embedded switch before publishing its
+        // next track snapshot. Immediate submission failures are echoed there.
+        if (choice.subtitle && tracks._ids[choice] != null) {
+          awaitingSubtitle =
+              result == TrackResult.accepted ||
+              result == TrackResult.subtitleSubmission;
+        }
         if (result != TrackResult.accepted) _failures[choice.subtitle] = result;
       }
       _restore.remove(choice.subtitle);

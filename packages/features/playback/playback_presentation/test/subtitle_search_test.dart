@@ -20,6 +20,7 @@ final class _Playback implements OnDemandSession, PlaybackAccess {
   var starts = 0;
   var submissions = 0;
   SubtitleSearchProblem? savedProblem;
+  TrackRestoreFailures? restoreFailures;
   TrackResult? trackProblem, pauseProblem, submission;
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
@@ -38,6 +39,7 @@ final class _Playback implements OnDemandSession, PlaybackAccess {
       target.identity,
       fps: 24,
       savedSubtitleProblem: savedProblem,
+      restoreFailures: restoreFailures,
       trackProblem: trackProblem,
       pauseProblem: pauseProblem,
       tracks: trackProblem != null || submission != null || pauseProblem != null
@@ -396,9 +398,26 @@ void main() {
             findsOneWidget,
           );
           await capture('-recover');
+          session.restoreFailures = (
+            audio: TrackResult.unsupported,
+            subtitle: null,
+          );
+          session.tick(3);
+          await tester.pumpAndSettle();
+          final audio = find.textContaining(
+            'Couldn’t restore audio. Track unavailable. Choose another track. (TRACK-107)',
+          );
+          expect(audio.hitTestable(), findsOneWidget);
+          expect(
+            find.textContaining('Search again. (OS818)').hitTestable(),
+            findsOneWidget,
+          );
+          await capture('-audio');
+          session.restoreFailures = null;
           session.savedProblem = SubtitleSearchProblem.saveChoiceStorage;
           session.tick(3);
           await tester.pumpAndSettle();
+          expect(audio, findsNothing);
           expect(
             find.textContaining('Check storage and select again. (OS915)'),
             findsOneWidget,

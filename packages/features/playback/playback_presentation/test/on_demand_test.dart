@@ -395,6 +395,14 @@ void main() {
             'Track unavailable. Choose another track. (TRACK-107)',
           ),
           (
+            TrackResult.subtitleRejected,
+            'Subtitle switch rejected. Choose another track. (OS826)',
+          ),
+          (
+            TrackResult.subtitleUnconfirmed,
+            'Subtitle switch not confirmed. Check the current track. (OS827)',
+          ),
+          (
             TrackResult.unknown,
             'Cannot change track. Keep the current selection or choose another. (TRACK-199)',
           ),
@@ -405,10 +413,10 @@ void main() {
           );
           session.report();
           await tester.pumpAndSettle();
-          expect(find.textContaining('TRACK-'), findsNothing);
+          expect(find.textContaining(failure.code!), findsNothing);
           await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
           await tester.pumpAndSettle();
-          expect(find.textContaining('TRACK-'), findsNothing);
+          expect(find.textContaining(failure.code!), findsNothing);
           await tester.tap(find.byKey(const ValueKey('track-selector')));
           await tester.pumpAndSettle();
           expect(
@@ -433,12 +441,12 @@ void main() {
           session.information = session.information.withTracks(tracks);
           session.report();
           await tester.pumpAndSettle();
-          expect(find.textContaining('TRACK-'), findsNothing);
+          expect(find.textContaining(failure.code!), findsNothing);
           await tester.tap(find.text('Subtitle 1'));
           await tester.pumpAndSettle();
         }
         expect(session.opens, 1);
-        expect(session.picks, [tracks.last, tracks.last]);
+        expect(session.picks, List.filled(4, tracks.last));
         expect(session.pauses, isEmpty);
         expect(session.seeks, isEmpty);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);

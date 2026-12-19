@@ -126,6 +126,7 @@ final class _Delayed extends SessionPlayer
 
   void tracks({
     bool known = true,
+    int audio = 1,
     int? id = 1,
     SubtitleSwitchFailure? issue,
     DeferredPauseFailure? pauseIssue,
@@ -135,10 +136,10 @@ final class _Delayed extends SessionPlayer
       (
         seek: true,
         hardwareDecoding: false,
-        audio: const [1],
+        audio: const [1, 2],
         subtitles: const [1, 2],
       ),
-      1,
+      audio,
       id,
       subtitleKnown: known,
       subtitleSwitchFailure: issue,
@@ -320,20 +321,117 @@ void main() {
     return driver;
   }
 
+  PlaybackHistory history(OnDemandTarget item) => (
+    resume: item.restart || checkpoint.audio == null
+        ? null
+        : const Duration(seconds: 12),
+    tracks: checkpoint,
+    rememberTracks: (tracks) => checkpoint = tracks,
+    observe: (_, _) {},
+    flush: () {},
+    finish: (_) {},
+  );
+
+  for (final (enabled, weak) in [(true, false), (false, false), (true, true)]) {
+    test(
+      'Off across video versions with history, resolver=$enabled weak=$weak',
+      () async {
+        checkpoint = (audio: null, subtitle: null);
+        await start(history: history, enabled: enabled, weak: weak);
+        await select('Audio 2');
+        await select('Subtitle 1');
+        await select('Subtitles off');
+        session.stop();
+        final scoped = enabled && !weak;
+        await start(
+          history: history,
+          fingerprint: 'd' * 64,
+          enabled: enabled,
+          weak: weak,
+        );
+        expect(selected(), scoped ? 'Subtitle 1' : 'Subtitles off');
+        expect(track('Audio 2').selected, isTrue);
+        expect(checkpoint.subtitle, scoped ? isNull : 'off');
+        session.stop();
+        await start(history: history, enabled: enabled, weak: weak);
+        expect(selected(), 'Subtitles off');
+        expect(track('Audio 2').selected, isTrue);
+        expect(reads, isEmpty);
+      },
+    );
+  }
+
+  test('recovering audio keeps the missing subtitle notice', () async {
+    const position = Duration(seconds: 12);
+    final driver = delayed(resume: position);
+    checkpoint = (audio: '-1:2:2', subtitle: null);
+    final missing = 'e' * 64;
+    db.subtitleChoices.save(key, SubtitleChoice.file(missing));
+    driver.failure = PlayerFailure.unsupported;
+    await play();
+    driver.tracks(id: null);
+    driver.publish(PositionChanged(driver.tune.generation, position));
+    await settle();
+    expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileMissing);
+    expect(info().restoreFailures, (
+      audio: TrackResult.unsupported,
+      subtitle: null,
+    ));
+    expect(track('Audio 1').selected, isTrue);
+    driver.failure = null;
+    await select('Audio 1');
+    expect(info().restoreFailures, isNull);
+    expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileMissing);
+    expect(db.subtitleChoices.read(key)?.digest, missing);
+    expect(reads, [missing]);
+  });
+
+  for (final (issue, result) in [
+    (SubtitleSwitchFailure.rejected, TrackResult.subtitleRejected),
+    (SubtitleSwitchFailure.unconfirmed, TrackResult.subtitleUnconfirmed),
+  ]) {
+    test(
+      'automatic embedded reply stays in picker until confirmed, $issue',
+      () async {
+        const position = Duration(seconds: 12);
+        final driver = delayed(resume: position);
+        checkpoint = (audio: null, subtitle: '-1');
+        await play();
+        driver.tracks(id: null);
+        driver.publish(PositionChanged(driver.tune.generation, position));
+        await settle();
+        expect(driver.requests, 1);
+        driver.tracks(
+          id: null,
+          issue: issue,
+          pauseIssue: DeferredPauseFailure.pause,
+        );
+        await settle();
+        expect(info().trackProblem, isNull);
+        expect(info().pauseProblem, TrackResult.pauseRejected);
+        expect(info().restoreFailures, (audio: null, subtitle: result));
+        expect(selected(), 'Subtitles off');
+        driver.tracks(id: null, audio: 2);
+        await settle();
+        expect(info().restoreFailures, (audio: null, subtitle: result));
+        expect(info().pauseProblem, isNull);
+        expect(checkpoint.subtitle, '-1');
+        expect(driver.requests, 1);
+        await select('Subtitle 1');
+        expect(info().restoreFailures, (audio: null, subtitle: result));
+        driver.tracks(id: 1, audio: 2);
+        await settle();
+        expect(info().restoreFailures, isNull);
+        expect(selected(), 'Subtitle 1');
+        expect(driver.requests, 2);
+      },
+    );
+  }
+
   test(
     'external captions replace the embedded checkpoint without changing audio',
     () async {
       checkpoint = (audio: null, subtitle: null);
-      PlaybackHistory history(OnDemandTarget item) => (
-        resume: item.restart || checkpoint.audio == null
-            ? null
-            : const Duration(seconds: 12),
-        tracks: checkpoint,
-        rememberTracks: (tracks) => checkpoint = tracks,
-        observe: (_, _) {},
-        flush: () {},
-        finish: (_) {},
-      );
       await start(history: history, initial: null);
       await select('Audio 2');
       await select('Subtitle 1');
@@ -344,7 +442,8 @@ void main() {
       await settle();
       expect(checkpoint, (audio: embedded.audio, subtitle: null));
       await select('Subtitles off');
-      expect(checkpoint.subtitle, 'off');
+      expect(checkpoint.subtitle, isNull);
+      expect(db.subtitleChoices.read(key)?.selected, isTrue);
       await select('Subtitle 2');
       expect(checkpoint, (audio: embedded.audio, subtitle: null));
       await play();
@@ -358,7 +457,8 @@ void main() {
       expect(track('Audio 2').selected, isTrue);
       expect(selected(), 'Subtitle 1');
       await select('Subtitles off');
-      expect(checkpoint.subtitle, 'off');
+      expect(checkpoint.subtitle, isNull);
+      expect(db.subtitleChoices.read(key)?.selected, isTrue);
       await start(history: history);
       expect(track('Audio 2').selected, isTrue);
       expect(selected(), 'Subtitles off');

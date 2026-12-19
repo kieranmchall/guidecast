@@ -138,6 +138,15 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   bool _choosing = false;
   TrackResult _result = TrackResult.accepted;
 
+  String? get _pickerMessage {
+    final messages = <String>{
+      ?_trackIssue(_result),
+      ?_subtitleMessage,
+      ?_restoreMessage,
+    };
+    return messages.isEmpty ? null : messages.join('\n');
+  }
+
   String? get _restoreMessage {
     final failures = widget.information?.restoreFailures;
     if (failures == null) return null;
@@ -249,7 +258,7 @@ class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
         tracks.firstOrNull;
     return GcTransportBar(
       key: ValueKey(tracks),
-      message: _trackIssue(_result) ?? _subtitleMessage ?? _restoreMessage,
+      message: _pickerMessage,
       actions: [
         if (!tracks.any((track) => !track.subtitle))
           const GcStatus(message: 'No embedded audio'),
