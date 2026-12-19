@@ -167,7 +167,39 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   GuideBloc? _guide;
   WatchGuideWindow? _window;
   late GuideChannels _channels;
-  String? _liveGroup;
+  String? _liveGroup, _favouriteAnchor;
+  late FindChannelGroup _channelGroups;
+  final _groupNavigation = GroupNavigation();
+
+  Future<bool> _showChannelGroup(
+    BuildContext context,
+    String channel,
+    bool Function() current, {
+    bool returning = false,
+  }) {
+    final source = _liveGroup;
+    final session = _session;
+    return ChannelGroupPicker.open(
+      context,
+      _channelGroups,
+      channel,
+      returnGroup: returning ? StoredFavourites.group : null,
+      current: () =>
+          mounted &&
+          identical(session, _session) &&
+          _liveGroup == source &&
+          current(),
+      reveal: (group, index) {
+        if (!_groupNavigation.reveal(group)) return false;
+        if (source == StoredFavourites.group) {
+          _favouriteAnchor = _window?.selectedChannel ?? channel;
+        }
+        if (returning) _favouriteAnchor = null;
+        _liveGroup = group;
+        return _navigation.reveal(group, channel, index, widget.now());
+      },
+    );
+  }
 
   ({GroupId item, ViewingSession recorder})? _viewing;
 
@@ -307,6 +339,10 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         StoredFavourites(session.database),
         allowed,
       );
+      _channelGroups = FindChannelGroup(
+        StoredChannelGroups(session.database),
+        (channel) => allowed((family: GroupFamily.live, id: channel)),
+      );
       _home = homeFeed(session.database, allowed);
       _groups = {
         for (final shelf in Shelf.values)
@@ -360,6 +396,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       );
       final schedule = RefreshGuide(guide, now: widget.now);
       _liveGroup = null;
+      _favouriteAnchor = null;
       _channels = GuideChannels(
         session.database,
         schedule,
@@ -688,14 +725,29 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         protection.policy.access(key(shelf, id)) == Access.locked;
     void select(Shelf shelf, String? id) {
       if (shelf == Shelf.live) {
+        final changed = _liveGroup != id;
         _liveGroup = id;
         _window?.selectGroup(id);
+        if (changed &&
+            id == StoredFavourites.group &&
+            _favouriteAnchor != null) {
+          final anchor = _favouriteAnchor!;
+          _favouriteAnchor = null;
+          try {
+            final index = _channelGroups.position(anchor, id!);
+            if (index != null)
+              _window?.startAt(anchor, widget.now(), index: index);
+          } on ChannelGroupFailure {
+            // The ordinary Favourites selection still works without a shortcut.
+          }
+        }
       }
       bloc.add(SelectGroup(shelf, id));
     }
 
     Widget groups(Shelf shelf, FocusNode back, Widget child) => LibraryGroups(
       key: ValueKey(shelf),
+      navigation: shelf == Shelf.live ? _groupNavigation : null,
       groups: _groups[shelf]!,
       sidebarTitle: title(shelf),
       locked: (id) => locked(shelf, id),
@@ -933,6 +985,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         live: (back, settings) => LiveBrowser(
           session: _session!.playback,
           directory: _channels,
+          showGroup: _showChannelGroup,
           favourite: playbackFavourite,
           now: widget.now,
           surface: _video!,
@@ -956,6 +1009,27 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                       ? selection.preview(play)
                       : null,
                   navigation: _navigation,
+                  channelGroup: (context, id, current) {
+                    if (_liveGroup == StoredFavourites.group) {
+                      return (
+                        label: 'Show in channel group',
+                        returning: false,
+                        open: () => _showChannelGroup(context, id, current),
+                      );
+                    }
+                    final anchor = _favouriteAnchor;
+                    if (anchor == null) return null;
+                    return (
+                      label: 'Return to Favourites',
+                      returning: true,
+                      open: () => _showChannelGroup(
+                        context,
+                        anchor,
+                        current,
+                        returning: true,
+                      ),
+                    );
+                  },
                   window: _window!,
                   playFullScreen: (id, label) {
                     if (_liveGroup != StoredFavourites.group ||
@@ -1001,6 +1075,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
               // Set the first guide window before the group pane publishes
               // the same selection to the catalogue.
               _liveGroup = group;
+              _favouriteAnchor = null;
               _window!.selectGroup(group);
               _navigation.openChannel(id, title, index, widget.now());
               openLive();

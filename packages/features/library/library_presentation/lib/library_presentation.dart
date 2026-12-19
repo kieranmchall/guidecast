@@ -8,6 +8,94 @@ import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder;
 import 'package:library_application/library_application.dart';
 import 'package:library_domain/library_domain.dart';
 
+/// Send an explicit selection to the mounted browser through its ordinary
+/// group reducer. The group editor never listens to these requests.
+final class GroupNavigation {
+  void Function(String)? _select;
+  bool reveal(String group) {
+    final select = _select;
+    if (select == null) return false;
+    select(group);
+    return true;
+  }
+}
+
+abstract final class ChannelGroupPicker {
+  static Future<bool> open(
+    BuildContext context,
+    FindChannelGroup lookup,
+    String channel, {
+    String? returnGroup,
+    required bool Function() current,
+    required bool Function(String group, int index) reveal,
+  }) async {
+    try {
+      String? group = returnGroup;
+      var offset = FindChannelGroup.first;
+      while (group == null && context.mounted && current()) {
+        final (:rows, :single, :more) = lookup.choices(channel, offset);
+        if (rows.isEmpty) return false;
+        if (single) {
+          group = rows.single.id;
+          break;
+        }
+        const step = FindChannelGroup.pageLength;
+        late final StreamSubscription<void> updates;
+        final choice = await GcChoices.pick(
+          context,
+          title: 'Choose channel group',
+          entries: [
+            for (final row in rows) (id: 'group/${row.id}', label: row.title),
+            if (offset > FindChannelGroup.first)
+              (id: '@previous', label: 'Previous groups'),
+            if (more) (id: '@more', label: 'More groups'),
+          ],
+          onOpen: (dismiss) => updates = lookup.changes.listen(
+            (_) => dismiss(),
+            onDone: dismiss,
+          ),
+        ).whenComplete(() => updates.cancel());
+        switch (choice) {
+          case null:
+            return false;
+          case '@previous':
+            offset -= step;
+          case '@more':
+            offset += step;
+          default:
+            group = choice.substring('group/'.length);
+        }
+      }
+      if (!context.mounted || !current() || group == null) return false;
+      final index = lookup.position(channel, group);
+      return index != null && reveal(group, index);
+    } on ChannelGroupFailure catch (error) {
+      if (!context.mounted || !current()) return false;
+      final cause = switch (error.cause) {
+        ChannelGroupCause.invalid =>
+          'Invalid local record. Refresh the library.',
+        ChannelGroupCause.busy => 'Library busy. Try again shortly.',
+        ChannelGroupCause.closed => 'Library closed. Reopen Guidecast.',
+        ChannelGroupCause.finished => 'Library changed. Try again.',
+        ChannelGroupCause.storage =>
+          'Cannot read local storage. Try again later.',
+        ChannelGroupCause.migration =>
+          'Library update failed. Reopen Guidecast.',
+        ChannelGroupCause.unknown => 'Try again later.',
+      };
+      await GcConfirmation.ask(
+        context,
+        title: error.operation == ChannelGroupOperation.memberships
+            ? 'Could not read channel groups'
+            : 'Could not locate channel',
+        message: '$cause (${error.code})',
+        cancel: 'Close',
+      );
+      return false;
+    }
+  }
+}
+
 sealed class _Intent {}
 
 final class _Reload extends _Intent {}
@@ -91,6 +179,7 @@ class LibraryGroups extends StatefulWidget {
     required this.select,
     required Widget this.child,
     required FocusNode this.back,
+    this.navigation,
     this.locked,
     this.unlock,
   }) : protection = null,
@@ -104,9 +193,11 @@ class LibraryGroups extends StatefulWidget {
     required void Function() this.done,
     this.locked,
     this.protection,
-  }) : back = null,
+  }) : navigation = null,
+       back = null,
        child = null,
        unlock = null;
+  final GroupNavigation? navigation;
   final void Function()? done;
   final String sidebarTitle;
   final OrganiseGroups groups;
@@ -156,8 +247,17 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
     editor: widget.done != null,
   );
   final _done = FocusNode(), _hide = FocusNode();
+  void _select(String group) => _bloc.add(_Select(group));
+  @override
+  void initState() {
+    super.initState();
+    widget.navigation?._select = _select;
+  }
+
   @override
   void dispose() {
+    if (widget.navigation?._select == _select)
+      widget.navigation?._select = null;
     _bloc.close();
     _done.dispose();
     _hide.dispose();

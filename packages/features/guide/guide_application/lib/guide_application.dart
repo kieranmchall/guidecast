@@ -232,6 +232,17 @@ final class WatchGuideWindow {
   DateTime? _anchor, _from;
   final _groups = StreamController<void>.broadcast();
   Stream<void> get groupChanges => _groups.stream;
+  String? get selectedChannel => _channel;
+
+  /// Publish one complete destination, including when the playing channel
+  /// is in the same group but the guide was browsing another row.
+  void revealInGroup(String group, String id, int index, DateTime now) {
+    _group = group;
+    startAt(id, now, index: index);
+    source.cancelLogos();
+    _groups.add(null);
+  }
+
   void selectGroup(String? group) {
     if (group == _group) return;
     _group = group;

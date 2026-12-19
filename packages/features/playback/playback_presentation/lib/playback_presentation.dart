@@ -589,12 +589,14 @@ class LiveBrowser extends StatefulWidget {
     required this.openSettings,
     this.directory,
     this.favourite,
+    this.showGroup,
     this.searchAccess,
     this.now = DateTime.now,
   });
   final PlaybackSession session;
   final ChannelDirectory? directory;
   final Widget Function(String id, String title)? favourite;
+  final Future<bool> Function(BuildContext, String, bool Function())? showGroup;
   final bool Function(String id, String label)? searchAccess;
   final DateTime Function() now;
   final GcVideoSurface surface;
@@ -740,6 +742,21 @@ class _BrowserState extends State<LiveBrowser> {
                 ValueKey((name, generation));
             final channel = session.channelId;
             return AspectPlayback(
+              showGroup:
+                  status == LiveStatus.playing &&
+                      channel != null &&
+                      widget.showGroup != null
+                  ? (context) => widget.showGroup!(
+                      context,
+                      channel,
+                      () =>
+                          mounted &&
+                          _presenting &&
+                          session.generation == generation &&
+                          session.channelId == channel &&
+                          session.status == LiveStatus.playing,
+                    )
+                  : null,
               favourite: status == LiveStatus.playing && channel != null
                   ? widget.favourite?.call(
                       channel,

@@ -1,6 +1,59 @@
 import 'package:database_core/database_core.dart';
 import 'package:library_domain/library_domain.dart';
 
+final class StoredChannelGroups implements ChannelGroupRepository {
+  StoredChannelGroups(this._database);
+  final LocalDatabase _database;
+
+  @override
+  Stream<void> get changes => _database.changes
+      .where(
+        (change) => switch (change) {
+          DatabaseChange.catalogue ||
+          DatabaseChange.groups ||
+          DatabaseChange.favourites ||
+          DatabaseChange.reset => true,
+          _ => false,
+        },
+      )
+      .map<void>((_) {});
+
+  T _read<T>(ChannelGroupOperation operation, T Function() query) {
+    try {
+      return query();
+    } catch (error) {
+      throw ChannelGroupFailure(operation, switch (error) {
+        DatabaseFailure.invalid => ChannelGroupCause.invalid,
+        DatabaseFailure.busy => ChannelGroupCause.busy,
+        DatabaseFailure.closed => ChannelGroupCause.closed,
+        DatabaseFailure.finished => ChannelGroupCause.finished,
+        DatabaseFailure.storage => ChannelGroupCause.storage,
+        DatabaseFailure.migration => ChannelGroupCause.migration,
+        _ => ChannelGroupCause.unknown,
+      });
+    }
+  }
+
+  @override
+  List<Group> memberships(String channel, int offset, int limit) => _read(
+    ChannelGroupOperation.memberships,
+    () => [
+      for (final row in _database.channelGroups(
+        channel,
+        offset: offset,
+        limit: limit,
+      ))
+        (id: row.id, title: row.title, hidden: row.hidden),
+    ],
+  );
+
+  @override
+  int? position(String channel, String group) => _read(
+    ChannelGroupOperation.position,
+    () => _database.channelIndex(channel, group),
+  );
+}
+
 final class StoredGroups implements GroupRepository {
   StoredGroups(this._database, GroupFamily family)
     : _kind = switch (family) {

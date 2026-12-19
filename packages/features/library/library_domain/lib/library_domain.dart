@@ -1,5 +1,39 @@
 enum GroupFamily { live, movies, series }
 
+enum ChannelGroupOperation {
+  memberships('CG1'),
+  position('CG2');
+
+  const ChannelGroupOperation(this.prefix);
+  final String prefix;
+}
+
+enum ChannelGroupCause {
+  invalid('01'),
+  busy('02'),
+  closed('03'),
+  finished('04'),
+  storage('05'),
+  migration('06'),
+  unknown('00');
+
+  const ChannelGroupCause(this.suffix);
+  final String suffix;
+}
+
+final class ChannelGroupFailure implements Exception {
+  const ChannelGroupFailure(this.operation, this.cause);
+  final ChannelGroupOperation operation;
+  final ChannelGroupCause cause;
+  String get code => '${operation.prefix}${cause.suffix}';
+}
+
+abstract interface class ChannelGroupRepository {
+  Stream<void> get changes;
+  List<Group> memberships(String channel, int offset, int limit);
+  int? position(String channel, String group);
+}
+
 enum GroupAction { up, down, hide, restore }
 
 enum GroupFailure implements Exception { unavailable }

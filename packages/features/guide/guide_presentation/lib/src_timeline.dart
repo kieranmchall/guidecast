@@ -192,6 +192,16 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
 /// would both fire on Android and dismiss two layers at once.
 final class ScheduleNavigation {
   bool Function()? _back;
+  void Function(String, String, int, DateTime)? _reveal;
+
+  /// Move an existing guide, without consuming the Home autoplay shortcut.
+  bool reveal(String group, String channel, int index, DateTime now) {
+    final move = _reveal;
+    if (move == null) return false;
+    move(group, channel, index, now);
+    return true;
+  }
+
   ({String id, String title, int index, DateTime at})? _shortcut;
 
   /// Consumed by the next guide mount, never by a later refresh.
@@ -224,6 +234,7 @@ class ScheduleBrowser extends StatefulWidget {
     required this.onTune,
     required this.allowed,
     this.favourite,
+    this.channelGroup,
   });
   final WatchGuideWindow window;
   final void Function()? exitToLibrary;
@@ -236,6 +247,12 @@ class ScheduleBrowser extends StatefulWidget {
   final bool Function(String id) allowed;
   final Widget Function(String id, String title, {required bool compact})?
   favourite;
+  final ({String label, bool returning, void Function() open})? Function(
+    BuildContext,
+    String,
+    bool Function(),
+  )?
+  channelGroup;
   final ScheduleNavigation navigation;
   final GuideNotice? notice;
   final void Function(String id, String label) onTune;
@@ -282,6 +299,20 @@ class _BrowserState extends State<ScheduleBrowser> {
     return true;
   }
 
+  void _reveal(String group, String channel, int index, DateTime now) {
+    setState(() {
+      _detailChannel = null;
+      _editing = null;
+      _shortcut = null;
+    });
+    widget.window.revealInGroup(group, channel, index, now);
+    GcFrame.afterLayout(() {
+      if (!mounted) return;
+      GcGroupsPane.revealSelected(context);
+      if (_grid.canRequestFocus) _grid.requestFocus();
+    });
+  }
+
   void _onEffect(_ScheduleEffect effect) {
     if (!mounted || !_grid.hasPrimaryFocus) return;
     switch (effect) {
@@ -305,6 +336,7 @@ class _BrowserState extends State<ScheduleBrowser> {
       widget.window.startAt(slot.id, slot.at);
     }
     widget.navigation._back = _back;
+    widget.navigation._reveal = _reveal;
     _bloc = _ScheduleBloc(widget.window, _activate);
     _effects = _bloc.effects.listen(_onEffect);
   }
@@ -333,6 +365,7 @@ class _BrowserState extends State<ScheduleBrowser> {
   @override
   void dispose() {
     widget.navigation._back = null;
+    widget.navigation._reveal = null;
     _effects.cancel();
     _bloc.close();
     _grid.dispose();
@@ -497,6 +530,15 @@ class _BrowserState extends State<ScheduleBrowser> {
           );
         }
         void activate() => bloc._send(_Activate(epoch, watch: data.live));
+        final group = widget.channelGroup?.call(
+          context,
+          current.id,
+          () =>
+              mounted &&
+              bloc._epoch == epoch &&
+              bloc.state.view?.channel == current.id &&
+              widget.allowed(current.id),
+        );
         final details = _detailChannel != current.id
             ? null
             : GcPanel(
@@ -505,6 +547,13 @@ class _BrowserState extends State<ScheduleBrowser> {
                   children: [
                     if (data.selected?.show?.description case final text?)
                       GcStatus(message: text),
+                    if (group != null)
+                      GcButton(
+                        key: ValueKey((current.id, group.label)),
+                        label: group.label,
+                        kind: GcButtonKind.secondary,
+                        onPressed: group.open,
+                      ),
                     if (corrections != null)
                       GcButton(
                         key: ValueKey(('correct', current.id)),
@@ -563,6 +612,14 @@ class _BrowserState extends State<ScheduleBrowser> {
               : (
                   key: ValueKey(previewAction.generation),
                   open: previewAction.open,
+                ),
+          channelGroup: group == null
+              ? null
+              : (
+                  key: ValueKey((current.id, group.label)),
+                  label: group.label,
+                  returning: group.returning,
+                  open: group.open,
                 ),
           favourite: widget.favourite?.call(
             current.id,

@@ -2,6 +2,33 @@ import 'dart:async';
 
 import 'package:library_domain/library_domain.dart';
 
+/// Resolve the destination from fresh access and membership checks. The
+/// chooser never retains a row number across a catalogue replacement.
+final class FindChannelGroup {
+  FindChannelGroup(this._store, this._allowed);
+  final ChannelGroupRepository _store;
+  final bool Function(String) _allowed;
+  static const first = 0, pageLength = 6;
+  Stream<void> get changes => _store.changes;
+
+  ({List<Group> rows, bool single, bool more}) choices(
+    String channel,
+    int offset,
+  ) {
+    final rows = _allowed(channel)
+        ? _store.memberships(channel, offset, pageLength + 1)
+        : const <Group>[];
+    return (
+      rows: rows.take(pageLength).toList(),
+      single: offset == first && rows.length == 1,
+      more: rows.length > pageLength,
+    );
+  }
+
+  int? position(String channel, String group) =>
+      _allowed(channel) ? _store.position(channel, group) : null;
+}
+
 typedef GroupView = ({
   List<Group> rows,
   Group? editing,
