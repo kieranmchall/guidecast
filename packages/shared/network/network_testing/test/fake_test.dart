@@ -69,7 +69,7 @@ void main() {
       expect(transport.requests, 0);
       final call = client.send(poster(source));
       await expectLater(call.response, throwsA(NetworkFailure.refused));
-      expect(call.refusal, NetworkRefusal.redirectDisabled);
+      expect(call.refusal, NetworkRefusal.redirectProviderMismatch);
       expect(transport.requests, 2);
     }
   });

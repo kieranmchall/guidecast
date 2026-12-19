@@ -134,8 +134,10 @@ void main() {
         ('https://@static.example.org/card.jpg', 'AR222'),
         ('https://user@static.example.org/card.jpg', 'AR222'),
         ('https://static.example.org:/card.jpg', 'AR222'),
-        ('https://static.example.org:444/card.jpg', 'AR222'),
-        ('https://127.0.0.1/card.jpg', 'AR222'),
+        ('https://static.example.org:444/card.jpg', 'AR235'),
+        ('https://127.0.0.1/card.jpg', 'AR234'),
+        ('https://0x7f.0.0.1/card.jpg', 'AR233'),
+        ('https://[::1]/card.jpg', 'AR234'),
         ('https://host.local/card.jpg', 'AR222'),
         ('https://localhost/card.jpg', 'AR222'),
         ('https://bad\\host.org/card.jpg', 'AR222'),
@@ -221,6 +223,41 @@ void main() {
     expectAnonymous([_small]);
   });
 
+  test(
+    'anonymous literals survive mapping and storage only as static posters',
+    () async {
+      const ipv6 = 'http://[2606:4700:4700::1111]/one.jpg';
+      const ipv4 = 'https://93.184.216.34/two.png';
+      expect(ListingRow.publicArtwork(ipv6), isFalse);
+      final mapper = XtreamMapper(Shelf.movies, false, login);
+      const refs = [
+        ipv6,
+        ipv4,
+        '$ipv6?token=marker',
+        'http://[:::]/a.jpg',
+        'https://[2606:4700:4700::1111]/example-password.jpg',
+      ];
+      db.beginSection(LibraryKind.movies)
+        ..stage([
+          for (final (i, ref) in refs.indexed)
+            mapper.parse(
+              jsonEncode({
+                'stream_id': i,
+                'name': 'Film $i',
+                'stream_icon': ref,
+              }),
+            ),
+        ])
+        ..commit();
+      await Future<void>.delayed(Duration.zero);
+      final items = catalogue.read(Shelf.movies, 0, refs.length).items;
+      for (final (i, item) in items.indexed) {
+        expect(await titles.poster(item), i < 2 ? [1] : isNull);
+      }
+      expectAnonymous([ipv6, ipv4]);
+    },
+  );
+
   test('only original poster keys on the exact service get a width', () async {
     const unchanged = [
       '$_service/w342/Fixture.jpg',
@@ -281,10 +318,12 @@ void main() {
     const badPort = '9999999999999999999999999999999999999999';
     const paths = [
       (null, null),
-      ('http://static.example.org:81/img.jpg', 'AR121'),
-      ('https://static.example.org:9443/img.jpg', 'AR121'),
+      ('http://static.example.org:81/img.jpg', 'AR131'),
+      ('https://static.example.org:9443/img.jpg', 'AR131'),
       ('https://static.example.org:$badPort/img.jpg', 'AR119'),
-      ('https://127.0.0.1/img.jpg', 'AR121'),
+      ('https://0177.0.0.1/img.jpg', 'AR129'),
+      ('https://[::1]/img.jpg', 'AR130'),
+      ('https://127.0.0.1/img.jpg', 'AR130'),
     ];
     final stale = await saved();
     db.beginSection(LibraryKind.movies)

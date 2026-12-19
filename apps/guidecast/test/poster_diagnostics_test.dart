@@ -71,6 +71,54 @@ void main() {
       addTearDown(tester.view.reset);
       const cases = [
         (
+          PosterCause.invalidLiteral,
+          'AR129',
+          'uses an invalid IP address',
+          'Contact your provider',
+        ),
+        (
+          PosterCause.restrictedLiteral,
+          'AR130',
+          'uses a non-public IP address',
+          'Contact your provider',
+        ),
+        (
+          PosterCause.posterPort,
+          'AR131',
+          'uses a blocked web port',
+          'Contact your provider',
+        ),
+        (
+          PosterCause.providerMismatch,
+          'AR132',
+          'does not match the approved provider',
+          'Contact your provider',
+        ),
+        (
+          PosterCause.redirectInvalidLiteral,
+          'AR133',
+          'redirect uses an invalid IP address',
+          'Ask your provider',
+        ),
+        (
+          PosterCause.redirectRestrictedLiteral,
+          'AR134',
+          'redirect uses a non-public IP address',
+          'Ask your provider',
+        ),
+        (
+          PosterCause.redirectPosterPort,
+          'AR135',
+          'redirect uses a blocked web port',
+          'Ask your provider',
+        ),
+        (
+          PosterCause.redirectProviderMismatch,
+          'AR136',
+          'redirect conflicts with provider approval',
+          'Ask your provider',
+        ),
+        (
           PosterCause.unsafe,
           'AR104',
           'blocked for safety',

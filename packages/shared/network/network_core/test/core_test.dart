@@ -47,6 +47,55 @@ void main() {
   final https = Uri.parse('https://provider.invalid');
   final policy = OriginPolicy(consentedHttp: [http]);
 
+  test('IP spelling and port changes cannot bypass provider consent', () {
+    final provider = Uri.parse('http://[2606:4700:4700::1111]:8181');
+    final consent = OriginPolicy(consentedHttp: [provider]);
+    final access = PosterAccess(
+      provider: provider,
+      active: () => true,
+      publicReference: (_) => true,
+      containsCredential: (_) => false,
+    );
+    final mapped = PosterAccess(
+      provider: Uri.parse('https://[::ffff:93.184.216.34]'),
+      active: () => true,
+      publicReference: (_) => true,
+      containsCredential: (_) => false,
+    );
+    expect(
+      policy.posterRefusal(mapped, Uri.parse('http://93.184.216.34/card.png')),
+      NetworkRefusal.providerMismatch,
+    );
+    expect(
+      consent.posterRefusal(
+        access,
+        Uri.parse('http://93.184.216.34:65536/card.png'),
+      ),
+      NetworkRefusal.posterPort,
+    );
+    final origin = provider.resolve('/card.png');
+    expect(policy.allowsPoster(access, origin), isFalse);
+    expect(consent.allowsPoster(access, origin), isTrue);
+    for (final host in [
+      '2606:4700:4700::1111',
+      '2606:4700:4700:0:0:0:0:1111',
+    ]) {
+      final target = Uri.parse('http://[$host]/card.png');
+      expect(
+        consent.posterRefusal(access, target),
+        NetworkRefusal.providerMismatch,
+      );
+      expect(
+        () => consent.posterRedirect(access, origin, target.toString()),
+        throwsA(NetworkRefusal.redirectProviderMismatch),
+      );
+      expect(
+        consent.allowsPublicArtwork(target.replace(scheme: 'https', port: 443)),
+        isFalse,
+      );
+    }
+  });
+
   test(
     'ordinary artwork still allows only anonymous external HTTPS images',
     () async {

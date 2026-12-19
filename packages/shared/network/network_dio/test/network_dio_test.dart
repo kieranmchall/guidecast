@@ -342,7 +342,17 @@ void main() {
         posters.send(poster).response,
         throwsA(NetworkFailure.tls),
       );
-      expect(ports, [80, 443]);
+      for (final host in ['93.184.216.34', '[2606:4700:4700::1111]']) {
+        final request = NetworkRequest.anonymousArtwork(
+          Uri.parse('https://$host/next.png'),
+          poster: poster.poster,
+        );
+        await expectLater(
+          posters.send(request).response,
+          throwsA(NetworkFailure.tls),
+        );
+      }
+      expect(ports, [80, 443, 443, 443]);
       expect(count, 0);
     },
   );

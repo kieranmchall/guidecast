@@ -66,6 +66,14 @@ The prefix identifies the original poster (`AR1`), a thumbnail (`AR2`) or the or
 | AR126 | Redirect limit exceeded |
 | AR127 | Redirect would downgrade HTTPS to HTTP |
 | AR128 | Missing or ambiguous redirect destination |
+| AR129 | Invalid numeric address |
+| AR130 | Non-public literal address |
+| AR131 | External image port blocked |
+| AR132 | Provider origin mismatch |
+| AR133 | Invalid numeric redirect address |
+| AR134 | Non-public redirect literal |
+| AR135 | External redirect port blocked |
+| AR136 | Redirect conflicts with provider approval |
 
 A missing image response (AR101), failed download (AR106), TLS failure (AR109) and decoding error (AR105) retain separate codes. Quote only the code when asking for help.
 

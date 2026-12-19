@@ -19,6 +19,101 @@ void main() {
   final provider = Uri.parse('http://source.example.org:8181');
   final policy = OriginPolicy(consentedHttp: [provider]);
 
+  test('literal hops bypass DNS and pin only the checked bytes', () async {
+    const ipv4 = '93.184.216.34';
+    const ipv6 = '2606:4700:4700::1111';
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var requests = 0;
+    server.listen((request) async {
+      requests++;
+      expect(request.method, 'GET');
+      for (final name in [
+        'authorization',
+        'proxy-authorization',
+        'referer',
+        'cookie',
+        'origin',
+      ]) {
+        expect(request.headers[name], isNull);
+      }
+      final response = request.response;
+      if (request.uri.path == '/start.jpg') {
+        response.statusCode = 302;
+        response.headers.set('Location', '//$ipv4/end.png');
+        response.cookies.add(Cookie('example', 'marker'));
+      } else if (request.uri.path == '/first.jpg') {
+        response.statusCode = 301;
+        response.headers.set('Location', 'http://[$ipv6]/end.png');
+      } else {
+        response.add([42]);
+      }
+      await response.close();
+    });
+    final limits = NetworkLimits(maxRetries: 0);
+    final pinned = <List<int>>[];
+    var lookups = 0;
+    final client = ScopedNetworkClient(
+      DioTransport(
+        limits,
+        resolve: (_) async {
+          lookups++;
+          return [];
+        },
+        connect: (address, port) {
+          expect(port, 80);
+          pinned.add(address.rawAddress);
+          return Socket.startConnect(InternetAddress.loopbackIPv4, server.port);
+        },
+      ),
+      policy,
+      limits,
+    );
+    addTearDown(client.close);
+    NetworkCall load(String url) => client.send(
+      NetworkRequest.anonymousArtwork(
+        Uri.parse(url),
+        poster: _access(provider),
+      ),
+    );
+    for (final host in [
+      '127.0.0.1',
+      '10.0.0.1',
+      '169.254.1.1',
+      '192.0.2.1',
+      '224.0.0.1',
+      '127.1',
+      '2130706433',
+      '0x7f.0.0.1',
+      '0177.0.0.1',
+      '093.184.216.34',
+      '$ipv4.',
+      '[::1]',
+      '[::ffff:93.184.216.34]',
+      '[fe80::1]',
+      '[fc00::1]',
+      '[2001:db8::1]',
+      '[ff02::1]',
+      '[$ipv6]:81',
+      '$ipv4:443',
+      'marker@$ipv4',
+    ]) {
+      await expectLater(
+        load('http://$host/blocked.jpg').response,
+        throwsA(NetworkFailure.refused),
+      );
+    }
+    expect(pinned, isEmpty);
+    for (final url in ['http://$ipv4/first.jpg', 'http://[$ipv6]/start.jpg']) {
+      final response = await load(url).response;
+      expect(await response.bytes.expand((chunk) => chunk).toList(), [42]);
+    }
+    final v6 = Uri.parseIPv6Address(ipv6);
+    expect(pinned, [public.rawAddress, v6, v6, public.rawAddress]);
+    expect(requests, 4);
+    expect(lookups, 0);
+  });
+
   test(
     'every approved HTTP hop is anonymous, resolved and pinned afresh',
     () async {

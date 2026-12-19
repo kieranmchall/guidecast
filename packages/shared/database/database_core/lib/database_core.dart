@@ -399,7 +399,7 @@ final class ListingRow extends LibraryRow {
           format,
           guideId,
         ].whereType<String>().any((value) => !LibraryRow._safe(value)) ||
-        (artwork != null && !publicArtwork(artwork!))) {
+        (artwork != null && !publicPoster(artwork!))) {
       throw DatabaseFailure.invalid;
     }
   }
@@ -410,13 +410,19 @@ final class ListingRow extends LibraryRow {
 
   // Only public static image references. Never persist a query, user info,
   // fragment, signed link, encoded path or provider media route.
-  static bool publicArtwork(String text) {
+  static bool publicArtwork(String text) =>
+      !text.contains('[') && publicPoster(text);
+
+  // Only posters admit a bracketed IPv6 authority. The network policy
+  // independently validates and pins each address before a connection.
+  static bool publicPoster(String text) {
     if (text.length > 1024 ||
         !RegExp(
-          r'^(?:https?://[A-Za-z0-9.-]+(?::[0-9]+)?)?/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:png|jpe?g|webp|gif|avif)$',
+          r'^(?:https?://(?:[A-Za-z0-9.-]+|\[[a-f0-9:.]{2,45}\])(?::[0-9]+)?)?/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:png|jpe?g|webp|gif|avif)$',
           caseSensitive: false,
         ).hasMatch(text))
       return false;
+    if (text.contains('[') && Uri.tryParse(text) == null) return false;
     return !RegExp(
       r'/(?:live|movie|series|play)/|(?:^|[/_.-])(?:token|auth|access[_-]?token|auth[_-]?token|signed|signature|sig|password|username|credentials?|api[_-]?key|secret|bearer|hmac|expires?)(?:[/_.-])',
       caseSensitive: false,
