@@ -44,12 +44,15 @@ Future<void> _card(Directory directory, bool wide) async {
   await File('${directory.path}/card.ppm').writeAsBytes(pixels.takeBytes());
   // Repeat short cues so a non-seekable live input can join mid-programme.
   String stamp(int n) => '00:00:${n.toString().padLeft(2, '0')},000';
-  await File('${directory.path}/card.srt').writeAsString(
-    [
-      for (var i = 0; i < 45; i++)
-        '${i + 1}\n${stamp(i)} --> ${stamp(i + 1)}\nRound 0000\n',
-    ].join('\n'),
-  );
+  for (final lines in [1, 2]) {
+    final cue = lines == 1 ? 'Round 0000' : 'Upper line\nRound 0000';
+    await File('${directory.path}/card-$lines.srt').writeAsString(
+      [
+        for (var i = 0; i < 45; i++)
+          '${i + 1}\n${stamp(i)} --> ${stamp(i + 1)}\n$cue\n',
+      ].join('\n'),
+    );
+  }
   final result = await Process.run('ffmpeg', [
     '-loglevel',
     'error',
@@ -64,7 +67,17 @@ Future<void> _card(Directory directory, bool wide) async {
     '-i',
     'sine=frequency=440:duration=45',
     '-i',
-    'card.srt',
+    'card-1.srt',
+    '-i',
+    'card-2.srt',
+    '-map',
+    '0:v',
+    '-map',
+    '1:a',
+    '-map',
+    '2:s',
+    '-map',
+    '3:s',
     '-vf',
     wide ? 'setsar=4/3' : 'setsar=1/1',
     '-t',
@@ -133,6 +146,12 @@ double _inspect(
   expect(columns / rows, closeTo(ratio / source, 0.035));
   expect(maxX - minX, greaterThan(50), reason: 'visible embedded captions');
   expect(minY, greaterThan(height / 2));
+  expect((maxX + minX) / 2, closeTo(width / 2, 4));
+  expect(
+    (top + h - maxY) / h,
+    closeTo(0.05, 0.02),
+    reason: 'last line measured from the fitted picture, excluding bars',
+  );
   return (maxX - minX) / (maxY - minY);
 }
 
@@ -216,6 +235,8 @@ void main() {
           tester.view.devicePixelRatio = 1;
           tester.view.physicalSize = tv
               ? const Size(1280, 720)
+              : wide
+              ? const Size(1280, 800)
               : const Size(1920, 720);
           addTearDown(tester.view.reset);
           final diagnostics = MpvDiagnostics();
@@ -230,9 +251,15 @@ void main() {
           addTearDown(changes.cancel);
           Frame? last;
           var premature = false;
+          Frame? firstCue;
           final frames = await tester.runAsync(
             () async => framesFor(player).listen((f) {
               if (f != null && diagnostics.decodedFrames == 0) premature = true;
+              if (firstCue == null &&
+                  f?.rgba != null &&
+                  _hasCaption(f!.rgba!)) {
+                firstCue = f;
+              }
               last = f;
             }),
           );
@@ -253,6 +280,17 @@ void main() {
           final slot = GlobalKey();
           final launcher = FocusNode();
           addTearDown(launcher.dispose);
+          Future<void> save(String stage, Uint8List pixels) async {
+            final directory = Platform.environment['GUIDECAST_EVIDENCE'];
+            if (directory != null) {
+              await tester.runAsync(
+                () =>
+                    File('$directory/$layout-$name-$stage.rgba')
+                        .writeAsBytes(pixels),
+              );
+            }
+          }
+
           Future<Uint8List> capture() async {
             final shot = captureImage(tester.element(find.byType(GcApp)));
             return (await tester.runAsync(() async {
@@ -261,6 +299,29 @@ void main() {
               image.dispose();
               return data;
             }))!;
+          }
+
+          // Flutter can still be displaying the previous raised cue while
+          // the renderer processes a control dismissal or an aspect change.
+          Future<Uint8List> unobstructed(double ratio) async {
+            final size = tester.view.physicalSize;
+            final height = min(size.height, size.width / ratio);
+            final expected = (size.height + height) / 2 - height * 0.05;
+            late Uint8List pixels;
+            for (var attempt = 0; attempt < 25; attempt++) {
+              await tester.pump();
+              pixels = await capture();
+              final bounds = _captionBounds(
+                pixels,
+                size.width.toInt(),
+                size.height.toInt(),
+              );
+              if ((bounds.bottom - expected).abs() <= height * 0.02) break;
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 80)),
+              );
+            }
+            return pixels;
           }
 
           Future<void> show(
@@ -325,6 +386,7 @@ void main() {
           }
 
           int? initialBottom;
+          int? lineHeight;
           double? caption;
           int? started;
           for (final mode in [
@@ -353,31 +415,15 @@ void main() {
               () => Future<void>.delayed(const Duration(milliseconds: 150)),
             );
             await tester.pump();
-            started ??= events.length;
+
             expect(
               last!.sourceColumns / last!.sourceRows,
               closeTo(original, 0.005),
             );
             expect(last!.columns / last!.rows, closeTo(ratio, 0.005));
-            // The decoded native frame can precede the rendered Flutter frame.
-            // Wait for the first rendered cue before checking its proportions.
-            late Uint8List pixels;
-            for (var attempt = 0; attempt < 25; attempt++) {
-              await tester.pump();
-              pixels = await capture();
-              if (_hasCaption(pixels)) break;
-              await tester.runAsync(
-                () => Future<void>.delayed(const Duration(milliseconds: 80)),
-              );
-            }
-            final directory = Platform.environment['GUIDECAST_EVIDENCE'];
-            if (directory != null) {
-              await tester.runAsync(
-                () =>
-                    File('$directory/$layout-$name-${mode.name}.rgba')
-                        .writeAsBytes(pixels),
-              );
-            }
+            final pixels = await unobstructed(ratio);
+            await save(started == null ? 'first' : mode.name, pixels);
+            started ??= events.length;
             final size = tester.view.physicalSize;
             final glyphs = _inspect(
               pixels,
@@ -406,6 +452,7 @@ void main() {
             final height = size.height.toInt();
             final bare = _captionBounds(pixels, width, height);
             initialBottom ??= bare.bottom;
+            lineHeight ??= bare.height;
             late Uint8List combined;
             for (var attempt = 0; attempt < 15; attempt++) {
               await tester.runAsync(
@@ -418,12 +465,7 @@ void main() {
                   (bounds.height - bare.height).abs() <= 2)
                 break;
             }
-            if (directory != null)
-              await tester.runAsync(
-                () =>
-                    File('$directory/$layout-$name-${mode.name}-controls.rgba')
-                        .writeAsBytes(combined),
-              );
+            await save('${mode.name}-controls', combined);
             expect(launcher.hasPrimaryFocus, isTrue);
             final visible = _captionBounds(combined, width, top);
             expect(
@@ -445,14 +487,22 @@ void main() {
               await show(mode);
               expect(tester.element(find.byType(GcVideoPicture)), same(active));
               expect(last!.columns / last!.rows, closeTo(ratio, 0.005));
+              final resized = await unobstructed(ratio);
+              await save('resized', resized);
+              _inspect(resized, 1440, 800, original, ratio);
               tester.view.physicalSize = size;
             }
           }
+          // Inspect the first native cue separately so a later layout
+          // callback cannot hide a stale startup position.
+          final first = firstCue!;
+          final native = _captionBounds(first.rgba!, first.columns, first.rows);
+          expect(native.bottom / first.rows, closeTo(0.95, 0.02));
           // The generated card contains no white pixels except the cue.
           // Hide the transport so white button labels cannot mimic subtitles.
           await show(GcPictureShape.automatic);
           expect(find.byType(GcTransportBar), findsNothing);
-          for (final subtitle in <int?>[null, 1]) {
+          for (final subtitle in <int?>[null, 1, 2]) {
             player.select(
               TrackKind.subtitle,
               subtitle,
@@ -474,6 +524,19 @@ void main() {
                     pixels[middle] < 80 &&
                     _hasCaption(pixels) == (subtitle != null) &&
                     _hasCaption(last!.rgba!) == (subtitle != null);
+                if (displayed && subtitle == 2) {
+                  final size = tester.view.physicalSize;
+                  final both = _captionBounds(
+                    pixels,
+                    size.width.toInt(),
+                    size.height.toInt(),
+                  );
+                  displayed = both.height > lineHeight! * 2;
+                  if (displayed) {
+                    expect(both.bottom, closeTo(initialBottom!, 1));
+                    await save('two-lines', pixels);
+                  }
+                }
               }
             }
             expect(
@@ -551,9 +614,9 @@ void main() {
           // Check the initial unoccluded position as well as repeated
           // dismissals. The native startup option and Dart's restored value
           // must agree, including when no new decoder frame is arriving.
-          Future<int> pausedBottom(bool controls) async {
+          Future<int> pausedBottom(bool controls, {double inset = 0}) async {
             // A deep safe inset requires more clearance than the normal bar.
-            tester.view.padding = FakeViewPadding(bottom: controls ? 180 : 0);
+            tester.view.padding = FakeViewPadding(bottom: inset);
             await show(GcPictureShape.automatic, controls: controls);
             await tester.pump();
             final size = tester.view.physicalSize;
@@ -561,6 +624,7 @@ void main() {
                 ? tester.getTopLeft(find.byType(GcTransportBar)).dy.floor()
                 : size.height.toInt();
             var y = 0;
+            final limit = min(bottom, size.height - inset);
             for (var i = 0; i < 30; i++) {
               await tester.runAsync(
                 () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -573,12 +637,22 @@ void main() {
                 bottom,
               );
               y = bounds.bottom;
-              if (bounds.width > 50 &&
-                  (controls ? y < initialBottom! : y == initialBottom)) {
-                break;
+              if (bounds.height > lineHeight! * 2 &&
+                  (limit < initialBottom!
+                      ? y < limit && (controls || y > limit - size.height * 0.1)
+                      : y == initialBottom)) {
+                await save(
+                  controls
+                      ? 'two-lines-controls'
+                      : inset > 0
+                      ? 'safe'
+                      : 'dismissed',
+                  rendered,
+                );
+                return y;
               }
             }
-            return y;
+            fail('Expected both lines above $limit, last pixel at $y');
           }
 
           expect(await pausedBottom(false), initialBottom);
@@ -587,6 +661,17 @@ void main() {
           stillPaused('showing controls');
           expect(await pausedBottom(false), initialBottom);
           stillPaused('hiding controls');
+          final controls = await pausedBottom(true, inset: 180);
+          expect(controls, inExclusiveRange(0, initialBottom));
+          stillPaused('showing controls with a safe inset');
+          final safe = await pausedBottom(false, inset: 180);
+          expect(
+            safe,
+            inExclusiveRange(controls, tester.view.physicalSize.height - 180),
+          );
+          stillPaused('hiding controls with a safe inset');
+          expect(await pausedBottom(false), initialBottom);
+          stillPaused('removing the safe inset');
           final decoded = diagnostics.decodedFrames;
           expect(decoded, greaterThan(0));
           await show(GcPictureShape.cinema);

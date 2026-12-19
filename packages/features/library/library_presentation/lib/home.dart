@@ -159,13 +159,22 @@ class _HomeState extends State<HomeShelves> {
   Widget _card(HomeShelf shelf, HomeCard card) {
     final anchor = (shelf, card.item, card.episode);
     final node = _focus.putIfAbsent(anchor, FocusNode.new);
-    if (shelf == HomeShelf.newMovies || shelf == HomeShelf.newSeries) {
+    if (shelf == HomeShelf.unfinished ||
+        shelf == HomeShelf.newMovies ||
+        shelf == HomeShelf.newSeries) {
       return GcPosterCard(
         key: ValueKey(node),
         focusNode: node,
         label: card.title,
         artworkKey: ValueKey(_bloc.state.generation),
         poster: widget.poster(card),
+        resume: switch (card.position) {
+          final position? => (
+            item: card.episodeTitle ?? 'Movie',
+            progress: 'Resume from ${ManageHistory.time(position)}',
+          ),
+          null => null,
+        },
         onPressed: () => _bloc.add(_Open(shelf, card)),
       );
     }
@@ -173,16 +182,10 @@ class _HomeState extends State<HomeShelves> {
       key: ValueKey(node),
       focusNode: node,
       label: card.title,
-      detail: switch (card.position) {
-        final position? => [
-          if (card.episodeTitle case final episode?) episode,
-          'Resume from ${ManageHistory.time(position)}',
-        ].join(' · '),
-        null => switch (card.item.family) {
-          GroupFamily.live => 'Live TV · Preview',
-          GroupFamily.movies => 'Movie · Details',
-          GroupFamily.series => 'Series · Details',
-        },
+      detail: switch (card.item.family) {
+        GroupFamily.live => 'Live TV · Preview',
+        GroupFamily.movies => 'Movie · Details',
+        GroupFamily.series => 'Series · Details',
       },
       symbol: switch (card.item.family) {
         GroupFamily.live => GcSymbol.live,

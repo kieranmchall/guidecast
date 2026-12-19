@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'focus.dart';
 import 'foundations.dart';
 
 class GcApp extends StatelessWidget {
@@ -175,20 +176,28 @@ class GcPanel extends StatelessWidget {
 }
 
 class GcForm extends StatelessWidget {
-  const GcForm({super.key, required this.children});
+  const GcForm({super.key, required this.children, this.menu = false});
   final List<Widget> children;
+  final bool menu;
 
   @override
-  Widget build(BuildContext context) => FocusTraversalGroup(
-    policy: WidgetOrderTraversalPolicy(),
-    child: Form(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Roles.of(context).controlGap,
-        children: children,
+  Widget build(BuildContext context) {
+    final form = FocusTraversalGroup(
+      policy: WidgetOrderTraversalPolicy(),
+      child: Form(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: Roles.of(context).controlGap,
+          children: children,
+        ),
       ),
-    ),
-  );
+    );
+    if (!menu) return form;
+    return ListFocus.column(
+      formActions: context.findAncestorWidgetOfExactType<GcForm>() != null,
+      child: form,
+    );
+  }
 }
 
 /// The installation has a single library. Flutter's shared cache holds
