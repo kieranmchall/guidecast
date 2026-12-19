@@ -10,9 +10,11 @@ import 'package:database_sqlite/database_sqlite.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size, Scrollable, Offset;
+import 'package:flutter/widgets.dart'
+    show FocusNode, Offset, Scrollable, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
+import 'package:guidecast/home.dart';
 import 'package:guidecast/library.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
@@ -27,6 +29,23 @@ Future<ByteData> font(String name) async {
     '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/$name',
   );
   return ByteData.sublistView(await file.readAsBytes());
+}
+
+// Insert an uncompressed PNG text chunk before IEND. This preserves the
+// original pixels and makes the valid image exceed the encoded byte limit.
+Uint8List _oversized(Uint8List png) {
+  final chunk = ascii.encode('tEXtNote\x00' + 'x' * (512 * 1024));
+  final length = ByteData(4)..setUint32(0, chunk.length - 4);
+  // The gzip footer holds the same CRC-32, in little-endian order.
+  final compressed = gzip.encode(chunk);
+  final crc = compressed.sublist(compressed.length - 8, compressed.length - 4);
+  return Uint8List.fromList([
+    ...png.take(png.length - 12),
+    ...length.buffer.asUint8List(),
+    ...chunk,
+    ...crc.reversed,
+    ...png.skip(png.length - 12),
+  ]);
 }
 
 void main() {
@@ -82,6 +101,9 @@ void main() {
           ..commit(saved);
         // Existing library with retained static references and a previously
         // discarded relative path. Keep this database through normal refresh.
+        const movie = 'https://image.tmdb.org/t/p/original/Film.png';
+        const series = 'https://image.tmdb.org/t/p/original/Show.png';
+        const control = 'https://static.example.org/art/one.png';
         for (final family in [LibraryKind.movies, LibraryKind.series]) {
           initial.beginSection(family)
             ..stage([
@@ -90,7 +112,7 @@ void main() {
                 '1',
                 'Item 1',
                 groups: ['1'],
-                artwork: 'https://static.example.org/art/one.png',
+                artwork: family == LibraryKind.movies ? movie : control,
               ),
               GroupRow('2', 'Archive'),
               for (var i = 2; i <= 12; i++)
@@ -98,8 +120,11 @@ void main() {
                   '$i',
                   'Item $i',
                   groups: [i.isOdd ? '1' : '2'],
-                  artwork: i.isOdd
-                      ? 'https://static.example.org/art/one.png'
+                  added: i > 2 ? '2026-01-01' : null,
+                  artwork: i == 2 && family == LibraryKind.series
+                      ? series
+                      : i.isOdd
+                      ? control
                       : null,
                 ),
             ])
@@ -107,7 +132,12 @@ void main() {
         }
         initial.close();
         var external = 0, relative = 0, unsafe = 0;
-        bool simulateOldPolicy = true;
+        final large = {
+          'Film.png': _oversized(coral),
+          'Show.png': _oversized(blue),
+        };
+        final originals = <String>{}, thumbnails = <String>{};
+        bool unavailable = true;
         final policy = OriginPolicy();
         NetworkClient create(OriginPolicy policy) => ScopedNetworkClient(
           FakeNetworkTransport((request, _) {
@@ -149,8 +179,8 @@ void main() {
                     'name': 'Item $i',
                     'category_id': i.isOdd ? 1 : 2,
                     (film ? 'stream_icon' : 'cover'): switch (i) {
-                      1 => 'https://static.example.org/art/one.png',
-                      2 => 'art/two.png',
+                      1 => film ? movie : control,
+                      2 => film ? 'art/two.png' : series,
                       3 => '/bad.png',
                       4 => null,
                       5 => '/missing.png',
@@ -162,14 +192,31 @@ void main() {
                   },
               ]);
             }
-            if (target.host == 'static.example.org') {
-              if (simulateOldPolicy) throw NetworkFailure.refused;
-              external++;
+            if (target.host == 'static.example.org' ||
+                target.host == 'image.tmdb.org') {
               if (!request.publicArtwork ||
                   request.allowRedirects ||
                   request.headers.isNotEmpty ||
                   target.hasQuery)
                 unsafe++;
+              if (target.host == 'image.tmdb.org') {
+                final key = target.pathSegments.last;
+                final image = key == 'Film.png' ? coral : blue;
+                if (target.path.startsWith('/t/p/original/')) {
+                  originals.add(key);
+                  return ok(large[key]!);
+                }
+                if (unavailable)
+                  return NetworkResponse(
+                    404,
+                    NetworkHeaders({}),
+                    const Stream.empty(),
+                  );
+                thumbnails.add(target.path);
+                return ok(image);
+              }
+              if (unavailable) throw NetworkFailure.refused;
+              external++;
               return ok(coral);
             }
             if (target.path == '/base/art/two.png') relative++;
@@ -204,7 +251,13 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          await tester.tap(find.text('Movies').first);
+        }
+
+        Future<void> openMovies() async {
+          final movies = find.text('Movies').first;
+          await tester.ensureVisible(movies);
+          await tester.pumpAndSettle();
+          await tester.tap(movies);
           await tester.pumpAndSettle();
         }
 
@@ -227,6 +280,7 @@ void main() {
           String label,
           List<int> expected, {
           Finder? inRow,
+          String? evidence,
         }) async {
           final title = find.text(label);
           final target = tester.getCenter(
@@ -242,7 +296,15 @@ void main() {
               final image = await shot;
               final bytes = (await image.toByteData())!.buffer.asUint8List();
               image.dispose();
-              return bytes.sublist(offset, offset + 3);
+              final sample = bytes.sublist(offset, offset + 3);
+              final dir = Platform.environment['GUIDECAST_EVIDENCE'];
+              if (dir != null &&
+                  evidence != null &&
+                  sample.join(',') == expected.join(',')) {
+                await File('$dir/$platform-$evidence.rgba.gz')
+                    .writeAsBytes(gzip.encode(bytes));
+              }
+              return sample;
             });
             if (rgb != null && rgb.join(',') == expected.join(',')) return;
             if (attempt == 29) expect(rgb, expected);
@@ -250,12 +312,60 @@ void main() {
         }
 
         const red = [218, 87, 57], navy = [43, 96, 194];
-        await launch();
-        await capture('before');
+        // Prove the oversized fixtures decode in the same component without
+        // going through the download limit.
+        final fallback = FocusNode();
+        addTearDown(fallback.dispose);
+        await tester.pumpWidget(
+          GcApp(
+            tv: tv,
+            home: GcPage(
+              title: 'Originals',
+              body: GcShelf(
+                title: 'Controls',
+                fallback: fallback,
+                children: [
+                  for (final entry in large.entries)
+                    GcPosterCard(
+                      label: entry.key,
+                      artworkKey: ValueKey(entry.key),
+                      poster: LocalPoster(null, (_) async => entry.value),
+                      onPressed: () {},
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await verifyCard('Film.png', red);
+        await verifyCard('Show.png', navy);
         await close();
-        simulateOldPolicy = false;
+
+        // Missing thumbnails leave oversized originals as placeholders.
+        // Reopen the same SQLite file without importing.
         await launch();
+        await openMovies();
+        await capture('before');
+        await tester.tap(find.byTooltip('Series'));
+        await tester.pumpAndSettle();
+        expect(originals, {'Film.png', 'Show.png'});
+        await close();
+        originals.clear();
+        unavailable = false;
+        await launch();
+        for (final (shelf, label, colour) in [
+          ('movies', 'Item 1', red),
+          ('series', 'Item 2', navy),
+        ]) {
+          final row = find.widgetWithText(GcShelf, 'Recently added $shelf');
+          await tester.ensureVisible(row);
+          await tester.pumpAndSettle();
+          await verifyCard(label, colour, inRow: row, evidence: 'home-$shelf');
+        }
+        await openMovies();
         await verifyCard('Item 1', red);
+        expect(thumbnails, {'/t/p/w500/Film.png', '/t/p/w500/Show.png'});
         expect(external, greaterThan(0));
         await close();
         await tester.runAsync(() async {
@@ -265,6 +375,10 @@ void main() {
             final repo = XtreamCatalogue(db, network, handle, now: () => saved);
             for (final shelf in [Shelf.movies, Shelf.series]) {
               await repo.importSection(shelf).drain<void>();
+              final film = shelf == Shelf.movies;
+              final kind = film ? LibraryKind.movies : LibraryKind.series;
+              final row = db.search.listing(LibraryKey(kind, film ? '1' : '2'));
+              expect(row?.artwork, film ? movie : series);
             }
           } finally {
             network.close();
@@ -272,7 +386,9 @@ void main() {
           }
         });
         handle.close();
+        thumbnails.clear();
         await launch();
+        await openMovies();
         for (final shelf in ['Movies', 'Series']) {
           if (shelf == 'Series') {
             await tester.tap(find.byTooltip(shelf));
@@ -290,11 +406,16 @@ void main() {
             await tester.pumpAndSettle();
           }
           expect(external, count);
-          await tester.tap(find.text('Item 1'));
+          final recovered = shelf == 'Movies' ? 'Item 1' : 'Item 2';
+          final colour = shelf == 'Movies' ? red : navy;
+          await tester.tap(find.text(recovered));
           await tester.pumpAndSettle();
+          await tester.tap(find.text('Add to favourites'));
+          await tester.pumpAndSettle();
+          expect(find.text('Remove from favourites'), findsOneWidget);
           await tester.binding.handlePopRoute();
           await tester.pumpAndSettle();
-          await verifyCard('Item 1', red);
+          await verifyCard(recovered, colour);
           final scroll = find
               .descendant(
                 of: find.byType(GcCollection),
@@ -318,15 +439,20 @@ void main() {
           await tester.drag(scroll, const Offset(0, 550));
           await tester.pumpAndSettle();
           await verifyCard('Item 1', red);
+          await verifyCard('Item 2', navy);
           await tester.tap(find.text('Archive'));
           await tester.pumpAndSettle();
           expect(find.text('Item 1'), findsNothing);
           await verifyCard('Item 2', navy);
+          await tester.tap(find.text('Favourites'));
+          await tester.pumpAndSettle();
+          expect(find.text('Item 3'), findsNothing);
+          await verifyCard(recovered, colour, evidence: 'favourites-$shelf');
         }
         // Search uses the same signed-in poster source for both families.
         await tester.tap(find.byTooltip('Search'));
         await tester.pumpAndSettle();
-        await tester.enterText(find.byType(GcTextField), 'Item 1');
+        await tester.enterText(find.byType(GcTextField), 'Item');
         // The signed-in SQLite query runs in its own isolate. Advance real
         // I/O as well as the widget clock before checking rendered rows.
         for (
@@ -349,7 +475,15 @@ void main() {
           await tester.ensureVisible(title);
           await tester.pumpAndSettle();
           await verifyCard('Item 1', red, inRow: row);
+          await verifyCard(
+            'Item 2',
+            navy,
+            inRow: row,
+            evidence: 'search-$label',
+          );
         }
+        expect(thumbnails, {'/t/p/w500/Film.png', '/t/p/w500/Show.png'});
+        expect(originals, isEmpty);
         expect(unsafe, 0);
         expect(relative, greaterThan(0));
         await close();

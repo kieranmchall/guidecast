@@ -2,6 +2,8 @@ part of '../catalogue_data.dart';
 
 typedef _PosterKey = (ListingId, String, String);
 
+enum _PosterFailure implements Exception { missing, oversized }
+
 final class _PosterLoad {
   _PosterLoad(this.item, this.path);
   final Listing item;
@@ -40,6 +42,11 @@ final class XtreamTitles implements TitleRepository {
   final _waiting = <_PosterLoad>{};
   int _loading = 0;
   static const _parallel = 8;
+  static const _metadataLimit = 512 * 1024;
+  static const _posterLimit = 512 * 1024;
+  static final _tmdbOriginal = RegExp(
+    r'^/t/p/original/([a-zA-Z0-9_-]+\.(?:jpe?g|png|webp))$',
+  );
   final _active = <NetworkCall>{};
   bool _closed = false;
   void _remember(Listing item, String? path) {
@@ -99,11 +106,18 @@ final class XtreamTitles implements TitleRepository {
       if (response.status == 401 || response.status == 403) {
         throw ImportFailure.denied;
       }
+      if (artwork != null &&
+          (response.status == 404 || response.status == 410)) {
+        throw _PosterFailure.missing;
+      }
       if (response.status != 200) throw ImportFailure.unreachable;
+      final limit = artwork == null ? _metadataLimit : _posterLimit;
       final result = BytesBuilder(copy: false);
       await for (final chunk in response.bytes) {
-        if (result.length + chunk.length > 512 * 1024)
+        if (result.length + chunk.length > limit) {
+          if (artwork != null) throw _PosterFailure.oversized;
           throw ImportFailure.malformed;
+        }
         result.add(chunk);
       }
       if (!visible(item)) throw ImportFailure.blocked;
@@ -295,20 +309,47 @@ final class XtreamTitles implements TitleRepository {
     }
   }
 
+  Future<Uint8List> _readPoster(
+    _PosterLoad load,
+    ProviderCredentials login,
+  ) async {
+    final base = Uri.parse(login.server);
+    NetworkRequest checked(String path) {
+      if (!ListingRow.publicArtwork(path) || login.containsCredential(path)) {
+        throw NetworkFailure.refused;
+      }
+      final target = base.resolve(path);
+      if (login.containsCredential(target.toString()))
+        throw NetworkFailure.refused;
+      return _policy.artwork(base, target);
+    }
+
+    // Keep the saved path for identity and access. Only the anonymous request
+    // for an exact TMDB original gets a width, without cropping the image.
+    final original = checked(load.path);
+    final uri = original.uri;
+    final key = original.publicArtwork && uri.origin == 'https://image.tmdb.org'
+        ? _tmdbOriginal.firstMatch(uri.path)?.group(1)
+        : null;
+    if (key != null) {
+      final small = checked(uri.replace(path: '/t/p/w500/$key').toString());
+      try {
+        return await _read(load.item, small, artwork: load);
+      } on _PosterFailure catch (failure) {
+        // Only a missing variant can fall back to the bounded original.
+        if (failure != _PosterFailure.missing || load.result.isCompleted)
+          rethrow;
+      }
+    }
+    return _read(load.item, original, artwork: load);
+  }
+
   Future<void> _load(_PosterLoad load) async {
     Uint8List? bytes;
     try {
       final login = await _vault.read(VaultKey.login);
-      final base = Uri.parse(login.server);
-      final path = load.path;
-      final target = base.resolve(path);
-      if (load.result.isCompleted ||
-          !ListingRow.publicArtwork(path) ||
-          login.containsCredential(path) ||
-          login.containsCredential(target.toString()))
-        return;
-      final request = _policy.artwork(base, target);
-      bytes = await _read(load.item, request, artwork: load);
+      if (load.result.isCompleted) return;
+      bytes = await _readPoster(load, login);
     } catch (_) {
       // A failed poster keeps the fallback. Do not requeue it.
     } finally {
