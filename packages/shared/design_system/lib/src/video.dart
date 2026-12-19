@@ -503,22 +503,24 @@ class GcTransportBar extends StatelessWidget {
           ),
           SingleChildScrollView(
             padding: EdgeInsets.all(roles.panelInset),
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: roles.controlGap,
-              runSpacing: roles.controlGap,
-              children: [
-                ?timeline,
-                if (message case final value?) GcStatus(message: value),
-                // Keep action state (including the painted focus ring) with
-                // its button when a late duration adds or removes seeking.
-                for (final action in actions)
-                  IntrinsicWidth(
-                    key: action.key == null ? null : ValueKey(action.key),
-                    child: action,
-                  ),
-              ],
+            child: ListFocus.row(
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: roles.controlGap,
+                runSpacing: roles.controlGap,
+                children: [
+                  ?timeline,
+                  if (message case final value?) GcStatus(message: value),
+                  // Keep action state (including the painted focus ring) with
+                  // its button when a late duration adds or removes seeking.
+                  for (final action in actions)
+                    IntrinsicWidth(
+                      key: action.key == null ? null : ValueKey(action.key),
+                      child: action,
+                    ),
+                ],
+              ),
             ),
           ),
         ],

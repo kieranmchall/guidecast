@@ -1,3 +1,5 @@
+import 'package:flutter/gestures.dart' show GestureBinding, PointerScrollEvent;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'foundations.dart';
@@ -112,4 +114,129 @@ abstract final class GcFocus {
       }
     });
   }
+}
+
+/// A row or column owns its axis, including repeats. Flutter's global
+/// directional search can otherwise choose a control in another pane when
+/// the nearest item is missing. Search just the current run of a Wrap, or
+/// the visible and cached neighbours in a lazy list.
+class ListFocus extends StatelessWidget {
+  const ListFocus.row({super.key, required this.child})
+    : _horizontal = true,
+      formActions = false;
+  const ListFocus.column({
+    super.key,
+    required this.child,
+    this.formActions = false,
+  }) : _horizontal = false;
+  final bool _horizontal;
+  final bool formActions;
+  final Widget child;
+
+  // A picker in a full-width form has its secondary actions stacked
+  // underneath it. Right can reach these without overloading Down.
+  KeyEventResult _actions(FocusNode list) {
+    final form = list.parent;
+    if (form == null) return KeyEventResult.ignored;
+    final bounds = list.rect;
+    final siblings = form.traversalDescendants.where(
+      (node) => !node.ancestors.contains(list),
+    );
+    // Prefer a real neighbouring column over the stacked fallback.
+    if (siblings.any((node) => node.rect.center.dx >= bounds.right)) {
+      return KeyEventResult.ignored;
+    }
+    // A page control can be inserted before an already attached field.
+    // Focus tree attachment order is not necessarily screen order.
+    FocusNode? action;
+    for (final node in siblings) {
+      final rect = node.rect;
+      if (rect.top < bounds.bottom) continue;
+      if (action == null ||
+          rect.top < action.rect.top ||
+          rect.top == action.rect.top && rect.left < action.rect.left) {
+        action = node;
+      }
+    }
+    if (action == null) return KeyEventResult.ignored;
+    action.requestFocus();
+    action.context?.findRenderObject()?.showOnScreen();
+    return KeyEventResult.handled;
+  }
+
+  KeyEventResult _move(FocusNode list, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (formActions && key == LogicalKeyboardKey.arrowRight) {
+      return _actions(list);
+    }
+    final backward = switch ((_horizontal, key)) {
+      (true, LogicalKeyboardKey.arrowLeft) ||
+      (false, LogicalKeyboardKey.arrowUp) => true,
+      (true, LogicalKeyboardKey.arrowRight) ||
+      (false, LogicalKeyboardKey.arrowDown) => false,
+      _ => null,
+    };
+    if (backward == null) return KeyEventResult.ignored;
+    final current = FocusManager.instance.primaryFocus;
+    if (current == null) return KeyEventResult.ignored;
+    final from = current.rect;
+    FocusNode? target;
+    var nearest = double.infinity;
+    for (final node in list.traversalDescendants) {
+      if (node.hasFocus) continue;
+      final to = node.rect;
+      final sameLine = _horizontal
+          ? to.bottom > from.top && to.top < from.bottom
+          : to.right > from.left && to.left < from.right;
+      if (!sameLine) continue;
+      final distance = _horizontal
+          ? to.center.dx - from.center.dx
+          : to.center.dy - from.center.dy;
+      if (distance.isNegative == backward && distance.abs() < nearest) {
+        nearest = distance.abs();
+        target = node;
+      }
+    }
+    if (target != null) {
+      target.requestFocus();
+      target.context?.findRenderObject()?.showOnScreen();
+    }
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Focus(canRequestFocus: false, onKeyEvent: _move, child: child);
+}
+
+/// The inner Scrollable registers first while it can move. At the edge,
+/// absorb same-axis wheel momentum before an ancestor can claim it.
+/// Keep the drag recognizer even for a short list so trackpad gestures
+/// cannot bounce the content or start dragging a surrounding viewport.
+class ListViewport extends StatelessWidget {
+  const ListViewport({super.key, required this.child, this.horizontal = false});
+  final Widget child;
+  final bool horizontal;
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    onPointerSignal: (event) {
+      if (event is! PointerScrollEvent) return;
+      final delta = event.scrollDelta;
+      if (horizontal != (delta.dx.abs() > delta.dy.abs())) return;
+      GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+        event.respond(allowPlatformDefault: false);
+      });
+    },
+    child: ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(
+        overscroll: false,
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: ClampingScrollPhysics(),
+        ),
+      ),
+      child: child,
+    ),
+  );
 }

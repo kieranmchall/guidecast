@@ -38,7 +38,7 @@ void main() {
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
     for (final kind in LibraryKind.values) {
-      testWidgets('$platform ${kind.name} keeps Down in the content pane', (
+      testWidgets('$platform ${kind.name} holds both vertical edges', (
         tester,
       ) async {
         tester.view.devicePixelRatio = 1;
@@ -151,6 +151,59 @@ void main() {
           }
           final groupOffset = tester.getTopLeft(label);
           final commands = [...player.commands];
+          Future<void> checkBoundary(
+            LogicalKeyboardKey direction,
+            String expected,
+          ) async {
+            final item = find.text(expected).last;
+            final focused = FocusManager.instance.primaryFocus!;
+            final offset = tester.getTopLeft(item);
+            void check() {
+              expect(FocusManager.instance.primaryFocus, same(focused));
+              expect(tester.widget<GcGroupsPane>(groups).selected, 'g$group');
+              expect(tester.getTopLeft(label), groupOffset);
+              expect(tester.getTopLeft(item), offset);
+              expect(player.commands, commands);
+              if (live) {
+                expect(timeline().description, contains(expected));
+                if (!single)
+                  expect(find.text('Synthetic preview'), findsOneWidget);
+              }
+            }
+
+            await key(direction);
+            check();
+            await tester.sendKeyDownEvent(direction, platform: device);
+            for (var i = 0; i < 4; i++) {
+              await tester.sendKeyRepeatEvent(direction, platform: device);
+              await tester.pump();
+            }
+            await tester.sendKeyUpEvent(direction, platform: device);
+            await tester.pumpAndSettle();
+            check();
+            final point = tester.getCenter(item);
+            for (final delta in [160.0, 90.0, 48.0, 12.0]) {
+              await tester.sendEventToBinding(
+                PointerScrollEvent(
+                  position: point,
+                  scrollDelta: Offset(0, direction == down ? delta : -delta),
+                ),
+              );
+              await tester.pump();
+              check();
+            }
+            await tester.trackpadFlingFrom(
+              point,
+              Offset(0, direction == down ? -220 : 220),
+              1800,
+            );
+            await tester.pump(const Duration(milliseconds: 16));
+            check();
+            await tester.pumpAndSettle();
+            check();
+          }
+
+          await checkBoundary(LogicalKeyboardKey.arrowUp, first);
           // In both layouts the partial final row contains items 21 and 22.
           final leading = single ? first : 'Item 21';
           bool atEnd() =>
@@ -159,7 +212,6 @@ void main() {
             await key(down);
           }
           expect(atEnd(), isTrue);
-          final item = find.text(last).last;
           if (live) {
             expect(timeline().description, contains(last));
             expect(timeline().focusNode.hasPrimaryFocus, isTrue);
@@ -177,46 +229,7 @@ void main() {
             expect(focusedLabel(last), isTrue);
           }
           final focused = FocusManager.instance.primaryFocus!;
-          final offset = tester.getTopLeft(item);
-          void check() {
-            expect(FocusManager.instance.primaryFocus, same(focused));
-            expect(tester.widget<GcGroupsPane>(groups).selected, 'g$group');
-            expect(tester.getTopLeft(label), groupOffset);
-            expect(tester.getTopLeft(item), offset);
-            expect(player.commands, commands);
-            if (live) {
-              expect(timeline().description, contains(last));
-              if (!single)
-                expect(find.text('Synthetic preview'), findsOneWidget);
-            }
-          }
-
-          await key(down);
-          check();
-          await tester.sendKeyDownEvent(down, platform: device);
-          for (var i = 0; i < 4; i++) {
-            await tester.sendKeyRepeatEvent(down, platform: device);
-            await tester.pump();
-          }
-          await tester.sendKeyUpEvent(down, platform: device);
-          await tester.pumpAndSettle();
-          check();
-          final point = tester.getCenter(item);
-          for (final delta in [160.0, 90.0, 48.0, 12.0]) {
-            await tester.sendEventToBinding(
-              PointerScrollEvent(
-                position: point,
-                scrollDelta: Offset(0, delta),
-              ),
-            );
-            await tester.pump();
-            check();
-          }
-          await tester.trackpadFlingFrom(point, const Offset(0, -220), 1800);
-          await tester.pump(const Duration(milliseconds: 16));
-          check();
-          await tester.pumpAndSettle();
-          check();
+          await checkBoundary(down, last);
           if (!single) {
             final directory = Platform.environment['GUIDECAST_EVIDENCE'];
             if (directory != null) {
