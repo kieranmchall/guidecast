@@ -25,7 +25,7 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
         return this.texture = new Texture(this.targets);
     });
     private Texture texture;
-    private boolean configureFails, releaseFails, abandonFails;
+    private boolean configureFails, lookupFails, releaseFails, abandonFails;
 
     private final class Texture implements SurfaceProducer {
         final long id;
@@ -51,6 +51,7 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
         public Surface getSurface() {
             check(closed == 0);
             gets++;
+            if (lookupFails) throw new IllegalStateException("private-marker");
             return surface;
         }
         void cleanup() {
@@ -138,8 +139,14 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
         check(targets == 0);
         broken = true;
         check(send(host, "start", List.of(3, "mkv", 9)).equals(
-                Arrays.asList("TVM-TARGET", "CLEAN", null)));
+                Arrays.asList("TVM-ALLOCATE", "CLEAN", null)));
         command("TVM-CLOSED", "play", 3);
+        broken = false;
+        lookupFails = true;
+        acquire(4);
+        check(send(host, "start", List.of(4, "mkv", 9)).equals(
+                Arrays.asList("TVM-TARGET", "CLEAN", null)));
+        check(texture.closed == 1);
     }
 
     private void controls() {
@@ -326,7 +333,29 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
         context.getMainLooper().remove().run();
         check(events.equals(List.of(List.of("terminal", Arrays.asList(1L, "TVP74", null, expected)))));
         check(texture.closed == 1 && releases == 1);
-        check(send(host, "acquire", 2).equals("CLEANUP_FAILED"));
+        check(send(host, "acquire", 2).equals(List.of("CLEANUP_FAILED", expected)));
+    }
+
+    private void blockedAfterCancellation(int action, int mask, String expected) {
+        ExoPlayer player = openTexture();
+        player.releaseFails = (mask & 1) != 0;
+        abandonFails = (mask & 2) != 0;
+        releaseFails = (mask & 4) != 0;
+        switch (action) {
+            case 0 -> interrupt.run();
+            case 1 -> {
+                host.setForeground(false);
+                host.setForeground(true);
+            }
+            case 2 -> send(host, "abandon", 1);
+            case 3 -> { /* acquisition replaces the current tune */ }
+        }
+        for (int id : new int[] {2, 3}) {
+            check(send(host, "acquire", id).equals(List.of("CLEANUP_FAILED", expected)));
+            command("TVM-CLOSED", "start", id, "ts", -1);
+        }
+        check(releases == 1 && texture.closed == 1 && targets == 1);
+        check(events.equals(action < 2 ? List.of(List.of("lost", 1L)) : List.of()));
     }
 
     private void startupFailure() {
@@ -354,7 +383,14 @@ public final class Media3HostTest extends MethodChannel implements PlaybackFocus
         new Media3HostTest().cleanupFailure(true, false, "PLAYER_TEXTURE");
         new Media3HostTest().cleanupFailure(false, true, "PLATFORM_TEXTURE");
         new Media3HostTest().cleanupFailure(true, true, "ALL");
-        for (int i = 0; i < 4; i++) new Media3HostTest().lifecycle(i);
+        List<String> failures = List.of("PLAYER", "PLATFORM", "BOTH", "TEXTURE",
+                "PLAYER_TEXTURE", "PLATFORM_TEXTURE", "ALL");
+        for (int i = 0; i < 4; i++) {
+            new Media3HostTest().lifecycle(i);
+            for (int mask = 1; mask <= failures.size(); mask++) {
+                new Media3HostTest().blockedAfterCancellation(i, mask, failures.get(mask - 1));
+            }
+        }
         for (int i = 0; i < 5; i++) new Media3HostTest().terminal(i);
         System.out.println("Media3 command gating, cleanup and redacted channel events passed.");
     }

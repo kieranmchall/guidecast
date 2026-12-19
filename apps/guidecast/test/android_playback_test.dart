@@ -393,6 +393,77 @@ void main() {
       },
     );
 
+    test('allocation and surface lookup failures are distinct', () async {
+      for (final entry in {
+        'TVM-ALLOCATE': AndroidMediaResult.allocation,
+        'TVM-TARGET': AndroidMediaResult.target,
+      }.entries) {
+        command = (_) async => [entry.key, 'CLEAN', null];
+        final reader = await ready();
+        final reply = await reader.startSession(deadline: deadline);
+        expect(reply.result, entry.value);
+        expect(reply.result.fatal, isTrue);
+        expect(releases, requests);
+      }
+    });
+
+    test(
+      'blocked grants retain all cleanup causes only on the affected tune',
+      () async {
+        final attempts = <Tune, AndroidMediaCleanup>{};
+        for (final entry in {
+          'PLAYER': AndroidMediaCleanup.player,
+          'PLATFORM': AndroidMediaCleanup.platform,
+          'BOTH': AndroidMediaCleanup.both,
+          'TEXTURE': AndroidMediaCleanup.texture,
+          'PLAYER_TEXTURE': AndroidMediaCleanup.playerTexture,
+          'PLATFORM_TEXTURE': AndroidMediaCleanup.platformTexture,
+          'ALL': AndroidMediaCleanup.all,
+        }.entries) {
+          grant = () async => ['CLEANUP_FAILED', entry.key];
+          await expectLater(tune(), throwsA(PlayerFailure.focusCleanupFailed));
+          attempts[current] = entry.value;
+          expect(player.blockedCleanup(current), entry.value);
+          expect(
+            () => player.readerFor(current),
+            throwsA(PlayerFailure.cancelled),
+          );
+          expect(
+            entry.value.textureCode,
+            entry.key.contains('TEXTURE') || entry.key == 'ALL'
+                ? 'TVM-TEXTURE-RELEASE'
+                : null,
+          );
+          expect(
+            entry.value.playerCode,
+            entry.key.contains('PLAYER') || ['ALL', 'BOTH'].contains(entry.key)
+                ? 'TVM-RELEASE'
+                : null,
+          );
+          expect(
+            entry.value.focusCode,
+            entry.key.contains('PLATFORM') ||
+                    ['ALL', 'BOTH'].contains(entry.key)
+                ? 'TVM-ABANDON'
+                : null,
+          );
+        }
+        for (final value in ['CLEAN', 'private-marker', null]) {
+          grant = () async => ['CLEANUP_FAILED', value];
+          await expectLater(tune(), throwsA(PlayerFailure.focusReply));
+          expect(player.blockedCleanup(current), isNull);
+        }
+        grant = () async => 'GRANTED';
+        await tune();
+        expect(player.blockedCleanup(current), isNull);
+        for (final entry in attempts.entries) {
+          expect(player.blockedCleanup(entry.key), entry.value);
+        }
+        expect(hits, 0);
+        expect(interruptions, 0);
+      },
+    );
+
     test('unknown duration is a valid live status', () async {
       command = (call) async => [
         'ACCEPTED',

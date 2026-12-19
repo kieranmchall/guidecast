@@ -93,7 +93,9 @@ final class Media3Host implements MethodChannel.MethodCallHandler {
                 lastRequest = id;
                 PlaybackFocus.Result decision = focus.acquire(id);
                 if (decision != PlaybackFocus.Result.CLEANUP_PENDING) current = null;
-                result.success(decision.name());
+                result.success(decision == PlaybackFocus.Result.CLEANUP_FAILED
+                        ? Arrays.asList(decision.name(), focus.blockedCleanup().name())
+                        : decision.name());
             } else {
                 if (current != null && current.id == id) current = null;
                 focus.abandon(id);

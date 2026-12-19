@@ -81,7 +81,10 @@ final class PlaybackFocus {
     private final Platform platform;
     private final LongConsumer interrupted;
     private Grant current;
-    private boolean foreground, failed, releasing;
+    private boolean foreground, releasing;
+    private Cleanup blocked = Cleanup.CLEAN;
+
+    Cleanup blockedCleanup() { return blocked; }
 
     PlaybackFocus(Platform platform, LongConsumer interrupted) {
         this.platform = platform;
@@ -102,7 +105,7 @@ final class PlaybackFocus {
         if (!foreground) return Result.DENIED;
         if (releasing) return Result.CLEANUP_PENDING;
         if (current != null) abandon(current.id);
-        if (failed) return Result.CLEANUP_FAILED;
+        if (blocked != Cleanup.CLEAN) return Result.CLEANUP_FAILED;
         Grant next = new Grant(id);
         current = next;
         Result result;
@@ -150,14 +153,18 @@ final class PlaybackFocus {
         } catch (RuntimeException error) {
             audio = true;
         }
-        failed |= player || audio || texture;
-        releasing = false;
+        // A silent cancellation may have no command or terminal reply.
+        // Retain every failed release for the next foreground acquisition.
         if (texture) {
-            if (player) return audio ? Cleanup.ALL : Cleanup.PLAYER_TEXTURE;
-            return audio ? Cleanup.PLATFORM_TEXTURE : Cleanup.TEXTURE;
+            if (player) blocked = audio ? Cleanup.ALL : Cleanup.PLAYER_TEXTURE;
+            else blocked = audio ? Cleanup.PLATFORM_TEXTURE : Cleanup.TEXTURE;
+        } else if (player) {
+            blocked = audio ? Cleanup.BOTH : Cleanup.PLAYER;
+        } else if (audio) {
+            blocked = Cleanup.PLATFORM;
         }
-        if (player) return audio ? Cleanup.BOTH : Cleanup.PLAYER;
-        return audio ? Cleanup.PLATFORM : Cleanup.CLEAN;
+        releasing = false;
+        return blocked;
     }
 
     private void lost(Grant grant) {

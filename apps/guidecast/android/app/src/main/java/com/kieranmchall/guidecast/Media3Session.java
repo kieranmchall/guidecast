@@ -47,7 +47,8 @@ final class Media3Session {
         INVALID_POSITION("TVM-POSITION"), NOT_SEEKABLE("TVM-UNSEEKABLE"),
         SEQUENTIAL("TVM-SEQUENTIAL"), NOT_STARTED("TVM-NOTSTARTED"),
         NO_SURFACE("TVM-NOSURFACE"), INVALID_SURFACE("TVM-INVALIDSURFACE"),
-        TARGET_FAILED("TVM-TARGET"), CONFIGURE_FAILED("TVM-TEXTURE"),
+        ALLOCATION_FAILED("TVM-ALLOCATE"), TARGET_FAILED("TVM-TARGET"),
+        CONFIGURE_FAILED("TVM-TEXTURE"),
         STATUS_FAILED("TVM-STATUS");
 
         final String code;
@@ -122,7 +123,7 @@ final class Media3Session {
     Reply startTexture(Context context, TextureRegistry registry) {
         if (!active()) return reply(Result.CLOSED);
         if (player != null || output != null) return reply(Result.ALREADY_STARTED);
-        Result stage = Result.TARGET_FAILED;
+        Result stage = Result.ALLOCATION_FAILED;
         try {
             FlutterVideoTexture texture = new FlutterVideoTexture(registry);
             if (!active()) {

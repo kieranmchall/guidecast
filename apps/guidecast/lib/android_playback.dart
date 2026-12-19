@@ -46,6 +46,11 @@ final class AndroidPlayback
     return reader;
   }
 
+  // A failed acquire has no reader. Keep diagnostics on that tune so a
+  // delayed error cannot inherit the next account's grant result.
+  final _blocked = Expando<AndroidMediaCleanup>();
+  AndroidMediaCleanup? blockedCleanup(Tune tune) => _blocked[tune];
+
   AudioFocusLease? _focus;
   bool _suspended;
   bool _disposed = false;
@@ -75,17 +80,27 @@ final class AndroidPlayback
         throw PlayerFailure.cancelled;
       _reader?.close();
       _reader = null;
+      AndroidMediaCleanup? blocked;
       final lease = _focus = _owner = AudioFocusLease(
-        acquire: (id) async =>
-            switch (await _channel.invokeMethod<Object>('acquire', id)) {
-              'GRANTED' => AudioFocusDecision.granted,
-              'DENIED' => AudioFocusDecision.denied,
-              'UNAVAILABLE' => AudioFocusDecision.unavailable,
-              'NATIVE_FAILURE' => AudioFocusDecision.nativeFailure,
-              'CLEANUP_PENDING' => AudioFocusDecision.cleanupPending,
-              'CLEANUP_FAILED' => AudioFocusDecision.cleanupFailed,
-              _ => AudioFocusDecision.invalidReply,
-            },
+        acquire: (id) async {
+          final reply = await _channel.invokeMethod<Object>('acquire', id);
+          if (reply case ['CLEANUP_FAILED', final reason]) {
+            blocked = AndroidMediaCleanup._decode(reason);
+            if (blocked == null || blocked == AndroidMediaCleanup.clean) {
+              return AudioFocusDecision.invalidReply;
+            }
+            return AudioFocusDecision.cleanupFailed;
+          }
+          return switch (reply) {
+            'GRANTED' => AudioFocusDecision.granted,
+            'DENIED' => AudioFocusDecision.denied,
+            'UNAVAILABLE' => AudioFocusDecision.unavailable,
+            'NATIVE_FAILURE' => AudioFocusDecision.nativeFailure,
+            'CLEANUP_PENDING' => AudioFocusDecision.cleanupPending,
+            'CLEANUP_FAILED' => AudioFocusDecision.cleanupFailed,
+            _ => AudioFocusDecision.invalidReply,
+          };
+        },
         abandon: (id) => unawaited(_abandon(id)),
       );
       _channel.setMethodCallHandler((call) async {
@@ -114,6 +129,7 @@ final class AndroidPlayback
         throw PlayerFailure.cancelled;
       // A failed initial request is actionable. Leave ordinary focus loss
       // and supersession on the separate, silent stop path.
+      if (result == AudioFocusDecision.cleanupFailed) _blocked[tune] = blocked;
       if (result.failure case final failure?) throw failure;
       if (mediaPolicy case final policy?) {
         _reader = AndroidMediaReader._(
@@ -416,6 +432,7 @@ enum AndroidMediaResult {
   unseekable('TVM-UNSEEKABLE'),
   sequential('TVM-SEQUENTIAL'),
   detached('TVM-NOSURFACE'),
+  allocation('TVM-ALLOCATE', fatal: true),
   target('TVM-TARGET', fatal: true),
   configure('TVM-TEXTURE', fatal: true),
   source('TVM-FACTORY', fatal: true),
@@ -444,6 +461,7 @@ enum AndroidMediaResult {
     unseekable ||
     sequential => !released && method == 'seek',
     detached => !released && method == 'play',
+    allocation ||
     target ||
     configure ||
     source ||

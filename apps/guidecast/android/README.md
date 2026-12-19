@@ -121,14 +121,20 @@ Texture allocation, attachment and size callbacks do not prove frame
 submission or display. A future player binding still needs to relay frame
 delivery and the texture ID to Flutter.
 
-TVM-TEXTURE means initial producer configuration failed. After startup,
+TVM-ALLOCATE means producer allocation failed. TVM-TEXTURE means initial
+producer configuration failed. TVM-TARGET identifies surface lookup. After startup,
 TVP and TVR suffixes 74 through 79 identify unsafe dimensions, resize
 failure, unavailable surface, rebind failure, pause failure on surface
 loss and detach failure respectively. Release happens outside callback
 dispatch on these failures. Teardown closes input and releases ExoPlayer
 before releasing the producer and abandoning focus. A producer release
 failure (TVM-TEXTURE-RELEASE) survives alongside player and audio cleanup
-failures and blocks another grant until restart.
+failures and blocks another grant until restart. Silent cancellation
+retains these flags for subsequent blocked grants, including after
+replacement, Home, focus loss and explicit abandonment. AndroidPlayback
+exposes the exact blockedCleanup for the attempted tune. The shared
+restart message still needs distinct texture and audio guidance before
+production activation.
 
 Stop and failed commands report cleanup independently of the operation.
 Natural end and player error revoke the input immediately, defer release
