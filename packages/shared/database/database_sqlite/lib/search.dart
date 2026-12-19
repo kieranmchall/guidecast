@@ -1,5 +1,19 @@
 part of 'database_sqlite.dart';
 
+/// Monotonic VM timestamps in microseconds for one completed snapshot,
+/// including snapshots discarded by the caller after a publication or relock.
+/// Never include the request, grants, result, path or SQLite diagnostics.
+typedef SearchSnapshotTiming = ({
+  int start,
+  int sent,
+  int entered,
+  int opened,
+  int ready,
+  int queried,
+  int closed,
+  int received,
+});
+
 final class _SqlSearch implements LibrarySearchIndex {
   _SqlSearch(this.store);
   final _SqliteStore store;
@@ -12,6 +26,8 @@ final class _SqlSearch implements LibrarySearchIndex {
     Map<SearchSection, int>? offsets,
   }) async {
     store._check();
+    final observe = store._onSearchTiming;
+    final start = observe == null ? 0 : Timeline.now;
     // Read-only work stays off the UI isolate. Grants live in an in-memory
     // temp table for this one read, never in the file or in another session.
     final grants = _storage(
@@ -29,14 +45,33 @@ final class _SqlSearch implements LibrarySearchIndex {
         stale = true;
     });
     try {
-      final result = await _snapshot(
-        store._path,
-        grants,
-        query,
-        limit,
-        offsets ??
+      final request = (
+        path: store._path,
+        grants: grants,
+        query: query,
+        limit: limit,
+        offsets:
+            offsets ??
             {for (final section in SearchSection.values) section: offset},
       );
+      final LibraryMatches result;
+      if (observe == null) {
+        result = await _snapshot(request);
+      } else {
+        final sent = Timeline.now;
+        final (matches, marks) = await _timedSnapshot(request);
+        observe((
+          start: start,
+          sent: sent,
+          entered: marks[0],
+          opened: marks[1],
+          ready: marks[2],
+          queried: marks[3],
+          closed: marks[4],
+          received: Timeline.now,
+        ));
+        result = matches;
+      }
       store._check();
       if (stale) throw DatabaseFailure.finished;
       return result;
@@ -104,16 +139,33 @@ final class _SqlSearch implements LibrarySearchIndex {
 
 // A top-level entry point prevents the store and live SQLite handles from
 // being captured with the immutable search request.
-Future<LibraryMatches> _snapshot(
+typedef _SearchRequest = ({
   String path,
   List<(String, String)> grants,
   String query,
   int limit,
   Map<SearchSection, int> offsets,
-) => Isolate.run(
-  () => _storage(() {
+});
+
+Future<LibraryMatches> _snapshot(_SearchRequest request) =>
+    Isolate.run(() => _readSnapshot(request));
+
+// Only this opt-in path reads the shared monotonic clock or transfers markers.
+// The observer and the caller's SQLite handles stay on the calling isolate.
+Future<(LibraryMatches, List<int>)> _timedSnapshot(_SearchRequest request) =>
+    Isolate.run(() {
+      final marks = [Timeline.now];
+      final matches = _readSnapshot(request, marks);
+      marks.add(Timeline.now);
+      return (matches, marks);
+    });
+
+LibraryMatches _readSnapshot(_SearchRequest request, [List<int>? marks]) {
+  return _storage(() {
+    final (:path, :grants, :query, :limit, :offsets) = request;
     final db = sqlite3.open(path, mode: OpenMode.readOnly);
     try {
+      marks?.add(Timeline.now);
       db.execute('PRAGMA temp_store=MEMORY');
       db.execute(
         'CREATE TEMP TABLE session_unlocks(kind TEXT,id TEXT,PRIMARY KEY(kind,id))',
@@ -128,6 +180,7 @@ Future<LibraryMatches> _snapshot(
         deterministic: true,
         function: (args) => (args.single as String).toLowerCase(),
       );
+      marks?.add(Timeline.now);
       final visible = db
           .select(
             'SELECT 1 FROM channels c WHERE ${_SqliteStore._allowed} LIMIT 1',
@@ -161,10 +214,11 @@ Future<LibraryMatches> _snapshot(
             : const <LibraryMatch>[],
       );
     } finally {
+      marks?.add(Timeline.now);
       db.close();
     }
-  }),
-);
+  });
+}
 
 DateTime _instant(Object? value) =>
     DateTime.fromMicrosecondsSinceEpoch(value as int, isUtc: true);

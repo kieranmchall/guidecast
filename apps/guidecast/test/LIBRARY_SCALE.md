@@ -32,6 +32,12 @@ For individual storage samples, run `"$bench" --search-samples`. This adds
 one numeric row per search after each series. The values are the one-based
 ordinal, start time relative to the series, one duration per read attempt
 (including any stale reads), and time to validate the page and recheck access.
+Each attempt has a separate numeric snapshot row with the same ordinal,
+attempt number and eight timestamps relative to the series start. The VM's
+monotonic clock spans both isolates. The timestamps mark the start of the
+adapter read, dispatch, worker entry, read-only connection open, setup
+complete, query complete, connection closed and caller receipt. The check
+rejects missing or reordered rows and any mark outside its attempt.
 All times are in microseconds. The refresh series also records start and
 finish times around each publication in fixture order. The Windows check
 validates both series against the aggregates and reports each input over

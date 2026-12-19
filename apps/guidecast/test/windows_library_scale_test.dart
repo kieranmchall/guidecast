@@ -13,6 +13,8 @@ String _report() {
   const queries = 'First search page including access checks n=100';
   const guide = 'Visible two-hour station window n=100 $typical';
   const aggregate = 'median=100.00 p95=100.00 max=500.00 ms';
+  String snapshot(int ordinal, int attempt, int start) =>
+      'Snapshot us $ordinal $attempt ${[1, 4, 10, 20, 31, 90031, 90051, 90091].map((t) => start + t).join(' ')}';
   return [
     'Import 9123 ms',
     ...counts,
@@ -21,8 +23,13 @@ String _report() {
     guide,
     '$queries $aggregate',
     'Search us 1 0 490000 10000',
+    snapshot(1, 1, 0),
     'Search us 2 500000 499999 2',
-    for (var i = 3; i <= 100; i++) 'Search us $i ${i * 600000} 99000 1000',
+    snapshot(2, 1, 500000),
+    for (var i = 3; i <= 100; i++) ...[
+      'Search us $i ${i * 600000} 99000 1000',
+      snapshot(i, 1, i * 600000),
+    ],
     'Refresh 2701 ms',
     guide,
     '$queries median=100.00 p95=100.00 max=2667.51 ms',
@@ -30,8 +37,15 @@ String _report() {
     'Snapshot invalidations 2',
     'Publications us 1 5 150000 500000 950000 1000000 2600000 2701000',
     'Search us 1 0 99999 1',
+    snapshot(1, 1, 0),
     'Search us 2 100000 800000 800000 1067500 10',
-    for (var i = 3; i <= 100; i++) 'Search us $i ${i * 1000000} 99000 1000',
+    snapshot(2, 1, 100000),
+    snapshot(2, 2, 900000),
+    snapshot(2, 3, 1700000),
+    for (var i = 3; i <= 100; i++) ...[
+      'Search us $i ${i * 1000000} 99000 1000',
+      snapshot(i, 1, i * 1000000),
+    ],
     ...counts,
     'Process peak RSS bytes 1048576',
     '',
@@ -51,6 +65,15 @@ void main() {
         ),
       );
       expect(result, isNot(contains('Search us ')));
+      expect(result, isNot(contains('Snapshot us ')));
+      expect(
+        result,
+        contains(
+          'Slow snapshot baseline ordinal=2 attempt=1 '
+          'before_us=1 grants_us=3 dispatch_us=6 open_us=10 setup_us=11 '
+          'query_us=90000 close_us=20 reply_us=40 after_us=409908',
+        ),
+      );
     },
   );
 
@@ -64,6 +87,9 @@ void main() {
           'Slow search refresh ordinal=2 class=1 concurrent=1 start_us=100000 reads_us=800000,800000,1067500 checks_us=10 total_us=2667510',
         ),
       );
+      for (var i = 1; i <= 3; i++) {
+        expect(result, contains('Slow snapshot refresh ordinal=2 attempt=$i '));
+      }
       expect(result, contains('Searches over 500 ms refresh 1/100'));
       expect(
         result,
@@ -71,6 +97,27 @@ void main() {
       );
     },
   );
+
+  test('isolates open, query and reply stalls across invalidations', () {
+    final result = verifyReport(
+      _report()
+          .replaceFirst(
+            '100020 100031 190031 190051 190091',
+            '700020 700031 790031 790051 790091',
+          )
+          .replaceFirst('990031 990051 990091', '1590031 1590051 1590091')
+          .replaceFirst('1790091', '2390091'),
+    );
+    final attempts = result
+        .split('\n')
+        .where((line) => line.startsWith('Slow snapshot refresh'))
+        .toList();
+    expect(attempts, hasLength(3));
+    expect(attempts[0], contains('open_us=600010'));
+    expect(attempts[1], contains('query_us=690000'));
+    expect(attempts[2], contains('reply_us=600040'));
+    expect(result, contains('total_us=2667510'));
+  });
 
   test('a fully in-budget series has no warning', () {
     final result = verifyReport(_report().replaceFirst('499999 2', '499999 1'));
@@ -83,6 +130,12 @@ void main() {
     for (final (before, after) in [
       ('Search us 1 0 490000 10000\r\n', ''),
       ('Search us 2', 'Search us 3'),
+      ('Snapshot us 1 1 1 4 10 20', 'Snapshot us 1 1 1 4 20'),
+      ('Snapshot us 2 2', 'Snapshot us 2 1'),
+      ('Snapshot us 2 3', 'Snapshot us 2 3 private'),
+      ('Snapshot us 2 2 900001', 'Snapshot us 2 2 899999'),
+      ('Snapshot us 2 2 900001 900004', 'Snapshot us 2 2 900008 900004'),
+      ('990051 990091', '990051 1700001'),
       ('500000 499999 2', '499999 499999 2'),
       ('100000 800000', '100000 800000 private'),
       ('invalidations 2', 'invalidations 1'),

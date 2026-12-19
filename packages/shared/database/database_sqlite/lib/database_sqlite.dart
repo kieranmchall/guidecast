@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' show Timeline;
 import 'dart:isolate';
 
 import 'package:database_core/database_core.dart';
@@ -13,14 +14,23 @@ part 'src/load.dart';
 part 'search.dart';
 
 /// The host supplies one file in application-private storage.
-LocalDatabase openLocalDatabase(String path) {
+/// Only the synthetic benchmark opts into per-snapshot timing.
+LocalDatabase openLocalDatabase(
+  String path, {
+  void Function(SearchSnapshotTiming)? onSearchTiming,
+}) {
   if (path.trim().isEmpty || path == ':memory:' || path.contains('\u0000')) {
     throw DatabaseFailure.invalid;
   }
-  return _connect(path, writer: false);
+  return _connect(path, writer: false, onSearchTiming: onSearchTiming);
 }
 
-_SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
+_SqliteStore _connect(
+  String path, {
+  required bool writer,
+  bool guide = false,
+  void Function(SearchSnapshotTiming)? onSearchTiming,
+}) {
   final db = _storage(
     () => sqlite3.open(
       path,
@@ -53,7 +63,7 @@ _SqliteStore _connect(String path, {required bool writer, bool guide = false}) {
         'CREATE TEMP TABLE incoming_${entry.key} (${entry.value.columns}, UNIQUE(${entry.value.key}))',
       );
     }
-    return _SqliteStore(db, path);
+    return _SqliteStore(db, path, onSearchTiming);
   } catch (_) {
     db.close();
     throw writer ? DatabaseFailure.storage : DatabaseFailure.migration;
@@ -328,7 +338,8 @@ T _storage<T>(T Function() operation) {
 }
 
 final class _SqliteStore implements LocalDatabase {
-  _SqliteStore(this._db, this._path);
+  _SqliteStore(this._db, this._path, this._onSearchTiming);
+  final void Function(SearchSnapshotTiming)? _onSearchTiming;
   @override
   List<UnfinishedRow> unfinishedTitles(
     int limit, {

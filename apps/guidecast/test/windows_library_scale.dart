@@ -144,6 +144,33 @@ String verifyReport(String report) {
           'reads_us=${reads.join(",")} checks_us=$checks total_us=$total',
         );
       }
+      // Each attempt has its own complete set of ordered, nested marks.
+      // Keep caller-side time outside the worker visible too.
+      var from = start;
+      for (var j = 0; j < reads.length; j++) {
+        final to = from + reads[j];
+        final row = take(
+          r'Snapshot us (\d{1,3}) ([1-5]) (\d{1,9}(?: \d{1,9}){7})',
+          show: false,
+        );
+        if (int.parse(row[1]!) != i + 1 || int.parse(row[2]!) != j + 1)
+          reject();
+        final boundaries = [from, ...row[3]!.split(' ').map(int.parse), to];
+        final stages = [
+          for (var k = 1; k < boundaries.length; k++)
+            boundaries[k] - boundaries[k - 1],
+        ];
+        if (stages.any((value) => value < 0)) reject();
+        if (total > 500000) {
+          output.writeln(
+            'Slow snapshot $phase ordinal=${i + 1} attempt=${j + 1} '
+            'before_us=${stages[0]} grants_us=${stages[1]} dispatch_us=${stages[2]} '
+            'open_us=${stages[3]} setup_us=${stages[4]} query_us=${stages[5]} '
+            'close_us=${stages[6]} reply_us=${stages[7]} after_us=${stages[8]}',
+          );
+        }
+        from = to;
+      }
     }
     if (retries != invalidations ||
         _summary(samples) != summary[1] ||

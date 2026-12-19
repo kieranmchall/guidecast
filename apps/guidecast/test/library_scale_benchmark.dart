@@ -1,3 +1,4 @@
+import 'dart:developer' show Timeline;
 import 'dart:io';
 
 import 'package:database_core/database_core.dart';
@@ -65,10 +66,11 @@ Future<void> main(List<String> args) async {
       }
     }
     warm.report();
-    final db = openLocalDatabase(path);
+    final snapshots = trace ? <SearchSnapshotTiming>[] : null;
+    final db = openLocalDatabase(path, onSearchTiming: snapshots?.add);
     try {
-      await _measure(db, refresh: false, trace: trace);
-      await _measure(db, refresh: true, trace: trace);
+      await _measure(db, refresh: false, snapshots: snapshots);
+      await _measure(db, refresh: true, snapshots: snapshots);
       _verify(db, refresh: true);
     } finally {
       db.close();
@@ -116,13 +118,16 @@ void _verify(LocalDatabase db, {required bool refresh}) {
 Future<void> _measure(
   LocalDatabase db, {
   required bool refresh,
-  required bool trace,
+  required List<SearchSnapshotTiming>? snapshots,
 }) async {
   final search = StoredSearch(db);
   final guideTimes = _Timings('Visible two-hour station window');
   final queryTimes = _Timings('First search page including access checks');
   final overlap = _Timings('Search started during refresh');
-  final clock = Stopwatch()..start();
+  // Use the VM's monotonic clock shared by the caller and worker. Only
+  // series-relative offsets leave the benchmark process.
+  final origin = Timeline.now;
+  int elapsed() => Timeline.now - origin;
   final publications = <int>[];
   final samples = <List<int>>[];
   var running = refresh;
@@ -131,11 +136,10 @@ Future<void> _measure(
       ? populateScale(
           db,
           refresh: true,
-          publicationBoundary: () =>
-              publications.add(clock.elapsedMicroseconds),
+          publicationBoundary: () => publications.add(elapsed()),
         ).whenComplete(() {
           running = false;
-          stdout.writeln('Refresh ${clock.elapsedMilliseconds} ms');
+          stdout.writeln('Refresh ${elapsed() ~/ 1000} ms');
         })
       : Future<void>.value();
   // Observe errors immediately even if publication fails during a search.
@@ -166,14 +170,14 @@ Future<void> _measure(
         final during = running;
         // One monotonic clock includes retries and locates publication
         // boundaries without touching provider data or logging during a read.
-        final start = clock.elapsedMicroseconds;
+        final start = elapsed();
         final times = [i + 1, start];
         var attempt = start;
         late int received;
         while (true) {
           try {
             final page = await search.read(query).first;
-            received = clock.elapsedMicroseconds;
+            received = elapsed();
             if (!page.visible ||
                 page.hits.length != [1, 1, SearchQuery.limit, 0, 1][i % 5] ||
                 !page.hits.every(search.allows) ||
@@ -192,12 +196,12 @@ Future<void> _measure(
                 !refresh ||
                 ++invalidations > 4)
               rethrow;
-            final retry = clock.elapsedMicroseconds;
+            final retry = elapsed();
             times.add(retry - attempt);
             attempt = retry;
           }
         }
-        final end = clock.elapsedMicroseconds;
+        final end = elapsed();
         samples.add(
           times
             ..add(received - attempt)
@@ -214,12 +218,33 @@ Future<void> _measure(
     overlap.report();
     stdout.writeln('Snapshot invalidations $invalidations');
   }
-  if (!trace) return;
+  if (snapshots == null) return;
+  if (snapshots.length != samples.length + invalidations) {
+    throw StateError('Incomplete snapshot timings');
+  }
   if (refresh) stdout.writeln('Publications us ${publications.join(' ')}');
   // Ordinal, start, all read attempts, then page validation and access checks.
+  var index = 0;
   for (final times in samples) {
     stdout.writeln('Search us ${times.join(' ')}');
+    for (var attempt = 1; attempt <= times.length - 3; attempt++) {
+      final t = snapshots[index++];
+      final marks = [
+        t.start,
+        t.sent,
+        t.entered,
+        t.opened,
+        t.ready,
+        t.queried,
+        t.closed,
+        t.received,
+      ];
+      stdout.writeln(
+        'Snapshot us ${times.first} $attempt ${marks.map((mark) => mark - origin).join(' ')}',
+      );
+    }
   }
+  snapshots.clear();
 }
 
 class _Timings {
