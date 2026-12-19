@@ -35,9 +35,9 @@ void main() {
       (tester) async {
         final tv = mode == 'remote';
         final pointer = mode == 'pointer';
-        tester.view.devicePixelRatio = 1;
+        tester.view.devicePixelRatio = tv ? 2 : 1;
         tester.view.physicalSize = tv
-            ? const Size(1280, 720)
+            ? const Size(1920, 1080)
             : const Size(1024, 768);
         addTearDown(tester.view.reset);
         final repo = _Account();

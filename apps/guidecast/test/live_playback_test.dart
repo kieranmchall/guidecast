@@ -95,6 +95,7 @@ void main() {
         if (redirect != null) {
           response.statusCode = 302;
           response.headers.set('location', redirect!);
+          if (backoff) response.headers.set('retry-after', '60');
         } else if (rejection case final code? when path.endsWith('.m3u8')) {
           response.statusCode = code;
           if (backoff) response.headers.set('retry-after', '60');
@@ -232,12 +233,14 @@ void main() {
         ]) {
           redirect = '$target$suffix';
           expect(await start(session, '1'), LiveStatus.redirectBlocked);
+          expect(session.streamProblem?.code, 'N1319');
         }
         expect(only.pinned, 0);
         redirect = target.toString();
         for (final privateHost in ['127.0.0.1', '192.168.1.1']) {
           redirect = target.replace(host: privateHost).toString();
           expect(await start(session, '1'), LiveStatus.redirectBlocked);
+          expect(session.streamProblem?.code, 'N1320');
         }
         expect(only.pinned, 0);
         redirect = target.toString();
@@ -251,6 +254,138 @@ void main() {
       expect(leaks, 0);
     },
   );
+
+  for (final scenario in [
+    'private',
+    'login',
+    'port',
+    'scheme',
+    'empty',
+    'missing',
+    'backoff',
+    'unsafeReopen',
+    'invalidReopen',
+    'onwardReopen',
+    'backoffReopen',
+    'limitReopen',
+    'loginReopen',
+    'deniedReopen',
+  ]) {
+    test(
+      'live refresh stops on $scenario without contacting a refused host',
+      () async {
+        final media = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => media.close(force: true));
+        final initial = fixtureDestination(media.port);
+        final changed = initial.replace(host: '93.184.216.35');
+        final blocked = changed.replace(host: '127.0.0.1');
+        final hits = <String>[];
+        redirect = initial.toString();
+        media.listen((request) async {
+          final response = request.response;
+          final path = request.uri.path;
+          hits.add(path);
+          try {
+            if (path == '/onward') {
+              response.statusCode = 302;
+              response.headers.set('location', changed.toString());
+            } else if (path == '/ticket') {
+              response.write(
+                '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:6,\npart.ts\n',
+              );
+              backoff = scenario == 'backoff';
+              if (scenario == 'missing') rejection = 302;
+              redirect = switch (scenario) {
+                'missing' => null,
+                'empty' => '',
+                'private' => blocked.toString(),
+                'login' => changed.replace(path: '/synthetic').toString(),
+                'scheme' => changed.replace(scheme: 'https').toString(),
+                'port' =>
+                  changed.replace(port: media.port == 80 ? 81 : 80).toString(),
+                _ => changed.toString(),
+              };
+            } else {
+              await response.addStream(
+                File('${directory.path}/stream.ts').openRead(),
+              );
+            }
+            await response.close();
+          } on IOException {
+            // A stopped tune cancels the current response.
+          }
+        });
+        final only = FixtureOnly(base, initial);
+        final fresh = scenario.endsWith('Reopen');
+        await IOOverrides.runWithIOOverrides(() async {
+          final player = createMpvPlayer(policy, silent: true);
+          addTearDown(player.dispose);
+          final session = PlaybackSession(
+            XtreamLive(player, vault, policy, db, interactive: true),
+          );
+          addTearDown(session.dispose);
+          final failures = <LiveRefreshFailure?>[];
+          final events = player.events.listen((event) {
+            if (event case PlaybackFailed(:final liveRefresh)) {
+              failures.add(liveRefresh);
+              if (liveRefresh == null) return;
+              redirect = switch (scenario) {
+                'unsafeReopen' => blocked.toString(),
+                'invalidReopen' => 'http://%marker',
+                'onwardReopen' => initial.replace(path: '/onward').toString(),
+                'backoffReopen' => changed.toString(),
+                _ => null,
+              };
+              backoff = scenario == 'backoffReopen';
+              rejection = switch (scenario) {
+                'limitReopen' => 429,
+                'loginReopen' => 401,
+                'deniedReopen' => 451,
+                _ => null,
+              };
+            }
+          });
+          addTearDown(events.cancel);
+          expect(await start(session, '1'), LiveStatus.playing);
+          final stopped = await session.states
+              .firstWhere(
+                (s) => s != LiveStatus.playing && s != LiveStatus.reconnecting,
+              )
+              .timeout(const Duration(seconds: 12));
+          final (status, code) = switch (scenario) {
+            'unsafeReopen' => (LiveStatus.failed, 'N1320'),
+            'invalidReopen' => (LiveStatus.failed, 'N1305'),
+            'onwardReopen' => (LiveStatus.failed, 'N1318'),
+            'backoffReopen' => (LiveStatus.providerLimit, 'N1309'),
+            'limitReopen' => (LiveStatus.providerLimit, 'N1310'),
+            'loginReopen' => (LiveStatus.rejected, 'N1314'),
+            'deniedReopen' => (LiveStatus.blocked, 'N1311'),
+            'missing' => (LiveStatus.failed, 'N2303'),
+            'empty' => (LiveStatus.failed, 'N2304'),
+            'backoff' => (LiveStatus.providerLimit, 'N2309'),
+            'private' => (LiveStatus.redirectBlocked, 'N2320'),
+            'login' => (LiveStatus.redirectBlocked, 'N2319'),
+            'port' => (LiveStatus.redirectBlocked, 'N2316'),
+            'scheme' => (LiveStatus.redirectBlocked, 'N2317'),
+            _ => throw StateError('Unexpected scenario'),
+          };
+          expect(stopped, status);
+          expect(session.streamProblem?.code, code);
+          expect(session.reconnectProblem, isNull);
+          expect(failures, [
+            if (fresh) LiveRefreshFailure.providerHostChanged,
+            null,
+          ]);
+          expect(requests, hasLength(fresh ? 3 : 2));
+          expect(hits, [
+            '/ticket',
+            '/part.ts',
+            if (scenario == 'onwardReopen') '/onward',
+          ]);
+        }, only);
+      },
+    );
+  }
 
   for (final segment in [
     'ftp://example.invalid/part.ts',
@@ -488,6 +623,57 @@ void main() {
       expect(requests.skip(2), ['/live/test/synthetic/2.m3u8', '/stream.ts']);
     });
   }
+  for (final (location, code) in [(null, 'N1303'), ('', 'N1304')]) {
+    test(
+      'an incomplete live redirect asks the original provider again only on Retry: $code',
+      () async {
+        rejection = 302;
+        redirect = location;
+        final player = createMpvPlayer(policy, silent: true);
+        addTearDown(player.dispose);
+        final session = PlaybackSession(
+          XtreamLive(player, vault, policy, db, interactive: true),
+        );
+        addTearDown(session.dispose);
+        expect(await start(session, '1'), LiveStatus.failed);
+        expect(session.streamProblem?.code, code);
+        final original = requests.single;
+        rejection = 403;
+        redirect = null;
+        final stopped = session.states.firstWhere(
+          (s) => s != LiveStatus.loading,
+        );
+        session.retry();
+        expect(
+          await stopped.timeout(const Duration(seconds: 5)),
+          LiveStatus.blocked,
+        );
+        expect(session.streamProblem?.code, 'N1311');
+        session.retry();
+        expect(requests, [original, original]);
+      },
+    );
+  }
+  for (final (status, result, code) in [
+    (401, LiveStatus.rejected, 'N1314'),
+    (403, LiveStatus.blocked, 'N1311'),
+    (500, LiveStatus.failed, 'N1313'),
+    (503, LiveStatus.failed, 'N1313'),
+  ]) {
+    test('interactive live response $status retains its cause', () async {
+      rejection = status;
+      final player = createMpvPlayer(policy, silent: true);
+      addTearDown(player.dispose);
+      final session = PlaybackSession(
+        XtreamLive(player, vault, policy, db, interactive: true),
+      );
+      addTearDown(session.dispose);
+      expect(await start(session, '1'), result);
+      expect(session.streamProblem?.code, code);
+      expect(requests, hasLength(status >= 500 ? 3 : 1));
+      expect(requests.every((path) => path.endsWith('.m3u8')), isTrue);
+    });
+  }
   for (final code in [403, 429]) {
     test('TS refusal $code after unknown feature is terminal', () async {
       playlistOverride = unknownFeature;
@@ -500,8 +686,9 @@ void main() {
       addTearDown(session.dispose);
       expect(
         await start(session, '7'),
-        code == 403 ? LiveStatus.rejected : LiveStatus.providerLimit,
+        code == 403 ? LiveStatus.blocked : LiveStatus.providerLimit,
       );
+      expect(session.streamProblem?.code, code == 403 ? 'N1311' : 'N1310');
       expect(session.incompatibilities, isEmpty);
       expect(requests, [
         '/live/test/synthetic/7.m3u8',

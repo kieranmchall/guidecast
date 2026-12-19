@@ -55,6 +55,7 @@ The prefix identifies the original poster (`AR1`), a thumbnail (`AR2`) or the or
 
 | Original poster | Meaning |
 | --- | --- |
+| AR102 | Image download exceeds 512 KiB |
 | AR104 | Safety refusal with no more specific reason |
 | AR119 | Invalid image link |
 | AR120 | Link may contain private data |
@@ -78,6 +79,15 @@ The prefix identifies the original poster (`AR1`), a thumbnail (`AR2`) or the or
 | AR138 | Possible private data in an imported link |
 | AR139 | Unsupported content such as video or executable data |
 | AR140 | Animation or multiple frames |
+| AR141 | Width or height exceeds 4096 pixels |
+| AR142 | Image exceeds eight million pixels in total |
+| AR143 | Image service signalled a rate or bandwidth limit or requested a delay |
+
+Older builds reported all three size limits as `AR102` on a saved poster. That code alone cannot tell which limit the image hit. The previous thumbnail rule applied only to exact TMDB `original` paths with certain suffixes. A saved width such as `w780` went straight to the full download. Resizing for the card happens after both the transfer and source size checks.
+
+For existing and freshly imported movies and series, the loader now recognises TMDB `original`, `w780`, `w1280` and `w600_and_h900_bestv2` poster paths and asks for the same key at `w500`. A missing rendition can fall back to the saved link. A saved `w500` is used directly. If the file or source dimensions exceed a limit, the loader tries `w342` once. A missing smaller image retains the size explanation. Denial, backoff, invalid data and safety failures stop recovery. All requests remain anonymous and individually checked. Other sources use their saved link unchanged.
+
+The app checks the image descriptor before decoding a frame. The renderer checks the dimensions again. The queue still runs at most eight loads with a 32-image cache. A separate cache remembers up to 256 size failures, smaller-width selections or terminal recovery failures without storing more image bytes. Changes to groups or the catalogue, reset and session disposal clear both caches. If no usable rendition fits, ask the provider for smaller artwork. Refreshing the same link cannot change the limits.
 
 Movie and series posters allow encoded spaces (%20) within a name. No other escape is accepted. Saved references keep that spelling through the anonymous request, thumbnail fallback and safe redirects. A normal library refresh can recover older discarded artwork. Live logos keep their existing rules.
 

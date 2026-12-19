@@ -168,7 +168,7 @@ void main() {
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = tv
-            ? const Size(1280, 720)
+            ? const Size(960, 540)
             : const Size(1024, 768);
         addTearDown(tester.view.reset);
         final dir = Directory.systemTemp.createTempSync('recent_test_');
@@ -367,7 +367,7 @@ void main() {
     LocalDatabase favouriteChannels(WidgetTester tester) {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = tv
-          ? const Size(1280, 720)
+          ? const Size(960, 540)
           : const Size(1024, 768);
       addTearDown(tester.view.reset);
       final dir = Directory.systemTemp.createTempSync('home_live_');
@@ -541,7 +541,7 @@ void main() {
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = tv
-            ? const Size(1280, 720)
+            ? const Size(960, 540)
             : const Size(1024, 768);
         addTearDown(tester.view.reset);
         final db = MemoryDatabase();

@@ -546,13 +546,14 @@ void main() {
         back.requestFocus();
         await tester.pumpAndSettle();
         final grid = tester.getRect(find.byType(GcCollection));
-        for (var i = 0; i < 3; i++) {
+        final lastColumn = tv ? 4 : 2;
+        for (var i = 0; i <= lastColumn; i++) {
           await press(tester, right, 'Film $i');
           final rect = node(tester, 'Film $i').rect;
           expect(rect.intersect(grid), rect);
-          if (i == 2) expect(rect.right, closeTo(grid.right, .01));
+          if (i == lastColumn) expect(rect.right, closeTo(grid.right, .01));
         }
-        await edge(tester, right, 'Film 2');
+        await edge(tester, right, 'Film $lastColumn');
         await capture(tester, '$platform-grid-end');
         nodes[GcSymbol.home]!.requestFocus();
         await tester.pumpAndSettle();

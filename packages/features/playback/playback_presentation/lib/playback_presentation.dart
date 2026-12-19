@@ -21,6 +21,7 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:playback_domain/subtitle_matching.dart';
 
 part 'overlay.dart';
+part 'stream_message.dart';
 part 'next_episode.dart';
 part 'media_controls.dart';
 part 'subtitle_search.dart';
@@ -347,8 +348,40 @@ Future<void> showOnDemand(
               TrackResult.subtitleOffUnconfirmed,
             _ => null,
           };
+          final issue = phase.terminal ? watch.streamProblem : null;
+          // A missing Location supplied no destination. Only a fresh user
+          // choice can ask the original provider again, with access rechecked.
+          final incomplete =
+              phase == OnDemandPhase.redirectBlocked &&
+              issue?.stage == StreamStage.response &&
+              (issue?.cause == StreamCause.missingRedirect ||
+                  issue?.cause == StreamCause.emptyRedirect);
+          // Explicit backoff, rate limits and client denials have separate
+          // causes. A 408 or server error can offer a manual retry.
+          final retryableResponse =
+              phase == OnDemandPhase.refused &&
+              issue?.stage == StreamStage.response &&
+              (issue?.cause == StreamCause.server ||
+                  issue?.cause == StreamCause.interrupted);
+          // A rejected byte range cannot be replayed. Keep the checkpoint
+          // until the viewer explicitly chooses a fresh start after _validate.
+          final startOnly =
+              phase == OnDemandPhase.refused &&
+              issue?.operation == StreamOperation.resume &&
+              issue?.stage == StreamStage.response &&
+              issue?.cause == StreamCause.unsatisfiedRange;
+          final resumeInterrupted =
+              issue?.operation == StreamOperation.resume &&
+              (incomplete ||
+                  phase == OnDemandPhase.failed &&
+                      (issue?.cause == StreamCause.missingValidator ||
+                          issue?.cause == StreamCause.interrupted ||
+                          issue?.cause == StreamCause.range ||
+                          issue?.cause == StreamCause.representation));
           final message = retirement != null
               ? '${_subtitleRetirement(retirement)} (${retirement.code})'
+              : issue != null
+              ? _streamMessage(issue)
               : videoProblem != null
               ? _displayError(videoProblem)
               : switch (phase) {
@@ -361,10 +394,10 @@ Future<void> showOnDemand(
                         ? 'Couldn’t play this $kind.'
                         : _resumeMessage(problem),
                   OnDemandPhase.denied => 'Access to this $kind is restricted.',
-                  OnDemandPhase.redirectBlocked =>
-                    'Playback blocked by security policy.',
+                  OnDemandPhase.redirectBlocked => 'Guidecast couldn’t verify the stream address. Contact your provider. (N0001)',
                   OnDemandPhase.rejected => 'Provider login rejected.',
-                  OnDemandPhase.refused => 'Server refused playback.',
+                  OnDemandPhase.refused =>
+                    'The server refused playback. Try again later. (N0013)',
                   OnDemandPhase.cancelled => 'Playback stopped.',
                   OnDemandPhase.unsupported => 'Unsupported video format.',
                   OnDemandPhase.ended =>
@@ -400,7 +433,9 @@ Future<void> showOnDemand(
             announceEveryTune: false,
             terminal: phase.terminal,
             controls: (primary) => [
-              if (phase == OnDemandPhase.failed ||
+              if (incomplete ||
+                  retryableResponse ||
+                  phase == OnDemandPhase.failed ||
                   phase == OnDemandPhase.ended ||
                   retirement != null ||
                   phase == OnDemandPhase.subtitleTimeout ||
@@ -411,9 +446,12 @@ Future<void> showOnDemand(
                   focusNode: primary,
                   onPressed: () => player.add(_Control.play),
                 ),
-              if (problem != null && problem.step != ResumeStep.restart)
+              if (startOnly ||
+                  resumeInterrupted ||
+                  problem != null && problem.step != ResumeStep.restart)
                 GcButton(
                   label: 'Start over',
+                  focusNode: startOnly ? primary : null,
                   onPressed: () => player.add(_Control.startOver),
                 ),
               if (message == null) ...[
@@ -457,7 +495,16 @@ typedef _LiveState = ({
   PlaybackInformation? information,
 });
 
-String _liveFailure(List<LiveIncompatibility> issues) {
+String _liveFailure(PlaybackSession session) {
+  if (session.reconnectProblem case final problem?) {
+    final reason = switch (problem) {
+      LiveReconnectProblem.providerHostChanged => 'The provider changed media servers and the channel could not reconnect.',
+      LiveReconnectProblem.redirectBlocked =>
+        'Guidecast blocked a new stream redirect for your safety.',
+    };
+    return '$reason (${problem.code}) Retry or choose another channel.';
+  }
+  final issues = session.incompatibilities;
   if (issues.isEmpty)
     return 'Unable to play this channel. Playback requires a connection to your provider.';
   String explain(LiveIncompatibility issue) {
@@ -736,23 +783,23 @@ class _BrowserState extends State<LiveBrowser> {
                     !_bloc.hasPicture && !_terminal(session.status);
                 close();
               },
-              message: switch (status) {
-                LiveStatus.loading => 'Connecting to channel…',
-                LiveStatus.playing || LiveStatus.idle => null,
-                LiveStatus.reconnecting => 'Reconnecting…',
-                LiveStatus.rejected =>
-                  'Login rejected. Check your provider account.',
-                LiveStatus.redirectBlocked =>
-                  'Guidecast blocked a stream redirect for your safety.',
-                LiveStatus.providerLimit =>
-                  'The streaming server is limiting requests. Try again later.',
-                LiveStatus.blocked =>
-                  'Stream refused. Check your server settings.',
-                LiveStatus.failed =>
-                  session.videoProblem != null
-                      ? _displayError(session.videoProblem!)
-                      : _liveFailure(session.incompatibilities),
-              },
+              message: session.streamProblem != null
+                  ? _streamMessage(session.streamProblem!)
+                  : switch (status) {
+                      LiveStatus.loading => 'Connecting to channel…',
+                      LiveStatus.playing || LiveStatus.idle => null,
+                      LiveStatus.reconnecting => 'Reconnecting…',
+                      LiveStatus.rejected =>
+                        'Login rejected. Check your provider account.',
+                      LiveStatus.redirectBlocked => 'Guidecast couldn’t verify the new stream address. Contact your provider. (N0001)',
+                      LiveStatus.providerLimit => 'The streaming server is limiting requests. Try again later.',
+                      LiveStatus.blocked =>
+                        'Stream refused. Check your server settings.',
+                      LiveStatus.failed =>
+                        session.videoProblem != null
+                            ? _displayError(session.videoProblem!)
+                            : _liveFailure(session),
+                    },
               terminal: _terminal(status),
               controls: (primary) => [
                 if (status == LiveStatus.failed)

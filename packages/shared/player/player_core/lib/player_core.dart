@@ -38,6 +38,47 @@ enum PlayerFailure {
   source,
 }
 
+/// Bounded facts about a failed media request. Never carries a URI or headers.
+enum InputOperation { open, refresh, segment, range, read }
+
+enum InputStage { connection, headers, response, manifest, stream }
+
+enum InputCause {
+  policy,
+  tls,
+  missingRedirect,
+  emptyRedirect,
+  invalidRedirect,
+  crossOrigin,
+  sameOriginPolicy,
+  redirectLimit,
+  backoff,
+  rateLimit,
+  denied,
+  unavailable,
+  server,
+  login,
+  hostChange,
+  portChange,
+  schemeChange,
+  onward,
+  unsafe,
+  address,
+  segment,
+  range,
+  representation,
+  interrupted,
+  missingValidator,
+  unsatisfiedRange,
+  unknown,
+}
+
+typedef InputProblem = ({
+  InputOperation operation,
+  InputStage stage,
+  InputCause cause,
+});
+
 enum PlaybackPhase { opening, playing, buffering, paused, ended, stopped }
 
 /// Short-lived data-layer input. Never place it in an event or UI state.
@@ -47,6 +88,7 @@ final class MediaSource {
     this.format, {
     this.permitsHandoff,
     this.outputRetryKey,
+    this.liveEdge = false,
   });
 
   /// Interactive sources only. A caller must reject any echoed login data.
@@ -56,6 +98,10 @@ final class MediaSource {
   /// Opaque identity shared only by manual retries of the same selection.
   /// Never pass a media address, title, provider ID or account here.
   final Object? outputRetryKey;
+
+  /// A new live tune after a server change starts at the latest complete
+  /// segment. Never compare sequence numbers between unrelated servers.
+  final bool liveEdge;
   final Uri uri;
   final StreamFormat format;
   @override
@@ -71,6 +117,8 @@ final class Tune {
   bool get active => !_done.isCompleted;
 
   // The opening future may fail before its corresponding event is delivered.
+  InputProblem? _input;
+  InputProblem? get inputProblem => _input;
   UnsupportedMedia? _unsupported;
   UnsupportedMedia? get unsupported => _unsupported;
 }
@@ -97,16 +145,25 @@ final class PhaseChanged extends PlayerEvent {
 /// Only an explicit negative reply establishes that the command was rejected.
 enum SeekFailure { rejected }
 
+/// A refused live playlist refresh response, never a destination grant.
+/// A player may report this only for a direct, otherwise eligible provider
+/// handoff after a picture. The rejected address must not leave the adapter.
+enum LiveRefreshFailure { providerHostChanged }
+
 final class PlaybackFailed extends PlayerEvent {
   const PlaybackFailed(
     super.generation,
     this.failure, {
     this.unsupported,
     this.seekFailure,
+    this.liveRefresh,
+    this.inputProblem,
   });
+  final LiveRefreshFailure? liveRefresh;
   final UnsupportedMedia? unsupported;
   final PlayerFailure failure;
   final SeekFailure? seekFailure;
+  final InputProblem? inputProblem;
 }
 
 final class PositionChanged extends PlayerEvent {
@@ -313,8 +370,11 @@ abstract base class SessionPlayer implements PlayerEngine {
     PlayerFailure failure, {
     UnsupportedMedia? unsupported,
     SeekFailure? seekFailure,
+    LiveRefreshFailure? liveRefresh,
+    InputProblem? inputProblem,
   }) {
     if (!identical(tune, _current)) return;
+    tune._input = inputProblem;
     if (tune.kind == MediaKind.live &&
         (failure == PlayerFailure.unsupported ||
             failure == PlayerFailure.decode)) {
@@ -325,7 +385,14 @@ abstract base class SessionPlayer implements PlayerEngine {
         tune.generation,
         failure,
         unsupported: tune.unsupported,
+        inputProblem: inputProblem,
         seekFailure: seekFailure,
+        liveRefresh:
+            tune.kind == MediaKind.live &&
+                failure == PlayerFailure.redirectBlocked &&
+                _opening == null
+            ? liveRefresh
+            : null,
       ),
       failure,
     );

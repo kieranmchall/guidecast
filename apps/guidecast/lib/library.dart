@@ -339,6 +339,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         session.network,
         session.vault,
         session.origins,
+        checkPoster: posterSizeFailure,
       );
       _catalogue = XtreamCatalogue(
         session.database,
