@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:database_core/database_core.dart';
@@ -151,6 +152,83 @@ void main() {
   setUpAll(loadHomeFonts);
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
+    testWidgets(
+      '$platform late movie details refresh Home before the first press',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = tv
+            ? const Size(1280, 720)
+            : const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        final dir = Directory.systemTemp.createTempSync('late_rating_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final db = openLocalDatabase('${dir.path}/library.sqlite');
+        db.beginSection(LibraryKind.live).commit(success: homeDate);
+        db.beginSection(LibraryKind.series).commit(success: homeDate);
+        db.beginSection(LibraryKind.movies)
+          ..stage([ListingRow('1', _film, format: 'mp4')])
+          ..commit(success: homeDate);
+        final movie = ProgressKey.movie('1');
+        const position = Duration(minutes: 3);
+        db.progress.begin(movie).save(WatchProgress.resume(position, homeDate));
+        final details = Completer<NetworkResponse>();
+        final network = FakeNetworkTransport((_, _) => details.future);
+        final player = await mountHome(tester, tv, db, network);
+
+        // Leave the library while its movie details are still in flight.
+        await tester.tap(find.widgetWithText(GcNavigationItem, 'Movies'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(_film));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('Loading movie details…'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Home'));
+        await tester.pumpAndSettle();
+        final card = _card(_film);
+        final opener = tester.widget<GcPosterCard>(card).focusNode!;
+        opener.requestFocus();
+        await tester.pumpAndSettle();
+        final rating = find.descendant(
+          of: card,
+          matching: find.text('Rating 8.4'),
+        );
+        expect(rating, findsNothing);
+
+        details.complete(
+          NetworkResponse(
+            200,
+            NetworkHeaders({}),
+            Stream.value(
+              utf8.encode('{"info":{"rating":"8.4","plot":"Daybreak."}}'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(db.unfinishedTitles(1).single.rating, '8.4');
+        expect(rating, findsOneWidget);
+        expect(opener.hasPrimaryFocus, isTrue);
+        await tester.sendKeyEvent(
+          tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Daybreak.'), findsOneWidget);
+        expect(
+          find.widgetWithText(GcButton, 'Resume from 03:00'),
+          findsOneWidget,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(opener.hasPrimaryFocus, isTrue);
+        expect(db.progress.read(movie)!.position, position);
+        expect(player.commands, isEmpty);
+        expect(network.requests, 1);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+        await tester.pumpAndSettle();
+      },
+    );
+
     testWidgets(
       '$platform Continue Watching keeps the right posters after scroll, refresh and relaunch',
       (tester) async {
