@@ -1117,8 +1117,9 @@ final class _SqliteStore implements LocalDatabase {
             [kind.name],
           );
         }
-        // Temporarily move positions out of the incoming range so swaps
-        // never collide. Upserts retain the identities of returning rows.
+        // Staging rowid is the incoming position. Leave a key in place
+        // when it already owns that slot. Only moved keys need temporary
+        // negative positions to make room for swaps and insertions.
         for (final entry in _schemas.entries) {
           final table = entry.key;
           final key = entry.value.key;
@@ -1129,15 +1130,21 @@ final class _SqliteStore implements LocalDatabase {
           final update = switch (table) {
             'channels' => ', title=excluded.title,artwork=excluded.artwork,summary=excluded.summary,rating=excluded.rating,year=excluded.year,added=excluded.added,format=excluded.format,guide_id=excluded.guide_id,numeric_id=excluded.numeric_id,added_ms=excluded.added_ms',
             'provider_groups' => ', title=excluded.title',
+            // Memberships carry no other mutable fields. Listings and
+            // group names must still refresh even when they do not move.
+            'memberships' => ' WHERE memberships.position<>excluded.position',
             _ => '',
           };
           _db.execute(
             'DELETE FROM $table WHERE kind=? AND NOT EXISTS (SELECT 1 FROM incoming_$table src WHERE $join)',
             [kind.name],
           );
-          _db.execute('UPDATE $table SET position=-position WHERE kind=?', [
-            kind.name,
-          ]);
+          _db.execute(
+            '''UPDATE $table SET position=-position WHERE kind=? AND NOT EXISTS
+              (SELECT 1 FROM incoming_$table src
+               WHERE src.rowid=$table.position AND $join)''',
+            [kind.name],
+          );
           _db.execute(
             '''INSERT INTO $table SELECT ?,rowid,* FROM incoming_$table WHERE true
               ON CONFLICT(kind,$key) DO UPDATE SET position=excluded.position$update''',

@@ -970,6 +970,127 @@ void main() {
   );
 
   test(
+    'stationary refresh skips position churn and updates all metadata',
+    () async {
+      const kind = LibraryKind.movies;
+      final db = open();
+      db.beginSection(kind)
+        ..stage([
+          GroupRow('a', 'A'),
+          GroupRow('b', 'B'),
+          ListingRow('1', 'Original', groups: ['b', 'a']),
+        ])
+        ..commit();
+      final control = sqlite3.open(path);
+      addTearDown(control.close);
+      // Fail if an unchanged position is evacuated, or a membership whose
+      // only mutable field is its position is rewritten at all.
+      for (final table in ['channels', 'provider_groups', 'memberships']) {
+        final guard = table == 'memberships'
+            ? ''
+            : 'WHEN NEW.position != OLD.position';
+        control.execute(
+          '''CREATE TRIGGER guard_$table BEFORE UPDATE ON $table $guard
+           BEGIN SELECT RAISE(ABORT,'redundant write'); END''',
+        );
+      }
+      final refresh = db.beginLoad(kind);
+      await refresh.add([GroupRow('a', 'Updated'), GroupRow('b', 'B')]);
+      await refresh.add([
+        ListingRow(
+          '1',
+          'New',
+          groups: ['b', 'a'],
+          artwork: '/poster.png',
+          summary: 'Summary',
+          rating: '9',
+          year: '2026',
+          added: '1700000000',
+          format: 'mkv',
+          guideId: 'station',
+        ),
+      ]);
+      await refresh.finish();
+      expect(db.groups(LibraryPage(kind)).first.title, 'Updated');
+      final row = db.listings(LibraryPage(kind)).single;
+      expect(row.groups, ['b', 'a']);
+      expect(
+        [
+          row.title,
+          row.artwork,
+          row.summary,
+          row.rating,
+          row.year,
+          row.added,
+          row.format,
+          row.guideId,
+        ],
+        [
+          'New',
+          '/poster.png',
+          'Summary',
+          '9',
+          '2026',
+          '1700000000',
+          'mkv',
+          'station',
+        ],
+      );
+      final values = control
+          .select('SELECT numeric_id,added_ms FROM channels')
+          .single;
+      expect(values['numeric_id'], 1);
+      expect(values['added_ms'], 1700000000000);
+    },
+  );
+
+  test(
+    'mixed swaps preserve composite membership order and locked access',
+    () async {
+      const kind = LibraryKind.movies;
+      final db = open();
+      db.beginSection(kind)
+        ..stage([
+          GroupRow('a', 'A'),
+          GroupRow('b', 'B'),
+          GroupRow('c', 'C'),
+          ListingRow('1', 'First', groups: ['a', 'b']),
+          ListingRow('2', 'Second', groups: ['a']),
+          ListingRow('3', 'Third', groups: ['b']),
+          ListingRow('4', 'Removed', groups: ['c']),
+        ])
+        ..commit();
+      final locked = LibraryKey(kind, 'b');
+      db.setProtected(locked, enabled: true);
+      final refresh = db.beginLoad(kind);
+      await refresh.add([
+        GroupRow('b', 'B'),
+        GroupRow('a', 'A'),
+        GroupRow('d', 'D'),
+        ListingRow('1', 'First', groups: ['b', 'a']),
+        ListingRow('3', 'Third', groups: ['b']),
+        ListingRow('2', 'Second', groups: ['a']),
+        ListingRow('5', 'Inserted', groups: ['d']),
+      ]);
+      await refresh.finish();
+      final page = LibraryPage(kind);
+      expect(db.listings(page).map((row) => row.id), ['2', '5']);
+      db.unlockGroup(locked);
+      expect(db.groups(page).map((row) => row.id), ['b', 'a', 'd']);
+      final rows = db.listings(page);
+      expect(rows.map((row) => row.id), ['1', '3', '2', '5']);
+      expect(rows.map((row) => row.groups), [
+        ['b', 'a'],
+        ['b'],
+        ['a'],
+        ['d'],
+      ]);
+      db.relockGroups();
+      expect(db.listings(page).map((row) => row.id), ['2', '5']);
+    },
+  );
+
+  test(
     'late publication fault rolls back rows, order and success time together',
     () async {
       const kind = LibraryKind.live;
