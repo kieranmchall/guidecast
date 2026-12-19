@@ -49,15 +49,24 @@ validates all three series against the aggregates and reports each input over
 their original output.
 
 The four `Writer` rows follow fixture publication order (live, movies,
-series, guide). They time SQLite `COMMIT` including any automatic checkpoint,
-the optional wait for existing readers to drain, an optional passive
-checkpoint attempt, and closing the writer. An omitted interval was skipped.
+series, guide). They time SQLite `COMMIT`, the wait for existing searches
+to close, a passive checkpoint attempt and writer close. On the pinned
+engine each background writer defers its automatic checkpoint until after
+commit. The verifier requires the drain and passive intervals for both the
+movie and guide replacements. Smaller writes may omit both intervals.
+
+When the WAL reaches the connection's threshold the owner announces the
+commit before the checkpoint. Searches already in flight close their
+snapshots and discard the result. They may retry against the committed
+WAL while the writer copies pages. The writer waits up to 500 ms for those
+searches, attempts PASSIVE even on expiry and closes before `finish` returns.
+Later searches can still overlap I/O. All retries and access checks count.
+
 The verifier enforces ordered marks inside each publication. For a slow
 refresh input, `Writer overlap` gives each nonzero intersection of a writer
-stage with that attempt's reader close and post-reply time. A stale read
-may await the writer before retrying. These intervals overlap the original
-measurements and must not be added to them. Coincident work alone cannot
-identify a lock or prove a checkpoint succeeded.
+stage with that attempt's reader close and post-reply time. These intervals
+overlap the original measurements and must not be added to them. Coincident
+work alone cannot identify a lock or prove a checkpoint succeeded.
 
 ### Windows comparison on all 300 inputs
 

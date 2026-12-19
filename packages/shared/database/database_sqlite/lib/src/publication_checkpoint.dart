@@ -56,12 +56,9 @@ final class SnapshotRead {
         release();
       }
     }
-    // Release the connection before waiting for a committed publication.
-    // A guide and catalogue writer can both be waiting on the same snapshot.
-    if (invalidated) {
-      await Future.wait(_writers.keys);
-      throw DatabaseFailure.finished;
-    }
+    // The owner already issued the commit invalidation before draining.
+    // A retry can read the committed WAL while the writer copies pages.
+    if (invalidated) throw DatabaseFailure.finished;
     return result;
   }
 }

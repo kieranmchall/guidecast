@@ -1,8 +1,8 @@
 part of '../database_sqlite.dart';
 
 /// Monotonic VM microseconds from a completed background publication.
-/// COMMIT includes any automatic checkpoint. The optional drain and PASSIVE
-/// retry are separate intervals, absent when that operation was skipped.
+/// On supported engines the worker defers its automatic checkpoint until
+/// after COMMIT. The drain and PASSIVE intervals are absent for small writes.
 final class PublicationTiming {
   PublicationTiming._();
 
@@ -19,58 +19,69 @@ final class _Drain {
   final SendPort reply;
 }
 
-Future<bool> _drain(SendPort replies) async {
+Future<void> _drain(SendPort replies) async {
   final permit = ReceivePort();
   try {
     replies.send(_Drain(permit.sendPort));
-    // Never wait indefinitely for an unrelated or stalled reader. An
-    // expired request skips maintenance without forcing a reader to stop.
-    return await permit.first.timeout(
-          const Duration(milliseconds: 500),
-          onTimeout: () => false,
-        ) ==
-        true;
+    // A stalled reader cannot veto the normal PASSIVE attempt. SQLite
+    // will stop at any read mark that remains after the deadline.
+    await permit.first.timeout(
+      const Duration(milliseconds: 500),
+      onTimeout: () => null,
+    );
   } finally {
     permit.close();
   }
 }
 
-/// SQLite's automatic checkpoint can leave a large committed publication
-/// entirely in the WAL when an older search pins a read mark. Closing the
-/// reader alone does not retry it. Give the existing writer one passive
-/// attempt after those searches release their snapshots. Other connections
-/// remain free to read and write, even when they keep the WAL pinned.
+/// Only the single-use background writer changes its connection-local
+/// checkpoint hook. Preserve SQLite's threshold and sync policy. Older
+/// engines may interpret an unfamiliar NOOP mode as PASSIVE.
+int? _deferCheckpoint(Database db) {
+  if (sqlite3.version.versionNumber < 3054000) return null;
+  try {
+    final limit = db
+        .select('PRAGMA wal_autocheckpoint')
+        .firstOrNull
+        ?.values
+        .firstOrNull;
+    if (limit is! int || limit <= 0) return null;
+    db.execute('PRAGMA wal_autocheckpoint = 0');
+    return limit;
+  } on SqliteException {
+    return null;
+  }
+}
+
 Future<void> _checkpointPublication(
   Database db,
   SendPort replies,
   PublicationTiming? timing,
+  int limit,
 ) async {
-  // Older SQLite may interpret an unfamiliar checkpoint mode as PASSIVE.
-  // Only inspect NOOP status on the supported native engine generation.
-  if (sqlite3.version.versionNumber < 3054000) return;
   try {
     final rows = db.select('PRAGMA main.wal_checkpoint(NOOP)');
     if (rows.length != 1) return;
     final status = rows.single;
     final log = status['log'];
     final copied = status['checkpointed'];
-    // Respect the default 1,000-frame automatic checkpoint threshold.
+    // Match the automatic hook's total frame threshold even when an
+    // earlier passive checkpoint copied only part of the WAL.
     if (status['busy'] != 0 ||
         log is! int ||
         copied is! int ||
         copied < 0 ||
-        log - copied < 1000)
+        log < limit ||
+        copied == log)
       return;
     final start = timing == null ? 0 : Timeline.now;
-    final ready = await _drain(replies);
+    await _drain(replies);
     timing?._drain = (start, Timeline.now);
-    if (ready) {
-      final checkpoint = timing == null ? 0 : Timeline.now;
-      try {
-        db.execute('PRAGMA main.wal_checkpoint(PASSIVE)');
-      } finally {
-        timing?._passive = (checkpoint, Timeline.now);
-      }
+    final checkpoint = timing == null ? 0 : Timeline.now;
+    try {
+      db.execute('PRAGMA main.wal_checkpoint(PASSIVE)');
+    } finally {
+      timing?._passive = (checkpoint, Timeline.now);
     }
   } on SqliteException {
     // A failed optional checkpoint leaves the committed WAL authoritative.
@@ -104,8 +115,11 @@ Future<PublicationTiming?> _write(
     await for (final message in commands) {
       switch (message) {
         case _Commit(:final success):
+          final limit = _deferCheckpoint(store._db);
           await tx.finish(success: success);
-          await _checkpointPublication(store._db, replies, timing);
+          if (limit != null) {
+            await _checkpointPublication(store._db, replies, timing, limit);
+          }
           return timing;
         case _Command.abort:
           return null;
@@ -131,7 +145,7 @@ Future<PublicationTiming?> _write(
 });
 
 final class _BackgroundLoad<T> implements BatchLoad<T> {
-  _BackgroundLoad(_SqliteStore owner, Enum kind, this._release)
+  _BackgroundLoad(_SqliteStore owner, Enum kind, this._release, this._publish)
     : _observe = owner._onPublicationTiming {
     _replies.listen((message) {
       if (message is SendPort) {
@@ -139,6 +153,9 @@ final class _BackgroundLoad<T> implements BatchLoad<T> {
         if (_aborted) message.send(_Command.abort);
         _ready.complete();
       } else if (message is _Drain) {
+        // The transaction is committed. Revoke old results before readers
+        // retire, but retain the busy guard until the writer has closed.
+        _notify();
         owner.readers.drain(_done, () => message.reply.send(true));
       } else {
         _ack?.complete();
@@ -156,7 +173,15 @@ final class _BackgroundLoad<T> implements BatchLoad<T> {
           if (pending != null && !pending.isCompleted) pending.complete();
         });
   }
-  final void Function(bool published) _release;
+  final void Function() _release, _publish;
+  bool _notified = false;
+
+  void _notify() {
+    if (_notified) return;
+    _notified = true;
+    _publish();
+  }
+
   final _replies = ReceivePort();
   final _ready = Completer<void>();
   final void Function(PublicationTiming)? _observe;
@@ -205,8 +230,9 @@ final class _BackgroundLoad<T> implements BatchLoad<T> {
     _committing = true;
     _port!.send(_Commit(success));
     final timing = await _done;
-    _release(_error == null);
+    _release();
     if (_error case final error?) throw error;
+    _notify();
     if (timing != null) _observe!(timing);
   }
 
@@ -215,6 +241,6 @@ final class _BackgroundLoad<T> implements BatchLoad<T> {
     if (_aborted || _committing) return;
     _aborted = true;
     _port?.send(_Command.abort);
-    _release(false);
+    _release();
   }
 }

@@ -75,6 +75,95 @@ void main() {
     );
   });
 
+  test(
+    'retired snapshots reject before either writer finishes maintenance',
+    () async {
+      final readers = SnapshotReaders();
+      final old = readers.begin();
+      final catalogue = Completer<void>();
+      final guide = Completer<void>();
+      var released = 0;
+      readers.drain(catalogue.future, () => released++);
+      readers.drain(guide.future, () => released++);
+      final later = readers.begin();
+      var rejected = false;
+      final result = expectLater(
+        old.run(() async => 1),
+        throwsA(DatabaseFailure.finished),
+      ).then((_) => rejected = true);
+      await Future<void>.delayed(Duration.zero);
+      final rejectedBeforeClose = rejected;
+      catalogue.complete();
+      guide.complete();
+      await result;
+      expect(released, 2);
+      expect(rejectedBeforeClose, isTrue);
+      expect(await later.run(() async => 2), 2);
+    },
+  );
+
+  test(
+    'a large guide publishes before maintenance and checkpoints on expiry',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('guidecast_guide_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/guide.sqlite';
+      final timings = <PublicationTiming>[];
+      final db = openLocalDatabase(path, onPublicationTiming: timings.add);
+      addTearDown(db.close);
+      final monitor = sqlite3.open(path);
+      addTearDown(monitor.close);
+      expect(sqlite3.version.versionNumber, greaterThanOrEqualTo(3054000));
+      final source = GuideSource.provider;
+      final load = db.beginGuideLoad(source);
+      final at = DateTime.utc(2027);
+      await load.add([GuideStation('s')]);
+      final description = 'a' * 1024;
+      for (var start = 0; start < 5000; start += 100) {
+        await load.add([
+          for (var id = start; id < start + 100; id++)
+            GuideInterval(
+              's',
+              at.add(Duration(minutes: id)),
+              at.add(Duration(minutes: id + 1)),
+              'Guide $id',
+              description: description,
+            ),
+        ]);
+      }
+      // No SQLite read mark is pinned. A normal automatic checkpoint would
+      // already have copied every frame before the change arrived.
+      final pending = (db as SnapshotOwner).readers.begin();
+      final events = <DatabaseChange>[];
+      final published = Completer<void>();
+      final changes = db.changes.listen((event) {
+        events.add(event);
+        if (!published.isCompleted) published.complete();
+      });
+      addTearDown(changes.cancel);
+      final publication = load.finish(success: at);
+      await published.future;
+      expect(pending.invalidated, isTrue);
+      expect(timings, isEmpty);
+      expect(db.guideSuccess(source), at);
+      expect(() => db.beginGuideLoad(source), throwsA(DatabaseFailure.busy));
+      expect(db.reset, throwsA(DatabaseFailure.busy));
+      final before = monitor.select('PRAGMA wal_checkpoint(NOOP)').single;
+      expect(before['log'], greaterThanOrEqualTo(1000));
+      expect(before['checkpointed'], lessThan(before['log'] as int));
+      // Expire the permit but leave the WAL free for the mandatory attempt.
+      await publication;
+      expect(timings.single.passive, isNotNull);
+      expect(events, [DatabaseChange.guide]);
+      final after = monitor.select('PRAGMA wal_checkpoint(NOOP)').single;
+      expect(after['checkpointed'], after['log']);
+      await expectLater(
+        pending.run(() async => 1),
+        throwsA(DatabaseFailure.finished),
+      );
+    },
+  );
+
   for (final mode in _Reader.values) {
     test('large WAL publication with an older reader in $mode', () async {
       final dir = Directory.systemTemp.createTempSync('guidecast_wal_');
@@ -100,6 +189,7 @@ void main() {
       }
 
       await publish('Before');
+      expect(timings.single.passive, isNotNull);
       reader.execute('BEGIN');
       String first() =>
           reader
@@ -138,7 +228,7 @@ void main() {
         release.complete();
       } else {
         release.complete();
-        expect(events, isEmpty);
+        expect(events, [DatabaseChange.catalogue]);
         expect(
           () => db.beginLoad(LibraryKind.movies),
           throwsA(DatabaseFailure.busy),
@@ -152,14 +242,10 @@ void main() {
       expect(timing.committed, lessThanOrEqualTo(from));
       expect(from, lessThanOrEqualTo(until));
       expect(until, lessThanOrEqualTo(timing.closing));
-      if (mode == _Reader.expired) {
-        expect(timing.passive, isNull);
-      } else {
-        final (start, end) = timing.passive!;
-        expect(until, lessThanOrEqualTo(start));
-        expect(start, lessThanOrEqualTo(end));
-        expect(end, lessThanOrEqualTo(timing.closing));
-      }
+      final (start, end) = timing.passive!;
+      expect(until, lessThanOrEqualTo(start));
+      expect(start, lessThanOrEqualTo(end));
+      expect(end, lessThanOrEqualTo(timing.closing));
       await rejected;
       await Future<void>.delayed(Duration.zero);
       expect(events, [DatabaseChange.catalogue]);
@@ -169,6 +255,14 @@ void main() {
         expect(frames['checkpointed'], lessThan(frames['log'] as int));
         expect(first(), 'Before 0');
         reader.execute('ROLLBACK');
+        // The next writer must account for the outstanding log, even
+        // when its own change is well below the automatic threshold.
+        final small = db.beginLoad(LibraryKind.live);
+        await small.add([ListingRow('1', 'Live')]);
+        await small.finish();
+        expect(timings.last.passive, isNotNull);
+        final next = monitor.select('PRAGMA wal_checkpoint(NOOP)').single;
+        expect(next['checkpointed'], next['log']);
       } else {
         expect(frames['checkpointed'], frames['log']);
       }

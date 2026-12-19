@@ -298,11 +298,7 @@ Future<void> _measure(
         timing.closing,
         timing.closed,
       ];
-      final mode = timing.passive != null
-          ? 'passive'
-          : timing.drain != null
-          ? 'drain'
-          : 'none';
+      final mode = timing.passive != null ? 'passive' : 'none';
       stdout.writeln(
         'Writer us ${index + 1} $mode ${marks.map((mark) => mark - origin).join(' ')}',
       );

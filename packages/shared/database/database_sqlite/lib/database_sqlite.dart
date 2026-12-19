@@ -447,10 +447,14 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   BatchLoad<GuideEntry> beginGuideLoad(GuideSource source) {
     _check();
     if (_guide != null) throw DatabaseFailure.busy;
-    return _guide = _BackgroundLoad<GuideEntry>(this, source, (published) {
-      _guide = null;
-      if (published && !_events.isClosed) _events.add(DatabaseChange.guide);
-    });
+    return _guide = _BackgroundLoad<GuideEntry>(
+      this,
+      source,
+      () => _guide = null,
+      () {
+        if (!_events.isClosed) _events.add(DatabaseChange.guide);
+      },
+    );
   }
 
   // A single locked membership wins over a different visible or unlocked
@@ -1053,10 +1057,14 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   SectionLoad beginLoad(LibraryKind kind) {
     _check();
     if (_pending != null) throw DatabaseFailure.busy;
-    return _pending = _BackgroundLoad<LibraryRow>(this, kind, (published) {
-      _pending = null;
-      if (published && !_events.isClosed) _cataloguePublished();
-    });
+    return _pending = _BackgroundLoad<LibraryRow>(
+      this,
+      kind,
+      () => _pending = null,
+      () {
+        if (!_events.isClosed) _cataloguePublished();
+      },
+    );
   }
 
   @override

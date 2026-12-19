@@ -177,19 +177,19 @@ String verifyReport(String report, {bool cached = false}) {
         if (mark == 0 || mark < published || mark ~/ 1000 > refreshMs) reject();
         published = mark;
       }
-      // Each writer reports COMMIT and handle close. A drain may expire
-      // without attempting PASSIVE. Keep skipped stages distinct from zero.
+      // The pinned engine must defer the large movie and guide checkpoints.
+      // Even an expired drain must include the PASSIVE attempt.
       for (var i = 0; i < 4; i++) {
         final row = take(
-          'Writer us ${i + 1} (none|drain|passive) '
+          'Writer us ${i + 1} (none|passive) '
           r'(\d{1,9}(?: \d{1,9}){3}(?: \d{1,9} \d{1,9}){0,2})',
           show: false,
         );
+        if ((i == 1 || i == 3) && row[1] != 'passive') reject();
         final times = row[2]!.split(' ').map(int.parse).toList();
         final stages = [
           'commit',
-          if (row[1] != 'none') 'drain',
-          if (row[1] == 'passive') 'passive',
+          if (row[1] == 'passive') ...['drain', 'passive'],
           'close',
         ];
         if (times.length != 2 * stages.length) reject();
