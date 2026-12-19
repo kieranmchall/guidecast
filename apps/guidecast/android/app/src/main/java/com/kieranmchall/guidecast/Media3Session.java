@@ -12,6 +12,8 @@ import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import java.util.Objects;
+import java.util.function.Consumer;
 
 /**
  * In-process preparation only. No channel entry point or production inputs.
@@ -41,7 +43,12 @@ final class Media3Session {
     private ExoPlayer player;
     private boolean closed, releaseFailed;
 
-    Media3Session(ControlledMedia scope) { this.scope = scope; }
+    private final Consumer<Media3Failure> failure;
+
+    Media3Session(ControlledMedia scope, Consumer<Media3Failure> failure) {
+        this.scope = Objects.requireNonNull(scope);
+        this.failure = Objects.requireNonNull(failure);
+    }
 
     // Platform thread. The session never accepts a URL, caller-created
     // MediaItem, sidecar, DRM configuration or alternate player factory.
@@ -62,6 +69,7 @@ final class Media3Session {
             source.setLoadErrorHandlingPolicy(new NoRetry());
             stage = Start.ENGINE_FAILED;
             player = new ExoPlayer.Builder(context, source).build();
+            player.addListener(new Media3Failure.Listener(grant, failure));
             player.setVolume(0f);
             player.setPlayWhenReady(false);
             stage = Start.SURFACE_FAILED;
@@ -71,12 +79,9 @@ final class Media3Session {
             player.prepare();
             return Start.PREPARING;
         } catch (RuntimeException failure) {
-            try {
-                release();
-            } catch (RuntimeException cleanup) {
-                return Start.RELEASE_FAILED;
-            }
-            return stage;
+            PlaybackFocus.Cleanup cleanup = grant.finish();
+            if (cleanup == null) return Start.CLOSED;
+            return cleanup == PlaybackFocus.Cleanup.CLEAN ? stage : Start.RELEASE_FAILED;
         }
     }
 

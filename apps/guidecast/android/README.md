@@ -113,9 +113,26 @@ retry is enabled. Closing a scope clears its buffers and invalidates every
 reader. JVM tests exercise that policy and grant lifetime. The earlier
 custom PCM and audio decoder fixtures now live under test/legacy only.
 
+The native listener reports one terminal error for the current foreground
+grant. It closes all readers, releases ExoPlayer and abandons audio focus
+before reporting. Earlier cancellation or replacement suppresses the event.
+A returning grant cannot reuse a failed session. When teardown fails, the
+player release code (TVM-RELEASE) and focus abandonment code (TVM-ABANDON)
+survive alongside the original error. Restart is required after either.
+
+TVP identifies errors while preparing. TVR identifies errors after the
+first ready event, even during later buffering. Readiness alone establishes
+neither playback nor visible frames. Each pinned Media3 cause has a stable
+two-digit suffix. Examples include 32 for a malformed manifest, 41 for
+decoder startup and 52 for an audio write. Unknown causes use 99 while
+preserving the stage. Typed input refusals retain their separate TVM code.
+Native exception text, raw error numbers and addresses stay out of the event.
+The JVM fixture injects callbacks for both phases and simulates stale and
+reentrant errors, source refusal, cancellation and cleanup failures.
+
 There is no Flutter entry point to this preparation path yet. Keep the
 setup player disabled until a protected source, origin consent, transport
-pinning, revocation, PlayerEngine binding and redacted asynchronous errors
+pinning, revocation, PlayerEngine binding and user-facing recovery messages
 are integrated. The separate debug probe below exercises the existing
 surface and lifecycle tests. It does not establish Media3 playback,
 hardware rendering, speaker output or sync.
