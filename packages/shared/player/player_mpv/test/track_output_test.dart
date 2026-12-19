@@ -84,48 +84,53 @@ void main() {
   });
   tearDownAll(fixture.close);
 
+  Future<void> probe(String name, String requirement) async {
+    final executable = '${fixture.directory.path}/$name-probe';
+    final built = await Process.run('clang', [
+      if (Platform.isMacOS) ...[
+        'src/presentation.m',
+        '-fobjc-arc',
+        for (final framework in [
+          'AppKit',
+          'CoreVideo',
+          'OpenGL',
+          'IOSurface',
+        ]) ...['-framework', framework],
+        '-I/opt/homebrew/include',
+        '-I/usr/local/include',
+        '-L/opt/homebrew/lib',
+        '-L/usr/local/lib',
+      ],
+      '-UNDEBUG',
+      'test/${name}_probe.c',
+      '-lmpv',
+      '-lm',
+      '-lpthread',
+      '-o',
+      executable,
+    ]);
+    expect(
+      built.exitCode,
+      0,
+      reason: 'Compile the isolated libmpv $name probe',
+    );
+    final measured = await Process.run(
+      executable,
+      const [],
+      workingDirectory: fixture.directory.path,
+    );
+    expect(measured.exitCode, 0, reason: requirement);
+  }
+
   test(
     'decoded audio changes from 330 to 660 Hz and back on one player',
-    () async {
-      final executable = '${fixture.directory.path}/tone-probe';
-      final built = await Process.run('clang', [
-        if (Platform.isMacOS) ...[
-          'src/presentation.m',
-          '-fobjc-arc',
-          for (final framework in [
-            'AppKit',
-            'CoreVideo',
-            'OpenGL',
-            'IOSurface',
-          ]) ...['-framework', framework],
-          '-I/opt/homebrew/include',
-          '-I/usr/local/include',
-          '-L/opt/homebrew/lib',
-          '-L/usr/local/lib',
-        ],
-        'test/tone_probe.c',
-        '-lmpv',
-        '-lm',
-        '-lpthread',
-        '-o',
-        executable,
-      ]);
-      expect(
-        built.exitCode,
-        0,
-        reason: 'Compile the isolated libmpv tone probe',
-      );
-      final measured = await Process.run(
-        executable,
-        const [],
-        workingDirectory: fixture.directory.path,
-      );
-      expect(
-        measured.exitCode,
-        0,
-        reason: 'Require three sustained frequencies on advancing media',
-      );
-    },
+    () =>
+        probe('tone', 'Require three sustained frequencies on advancing media'),
+  );
+
+  test(
+    'stop services pending video updates before detaching the renderer',
+    () => probe('stop', 'Require bounded draining and unconditional teardown'),
   );
 
   test('moving picture and two distinct subtitle tracks, then off across audio switches keep the same tune', () async {
