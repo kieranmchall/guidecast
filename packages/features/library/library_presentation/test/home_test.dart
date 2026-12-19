@@ -43,6 +43,7 @@ HomeCard _card(
 }) => (
   item: (family: family, id: name),
   title: name,
+  rating: null,
   format: progress == null ? null : 'mp4',
   position: progress,
   episode: episode,
@@ -103,7 +104,7 @@ void main() {
                   HomeShelves(
                     feed: feed,
                     poster: (card) {
-                      expect(card.position, isNotNull);
+                      expect(card.item.family, isNot(GroupFamily.live));
                       return _MissingPoster();
                     },
                     fallback: fallback,
@@ -157,8 +158,10 @@ void main() {
         }
 
         await changed();
-        expect(find.text('Harbour lights'), findsOneWidget);
-        expect(find.text('Resume from 12:00'), findsOneWidget);
+        expect(find.text('Harbour lights'), findsNothing);
+        expect(find.textContaining('Resume from'), findsNothing);
+        expect(find.widgetWithText(GcPosterCard, 'Voyage'), findsOneWidget);
+        expect(find.widgetWithText(GcTile, 'Coast'), findsOneWidget);
         expect(launches, isEmpty);
         GcPosterCard poster(String title) => tester.widget<GcPosterCard>(
           find.widgetWithText(GcPosterCard, title),

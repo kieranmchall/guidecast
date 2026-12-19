@@ -24,7 +24,7 @@ void main() {
         db.beginSection(kind)
           ..stage([
             GroupRow('g', 'Group'),
-            ListingRow('1', 'Shared', groups: ['g']),
+            ListingRow('1', 'Shared', groups: ['g'], rating: '7.8'),
           ])
           ..commit();
         final changed = home.changes.first;
@@ -55,6 +55,7 @@ void main() {
       expect(home.read(HomeShelf.unfinished, 1).single, (
         item: (family: GroupFamily.series, id: '1'),
         title: 'Shared',
+        rating: '7.8',
         format: null,
         episode: 'e',
         episodeTitle: 'Pilot',

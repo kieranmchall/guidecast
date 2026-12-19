@@ -28,6 +28,7 @@ final class LocalHome implements HomeRepository {
                     id: row.listing.id,
                   ),
                   title: row.title,
+                  rating: row.rating,
                   format: row.format,
                   episode: row.episodeId,
                   episodeTitle: row.episodeTitle,
@@ -54,6 +55,7 @@ final class LocalHome implements HomeRepository {
           (row) => (
             item: (family: GroupFamily.values.byName(kind.name), id: row.id),
             title: row.title,
+            rating: row.rating,
             format: null,
             episode: null,
             episodeTitle: null,
