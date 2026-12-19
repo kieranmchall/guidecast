@@ -42,13 +42,13 @@ void main() {
       expect(use.read().selected, '15');
       use.select('@favourites');
       expect(use.read().selected, '@favourites');
-      use.manage();
+      use.setManaging(true);
       use.select('@favourites');
       expect(use.read().editing?.id, '0');
-      use.manage();
+      use.setManaging(false);
       expect(use.read().selected, '@favourites');
       groups.rows.clear();
-      use.manage();
+      use.setManaging(true);
       use.select('@favourites');
       expect(use.read().editing, isNull);
     },
@@ -75,7 +75,7 @@ void main() {
       expect(use.read().selected, '1');
       groups.rows.removeAt(1);
       expect(use.read().selected, '2');
-      use.manage();
+      use.setManaging(true);
       final id = use.read().rows.last.id;
       use.select(id);
       use.edit(id, GroupAction.down);
@@ -85,7 +85,7 @@ void main() {
       expect(moved.previous, isTrue);
       use.page(false);
       expect(use.read().editing, isNull);
-      use.manage();
+      use.setManaging(false);
       expect(use.read().selected, '2');
     },
   );

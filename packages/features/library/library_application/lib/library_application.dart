@@ -42,15 +42,19 @@ final class OrganiseGroups {
           : id;
     } else {
       _selected = id;
+      _editing = null;
     }
   }
 
-  void manage() {
-    _managing = !_managing;
-    _editing = null;
-    _offset = 0;
-    if (!_managing && _selected != null)
-      _offset = _selectedIndex ~/ _step * _step;
+  /// The same library can be opened directly from Settings or remounted
+  /// after a PIN challenge. A remount must not toggle mode or lose the cursor.
+  void setManaging(bool value) {
+    if (_managing == value) return;
+    _managing = value;
+    if (_managing && _selected != favouritesGroup) _editing ??= _selected;
+    _offset = _managing || _selected == null
+        ? 0
+        : _selectedIndex ~/ _step * _step;
   }
 
   void page(bool forward) {
@@ -114,7 +118,7 @@ final class OrganiseGroups {
         if (!_managing) _offset = _selectedIndex ~/ _step * _step;
       }
     }
-    final editor = _editing;
+    final editor = _managing ? _editing : null;
     if (editor != null) {
       final at = _store.index(editor, includeHidden: true);
       if (at != null) _editorIndex = at;
@@ -133,7 +137,7 @@ final class OrganiseGroups {
     }
     final rows = List<Group>.unmodifiable(page.take(_step));
     final editing = neighbour(rows, editor, _editorIndex - _offset);
-    _editing = editing?.id;
+    if (_managing) _editing = editing?.id;
     if (editing != null) _editorIndex = _offset + rows.indexOf(editing);
     return (
       rows: rows,

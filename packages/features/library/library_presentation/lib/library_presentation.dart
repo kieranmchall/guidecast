@@ -14,8 +14,6 @@ final class _Reload extends _Intent {}
 
 final class _Failed extends _Intent {}
 
-final class _Manage extends _Intent {}
-
 final class _Select extends _Intent {
   _Select(this.id);
   final String? id;
@@ -32,7 +30,8 @@ final class _Reset extends _Intent {}
 typedef _State = ({GroupView? page, bool failed});
 
 final class _Groups extends Bloc<_Intent, _State> {
-  _Groups(this.useCase, this.select) : super((page: null, failed: false)) {
+  _Groups(this.useCase, this.select, {required this.editor})
+    : super((page: null, failed: false)) {
     on<_Intent>(
       _handle,
       transformer: (events, mapper) => events.asyncExpand(mapper),
@@ -46,7 +45,7 @@ final class _Groups extends Bloc<_Intent, _State> {
   final void Function(String?) select;
   late final StreamSubscription<void> _updates;
   bool _closed = false;
-  String? _lastEdit;
+  final bool editor;
   void _handle(_Intent event, Emitter<_State> emit) {
     if (_closed) return;
     try {
@@ -54,19 +53,12 @@ final class _Groups extends Bloc<_Intent, _State> {
         case _Failed():
           throw GroupFailure.unavailable;
         case _Reload():
-          break;
-        case _Manage():
-          final wasEditing = state.page?.managing ?? false;
-          if (wasEditing) _lastEdit = state.page?.editing?.id;
-          useCase.manage();
-          if (!wasEditing) useCase.select(_lastEdit ?? state.page?.selected);
+          useCase.setManaging(editor);
         case _Select(:final id):
-          if (state.page?.managing != true) _lastEdit = null;
           useCase.select(id);
         case _Edit(:final id, :final action):
           useCase.edit(id, action);
         case _Reset():
-          _lastEdit = null;
           useCase.reset();
       }
       var page = useCase.read();
@@ -100,13 +92,26 @@ class LibraryGroups extends StatefulWidget {
     required this.back,
     this.locked,
     this.unlock,
+  }) : protection = null,
+       done = null;
+
+  const LibraryGroups.editor({
+    super.key,
+    required this.groups,
+    required this.sidebarTitle,
+    required this.select,
+    required void Function() this.done,
+    this.locked,
     this.protection,
-  });
+  }) : back = null,
+       child = null,
+       unlock = null;
+  final void Function()? done;
   final String sidebarTitle;
   final OrganiseGroups groups;
   final void Function(String?) select;
-  final Widget child;
-  final FocusNode back;
+  final Widget? child;
+  final FocusNode? back;
   final bool Function(String)? locked;
   final void Function(String)? unlock;
   final Widget Function(String)? protection;
@@ -122,7 +127,7 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
   @override
   List<({String id, String label, bool locked, bool hidden})> Function(int, int)
   get rows {
-    final read = _bloc.state.page?.managing == true
+    final read = widget.done != null
         ? widget.groups.editable
         : widget.groups.visible;
     return (offset, limit) {
@@ -144,12 +149,16 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
     };
   }
 
-  late final _bloc = _Groups(widget.groups, (id) => widget.select(id));
-  final _manage = FocusNode(), _hide = FocusNode();
+  late final _bloc = _Groups(
+    widget.groups,
+    (id) => widget.select(id),
+    editor: widget.done != null,
+  );
+  final _done = FocusNode(), _hide = FocusNode();
   @override
   void dispose() {
     _bloc.close();
-    _manage.dispose();
+    _done.dispose();
     _hide.dispose();
     super.dispose();
   }
@@ -164,7 +173,7 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
     );
     if (mounted && confirmed) {
       _bloc.add(_Reset());
-      GcFocus.afterLayout(_manage);
+      GcFocus.afterLayout(_done);
     }
   }
 
@@ -174,31 +183,32 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
     builder: (_, state) {
       final page = state.page;
       final label = widget.sidebarTitle;
-      if (page == null || !page.managing || state.failed) {
+      final done = widget.done;
+      final failure = state.failed
+          ? GcForm(
+              children: [
+                const GcStatus(
+                  kind: GcStatusKind.error,
+                  message:
+                      'Group settings are unavailable. Check local storage.',
+                ),
+                GcButton(
+                  label: 'Reload groups',
+                  autofocus: true,
+                  onPressed: () => _bloc.add(_Reload()),
+                ),
+                if (done != null) GcButton(label: 'Done', onPressed: done),
+              ],
+            )
+          : null;
+      if (done == null) {
         return GcGroupsPane(
           title: label,
           selected: page?.selected,
           favouritesGroup: widget.groups.favouritesGroup,
-          back: widget.back,
+          back: widget.back!,
           groups: this,
-          failure: state.failed
-              ? GcForm(
-                  children: [
-                    const GcStatus(
-                      kind: GcStatusKind.error,
-                      message: 'Group settings are unavailable. Check local storage.',
-                    ),
-                    GcButton(
-                      label: 'Reload groups',
-                      onPressed: () => _bloc.add(_Reload()),
-                    ),
-                  ],
-                )
-              : null,
-          manageFocus: _manage,
-          manage: () {
-            _bloc.add(_Manage());
-          },
+          failure: failure,
           select: (id) {
             if (id != null &&
                 id != widget.groups.favouritesGroup &&
@@ -210,7 +220,18 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
             }
             _bloc.add(_Select(id));
           },
-          child: widget.child,
+          child: widget.child!,
+        );
+      }
+      if (page == null || failure != null) {
+        return GcPage(
+          title: 'Manage $label',
+          body:
+              failure ??
+              const GcStatus(
+                kind: GcStatusKind.loading,
+                message: 'Loading groups…',
+              ),
         );
       }
       final editing = page.editing;
@@ -225,7 +246,7 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
         selected: editing?.id,
         groups: this,
         select: (id) => _bloc.add(_Select(id)),
-        menuFocus: editing == null ? _manage : _hide,
+        menuFocus: editing == null ? _done : _hide,
         menu: GcForm(
           // A held press belongs to the exact group and action state it started on.
           key: ValueKey((
@@ -260,14 +281,9 @@ class _GroupState extends State<LibraryGroups> implements GcGroupFeed {
               ),
               if (widget.protection != null) widget.protection!(editing.id),
             ],
-            GcButton(
-              label: 'Done',
-              focusNode: _manage,
-              onPressed: () {
-                _bloc.add(_Manage());
-                GcFocus.afterLayout(_manage);
-              },
-            ),
+            if (editing == null)
+              const GcStatus(message: 'No groups in this library.'),
+            GcButton(label: 'Done', focusNode: _done, onPressed: done),
             GcButton(
               label: 'Reset provider order',
               kind: GcButtonKind.secondary,

@@ -79,28 +79,18 @@ void main() {
     addTearDown(store.updates.close);
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    final back = FocusNode();
-    addTearDown(back.dispose);
     final use = OrganiseGroups(store);
     await tester.pumpWidget(
       GcApp(
         tv: true,
-        home: GcBrowseShell(
-          memory: GcBrowseMemory(),
-          section: GcSymbol.movies,
-          items: const [],
-          child: LibraryGroups(
-            sidebarTitle: 'Movies',
-            groups: use,
-            back: back,
-            select: (_) {},
-            child: const GcStatus(message: 'Saved'),
-          ),
+        home: LibraryGroups.editor(
+          sidebarTitle: 'Movies',
+          groups: use,
+          select: (_) {},
+          done: () {},
         ),
       ),
     );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Manage groups'));
     await tester.pumpAndSettle();
     expect(find.text('More groups'), findsNothing);
     Future<void> press(LogicalKeyboardKey key) async {
@@ -166,7 +156,17 @@ void main() {
       store.failed = false;
       await tester.tap(find.text('Reload groups'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Manage groups'));
+      expect(find.text('Manage groups'), findsNothing);
+      await tester.pumpWidget(
+        GcApp(
+          home: LibraryGroups.editor(
+            sidebarTitle: 'Movies',
+            groups: OrganiseGroups(store),
+            select: (_) {},
+            done: () {},
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.text('Hidden').hitTestable(), findsOneWidget);
       await tester.tap(find.text('Sports' * 50));
