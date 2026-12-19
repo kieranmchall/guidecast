@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/widgets.dart' show runApp;
+import 'package:network_core/network_core.dart';
+import 'package:network_dio/network_dio.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
@@ -16,14 +18,22 @@ Future<GcApp> androidTvApp({
   Future<Directory> Function() applicationDirectory =
       androidApplicationDirectory,
   CredentialVault Function(VaultAccount) openVault = openAndroidVault,
+  NetworkClient Function(OriginPolicy) connect = createNetworkClient,
+  DateTime Function() now = DateTime.now,
 }) async {
   try {
     final home = await applicationDirectory();
-    final host = AccountHost(home, openVault: openVault);
+    final host = AccountHost(
+      home,
+      openVault: openVault,
+      connect: connect,
+      now: now,
+    );
     return GcApp(
       tv: true,
       home: GuidecastRoot(
         signIn: host.signIn,
+        now: now,
         editor: host.editor,
         onClose: host.close,
         video: (_) => GcVideoPicture.placeholder(
@@ -34,6 +44,7 @@ Future<GcApp> androidTvApp({
           account: host.account,
           databasePath: '${home.path}/${host.libraryId}.sqlite',
           openVault: openVault,
+          connect: connect,
           createPlayer: (_) => _SetupPlayer(),
         ),
       ),

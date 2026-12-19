@@ -42,7 +42,7 @@ After the usual locked workspace bootstrap, run these from the repository root.
 
 ```sh
 python3 apps/guidecast/android/check.py
-(cd apps/guidecast && flutter test --no-pub test/android_contracts_test.dart test/android_storage_test.dart test/android_reset_test.dart)
+(cd apps/guidecast && flutter test --no-pub test/android_contracts_test.dart test/android_storage_test.dart test/android_reset_test.dart test/android_remote_test.dart)
 ```
 
 The Java checks use disposable JVM keys with the production encrypted file
@@ -54,6 +54,13 @@ TV host against the same files. They verify group order, hidden preferences,
 PIN attempts, a favourite and watch progress. A movie in both a public and
 a protected group stays inaccessible until unlocked, including through
 search and favourites. A missing verifier keeps protection in force.
+
+The remote test opens a seeded Android TV account offline. It checks focus
+and Back through Settings and the three group editors. Holding Down across
+a protected movie group must leave it locked. After unlocking, the test
+simulates Android suspending timers and checks that the first frame after
+five minutes away hides restricted titles and that returning requires a PIN.
+This covers Flutter input and lifecycle events in a widget test.
 
 The reset test reopens a library with a pending reset, interrupts the first
 vault clear and uses Select to retry. It checks for a clean setup on relaunch
