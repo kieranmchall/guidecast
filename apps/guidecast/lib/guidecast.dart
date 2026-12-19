@@ -115,6 +115,11 @@ final class GuidecastSession {
     XtreamOnDemandSession onDemand,
     DateTime Function() now,
   ) {
+    if (_changingSubtitles ||
+        _retiredSubtitles ||
+        _directory?.revocationPending == true) {
+      return null;
+    }
     final search = subtitleSearch;
     if (search == null || subtitleAuthenticator == null) return null;
     _directory?.close();

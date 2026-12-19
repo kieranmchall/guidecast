@@ -114,7 +114,13 @@ it on expiry or loss of grant access. If the host still has an archive
 but delivery or reuse is disabled, it grants cleanup only. Revocation
 clears the old snapshot after retiring its links, without enabling file
 reads or new writes. Relock also revokes access when the current host
-has no subtitle service. Missing or damaged files leave
+has no subtitle service. If local revocation fails, the directory blocks
+reuse and retries revocation on relock, before a new search or at shutdown.
+An unsuccessful check prevents service dispatch (OS630–OS636). A healthy
+shutdown preserves approved restart files. The host refuses a replacement
+directory during cleanup, account changes and shutdown. If both durable
+revocation and private file cleanup fail through process exit, the pending
+state cannot survive in memory. Missing or damaged files leave
 the picture running and allow another explicit search.
 
 While a video is playing, the archive host can keep exact bytes for up

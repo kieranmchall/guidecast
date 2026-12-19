@@ -78,6 +78,12 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
   int _account = 0, _revision = 0;
   void Function(SubtitleSearchProblem)? _abort;
   bool _changing = false, _closed = false;
+  // Losing grant access can coincide with temporary storage failure. Keep
+  // relock and Settings able to revoke even when replay must stay disabled.
+  bool _revocationPending = false;
+
+  /// The host must not replace this directory and discard a pending cleanup.
+  bool get revocationPending => _revocationPending;
 
   // Four confirmed files (at most 1 MiB), plus one pending selection.
   // A digest alone is insufficient. Check the item and video as well.
@@ -94,14 +100,18 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
       try {
         _retireArchive();
       } catch (_) {
-        _closed = true;
+        // Preserve the original failure. Until a successful revocation,
+        // block replay and retry cleanup before the next service request.
       }
     }
   }
 
   void _check(_ReplayFile file) {
     final now = _now();
-    if (_closed || _changing || file.account != _account) {
+    if (_closed ||
+        _revocationPending ||
+        _changing ||
+        file.account != _account) {
       throw SubtitleSearchProblem.lookupRevoked;
     }
     if (!now.isBefore(file.grant.expiry)) {
@@ -148,8 +158,11 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
   }
 
   void close() {
+    if (_closed) return;
     _closed = true;
-    _forget(retire: false);
+    // Preserve approved files on normal exit. Give a failed revocation one
+    // final attempt before the library closes its database.
+    _forget(retire: _revocationPending);
     if (identical(_session._replay, this)) _session._replay = null;
     _abort?.call(SubtitleSearchProblem.denied);
   }
@@ -178,28 +191,28 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     // The library may have a durable link from an earlier authorized
     // launch even when this launch cannot read or retain subtitle files.
     final stamp = _stamp(grant);
-    if (_lastGrant == null) {
-      final SubtitleBinding? sample;
-      try {
-        sample = _session._db.subtitleChoices.archiveSample();
-      } catch (error) {
-        throw switch (error) {
-          DatabaseFailure.invalid => SubtitleSearchProblem.archiveCheckInvalid,
-          DatabaseFailure.busy => SubtitleSearchProblem.archiveCheckBusy,
-          DatabaseFailure.closed => SubtitleSearchProblem.archiveCheckClosed,
-          DatabaseFailure.finished =>
-            SubtitleSearchProblem.archiveCheckFinished,
-          DatabaseFailure.storage => SubtitleSearchProblem.archiveCheckStorage,
-          DatabaseFailure.migration =>
-            SubtitleSearchProblem.archiveCheckMigration,
-          _ => SubtitleSearchProblem.archiveCheckUnknown,
-        };
+    try {
+      var retire =
+          _revocationPending || (_lastGrant != null && stamp != _lastGrant);
+      if (!retire && _lastGrant == null) {
+        final sample = _session._db.subtitleChoices.archiveSample();
+        retire = sample != null && sample.proof != _proof(stamp, sample.nonce);
       }
-      if (sample != null && sample.proof != _proof(stamp, sample.nonce)) {
-        _forget();
+      if (retire) {
+        _forget(retire: false);
+        _retireArchive();
       }
-    } else if (stamp != _lastGrant) {
-      _forget();
+    } catch (error) {
+      throw switch (error) {
+        DatabaseFailure.invalid => SubtitleSearchProblem.archiveCheckInvalid,
+        DatabaseFailure.busy => SubtitleSearchProblem.archiveCheckBusy,
+        DatabaseFailure.closed => SubtitleSearchProblem.archiveCheckClosed,
+        DatabaseFailure.finished => SubtitleSearchProblem.archiveCheckFinished,
+        DatabaseFailure.storage => SubtitleSearchProblem.archiveCheckStorage,
+        DatabaseFailure.migration =>
+          SubtitleSearchProblem.archiveCheckMigration,
+        _ => SubtitleSearchProblem.archiveCheckUnknown,
+      };
     }
     _lastGrant = stamp;
     return grant;
@@ -299,7 +312,8 @@ final class SessionSubtitleDirectory implements SubtitleDirectory {
     final binding = _SubtitleTransfer(_session, selection, generation, current);
 
     void validate() {
-      if (_closed) throw SubtitleSearchProblem.selectionDenied;
+      if (_closed || _revocationPending)
+        throw SubtitleSearchProblem.selectionDenied;
       if (_changing || issued.account != _account) {
         throw SubtitleSearchProblem.sessionChanged;
       }

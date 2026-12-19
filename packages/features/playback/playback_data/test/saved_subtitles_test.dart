@@ -77,6 +77,8 @@ final class _Archive implements SubtitleArchive {
 
 final class _Faults implements LocalDatabase {
   Object? readError, saveError, archiveError;
+  void Function() revoke = () => fail('Unexpected archive revocation');
+  SubtitleBinding? sample;
   bool denied = false;
   int reads = 0, writes = 0;
   @override
@@ -85,9 +87,10 @@ final class _Faults implements LocalDatabase {
   bool visibleMovie(String id, String title) => true;
   @override
   late final subtitleChoices = SubtitleChoices(
-    revokeArchive: () => fail('Unexpected archive revocation'),
+    revokeArchive: () => revoke(),
     archiveSample: () =>
-        throw archiveError ?? StateError('Unexpected archive access'),
+        sample ??
+        (throw archiveError ?? StateError('Unexpected archive access')),
     read: (key) {
       reads++;
       if (readError case final error?) throw error;
@@ -925,6 +928,81 @@ void main() {
         await download();
         expect(events.last.phase, OnDemandPhase.cancelled);
         expect(session.selectTrack(stale), TrackResult.stale);
+      });
+
+      for (final relock in [true, false]) {
+        test(
+          '${relock ? "relock" : "shutdown"} retries a failed revocation after lost grant access',
+          () async {
+            directory.close();
+            session.stop();
+            var attempts = 0;
+            final faults = _Faults()
+              ..revoke = () {
+                if (++attempts == 1) throw DatabaseFailure.busy;
+                db.subtitleChoices.revokeArchive();
+              };
+            await start(enabled: false, database: faults, reader: reader);
+            connect(reuse: false, account: account);
+            await play();
+            reader.denyAt = reader.reads + 1;
+            await expectLater(
+              directory.search(query, cancelled: Completer<void>().future),
+              throwsA(SubtitleSearchProblem.sessionDenied),
+            );
+            expect(attempts, 1);
+            expect(db.subtitleChoices.read(key)?.binding, isNotNull);
+            session.stop();
+            if (relock) {
+              directory.revokeAccess();
+            } else {
+              directory.close();
+            }
+            expect(attempts, 2);
+            expect(db.subtitleChoices.read(key)?.binding, isNull);
+            await reopen();
+            expect(archive.reads, 0);
+            expect(selected(), 'Subtitle 1');
+            expect(attempts, 2);
+          },
+        );
+      }
+
+      test('a failed rotation check prevents service dispatch', () async {
+        directory.close();
+        session.stop();
+        final faults = _Faults()
+          ..sample = db.subtitleChoices.archiveSample()
+          ..revoke = () => throw DatabaseFailure.busy;
+        await start(enabled: false, database: faults, reader: reader);
+        await vault.replace(OpenSubtitlesSession('rotated', expiry));
+        var calls = 0;
+        directory = SessionSubtitleDirectory(session, () => now, (
+          _,
+          _, {
+          required cancelled,
+        }) async {
+          calls++;
+          return [];
+        }, account: account);
+        addTearDown(directory.close);
+        await expectLater(
+          directory.search(query, cancelled: Completer<void>().future),
+          throwsA(SubtitleSearchProblem.archiveCheckBusy),
+        );
+        expect(calls, 0);
+        // Returning the original grant must not revive the old permission.
+        await vault.replace(grant);
+        await expectLater(
+          directory.search(query, cancelled: Completer<void>().future),
+          throwsA(SubtitleSearchProblem.archiveCheckBusy),
+        );
+        expect(calls, 0);
+        faults.revoke = db.subtitleChoices.revokeArchive;
+        await directory.search(query, cancelled: Completer<void>().future);
+        expect(db.subtitleChoices.archiveSample(), isNull);
+        expect(calls, 1);
+        expect(events.last.phase, OnDemandPhase.playing);
       });
 
       test('relock without reuse revokes existing permissions', () async {

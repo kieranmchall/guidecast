@@ -132,7 +132,9 @@ extension _Archive on SessionSubtitleDirectory {
   void _retireArchive() {
     final clear = _archive?.clear ?? _clearInactiveArchive;
     try {
+      _revocationPending = true;
       _session._db.subtitleChoices.revokeArchive();
+      _revocationPending = false;
     } finally {
       try {
         clear?.call();
@@ -187,7 +189,7 @@ extension _Archive on SessionSubtitleDirectory {
     final epoch = _account;
     void current() {
       validate();
-      if (_changing || _closed || epoch != _account) {
+      if (_changing || _closed || _revocationPending || epoch != _account) {
         throw SubtitleSearchProblem.lookupRevoked;
       }
     }

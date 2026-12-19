@@ -315,6 +315,42 @@ void main() {
     }
   }
 
+  test('a new directory respects pending revocation, changes and shutdown', () {
+    final service = _Service(
+      OpenSubtitlesSession('synthetic', DateTime.utc(2031)),
+    );
+    final db = _ArchiveFailure();
+    final session = localSession(
+      db,
+      _Prepared(),
+      FakeVaultStore(),
+      service: service,
+    );
+    addTearDown(session.close);
+    final onDemand = XtreamOnDemandSession(
+      session.player,
+      session.database,
+      session.vault,
+      session.origins,
+    );
+    SessionSubtitleDirectory? open() =>
+        session.openSubtitleDirectory(onDemand, () => DateTime.utc(2030));
+    expect(open(), isNotNull);
+    db.error = DatabaseFailure.busy;
+    expect(session.revokeSubtitleAccess, throwsA(DatabaseFailure.busy));
+    expect(open(), isNull);
+    db.error = null;
+    session.revokeSubtitleAccess();
+    expect(open(), isNotNull);
+    session.subtitleAccountChanging(true);
+    expect(open(), isNull);
+    session.subtitleAccountChanging(false);
+    expect(open(), isNotNull);
+    session.retirePreparedSubtitles();
+    session.subtitleAccountChanging(false);
+    expect(open(), isNull);
+  });
+
   test(
     'archive revocation failures retain save or disconnect stage and cause',
     () async {
