@@ -1,0 +1,72 @@
+package com.kieranmchall.guidecast;
+
+import android.content.Context;
+import android.os.Bundle;
+import android.view.View;
+import android.view.WindowManager;
+import io.flutter.embedding.android.FlutterActivity;
+import io.flutter.embedding.engine.FlutterEngine;
+import io.flutter.plugin.common.BinaryMessenger;
+import io.flutter.plugin.common.MethodChannel;
+import io.flutter.plugin.common.StandardMethodCodec;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+
+public final class MainActivity extends FlutterActivity {
+    private MethodChannel storage;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        super.onCreate(state);
+        getWindow().getDecorView().setImportantForAutofill(
+                View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+    }
+
+    @Override
+    public boolean shouldRestoreAndSaveState() {
+        return false;
+    }
+
+    @Override
+    public void configureFlutterEngine(FlutterEngine engine) {
+        super.configureFlutterEngine(engine);
+        Context app = getApplicationContext();
+        BinaryMessenger messenger = engine.getDartExecutor().getBinaryMessenger();
+        storage = new MethodChannel(messenger, "guidecast.android/storage",
+                StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue());
+        storage.setMethodCallHandler((call, result) -> {
+            byte[] output = null;
+            try {
+                File root = app.getNoBackupFilesDir();
+                if (root == null) throw new IOException();
+                Path home = Files.createDirectories(root.toPath().resolve("guidecast"));
+                if ("directory".equals(call.method)) {
+                    result.success(home.toString());
+                    return;
+                }
+                VaultStore vault = new VaultStore(home.resolve("vault"), new AndroidKeys());
+                output = vault.perform(call.method, call.argument("account"),
+                        call.argument("slot"), call.argument("record"));
+                result.success(output);
+            } catch (VaultStore.Failure failure) {
+                result.error(failure.code, null, null);
+            } catch (SecurityException denied) {
+                result.error("denied", null, null);
+            } catch (IOException | RuntimeException failure) {
+                result.error("inaccessible", null, null);
+            } finally {
+                if (output != null) Arrays.fill(output, (byte) 0);
+            }
+        });
+    }
+
+    @Override
+    public void cleanUpFlutterEngine(FlutterEngine engine) {
+        if (storage != null) storage.setMethodCallHandler(null);
+        super.cleanUpFlutterEngine(engine);
+    }
+}

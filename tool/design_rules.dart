@@ -240,6 +240,8 @@ class DesignRules extends GeneralizingAstVisitor<void> {
           'collection',
           'intl',
           if (test) 'flutter_test',
+          if (path == '$hostPath/integration_test/android_contracts_test.dart')
+            'integration_test',
           if (test) 'test',
         }.contains(name)) {
       fail('dependency', node, 'Unapproved UI dependency $name');
@@ -300,6 +302,23 @@ class DesignRules extends GeneralizingAstVisitor<void> {
             node.parent is PrefixedIdentifier ||
             node.parent is MethodInvocation)) {
       fail('colour', node, 'Use scheme roles instead of $name');
+    }
+    // Only the Android storage bridge owns a platform channel. A different
+    // host file, feature or a visual symbol still follows the ordinary rules.
+    if (owner == 'flutter' &&
+        (path == '$hostPath/lib/android_storage.dart' &&
+                const {
+                  'MethodChannel',
+                  'PlatformException',
+                  'WidgetsFlutterBinding',
+                }.contains(name) ||
+            path == '$hostPath/test/android_storage_test.dart' &&
+                const {
+                  'MethodChannel',
+                  'MethodCall',
+                  'PlatformException',
+                }.contains(name))) {
+      return;
     }
     if (library) {
       if (!foundation &&
