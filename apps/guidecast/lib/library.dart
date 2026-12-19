@@ -284,6 +284,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           session.vault,
           widget.now,
           authenticator: session.subtitleAuthenticator,
+          commit: widget.editor?.bindSubtitleChanges?.call(),
         ),
         widget.now,
         onCommit: session.subtitleAccountChanging,

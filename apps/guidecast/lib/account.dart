@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:account_application/account_application.dart';
 import 'package:account_data/account_data.dart';
 import 'package:account_domain/account_domain.dart';
+import 'package:account_domain/subtitles.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_dio/network_dio.dart';
 import 'package:vault_core/vault_core.dart';
@@ -73,13 +74,28 @@ final class AccountHost {
   late final XtreamAccounts _accounts;
   late final _reset = _StartupReset(this);
   late final signIn = SignIn(_accounts, reset: _reset);
-  late final editor = EditAccount(_accounts);
+  late final editor = EditAccount(
+    _accounts,
+    bindSubtitleChanges: _bindSubtitleChanges,
+  );
+  bool _closed = false;
+
+  SubtitleCommit _bindSubtitleChanges() {
+    final library = libraryId;
+    return (write) async {
+      if (_closed || !_accounts.signedIn || library != libraryId) {
+        throw EditIssue.changed;
+      }
+      await _reset.commitSubtitle(write);
+    };
+  }
 
   /// Available only after authentication or offline restoration.
   String get libraryId => (_accounts.library ?? account).id;
   OriginPolicy get activePolicy => _accounts.activePolicy;
 
   void close() {
+    _closed = true;
     _accounts.cancel();
     _vault.close();
   }
@@ -227,23 +243,51 @@ final class _StartupReset implements StartupReset {
 
   // Advance the generation before touching the vault. A failed write may
   // require another attempt but must never revive an earlier confirmation.
-  Future<void> commit(Future<void> Function() write) async {
+  Future<void> _commit(Future<void> Function() write) => _exclusive(() async {
+    _requireOwner();
+    if (_pending()) {
+      throw const ResetBlocked(ResetStage.interrupted, ResetCause.pending);
+    }
+    final next = VaultAccount.generate().id;
+    final staging = File('${host._home.path}/$next.generation');
+    staging.createSync(exclusive: true);
+    staging.writeAsStringSync(next, flush: true);
+    _requireOwner();
+    staging.renameSync(_completed.path);
+    _observed = next;
+    await write();
+  });
+
+  Future<void> commitSubtitle(Future<void> Function() write) async {
     try {
-      await _exclusive(() async {
-        _requireOwner();
-        if (_pending()) throw _busy;
-        final next = VaultAccount.generate().id;
-        final staging = File('${host._home.path}/$next.generation');
-        staging.createSync(exclusive: true);
-        staging.writeAsStringSync(next, flush: true);
-        _requireOwner();
-        staging.renameSync(_completed.path);
-        _observed = next;
-        await write();
-      });
+      await _commit(write);
     } on ResetBlocked catch (failure) {
       throw switch (failure.cause) {
-        ResetCause.changed || ResetCause.busy => EditIssue.changed,
+        ResetCause.changed => EditIssue.changed,
+        ResetCause.busy => SubtitleCause.busy,
+        ResetCause.pending || ResetCause.incomplete => SubtitleCause.cleanup,
+        ResetCause.invalid => SubtitleCause.invalid,
+        ResetCause.denied => SubtitleCause.denied,
+        ResetCause.files || ResetCause.failed => SubtitleCause.storage,
+        _ => SubtitleCause.unknown,
+      };
+    } on PathAccessException {
+      throw SubtitleCause.denied;
+    } on FileSystemException {
+      throw SubtitleCause.storage;
+    } on VaultFailure {
+      throw SubtitleCause.invalid;
+    }
+  }
+
+  Future<void> commit(Future<void> Function() write) async {
+    try {
+      await _commit(write);
+    } on ResetBlocked catch (failure) {
+      throw switch (failure.cause) {
+        ResetCause.changed ||
+        ResetCause.busy ||
+        ResetCause.pending => EditIssue.changed,
         ResetCause.invalid => EditIssue.writeInvalid,
         ResetCause.denied => EditIssue.writeDenied,
         _ => EditIssue.writeFailed,

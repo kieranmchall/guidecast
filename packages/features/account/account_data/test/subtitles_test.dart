@@ -130,6 +130,37 @@ void main() {
     },
   );
 
+  test(
+    'commit failures preserve the operation without retiring the saved grant',
+    () async {
+      await vault.replace(_valid);
+      for (final (cause, suffix) in <(Object, String)>[
+        (SubtitleCause.busy, '04'),
+        (SubtitleCause.denied, '22'),
+        (SubtitleCause.storage, '23'),
+        (SubtitleCause.invalid, '24'),
+        (SubtitleCause.cleanup, '25'),
+        (StateError('private-marker'), '99'),
+      ]) {
+        final guarded = StoredSubtitleAccount(
+          vault,
+          () => _now,
+          authenticator: auth,
+          commit: (_) async => throw cause,
+        );
+        var retired = false;
+        void retire() => retired = true;
+        await expectLater(
+          guarded.connect(_input, retire),
+          _fails('OS4$suffix'),
+        );
+        await expectLater(guarded.disconnect(retire), _fails('OS5$suffix'));
+        expect(retired, isFalse);
+        expect(await vault.read(VaultKey.openSubtitles), same(_valid));
+      }
+    },
+  );
+
   test('successful session persists independently across restart', () async {
     final provider = ProviderCredentials(
       'https://example.invalid',

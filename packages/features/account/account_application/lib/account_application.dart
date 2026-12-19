@@ -1,4 +1,5 @@
 import 'package:account_domain/account_domain.dart';
+import 'package:account_domain/subtitles.dart' show SubtitleCommit;
 
 sealed class SignInResult {
   const SignInResult();
@@ -150,7 +151,9 @@ final class SignIn {
 /// A single attempt owns its short-lived candidate and consent. Cancellation
 /// invalidates both pending verification and unanswered confirmations.
 final class EditAccount {
-  EditAccount(this._accounts);
+  EditAccount(this._accounts, {this.bindSubtitleChanges});
+  // Capture the current library once, before PIN entry or authentication.
+  final SubtitleCommit Function()? bindSubtitleChanges;
   final AccountChanges _accounts;
   Object? _attempt;
   bool _committing = false;

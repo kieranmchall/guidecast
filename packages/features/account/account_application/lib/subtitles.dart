@@ -108,8 +108,7 @@ final class ManageSubtitleAccount {
     if (issue != null) throw issue;
     try {
       if (login == null) {
-        begin();
-        await _account.disconnect();
+        await _account.disconnect(begin);
         return null;
       }
       return await _account.connect(login, begin);

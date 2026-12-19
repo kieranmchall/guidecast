@@ -37,8 +37,9 @@ It rejects a linked installation folder and checks the handle again after
 secure storage calls. The pending file becomes an opaque completion token
 in one rename. A confirmation from a previous recovery screen cannot erase
 the new account. A per-installation lock also covers ordinary sign-in,
-Settings replacement and sign-out. Each commit advances the token before
-touching the vault, so an interrupted write cannot revive a stale prompt.
+Settings replacement, sign-out and subtitle session changes. Each commit
+advances the token before touching the vault, so an interrupted write
+cannot revive a stale prompt.
 Validation and confirmation stay outside the lock. Initial setup and
 cancellation create no recovery files. A failed check leaves setup locked.
 The only additional persistent metadata is an empty lock file and a random
@@ -63,6 +64,13 @@ can be removed with **Disconnect** or replaced with **Connect OpenSubtitles**
 when available. Both operations use the same PIN check. Denied or inaccessible
 storage does not enable either action. Account replacement, sign-out and full
 reset clear the entire vault.
+
+Guidecast checks the PIN and authenticates outside the installation lock.
+Before connecting or disconnecting, it checks that the library and account
+generation are still current and that no startup reset is pending. A stale
+request leaves the saved grant untouched (AC110). An active change reports
+OS404 or OS504. Pending cleanup reports OS425 or OS525. Guidecast holds
+the lock through revocation and the vault's acknowledgement.
 
 Settings revokes saved subtitle access before changing a grant. A status
 check that finds a missing, expired or unreadable grant also retires replay

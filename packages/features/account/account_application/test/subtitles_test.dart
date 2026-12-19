@@ -28,7 +28,8 @@ final class _Account implements SubtitleAccount {
   }
 
   @override
-  Future<void> disconnect() async {
+  Future<void> disconnect([void Function()? committing]) async {
+    committing?.call();
     removals++;
     await write.future;
   }

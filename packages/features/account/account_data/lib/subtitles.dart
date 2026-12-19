@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:account_domain/account_domain.dart' show EditError;
 import 'package:account_domain/subtitles.dart';
 import 'package:network_core/network_core.dart';
 import 'package:vault_core/vault_core.dart';
@@ -194,7 +195,10 @@ final class StoredSubtitleAccount implements SubtitleAccount {
     this._vault,
     this._now, {
     SubtitleAuthenticator? authenticator,
-  }) : _authenticator = authenticator;
+    SubtitleCommit? commit,
+  }) : _authenticator = authenticator,
+       _commit = commit;
+  final SubtitleCommit? _commit;
   final CredentialVault _vault;
   final DateTime Function() _now;
   final SubtitleAuthenticator? _authenticator;
@@ -227,8 +231,35 @@ final class StoredSubtitleAccount implements SubtitleAccount {
   });
 
   @override
-  Future<void> disconnect() =>
-      _store(SubtitleStep.remove, () => _vault.delete(VaultKey.openSubtitles));
+  Future<void> disconnect([void Function()? committing]) => _mutate(
+    SubtitleStep.remove,
+    committing,
+    () => _vault.delete(VaultKey.openSubtitles),
+  );
+
+  Future<void> _mutate(
+    SubtitleStep step,
+    void Function()? committing,
+    Future<void> Function() mutation,
+  ) async {
+    Future<void> write() {
+      // Retire existing replay permissions only after acquiring ownership.
+      committing?.call();
+      return _store(step, mutation);
+    }
+
+    try {
+      await (_commit?.call(write) ?? write());
+    } on SubtitleFailure {
+      rethrow;
+    } on EditError {
+      rethrow;
+    } on SubtitleCause catch (cause) {
+      throw SubtitleFailure(step, cause);
+    } catch (_) {
+      throw SubtitleFailure(step, SubtitleCause.unknown);
+    }
+  }
 
   Future<T> _store<T>(SubtitleStep step, Future<T> Function() action) async {
     try {
@@ -281,8 +312,7 @@ final class StoredSubtitleAccount implements SubtitleAccount {
     } finally {
       if (_active == attempt) _active = null;
     }
-    committing();
-    await _store(SubtitleStep.save, () => _vault.replace(session));
+    await _mutate(SubtitleStep.save, committing, () => _vault.replace(session));
     return session.expiresAt;
   }
 

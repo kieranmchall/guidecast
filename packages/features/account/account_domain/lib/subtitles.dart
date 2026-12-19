@@ -71,12 +71,16 @@ final class SubtitleFailure implements Exception {
   String toString() => code;
 }
 
+/// One library's authority to mutate its subtitle grant. The host checks
+/// ownership before invoking the write and holds it until acknowledgement.
+typedef SubtitleCommit = Future<void> Function(Future<void> Function() write);
+
 /// Only local expiry crosses the repository boundary. No account identifier,
 /// service token or response metadata may enter the UI.
 abstract interface class SubtitleAccount {
   bool get configured;
   Future<DateTime?> expiry();
   Future<DateTime> connect(SubtitleLogin login, void Function() committing);
-  Future<void> disconnect();
+  Future<void> disconnect([void Function()? committing]);
   void cancel();
 }
