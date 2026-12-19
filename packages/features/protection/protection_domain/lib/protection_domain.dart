@@ -59,7 +59,8 @@ enum PinStep {
   attempts('AC22'),
   verify('AC23'),
   recordFailure('AC24'),
-  resetAttempts('AC25');
+  resetAttempts('AC25'),
+  relock('AC26');
 
   const PinStep(this.prefix);
   final String prefix;

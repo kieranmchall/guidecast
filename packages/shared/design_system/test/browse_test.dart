@@ -45,8 +45,11 @@ class _Posters extends _Feed implements GcPosterFeed {
   get poster => (int index, Future<void> released) async {
     if (index != 0) return null;
     loads++;
-    return base64Decode(
-      'iVBORw0KGgoAAAANSUhEUgAAABQAAAPoCAAAAAD7WoEuAAAAK0lEQVR4nO3BMQEAAADCoPVPbQsvoAAAAAAAAAAAAAAAAAAAAAAAAAAAeBhSCAABkK6C0gAAAABJRU5ErkJggg==',
+    return (
+      explainFailure: null,
+      bytes: base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAABQAAAPoCAAAAAD7WoEuAAAAK0lEQVR4nO3BMQEAAADCoPVPbQsvoAAAAAAAAAAAAAAAAAAAAAAAAAAAeBhSCAABkK6C0gAAAABJRU5ErkJggg==',
+      ),
     );
   };
 }
@@ -56,7 +59,7 @@ final class _ShelfPoster implements GcPosterLoader {
   @override
   final String? detail;
   @override
-  final Future<Uint8List?> Function(Future<void>) load;
+  final Future<GcPosterArtwork?> Function(Future<void>) load;
 }
 
 void main() {
@@ -78,7 +81,7 @@ void main() {
         await tester.pumpAndSettle();
         final size = tester.getSize(find.byType(Image));
         final caption = tester.widget<Text>(find.text('Item 0'));
-        final pending = Completer<Uint8List?>();
+        final pending = Completer<GcPosterArtwork?>();
         var cancelled = false;
         var opened = false;
         Future<void> render(
