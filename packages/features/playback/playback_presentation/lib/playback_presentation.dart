@@ -336,6 +336,20 @@ Future<void> showOnDemand(
           final kind = item.episode == null ? 'movie' : 'episode';
           final videoProblem = phase.videoProblem;
           final issue = phase.terminal ? watch.streamProblem : null;
+          // A missing Location supplied no destination. Only a fresh user
+          // choice can ask the original provider again, with access rechecked.
+          final incomplete =
+              phase == OnDemandPhase.redirectBlocked &&
+              issue?.stage == StreamStage.response &&
+              (issue?.cause == StreamCause.missingRedirect ||
+                  issue?.cause == StreamCause.emptyRedirect);
+          final resumeInterrupted =
+              issue?.operation == StreamOperation.resume &&
+              (incomplete ||
+                  phase == OnDemandPhase.failed &&
+                      (issue?.cause == StreamCause.interrupted ||
+                          issue?.cause == StreamCause.range ||
+                          issue?.cause == StreamCause.representation));
           final message = issue != null
               ? _streamMessage(issue)
               : videoProblem != null
@@ -381,7 +395,8 @@ Future<void> showOnDemand(
             announceEveryTune: false,
             terminal: phase.terminal,
             controls: (primary) => [
-              if (phase == OnDemandPhase.failed ||
+              if (incomplete ||
+                  phase == OnDemandPhase.failed ||
                   phase == OnDemandPhase.ended ||
                   videoProblem != null ||
                   problem != null)
@@ -390,7 +405,8 @@ Future<void> showOnDemand(
                   focusNode: primary,
                   onPressed: () => player.add(_Control.play),
                 ),
-              if (problem != null && problem.step != ResumeStep.restart)
+              if (resumeInterrupted ||
+                  problem != null && problem.step != ResumeStep.restart)
                 GcButton(
                   label: 'Start over',
                   onPressed: () => player.add(_Control.startOver),

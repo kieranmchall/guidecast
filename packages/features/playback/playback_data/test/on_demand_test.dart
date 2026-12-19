@@ -164,6 +164,71 @@ void main() {
     });
 
   test(
+    'a failed resume keeps the checkpoint and clears its code on a fresh tune',
+    () async {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      db.beginSection(LibraryKind.movies)
+        ..stage([ListingRow('1', 'Film')])
+        ..commit();
+      final vault = FakeVaultStore().open(VaultAccount.generate());
+      addTearDown(vault.close);
+      await vault.replace(
+        ProviderCredentials('https://example.invalid', 'synthetic', 'fixture'),
+      );
+      final driver = _DelayedSeek();
+      addTearDown(driver.dispose);
+      final finished = <bool>[];
+      const saved = Duration(seconds: 50);
+      final session = XtreamOnDemandSession(
+        driver,
+        db,
+        vault,
+        OriginPolicy(),
+        beginHistory: (_) => (
+          resume: saved,
+          tracks: (audio: null, subtitle: null),
+          rememberTracks: (_) {},
+          observe: (_, _) => fail('No confirmed position'),
+          flush: () => fail('No confirmed position'),
+          finish: finished.add,
+        ),
+      );
+      addTearDown(session.stop);
+      for (final (failure, cause, code) in [
+        (PlayerFailure.redirectBlocked, InputCause.missingRedirect, 'N6303'),
+        (PlayerFailure.transport, InputCause.representation, 'N6323'),
+        (PlayerFailure.providerLimit, InputCause.rateLimit, 'N6310'),
+        (PlayerFailure.serverRejected, InputCause.denied, 'N6311'),
+      ]) {
+        final result = session
+            .play(const OnDemandTarget('1', 'Film', format: 'mp4'), () => true)
+            .last;
+        expect(session.streamProblem, isNull);
+        await Future<void>.delayed(Duration.zero);
+        driver.tracks(true);
+        await Future<void>.delayed(Duration.zero);
+        expect(driver.seeks.last, saved);
+        driver.fail(
+          driver.tune,
+          failure,
+          inputProblem: (
+            operation: InputOperation.range,
+            stage: InputStage.response,
+            cause: cause,
+          ),
+        );
+        final event = await result;
+        expect(event.information, isNull);
+        expect(session.streamProblem?.code, code);
+        expect(driver.tune.active, isFalse);
+      }
+      expect(driver.seeks, List.filled(4, saved));
+      expect(finished, List.filled(4, false));
+    },
+  );
+
+  test(
     'resume failures preserve the checkpoint and release the tune',
     () async {
       final db = MemoryDatabase();
