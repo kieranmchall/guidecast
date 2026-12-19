@@ -65,8 +65,8 @@ class _PlaybackSettingsState extends State<PlaybackSettings> {
 
   String _guidance(IdleActivityFailure failure) => switch (failure) {
     IdleActivityFailure.linkage => 'Guidecast couldn’t load Mac sleep controls. Update Guidecast to keep the screen awake during playback.',
-    IdleActivityFailure.refused => 'Your Mac declined the request to stay awake. Switch back to Guidecast while video plays to try again.',
-    IdleActivityFailure.acquisition => 'Guidecast couldn’t keep the screen awake. Pause and resume the video to try again.',
+    IdleActivityFailure.refused => 'Your Mac declined the request to stay awake. Start playback again and keep Guidecast in focus.',
+    IdleActivityFailure.acquisition => 'Guidecast couldn’t keep the screen awake. Start playback again to retry.',
     IdleActivityFailure.release => 'Your Mac may stay awake after playback. Quit and reopen Guidecast to restore normal sleep.',
   };
 }

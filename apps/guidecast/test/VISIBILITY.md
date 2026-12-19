@@ -40,11 +40,13 @@ They do not make the runner sleep or establish physical display behaviour.
 A failed idle request leaves playback running. Open **Settings** to see
 the problem and its code under **Library and navigation**. No message
 appears over video. For `AW101` update Guidecast to restore Mac sleep
-controls. If the Mac declines the request (`AW102`), switch back to the
-playing window. For an unexpected acquisition failure (`AW100`), pause and
-resume the video. A successful request clears those notices. If a release
-fails (`AW103`), quit and reopen Guidecast. A new request cannot confirm
-release of the previous one. Report the code if the problem recurs.
+controls. If the Mac declines the request (`AW102`) or Guidecast could
+not start it (`AW100`), start playback again and keep Guidecast in focus.
+Opening Settings can stop live playback. Select the channel again or
+resume the movie or episode. On a new tune the warning clears after a
+fresh picture and a successful request. If a release fails (`AW103`),
+quit and reopen Guidecast. A new request cannot confirm release of the
+previous one. Report the code if the problem recurs.
 
 The signed-in Settings tests check each remedy, accessible code and retry
 using a synthetic player. The [desktop](goldens/desktop_playback_activity.png)

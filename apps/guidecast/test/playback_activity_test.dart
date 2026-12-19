@@ -57,6 +57,39 @@ final class _Viewing {
     ),
   );
 
+  Future<void> mount(WidgetTester tester, {required bool tv}) async {
+    final db = session.database;
+    final now = DateTime.utc(2027, 2, 5, 18);
+    for (final kind in LibraryKind.values) {
+      db.beginSection(kind)
+        ..stage([ListingRow('1', 'Local fixture', guideId: 'station')])
+        ..commit(success: now);
+    }
+    db.beginGuide(GuideSource.provider)
+      ..stage([
+        GuideStation('station'),
+        GuideInterval(
+          'station',
+          now,
+          now.add(const Duration(hours: 1)),
+          'Programme',
+        ),
+      ])
+      ..commit(now);
+    await tester.pumpWidget(
+      GcApp(
+        tv: tv,
+        home: SignedInLibrary(
+          now: () => now,
+          keepPlayingWhenHidden: true,
+          video: (_) => const GcStatus(message: 'Synthetic picture'),
+          openSession: () => session,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
   Future<int> open(MediaKind kind) => session.player.open(
     kind,
     (_) async => MediaSource(
@@ -83,36 +116,7 @@ void main() {
         focus(AppLifecycleState.resumed);
         final view = _Viewing()..failure = IdleActivityFailure.linkage;
         final session = view.session;
-        final db = session.database;
-        final now = DateTime.utc(2027, 2, 5, 18);
-        for (final kind in LibraryKind.values) {
-          db.beginSection(kind)
-            ..stage([ListingRow('1', 'Local fixture', guideId: 'station')])
-            ..commit(success: now);
-        }
-        db.beginGuide(GuideSource.provider)
-          ..stage([
-            GuideStation('station'),
-            GuideInterval(
-              'station',
-              now,
-              now.add(const Duration(hours: 1)),
-              'Programme',
-            ),
-          ])
-          ..commit(now);
-        await tester.pumpWidget(
-          GcApp(
-            tv: tv,
-            home: SignedInLibrary(
-              now: () => now,
-              keepPlayingWhenHidden: true,
-              video: (_) => const GcStatus(message: 'Synthetic picture'),
-              openSession: () => session,
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
+        await view.mount(tester, tv: tv);
         final generation = await view.open(
           tv ? MediaKind.onDemand : MediaKind.live,
         );
@@ -148,9 +152,9 @@ void main() {
         }
 
         await retry(IdleActivityFailure.refused);
-        check('AW102', 'Switch back to Guidecast');
+        check('AW102', 'Start playback again and keep Guidecast in focus');
         await retry(StateError('PRIVATE-MARKER'));
-        check('AW100', 'Pause and resume');
+        check('AW100', 'Start playback again to retry');
         await retry(null);
         expect(session.activityFailure, isNull);
         expect(notice, findsNothing);
@@ -166,6 +170,65 @@ void main() {
         await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
         await tester.pumpAndSettle();
         expect(notice, findsNothing);
+      },
+    );
+  }
+
+  for (final error in [
+    IdleActivityFailure.acquisition,
+    IdleActivityFailure.refused,
+  ]) {
+    testWidgets(
+      'Live TV ${error.code} clears after a new tune acquires the activity',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1024, 768);
+        addTearDown(tester.view.reset);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        final view = _Viewing()..failure = error;
+        await view.session.vault.replace(
+          ProviderCredentials('https://fixture.invalid', 'test', 'synthetic'),
+        );
+        await view.mount(tester, tv: false);
+        Future<void> tune() async {
+          await tester.tap(find.text('Live TV').first);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Programme').first);
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> settings() async {
+          await tester.tap(find.byTooltip('Settings'));
+          await tester.pumpAndSettle();
+        }
+
+        await tune();
+        view.frames.onFirstFrame!(1);
+        await tester.pumpAndSettle();
+        expect(view.session.activityFailure, error);
+        expect(find.textContaining(error.code), findsNothing);
+        await settings();
+        expect(view.player.commands, ['open', 'stop']);
+        expect(find.textContaining(error.code), findsOneWidget);
+        expect(find.textContaining('Start playback again'), findsOneWidget);
+
+        view.failure = null;
+        await tune();
+        expect(view.player.commands, ['open', 'stop', 'open']);
+        view.frames.onFirstFrame!(1);
+        expect(view.requests, 1);
+        expect(view.session.activityFailure, error);
+        view.frames.onFirstFrame!(2);
+        expect(view.requests, 2);
+        expect(view.session.activityFailure, isNull);
+        await settings();
+        expect(view.player.commands, ['open', 'stop', 'open', 'stop']);
+        expect(view.activity, [true, false]);
+        expect(find.textContaining(error.code), findsNothing);
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+        await tester.pumpAndSettle();
       },
     );
   }
