@@ -1,0 +1,47 @@
+part of 'catalogue_presentation.dart';
+
+/// The same bounded explanation for grid, Home and Search. The image widget
+/// can also report a decode failure without forwarding the decoder error.
+GcPosterArtwork? posterArtwork(PosterResult? result) {
+  if (result == null) return null;
+  final stage = result.stage;
+  final cause = result.failure ?? PosterCause.corrupt;
+  return (
+    bytes: result.bytes,
+    explainFailure: () {
+      final subject = stage == PosterStage.thumbnail ? 'Thumbnail' : 'Poster';
+      final reason = switch (cause) {
+        PosterCause.missing => 'is missing. Refresh the library later.',
+        PosterCause.oversized => 'is too large. Refresh the library later.',
+        PosterCause.denied =>
+          'access was refused by the image service. Try again later.',
+        PosterCause.unsafe => 'was blocked for safety. Refresh the library.',
+        PosterCause.corrupt => 'could not be decoded. Refresh the library.',
+        PosterCause.offline => 'download failed. Check your connection.',
+        PosterCause.timeout => 'download timed out. Try again later.',
+        PosterCause.interrupted => 'download stopped. Check your connection.',
+        PosterCause.tls => 'connection was insecure. Try again later.',
+        PosterCause.response => 'service was unavailable. Try again later.',
+        PosterCause.invalidResponse =>
+          'service sent an invalid response. Try again later.',
+        PosterCause.vaultInaccessible =>
+          'checks could not access secure storage. Unlock it and try again.',
+        PosterCause.vaultMissing =>
+          'unavailable. No saved account. Sign in again.',
+        PosterCause.vaultDenied =>
+          'checks were denied. Allow access to secure storage.',
+        PosterCause.vaultInvalid => 'unavailable. Saved account data is invalid. Reopen the app for recovery.',
+        PosterCause.vaultFailed =>
+          'unavailable. Secure storage failed. Try again later.',
+        PosterCause.vaultCleanupRequired =>
+          'unavailable. Reopen the app to finish account cleanup.',
+        PosterCause.empty => 'service sent no image data. Try again later.',
+        PosterCause.unknown => 'could not be loaded. Try again later.',
+      };
+      final prior = stage == PosterStage.originalAfterMissing
+          ? 'No thumbnail. '
+          : '';
+      return '$prior$subject $reason\n(${cause.code(stage)})';
+    },
+  );
+}
