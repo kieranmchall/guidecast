@@ -157,7 +157,7 @@ final class Fixtures {
       '-f',
       'lavfi',
       '-i',
-      'testsrc2=size=960x540:rate=50:duration=2',
+      'testsrc2=size=qhd:rate=50:duration=2',
       '-filter_threads',
       '1',
       '-vf',
