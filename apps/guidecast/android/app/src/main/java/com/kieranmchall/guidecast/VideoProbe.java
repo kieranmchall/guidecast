@@ -32,7 +32,6 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
     private volatile Binding current;
     private ProbeClose release;
     private long active;
-    private long rendered;
 
     VideoProbe(TextureRegistry registry, BinaryMessenger messenger) {
         channel = new MethodChannel(messenger, "guidecast.android/video-probe");
@@ -49,8 +48,6 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
                 output = new VideoOutput<>(this, state -> report(id, state));
                 output.start(() -> new FlutterVideoTexture(registry), WIDTH, HEIGHT);
                 result.success(true);
-            } else if ("rendered".equals(call.method) && id == active && current != null) {
-                result.success(rendered);
             } else if ("close".equals(call.method) && release != null && id == release.id) {
                 release.await(result::success);
                 close();
@@ -87,7 +84,9 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
                         if (current == this) submitted.run();
                     }),
                     stamp -> platform.post(() -> {
-                        if (current == this) rendered = stamp;
+                        if (current == this) {
+                            channel.invokeMethod("RENDERED", Arrays.asList(session.id, stamp));
+                        }
                     }),
                     error -> platform.post(() -> {
                         // Preserve release failures even after unbind invalidates frame callbacks.
@@ -107,7 +106,10 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
             } else {
                 decoder.close();
                 platform.post(() -> {
-                    if (current == this) close();
+                    if (current == this) {
+                        channel.invokeMethod("ENDED", active);
+                        close();
+                    }
                 });
             }
         }
@@ -122,7 +124,6 @@ final class VideoProbe implements VideoOutput.Renderer<Surface> {
             thread.start();
             worker = new Handler(thread.getLooper());
         }
-        rendered = 0;
         current = new Binding(surface, submitted);
         worker.post(current);
     }

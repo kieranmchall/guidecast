@@ -5,7 +5,7 @@ import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show MethodCall, MethodChannel;
 import 'package:flutter/widgets.dart' show AppLifecycleState, ValueKey;
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide fail;
 import 'package:guidecast/android_playback.dart';
 import 'package:network_core/network_core.dart';
 import 'package:playback_application/playback_application.dart';
@@ -13,9 +13,10 @@ import 'package:playback_data/playback_data.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_testing/player_testing.dart';
-
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
+
+part 'android_fixture_player.dart';
 
 Future<MediaSource> _movie(Tune _) async =>
     MediaSource(Uri.parse('https://example.invalid/movie'), StreamFormat.mkv);
@@ -71,13 +72,21 @@ void main() {
         );
     setUp(() {
       commands.clear();
-      var timestamp = 0;
+      Timer? frames;
+      addTearDown(() => frames?.cancel());
       messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
         commands.add(call.method);
-        if (call.method == 'close') return 'RELEASED';
-        if (call.method == 'rendered') return timestamp += 500000;
+        if (call.method == 'close') {
+          frames?.cancel();
+          return 'RELEASED';
+        }
         if (call.method == 'start') {
           await videoEvent('SUBMITTED', [call.arguments, 0, 160, 96]);
+          frames = Timer.periodic(const Duration(milliseconds: 20), (timer) {
+            unawaited(
+              videoEvent('RENDERED', [call.arguments, timer.tick * 500000]),
+            );
+          });
         }
         return true;
       });
@@ -87,6 +96,191 @@ void main() {
     });
 
     androidTextureContract();
+
+    group('Fixture player', () {
+      late _FixturePlayer fixture;
+      late AndroidPlayback player;
+      late int id;
+      late Future<String> Function() close;
+      final events = <PlayerEvent>[];
+      Future<void> render(int stamp) => videoEvent('RENDERED', [id, stamp]);
+      Future<void> submit() => videoEvent('SUBMITTED', [id, 0, 160, 96]);
+      setUp(() {
+        close = () async => 'RELEASED';
+        events.clear();
+        fixture = _FixturePlayer();
+        player = AndroidPlayback(
+          fixture,
+          onLiveInterruption: () => interruptions++,
+        );
+        addTearDown(player.dispose);
+        final subscription = player.events.listen(events.add);
+        addTearDown(subscription.cancel);
+        messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
+          commands.add(call.method);
+          if (call.method == 'close') return close();
+          id = call.arguments as int;
+          await submit();
+          return true;
+        });
+      });
+
+      testWidgets('submission, one picture and stale renders cannot open', (
+        tester,
+      ) async {
+        final rejected = expectLater(
+          player.open(MediaKind.live, _live),
+          throwsA(PlayerFailure.videoOutput),
+        );
+        await tester.pump();
+        await render(100000);
+        await render(200000);
+        await videoEvent('RENDERED', [id - 1, 600000]);
+        await tester.pump(_Probe.deadline);
+        await rejected;
+        expect(fixture.failure, _Failure.stalled);
+        expect(events.whereType<PositionChanged>(), isEmpty);
+        expect(commands, ['start', 'close']);
+        expect(releases, requests);
+      });
+
+      testWidgets('a reclaimed surface must show new progress before playing', (
+        tester,
+      ) async {
+        final opening = player.open(MediaKind.onDemand, _movie);
+        await tester.pump();
+        await render(100000);
+        await render(600000);
+        final generation = await opening;
+        await videoEvent('CLEARED', id);
+        await render(1200000);
+        await submit();
+        await render(100000);
+        await tester.pump();
+        expect(
+          events.whereType<PhaseChanged>().last.phase,
+          PlaybackPhase.buffering,
+        );
+        await render(600000);
+        await videoEvent('ENDED', id);
+        await tester.pump();
+        expect(events.map((event) => event.generation).toSet(), {generation});
+        expect(events.whereType<PhaseChanged>().map((event) => event.phase), [
+          PlaybackPhase.opening,
+          PlaybackPhase.playing,
+          PlaybackPhase.buffering,
+          PlaybackPhase.playing,
+          PlaybackPhase.ended,
+        ]);
+        expect(
+          events.whereType<PositionChanged>().map(
+            (e) => e.position.inMilliseconds,
+          ),
+          [600, 1200],
+        );
+        expect(
+          events.whereType<VideoChanged>().single.video.codec,
+          VideoEncoding.vp8,
+        );
+        expect(commands, ['start', 'close']);
+        expect(releases, requests);
+      });
+
+      testWidgets('focus denial never allocates a decoder', (tester) async {
+        grant = () async => 'DENIED';
+        await expectLater(
+          player.open(MediaKind.live, _live),
+          throwsA(PlayerFailure.focusDenied),
+        );
+        await tester.pump();
+        expect(commands, isEmpty);
+        expect(releases, requests);
+      });
+
+      testWidgets(
+        'Home cancels opening and focus loss stops an explicit retune',
+        (tester) async {
+          final cancelled = expectLater(
+            player.open(MediaKind.live, _live),
+            throwsA(PlayerFailure.cancelled),
+          );
+          await tester.pump();
+          transition(AppLifecycleState.hidden);
+          await cancelled;
+          transition(AppLifecycleState.resumed);
+          await tester.pump();
+          expect(commands, ['start', 'close']);
+          final opening = player.open(MediaKind.live, _live);
+          await tester.pump();
+          await render(100000);
+          await render(600000);
+          await opening;
+          await notify('lost', requests.last);
+          await render(1100000);
+          await tester.pump(_Probe.deadline);
+          expect(events.whereType<PositionChanged>(), hasLength(1));
+          expect(events.whereType<PlaybackFailed>(), isEmpty);
+          expect(interruptions, 1);
+          expect(commands, ['start', 'close', 'start', 'close']);
+          expect(releases, requests);
+        },
+      );
+
+      testWidgets(
+        'codec failure after opening fails the tune and releases focus',
+        (tester) async {
+          final opening = player.open(MediaKind.onDemand, _movie);
+          await tester.pump();
+          await render(100000);
+          await render(600000);
+          await opening;
+          await videoEvent('CODEC_OUTPUT', id);
+          await tester.pump(_Probe.deadline);
+          expect(
+            events.whereType<PlaybackFailed>().single.failure,
+            PlayerFailure.decode,
+          );
+          expect(fixture.failure, _Failure.output);
+          expect(commands, ['start', 'close']);
+          expect(releases, requests);
+        },
+      );
+
+      for (final result in ['RELEASED', 'CODEC_RELEASE']) {
+        testWidgets('replacement waits for native close with $result', (
+          tester,
+        ) async {
+          final barrier = Completer<String>();
+          close = () => barrier.future;
+          final cancelled = expectLater(
+            player.open(MediaKind.live, _live),
+            throwsA(PlayerFailure.cancelled),
+          );
+          await tester.pump();
+          final old = id;
+          final next = player.open(MediaKind.live, _live);
+          await cancelled;
+          await tester.pump();
+          expect(commands, ['start', 'close']);
+          barrier.complete(result);
+          if (result == 'RELEASED') {
+            await tester.pump();
+            await videoEvent('CODEC_OUTPUT', old);
+            await render(100000);
+            await render(600000);
+            await next;
+            player.stop();
+            expect(commands, ['start', 'close', 'start', 'close']);
+          } else {
+            await expectLater(next, throwsA(PlayerFailure.videoOutput));
+            expect(fixture.failure, _Failure.release);
+            expect(commands, ['start', 'close']);
+          }
+          await tester.pump();
+          expect(releases, requests);
+        });
+      }
+    });
 
     test('surface loss clears late subscribers until a fresh frame', () async {
       final probe = _Probe();
@@ -143,23 +337,6 @@ void main() {
         await expectLater(probe.start(), throwsA(error.value));
       });
     }
-
-    test(
-      'a single submitted frame cannot establish surface progress',
-      () async {
-        final probe = _Probe(budget: const Duration(milliseconds: 80));
-        addTearDown(probe.close);
-        await probe.start();
-        messenger.setMockMethodCallHandler(_Probe.channel, (call) async {
-          if (call.method == 'close') return 'RELEASED';
-          if (call.method == 'rendered') return 100000;
-          return true;
-        });
-        await expectLater(probe.advance(), throwsA(_Failure.stalled));
-        await videoEvent('CODEC_OUTPUT', probe.id);
-        await expectLater(probe.advance(), throwsA(_Failure.output));
-      },
-    );
 
     test('close awaits the codec release and rejects stale events', () async {
       final probe = _Probe();
@@ -526,15 +703,26 @@ enum _Failure {
 final class _Probe {
   static const channel = MethodChannel('guidecast.android/video-probe');
   static const deadline = Duration(seconds: 3);
-  _Probe({this.budget = deadline});
+  _Probe({
+    this.budget = deadline,
+    this.output,
+    this.onRendered,
+    this.onCleared,
+    this.onFailure,
+    this.onEnd,
+  });
+  final AndroidVideoFeed? output;
+  final void Function(int)? onRendered;
+  final void Function()? onCleared, onEnd;
+  final void Function(_Failure)? onFailure;
+
   final Duration budget;
   static int _sequence = 0;
   final id = ++_sequence;
-  final feed = AndroidVideoFeed();
+  late final feed = output ?? AndroidVideoFeed();
   final _ready = Completer<_Failure?>();
   bool _closed = false;
-  _Failure? _failure;
-  int _last = 0;
+  bool _submitted = false;
 
   Future<void> start() async {
     channel.setMethodCallHandler((call) async {
@@ -545,11 +733,19 @@ final class _Probe {
         [int owner, int texture, int width, int height],
       )) {
         if (owner != id) return;
+        _submitted = true;
         feed.submitted(textureId: texture, columns: width, rows: height);
         if (!_ready.isCompleted) _ready.complete(null);
+      } else if ((call.method, data) case (
+        'RENDERED',
+        [int owner, int stamp],
+      )) {
+        if (owner == id && _submitted) onRendered?.call(stamp);
       } else if (data == id) {
+        _submitted = false;
         feed.clear();
-        if (call.method == 'CLEARED') return;
+        if (call.method == 'CLEARED') return onCleared?.call();
+        if (call.method == 'ENDED') return onEnd?.call();
         final failure = switch (call.method) {
           'ALLOCATION_FAILED' => _Failure.allocation,
           'SURFACE_INVALID' => _Failure.invalid,
@@ -562,7 +758,7 @@ final class _Probe {
           'CODEC_RELEASE' => _Failure.release,
           _ => _Failure.unknown,
         };
-        _failure = failure;
+        onFailure?.call(failure);
         if (!_ready.isCompleted) _ready.complete(failure);
       }
     });
@@ -572,34 +768,6 @@ final class _Probe {
       onTimeout: () => _Failure.timeout,
     );
     if (failure != null) throw failure;
-  }
-
-  // Require a new rendered timestamp from each surface view. The two
-  // synthetic pictures alternate every five 100 ms frames.
-  Future<int> advance() async {
-    final timer = Stopwatch()..start();
-    int? initial;
-    while (timer.elapsed < budget) {
-      if (_failure case final failure?) throw failure;
-      final int? stamp;
-      try {
-        stamp = await channel.invokeMethod<int>('rendered', id).timeout(budget);
-      } on TimeoutException {
-        throw _Failure.timeout;
-      } catch (_) {
-        throw _failure ?? _Failure.channel;
-      }
-      if (stamp == null || stamp < _last) throw _Failure.stalled;
-      if (stamp > 0) {
-        final picture = ((stamp - 1) ~/ 500000).isEven;
-        initial ??= stamp;
-        if (stamp > _last && picture != ((initial - 1) ~/ 500000).isEven) {
-          return _last = stamp;
-        }
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
-    throw _Failure.stalled;
   }
 
   Future<Object?> _command(String command) async {
@@ -617,7 +785,12 @@ final class _Probe {
 
   Future<void> _finish() async {
     _closed = true;
-    feed.close();
+    if (!_ready.isCompleted) _ready.complete(_Failure.detached);
+    if (output == null) {
+      feed.close();
+    } else {
+      feed.clear();
+    }
     try {
       final reply = await _command('close');
       if (reply != 'RELEASED') {
@@ -637,42 +810,93 @@ final class _Probe {
 /// Shared by the CI widget test with a simulated channel and the native
 /// Android integration target with the host's actual SurfaceProducer.
 void androidTextureContract() {
-  testWidgets('TV preview and full screen reuse a progressing video texture', (
+  testWidgets('TV preview and full screen reuse one progressing tune', (
     tester,
   ) async {
-    final probe = _Probe();
-    addTearDown(() async {
-      if (!probe._closed) await probe.close();
-    });
-    final original = await tester.runAsync(() async {
-      await probe.start();
-      return probe.feed.frames.first.timeout(_Probe.deadline);
-    });
-    expect(original?.columns, 160);
-    expect(original?.rows, 96);
-    expect(original?.textureId, isNonNegative);
+    final fixture = _FixturePlayer();
+    final player = AndroidPlayback(fixture, onLiveInterruption: () {});
+    addTearDown(player.dispose);
     var images = 0;
+    final events = <PlayerEvent>[];
+    final subscription = player.events.listen(events.add);
+    addTearDown(subscription.cancel);
+    final textures = <(int?, int?, int?)?>[];
+    final frames = fixture.feed.frames.listen((frame) {
+      textures.add(
+        frame == null ? null : (frame.textureId, frame.columns, frame.rows),
+      );
+    });
+    addTearDown(frames.cancel);
+    int? generation;
+    PlayerFailure? openingFailure;
     for (final full in [false, true, false]) {
       await tester.pumpWidget(
         GcApp(
           tv: true,
           home: GcVideoSlot(
             key: ValueKey(full),
-            surface: (_) =>
-                GcVideoPicture(feed: probe.feed, onFirstImage: () => images++),
+            surface: (_) => GcVideoPicture(
+              feed: fixture.feed,
+              onFirstImage: () => images++,
+            ),
             label: 'Preview',
             onPressed: () {},
             fullScreen: full,
           ),
         ),
       );
-      await tester.pump();
-      expect(await tester.runAsync(probe.advance), isPositive);
+      if (generation == null) {
+        unawaited(
+          player
+              .open(MediaKind.onDemand, _movie)
+              .then<void>(
+                (id) => generation = id,
+                onError: (Object error) {
+                  openingFailure = error is PlayerFailure
+                      ? error
+                      : PlayerFailure.videoOutput;
+                },
+              ),
+        );
+      }
+      var cursor = events.length;
+      // Pump while waiting so the texture can be consumed on the native
+      // target. The widget test uses the same deadline on its fake clock.
+      final pictures = <bool>{};
+      for (var tick = 0; tick < 120 && pictures.length < 2; tick++) {
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(openingFailure, isNull, reason: fixture.failure?.name);
+        while (cursor < events.length) {
+          final event = events[cursor++];
+          expect(
+            event,
+            isNot(isA<PlaybackFailed>()),
+            reason: fixture.failure?.name,
+          );
+          if (event case PositionChanged(:final position)) {
+            pictures.add(_picture(position.inMicroseconds));
+          }
+        }
+      }
+      expect(pictures.length, 2, reason: fixture.failure?.name);
+      expect(generation, isNotNull);
+      expect(events.map((event) => event.generation).toSet(), {generation});
+      expect(textures.single?.$1, isNonNegative);
+      expect(textures.single?.$2, 160);
+      expect(textures.single?.$3, 96);
     }
     expect(images, 3);
     await tester.pumpWidget(
       GcApp(tv: true, home: GcVideoPicture.placeholder('Done')),
     );
-    await tester.runAsync(probe.close);
+    player.stop();
+    await tester.pump();
+    expect(await fixture.released, isNull);
+    expect(textures.last, isNull);
+    expect(events.whereType<PhaseChanged>().map((event) => event.phase), [
+      PlaybackPhase.opening,
+      PlaybackPhase.playing,
+      PlaybackPhase.stopped,
+    ]);
   });
 }

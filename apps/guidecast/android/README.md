@@ -92,18 +92,28 @@ exceptional cleanup. The Flutter tests simulate the platform messages.
 Only a debuggable host registers the video probe. It accepts a numeric request
 ID and decodes two generated 160 × 96 VP8 keyframes through Android MediaCodec.
 The synthetic pictures alternate every five frames at ten frames per second.
-The probe takes no audio focus and accepts no external bytes, files or URLs.
+The probe accepts no external bytes, files or URLs. The integration test
+drives it through the same Android playback and media focus guard as the
+app. Run it on an idle test target, since the guard requests audio focus
+even though the fixture is silent.
 It stops on close, backgrounding or after 120 ticks per binding. A single
 codec thread serialises release and rebind without waiting on the UI thread.
 The close reply waits for queued codec releases, including those from earlier
 bindings. Release failure, engine detachment and a two-second release timeout
 are separate outcomes. None is a successful teardown.
 
-The integration target waits for submission, then checks that the decoder's
-frame-rendered timestamps advance into a different picture at each step from
-preview to full screen and back. These callbacks measure delivery to the
-output surface. They cannot verify the composited picture, GPU acceleration,
-audio sync, sustained performance or fallback. The JVM and Flutter tests use
+The test-only player opens after two distinct synthetic pictures reach
+the surface. It checks rendered timestamps, one tune and one texture at
+each step from preview to full screen and back. Losing the surface puts
+the player into buffering until a fresh binding makes progress. Stalls
+fail the tune. A replacement waits for successful native release.
+Flutter tests cover Home while opening, focus loss and denial, stale
+callbacks, failure after startup and replacement during release.
+
+Android sends rendered timestamps to the player as they arrive. These
+callbacks measure delivery to the output surface. They cannot verify
+the composited picture, GPU acceleration, audio sync, sustained performance
+or fallback. The JVM and Flutter tests use
 simulated codec events and platform messages. The normal setup player still
 refuses playback before requesting any provider media.
 
