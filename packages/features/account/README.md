@@ -31,7 +31,12 @@ hide its random identifier. After confirmation, Guidecast marks sign-out
 pending for the installation, removes generated library files and SQLite
 sidecars in its private folder, clears the vault and verifies that the
 login, guide and PIN are absent. It preserves the installation handle.
-It never recurses into other folders. A failed check leaves setup locked.
+It rejects a linked installation folder and checks the handle again after
+secure storage calls. The pending file becomes an opaque completion token
+in one rename. A confirmation from a previous recovery screen cannot erase
+the new account. A per-installation lock prevents overlapping vault clears.
+It never recurses into other folders. A failed check
+leaves setup locked.
 
 After interruption, **Resume sign-out** asks for confirmation again.
 Codes beginning with `SR` identify the stage and cause. The first digit
@@ -39,7 +44,7 @@ indicates interruption (0), inspection (1), marking (2), local files (3),
 vault clear (4), verification (5), completion (6) or unknown (9). The
 remaining digits distinguish pending (0), denial (1), unavailable storage
 (2), invalid data (3), missing data (4), failed storage (5), closed
-storage (6), incomplete cleanup (7), filesystem error (8), unknown (9) or a stale request (10).
+storage (6), incomplete cleanup (7), filesystem error (8), unknown (9), a stale request (10) or a reset in progress (11).
 
 ## Verification
 

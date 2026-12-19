@@ -55,7 +55,8 @@ enum ResetCause {
   incomplete('7'),
   files('8'),
   unknown('9'),
-  changed('10');
+  changed('10'),
+  busy('11');
 
   const ResetCause(this.digit);
   final String digit;

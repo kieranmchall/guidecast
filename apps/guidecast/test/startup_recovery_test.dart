@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -19,12 +20,13 @@ import 'package:vault_testing/vault_testing.dart';
 
 import 'home_fixture.dart' show loadHomeFonts;
 
-final class _Uncleared implements CredentialVault {
-  _Uncleared(this.inner);
+final class _InterceptClear implements CredentialVault {
+  _InterceptClear(this.inner, this.onClear);
   final CredentialVault inner;
+  final Future<void> Function(CredentialVault) onClear;
 
   @override
-  Future<void> clear() async {}
+  Future<void> clear() => onClear(inner);
   @override
   Future<T> read<T extends VaultSecret>(VaultKey<T> key) => inner.read(key);
   @override
@@ -41,11 +43,12 @@ void main() {
   late Directory home;
   late FakeVaultStore store;
   late int requests;
-  AccountHost open({bool ignoreClear = false}) {
+  AccountHost open({Future<void> Function(CredentialVault)? onClear}) {
     final host = AccountHost(
       home,
-      openVault: (id) =>
-          ignoreClear ? _Uncleared(store.open(id)) : store.open(id),
+      openVault: (id) => onClear == null
+          ? store.open(id)
+          : _InterceptClear(store.open(id), onClear),
       connect: (policy) => ScopedNetworkClient(
         FakeNetworkTransport((_, _) {
           requests++;
@@ -140,7 +143,7 @@ void main() {
   test(
     'an acknowledged but incomplete clear blocks setup after restart',
     () async {
-      final host = open(ignoreClear: true);
+      final host = open(onClear: (_) async {});
       final vault = store.open(host.account);
       addTearDown(vault.close);
       await vault.replace(GuideAddress('https://example.invalid/guide'));
@@ -188,6 +191,208 @@ void main() {
       expect(requests, 0);
     },
   );
+
+  test('a second host cannot erase a fresh account after another host completes reset', () async {
+    final stale = open(), owner = open();
+    final vault = store.open(owner.account);
+    addTearDown(vault.close);
+    await vault.replace(
+      ProviderCredentials('https://example.invalid', 'old', 'test-only'),
+    );
+    store.failure = VaultFailure.failed;
+    expect(await stale.signIn.restore(), isA<SignInFailed>());
+    expect(await owner.signIn.restore(), isA<SignInFailed>());
+    store.failure = null;
+    expect(await owner.signIn.eraseAfterConfirmation(), isA<NeedsSetup>());
+    expect(
+      await owner.signIn(
+        const Login('https://example.invalid', 'new-viewer', 'test-only'),
+      ),
+      isA<SignedIn>(),
+    );
+    final keep = File('${home.path}/${owner.libraryId}.sqlite')
+      ..writeAsStringSync('replacement');
+    expect(
+      (await stale.signIn.eraseAfterConfirmation() as ResetBlocked).code,
+      'SR110',
+    );
+    expect(keep.readAsStringSync(), 'replacement');
+    expect(
+      (await vault.read(VaultKey.login)).library?.id == owner.libraryId,
+      isTrue,
+    );
+    final reopened = open();
+    expect(await reopened.signIn.restore(), isA<SignedIn>());
+    expect(reopened.libraryId == owner.libraryId, isTrue);
+    expect(requests, 1);
+  });
+
+  test(
+    'simultaneous confirmations cannot race an outstanding vault clear',
+    () async {
+      final started = Completer<void>(), finish = Completer<void>();
+      var clears = 0;
+      final first = open(
+        onClear: (vault) async {
+          clears++;
+          started.complete();
+          await finish.future;
+          await vault.clear();
+        },
+      );
+      final second = open(
+        onClear: (vault) async {
+          clears++;
+          await vault.clear();
+        },
+      );
+      store.failure = VaultFailure.failed;
+      expect(await first.signIn.restore(), isA<SignInFailed>());
+      expect(await second.signIn.restore(), isA<SignInFailed>());
+      store.failure = null;
+      final clearing = first.signIn.eraseAfterConfirmation();
+      await started.future;
+      try {
+        expect(
+          (await second.signIn.eraseAfterConfirmation() as ResetBlocked).code,
+          'SR111',
+        );
+        expect(
+          await second.signIn(
+            const Login('example.invalid', 'other', 'test-only'),
+          ),
+          isA<ResetBlocked>(),
+        );
+        expect(clears, 1);
+        expect(requests, 0);
+      } finally {
+        finish.complete();
+      }
+      expect(await clearing, isA<NeedsSetup>());
+      expect(
+        (await second.signIn.eraseAfterConfirmation() as ResetBlocked).code,
+        'SR110',
+      );
+      expect(clears, 1);
+    },
+  );
+
+  if (!Platform.isWindows) {
+    for (final during in [false, true]) {
+      test(
+        'refuse a linked root ${during ? "during clear" : "before deletion"}',
+        () async {
+          final target = Directory.systemTemp.createTempSync('linked-test-');
+          final original = Directory('${home.path}-original');
+          final link = Link(home.path);
+          addTearDown(() {
+            if (link.existsSync()) link.deleteSync();
+            if (original.existsSync()) original.renameSync(home.path);
+            target.deleteSync(recursive: true);
+          });
+          void swap() {
+            home.renameSync(original.path);
+            link.createSync(target.path);
+          }
+
+          final host = open(
+            onClear: (vault) async {
+              await vault.clear();
+              if (during) swap();
+            },
+          );
+          final id = host.account.id;
+          File('${target.path}/account.id').writeAsStringSync(id);
+          final protected = File('${target.path}/$id.sqlite')
+            ..writeAsStringSync('untouched');
+          final marker = File('${target.path}/$id.signout.pending');
+          if (during) marker.writeAsStringSync('original');
+          store.failure = VaultFailure.failed;
+          expect(await host.signIn.restore(), isA<SignInFailed>());
+          store.failure = null;
+          if (!during) swap();
+          expect(
+            (await host.signIn.eraseAfterConfirmation() as ResetBlocked).code,
+            during ? 'SR53' : 'SR13',
+          );
+          expect(
+            () =>
+                AccountHost(Directory('${home.path}/'), openVault: store.open),
+            throwsA(VaultFailure.invalid),
+          );
+          expect(protected.readAsStringSync(), 'untouched');
+          expect(marker.existsSync(), during);
+          if (during) {
+            expect(marker.readAsStringSync(), 'original');
+            expect(
+              File('${original.path}/$id.signout.pending').existsSync(),
+              isTrue,
+            );
+          }
+          expect(requests, 0);
+        },
+      );
+    }
+  }
+
+  test(
+    'a handle changed during clear leaves the pending marker intact',
+    () async {
+      final host = open(
+        onClear: (vault) async {
+          await vault.clear();
+          File('${home.path}/account.id')
+              .writeAsStringSync(VaultAccount.generate().id);
+        },
+      );
+      store.failure = VaultFailure.failed;
+      expect(await host.signIn.restore(), isA<SignInFailed>());
+      store.failure = null;
+      expect(
+        (await host.signIn.eraseAfterConfirmation() as ResetBlocked).code,
+        'SR53',
+      );
+      expect((await open().signIn.restore() as ResetBlocked).code, 'SR13');
+      expect(requests, 0);
+    },
+  );
+
+  for (final (cause, code, guidance) in [
+    (VaultFailure.denied, 'SR51', 'Allow storage access'),
+    (VaultFailure.inaccessible, 'SR52', 'Unlock secure storage'),
+    (VaultFailure.closed, 'SR56', 'Reopen Guidecast'),
+    (StateError('private-marker'), 'SR49', 'request help'),
+  ]) {
+    testWidgets('secure cleanup retains redacted stage and cause $code', (
+      tester,
+    ) async {
+      final host = open(
+        onClear: (vault) async {
+          if (cause is! VaultFailure) throw cause;
+          await vault.clear();
+          store.failure = cause;
+        },
+      );
+      store.failure = VaultFailure.failed;
+      await tester.pumpWidget(
+        GcApp(
+          home: GuidecastRoot(signIn: host.signIn, onClose: host.close),
+        ),
+      );
+      await tester.pumpAndSettle();
+      store.failure = null;
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Erase and sign out'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('($code)'), findsOneWidget);
+      expect(find.textContaining(guidance), findsOneWidget);
+      expect(find.textContaining('private-marker'), findsNothing);
+      expect(find.byType(GcPasswordField), findsNothing);
+      expect(find.text('Resume sign-out'), findsOneWidget);
+      expect(requests, 0);
+    });
+  }
 
   for (final tv in [false, true]) {
     final platform = tv ? 'tv' : 'desktop';
@@ -303,6 +508,10 @@ void main() {
         expect(find.textContaining('SI105'), findsOneWidget);
         expect(file.readAsBytesSync(), original);
         expect(install.existsSync(), isTrue);
+        expect(
+          home.listSync().any((entry) => entry.path.contains('.signout.')),
+          isFalse,
+        );
         store.failure = null;
         expect((await vault.read(VaultKey.login)).library?.id == id.id, isTrue);
         await vault.read(VaultKey.verifier);

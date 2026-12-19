@@ -188,6 +188,8 @@ class _SignInPageState extends State<SignInPage> {
       ResetStage.unknown => 'Guidecast could not complete sign-out.',
     };
     final guidance = switch (failure.cause) {
+      ResetCause.busy =>
+        'Sign-out is already in progress. Wait for it to finish and try again.',
       ResetCause.changed =>
         'The account changed. Reopen Guidecast before trying again.',
       ResetCause.pending => 'Resume sign-out to finish the reset.',
