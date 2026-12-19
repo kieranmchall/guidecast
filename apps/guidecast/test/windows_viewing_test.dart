@@ -2,13 +2,18 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:database_core/database_core.dart';
+import 'package:database_sqlite/database_sqlite.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart' show FocusManager, Offset, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:library_domain/search.dart';
+import 'package:library_presentation/search.dart';
 import 'package:network_core/network_core.dart';
 import 'package:network_testing/network_testing.dart';
+import 'package:protection_presentation/protection_presentation.dart'
+    show ProtectionGate;
 
 import 'home_fixture.dart';
 
@@ -35,6 +40,79 @@ void main() {
       (platform) => platform.name == 'windows',
     ),
   );
+  for (final reset in [false, true]) {
+    final action = reset ? 'reset' : 'disposal';
+    testWidgets(
+      'Windows library $action drains the active search before close',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1280, 720);
+        addTearDown(tester.view.reset);
+        final root = Directory.systemTemp.createTempSync('library_search_');
+        addTearDown(() => root.deleteSync(recursive: true));
+        final path = '${root.path}/library.sqlite';
+        final reads = <SearchSnapshotTiming>[];
+        final db = openLocalDatabase(path, onSearchTiming: reads.add);
+        addTearDown(db.close);
+        for (final kind in LibraryKind.values) {
+          db.beginSection(kind)
+            ..stage([ListingRow('1', 'Coast')])
+            ..commit(success: homeDate);
+        }
+        final network = FakeNetworkTransport(
+          (_, _) => throw NetworkFailure.offline,
+        );
+        await mountHome(tester, false, db, network);
+        await tester.tap(find.text('Search').hitTestable().first);
+        await tester.pumpAndSettle();
+        final search = tester
+            .widget<LibrarySearch>(find.byType(LibrarySearch))
+            .source;
+        final hit = (
+          kind: SearchKind.movie,
+          id: '1',
+          title: 'Coast',
+          channel: null,
+          start: null,
+          slot: null,
+        );
+        expect(search.allows(hit), isTrue);
+        // The first page runs in a real SQLite isolate. Pump only Flutter
+        // microtasks until the host has retired its source and unmounted.
+        final queued = expectLater(
+          search.read(SearchQuery('coast')).single,
+          throwsA(SearchFailure.closed),
+        );
+        if (reset) {
+          tester.widget<ProtectionGate>(find.byType(ProtectionGate)).reset();
+          expect(search.allows(hit), isFalse);
+        }
+        await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+        expect(reads, isEmpty);
+        expect(search.allows(hit), isFalse);
+        expect(db.resetPending, reset);
+        expect(db.count(LibraryKind.movies), 1);
+        for (var i = 0; i < 200 && reads.isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(reads, hasLength(1));
+        await queued;
+        expect(() => db.resetPending, throwsA(DatabaseFailure.closed));
+        expect(network.requests, 0);
+        expect(File('$path-wal').existsSync(), isFalse);
+        expect(File('$path-shm').existsSync(), isFalse);
+        final renamed = File(path).renameSync('${root.path}/reopened.sqlite');
+        final reopened = openLocalDatabase(renamed.path);
+        addTearDown(reopened.close);
+        expect(reopened.resetPending, isFalse);
+        expect(reopened.count(LibraryKind.movies), reset ? isNull : 1);
+      },
+      variant: windows,
+    );
+  }
   for (final percent in [100, 150]) {
     for (final kind in LibraryKind.values) {
       testWidgets('Windows ${kind.name} pointer and keyboard at $percent%', (

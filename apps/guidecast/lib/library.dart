@@ -165,7 +165,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   late Map<Shelf, OrganiseGroups> _groups;
   late ManageFavourites _favourites;
   late ManageHistory _history;
-  late StoredSearch _search;
+  StoredSearch? _search;
   late XtreamCatalogue _catalogue;
   late ObserveHome _home;
   late ProviderGuide _providerGuide;
@@ -397,13 +397,13 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       catalogue.add(OpenLibrary());
     } catch (error) {
       _openFailure = libraryOpenIssue(error).code;
-      _shutdown();
+      _closeSession();
+      _search = null;
       _bloc = null;
       _protection = null;
       _guide = null;
       _extra = null;
       _draining = null;
-      _session?.close();
       _session = null;
     }
   }
@@ -524,6 +524,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   void _shutdown() {
     if (_draining != null) return;
+    final search = _search?.retire();
     final pin = _protection;
     try {
       pin?.policy.close();
@@ -540,6 +541,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     _watch?.stop();
     _bloc?.close();
     _draining = Future.wait<void>([
+      if (search != null) search,
       if (_extra?.pending case final pending?) pending,
       if (pin?.policy.pending case final pending?) pending.then<void>((_) {}),
     ]).then((_) {});
@@ -576,24 +578,25 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     }
   }
 
+  void _closeSession() {
+    _shutdown();
+    final session = _session;
+    if (session == null) return;
+    // A failed reset marker can end the reset job before the last search
+    // or vault write finishes. Keep both stores open until all work settles.
+    Future.wait<void>([
+      if (_draining case final drain?) drain,
+      if (_resetJob case final reset?) reset,
+    ]).then<void>(
+      (_) => session.close(),
+      onError: (Object _) => session.close(),
+    );
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _shutdown();
-    // A native vault write may complete after cancellation. Keep both
-    // stores open until the repository finishes or restores the old URL.
-    final session = _session;
-    final pending = _resetJob ?? _draining;
-    if (_resetJob == null &&
-        _extra?.pending == null &&
-        _protection?.policy.pending == null) {
-      session?.close();
-    } else {
-      pending?.then<void>(
-        (_) => session?.close(),
-        onError: (Object _) => session?.close(),
-      );
-    }
+    _closeSession();
     super.dispose();
   }
 
@@ -678,6 +681,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
         openHome: () => setState(() => _firstDownload = false),
       );
     }
+    final search = _search!;
     final protection = _protection!;
     GroupId key(Shelf shelf, String id) =>
         (family: Family.values.byName(shelf.name), id: id);
@@ -900,7 +904,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     }) => openLocalResult(
       context,
       hit,
-      source: _search,
+      source: search,
       fromHome: fromHome,
       resumeEpisode: resumeEpisode,
       current: current,
@@ -991,7 +995,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           ),
         ),
         search: (field, back) => LibrarySearch(
-          source: _search,
+          source: search,
           loadPoster: loadPoster,
           field: field,
           back: back,
