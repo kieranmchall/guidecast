@@ -139,6 +139,32 @@ void main() {
       expect(open().subtitleChoices.archiveSample(), link);
     });
 
+    test(
+      'an earlier empty host cannot save Off or revoke after clean takeover',
+      () {
+        final empty = open();
+        expect(beginSubtitleArchiveSession(empty, hasArchive: false), isNull);
+        final owner = seed();
+        final guard = beginSubtitleArchiveSession(owner, hasArchive: true)!;
+        void refused() {
+          expect(
+            () => empty.subtitleChoices.save(key, const SubtitleChoice.off()),
+            throwsA(DatabaseFailure.busy),
+          );
+          expect(
+            empty.subtitleChoices.revokeArchive,
+            throwsA(DatabaseFailure.busy),
+          );
+        }
+
+        refused();
+        guard.finish();
+        owner.close();
+        refused();
+        expect(open().subtitleChoices.read(key)?.binding, link);
+      },
+    );
+
     test('overlap cannot release or republish under a later owner', () {
       final first = seed();
       final old = beginSubtitleArchiveSession(first, hasArchive: true)!;
@@ -185,7 +211,8 @@ void main() {
         final marker = raw
             .select('SELECT * FROM subtitle_archive_session')
             .single;
-        expect(marker.keys, ['singleton', 'owner']);
+        expect(marker.keys, ['singleton', 'owner', 'pending']);
+        expect(marker['pending'], 1);
         expect(marker['owner'], matches(RegExp(r'^[a-f0-9]{32}$')));
         raw.execute("""CREATE TRIGGER refuse_archive_delete BEFORE DELETE ON subtitle_archive
         BEGIN SELECT RAISE(ABORT, 'private-marker'); END""");
@@ -220,7 +247,12 @@ void main() {
         expect(retry.subtitleChoices.read(key)?.binding, isNull);
         expect(retry.subtitleChoices.read(key)?.digest, choice.digest);
         guard.finish();
-        expect(raw.select('SELECT * FROM subtitle_archive_session'), isEmpty);
+        expect(
+          raw
+              .select('SELECT pending FROM subtitle_archive_session')
+              .single['pending'],
+          0,
+        );
       },
     );
   });

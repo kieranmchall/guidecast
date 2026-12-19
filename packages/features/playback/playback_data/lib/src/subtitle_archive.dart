@@ -180,6 +180,13 @@ extension _Archive on SessionSubtitleDirectory {
     }
   }
 
+  void _checkBinding(SubtitleKey key, String digest, SubtitleBinding link) {
+    final stored = _session._db.subtitleChoices.read(key);
+    if (stored?.binding != link || stored?.digest != digest) {
+      throw SubtitleSearchProblem.fileStale;
+    }
+  }
+
   Future<_ReplayFile> _restoreArchive(
     SubtitleKey key,
     String digest,
@@ -208,10 +215,7 @@ extension _Archive on SessionSubtitleDirectory {
       throw SubtitleSearchProblem.sessionChanged;
     }
     current();
-    final stored = _session._db.subtitleChoices.read(key);
-    if (stored?.binding != link || stored?.digest != digest) {
-      throw SubtitleSearchProblem.fileStale;
-    }
+    _checkBinding(key, digest, link);
     final List<int>? bytes;
     try {
       bytes = _archive!.read(_slot(key, digest, link));
@@ -227,6 +231,7 @@ extension _Archive on SessionSubtitleDirectory {
     current();
     // Expiry during the secure read must revoke access even if parsing fails.
     checkExpiry();
+    _checkBinding(key, digest, link);
     // A valid binding may predate the checks on service replies.
     final document = _serviceDocument(
       bytes,

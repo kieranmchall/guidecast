@@ -1044,6 +1044,7 @@ void main() {
       Future<void> reopen({
         VaultAccount? owner,
         bool staleDigest = false,
+        bool revokeOnDigest = false,
         bool supplyArchive = true,
         void Function()? clearInactiveArchive,
         bool reuse = true,
@@ -1053,8 +1054,10 @@ void main() {
         await start(
           enabled: false,
           reader: reader,
-          fileDigest: (file) =>
-              staleDigest ? digest : sha256.convert(file.bytes).toString(),
+          fileDigest: (file) {
+            if (revokeOnDigest) db.subtitleChoices.revokeArchive();
+            return staleDigest ? digest : sha256.convert(file.bytes).toString();
+          },
         );
         connect(
           archive: supplyArchive ? archive : null,
@@ -1452,6 +1455,35 @@ void main() {
         expect(selected(), 'Subtitle 1');
         expect(archive.reads, 0);
       });
+
+      test(
+        'revocation during native identification prevents attachment',
+        () async {
+          await reopen(revokeOnDigest: true);
+          expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileStale);
+          expect(selected(), 'Subtitle 1');
+          expect(events.last.phase, OnDemandPhase.playing);
+          expect(transfers, 1);
+        },
+      );
+
+      test(
+        'revocation during the second vault read prevents attachment',
+        () async {
+          final gate = Completer<void>();
+          archive.onRead = () => reader.next = gate;
+          await reopen();
+          expect(archive.reads, 1);
+          expect(reader.next, isNull);
+          db.subtitleChoices.revokeArchive();
+          gate.complete();
+          await settle();
+          expect(info().savedSubtitleProblem, SubtitleSearchProblem.fileStale);
+          expect(selected(), 'Subtitle 1');
+          expect(events.last.phase, OnDemandPhase.playing);
+          expect(transfers, 1);
+        },
+      );
 
       for (final (name, content) in [
         ('valid', bytes('First')),

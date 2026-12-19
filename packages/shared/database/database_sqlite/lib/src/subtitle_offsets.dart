@@ -40,6 +40,14 @@ void _migrateOffsets(Database db) {
   db.execute('''CREATE TABLE IF NOT EXISTS subtitle_archive_session(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     owner TEXT NOT NULL CHECK(length(owner)=32))''');
+  if (!db
+      .select('PRAGMA table_info(subtitle_archive_session)')
+      .any((column) => column['name'] == 'pending')) {
+    // Previous one-row markers always represented an unclean owner.
+    db.execute(
+      'ALTER TABLE subtitle_archive_session ADD COLUMN pending INTEGER NOT NULL DEFAULT 1 CHECK(pending IN (0,1))',
+    );
+  }
   db.prepare(_claimArchive).close();
 }
 
@@ -102,14 +110,21 @@ const _bindChoice = '''
   INSERT INTO subtitle_archive(nonce,proof) VALUES(?,?)''';
 
 const _claimArchive = '''
-  INSERT OR REPLACE INTO subtitle_archive_session(singleton,owner)
-  VALUES(1,lower(hex(randomblob(16))))''';
-final _archiveOwners = Expando<String>();
+  INSERT OR REPLACE INTO subtitle_archive_session(singleton,owner,pending)
+  VALUES(1,lower(hex(randomblob(16))),1)''';
+typedef _ArchiveEpoch = ({String? owner, bool pending});
+final _archiveOwners = Expando<_ArchiveEpoch>();
 final _archiveFaults = Expando<DatabaseFailure>();
 
-String? _archiveOwner(Database db) {
-  final rows = db.select('SELECT owner FROM subtitle_archive_session LIMIT 2');
-  return rows.isEmpty ? null : rows.single['owner'] as String;
+_ArchiveEpoch _archiveOwner(Database db) {
+  final rows = db.select(
+    'SELECT owner,pending FROM subtitle_archive_session LIMIT 2',
+  );
+  if (rows.isEmpty) return (owner: null, pending: false);
+  return (
+    owner: rows.single['owner'] as String,
+    pending: rows.single['pending'] == 1,
+  );
 }
 
 /// Arm a library-local marker before allowing reuse. If revocation and file
@@ -128,20 +143,25 @@ String? _archiveOwner(Database db) {
   library._check();
   final db = library._db;
   return _storage(() {
-    final pending = _archiveOwner(db) != null;
+    final previous = _archiveOwner(db);
+    final pending = previous.pending;
     final linked = db
         .select('SELECT 1 FROM subtitle_archive LIMIT 1')
         .isNotEmpty;
-    if (!hasArchive && !pending && !linked) return null;
-    late String owner;
+    if (!hasArchive && !pending && !linked) {
+      // Even an empty host must not regain authority when a newer owner closes.
+      _archiveOwners[library] = previous;
+      return null;
+    }
+    late _ArchiveEpoch owner;
     late bool recovered;
     try {
       _storage(
         () => _atomic(db, () {
-          recovered = _archiveOwner(db) != null;
+          recovered = _archiveOwner(db).pending;
           if (recovered) db.execute('DELETE FROM subtitle_archive');
           db.execute(_claimArchive);
-          owner = _archiveOwner(db)!;
+          owner = _archiveOwner(db);
         }),
       );
     } on DatabaseFailure catch (failure) {
@@ -155,9 +175,10 @@ String? _archiveOwner(Database db) {
     void finish() {
       library._check();
       _storage(
-        () => db.execute('DELETE FROM subtitle_archive_session WHERE owner=?', [
-          owner,
-        ]),
+        () => db.execute(
+          'UPDATE subtitle_archive_session SET pending=0 WHERE owner=?',
+          [owner.owner],
+        ),
       );
     }
 
@@ -167,7 +188,9 @@ String? _archiveOwner(Database db) {
 
 void _checkArchiveOwner(_SqliteStore store) {
   if (_archiveFaults[store] case final failure?) throw failure;
-  if (_archiveOwner(store._db) != _archiveOwners[store]) {
+  final current = _archiveOwner(store._db);
+  final observed = _archiveOwners[store];
+  if (observed == null ? current.pending : observed != current) {
     throw DatabaseFailure.busy;
   }
 }
@@ -246,9 +269,7 @@ SubtitleChoices _choiceStore(_SqliteStore store) {
       _storage(
         () => _atomic(db, () {
           if (!store._progressAllowed(key.item)) return;
-          if (value.binding != null || _archiveOwners[store] != null) {
-            _checkArchiveOwner(store);
-          }
+          _checkArchiveOwner(store);
           db.execute('''DELETE FROM subtitle_archive WHERE nonce=(
             SELECT archive_nonce FROM subtitle_choices
             WHERE kind=? AND listing=? AND episode=? AND video=?)''', ids(key));

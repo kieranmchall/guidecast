@@ -256,12 +256,13 @@ final class _SavedSubtitles {
         session._engine.select(TrackKind.subtitle, null, expected: event);
       } else {
         final replay = _replay;
+        final savedLink = choice.binding;
         final file = replay?._files[(key, digest)];
         if (replay != null && file != null) {
           _lookingUp = deferred = true;
           pending = file;
           await replay._authorize(file, validate);
-        } else if (choice.binding case final link?) {
+        } else if (savedLink case final link?) {
           if (replay?._archive == null) throw SubtitleSearchProblem.fileMissing;
           _lookingUp = deferred = true;
           pending = await replay!._restoreArchive(key, digest, link, validate);
@@ -277,11 +278,18 @@ final class _SavedSubtitles {
                 validate,
                 restoring: true,
               ),
-          validate,
+          () {
+            validate();
+            // Recheck after the asynchronous restore and immediately before
+            // attachment, including any reentrant native digest callback.
+            if (savedLink case final link?) {
+              replay!._checkBinding(key, digest, link);
+            }
+          },
           expected: event,
           identify: true,
           expectedDigest: digest,
-          verifyBytes: choice.binding != null,
+          verifyBytes: savedLink != null,
         );
       }
       final request = (
