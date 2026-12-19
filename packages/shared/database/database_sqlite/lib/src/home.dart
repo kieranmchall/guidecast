@@ -55,17 +55,20 @@ void _migrateDates(Database db) {
   db.userVersion = 13;
 }
 
-List<ListingRow> _recent(Database db, LibraryKind kind, int limit) {
-  if (kind == LibraryKind.live || limit <= 0 || limit > ChannelPage.maximum) {
+List<ListingRow> _recent(Database db, LibraryKind kind, int limit, int offset) {
+  if (kind == LibraryKind.live ||
+      offset < 0 ||
+      limit <= 0 ||
+      limit > ChannelPage.maximum) {
     throw DatabaseFailure.invalid;
   }
   final rows = db.select(
     '''
     SELECT c.id,c.title FROM channels c
     WHERE c.kind=? AND ${_SqliteStore._allowed} AND ${_SqliteStore._visible}
-    ORDER BY c.added_ms DESC,c.title,c.id LIMIT ?
+    ORDER BY c.added_ms DESC,c.title,c.id LIMIT ? OFFSET ?
   ''',
-    [kind.name, limit],
+    [kind.name, limit, offset],
   );
   return List.unmodifiable(
     rows.map((row) => ListingRow(row['id'] as String, row['title'] as String)),
@@ -75,9 +78,11 @@ List<ListingRow> _recent(Database db, LibraryKind kind, int limit) {
 List<UnfinishedRow> _unfinished(
   Database db,
   int limit,
+  int offset,
   bool Function(UnfinishedRow)? supported,
 ) {
-  if (limit <= 0 || limit > ChannelPage.maximum) throw DatabaseFailure.invalid;
+  if (offset < 0 || limit <= 0 || limit > ChannelPage.maximum)
+    throw DatabaseFailure.invalid;
   // Stream the ordered index until the supported shelf fills. A format
   // change must not crowd older playable checkpoints out of the result.
   final query = db.prepare('''
@@ -109,7 +114,13 @@ List<UnfinishedRow> _unfinished(
         episodeTitle: row['episode_title'] as String?,
         position: Duration(microseconds: row['position_us'] as int),
       );
-      if (supported?.call(candidate) ?? true) result.add(candidate);
+      if (supported != null && !supported(candidate)) continue;
+      // A playable offset counts only rows that survived the format check.
+      if (offset > 0) {
+        offset--;
+        continue;
+      }
+      result.add(candidate);
     }
     return List.unmodifiable(result);
   } finally {

@@ -12,6 +12,11 @@ abstract interface class GcResultFeed {
 /// catalogue refresh, never a widget, listing, query or image.
 final class GcResultMemory {
   double _offset = browse.first.toDouble();
+  final _row = GlobalKey<_ResultRowState>();
+
+  /// Return to the keyboard selection when it was left offscreen by a wheel
+  /// gesture. A compact shelf has no horizontal viewport to reposition.
+  void Function(int index)? get reveal => _row.currentState?._reveal;
 }
 
 class GcResultRow extends StatefulWidget {
@@ -22,6 +27,7 @@ class GcResultRow extends StatefulWidget {
     required this.memory,
     this.posters = false,
     this.programmes = false,
+    this.compact = false,
   });
 
   /// Keep one focused card mounted while its row scrolls away. The
@@ -38,7 +44,7 @@ class GcResultRow extends StatefulWidget {
   final String title;
   final GcResultFeed feed;
   final GcResultMemory memory;
-  final bool posters, programmes;
+  final bool posters, programmes, compact;
 
   @override
   State<GcResultRow> createState() => _ResultRowState();
@@ -51,6 +57,23 @@ class _ResultRowState extends State<GcResultRow> {
   )..addListener(_schedule);
   bool _scheduled = false;
   late double _step;
+
+  void _reveal(int index) {
+    if (!_scroll.hasClients || !_scroll.position.hasContentDimensions) return;
+    final position = _scroll.position;
+    final start = index * _step;
+    final end = start + _step;
+    final target = start < position.pixels
+        ? start
+        : end > position.pixels + position.viewportDimension
+        ? end - position.viewportDimension
+        : position.pixels;
+    if (target != position.pixels) {
+      _scroll.jumpTo(
+        target.clamp(position.minScrollExtent, position.maxScrollExtent),
+      );
+    }
+  }
 
   void _schedule() {
     if (_scheduled) return;
@@ -123,7 +146,7 @@ class _ResultRowState extends State<GcResultRow> {
                       if (card == null) return const SizedBox.shrink();
                       return Padding(
                         padding: EdgeInsetsDirectional.only(end: roles.cardGap),
-                        child: widget.programmes
+                        child: widget.programmes || widget.compact
                             ? Align(
                                 alignment: AlignmentDirectional.topStart,
                                 child: card,

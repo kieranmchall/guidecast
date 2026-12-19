@@ -12,10 +12,17 @@ int _compareTitles(String a, String b) {
   return right.moveNext() ? -1 : 0;
 }
 
-List<ListingRow> _recent(MemoryDatabase db, LibraryKind kind, int limit) {
+List<ListingRow> _recent(
+  MemoryDatabase db,
+  LibraryKind kind,
+  int limit,
+  int offset,
+) {
   db._check();
   if (kind == LibraryKind.live) throw DatabaseFailure.invalid;
-  final rows = db._visible(LibraryPage(kind, limit: limit)).toList();
+  final rows = db
+      ._visible(LibraryPage(kind, limit: limit, offset: offset))
+      .toList();
   int time(ListingRow row) =>
       additionMillis(row.added) ?? db._firstSeen[LibraryKey(kind, row.id)]!;
   rows.sort((a, b) {
@@ -25,17 +32,19 @@ List<ListingRow> _recent(MemoryDatabase db, LibraryKind kind, int limit) {
     return title != 0 ? title : a.id.compareTo(b.id);
   });
   return List.unmodifiable(
-    rows.take(limit).map((row) => ListingRow(row.id, row.title)),
+    rows.skip(offset).take(limit).map((row) => ListingRow(row.id, row.title)),
   );
 }
 
 List<UnfinishedRow> _unfinished(
   MemoryDatabase db,
   int limit,
+  int offset,
   bool Function(UnfinishedRow)? supported,
 ) {
   db._check();
-  if (limit <= 0 || limit > ChannelPage.maximum) throw DatabaseFailure.invalid;
+  if (offset < 0 || limit <= 0 || limit > ChannelPage.maximum)
+    throw DatabaseFailure.invalid;
   final entries = db._progress.entries
       .where((e) => !e.value.watched && db._progressAllowed(e.key))
       .toList();
@@ -73,6 +82,7 @@ List<UnfinishedRow> _unfinished(
           );
         })
         .where((row) => supported?.call(row) ?? true)
+        .skip(offset)
         .take(limit),
   );
 }
@@ -122,11 +132,20 @@ void _homeContract(LocalDatabase Function() open) {
           'middle',
           'old',
         ]);
+        expect(db.recentTitles(kind, 2, offset: 4).map((r) => r.id), [
+          'a',
+          'z',
+        ]);
+        expect(db.recentTitles(kind, 2, offset: 8), isEmpty);
         db.save(LibraryKey(kind, 'latest'), enabled: true);
         db.changeGroup(group, GroupChange.hide);
         expect(db.recentTitles(kind, 1).single.id, 'sec');
         db.changeGroup(group, GroupChange.restore);
         db.setProtected(group, enabled: true);
+        expect(db.recentTitles(kind, 2, offset: 2).map((r) => r.id), [
+          'other',
+          'a',
+        ]);
         expect(db.recentTitles(kind, 1).single.id, 'sec');
         db.unlockGroup(group);
         expect(db.recentTitles(kind, 1).single.id, 'latest');
@@ -194,6 +213,14 @@ void _homeContract(LocalDatabase Function() open) {
             .listing,
         movie.listing,
       );
+      final playable = db.unfinishedTitles(
+        1,
+        offset: 1,
+        supported: (row) => row.format != null,
+      );
+      expect(playable.single.listing, movie.listing);
+      expect(db.unfinishedTitles(1, offset: 1).single.episodeId, '2');
+      expect(db.unfinishedTitles(1, offset: 3), isEmpty);
       save(movie, second.add(const Duration(microseconds: 1)));
       expect(db.unfinishedTitles(1).single.listing, movie.listing);
       db.progress.markWatched(movie, second);
@@ -225,6 +252,14 @@ void _homeContract(LocalDatabase Function() open) {
   );
   test('Home reads are bounded and reject closed sessions', () {
     final db = open();
+    expect(
+      () => db.unfinishedTitles(1, offset: -1),
+      throwsA(DatabaseFailure.invalid),
+    );
+    expect(
+      () => db.recentTitles(movies, 1, offset: -1),
+      throwsA(DatabaseFailure.invalid),
+    );
     for (final limit in [0, -1, ChannelPage.maximum + 1]) {
       expect(
         () => db.unfinishedTitles(limit),
