@@ -69,8 +69,14 @@ Future<void> main(List<String> args) async {
     final snapshots = trace ? <SearchSnapshotTiming>[] : null;
     final db = openLocalDatabase(path, onSearchTiming: snapshots?.add);
     try {
-      await _measure(db, refresh: false, snapshots: snapshots);
-      await _measure(db, refresh: true, snapshots: snapshots);
+      await _measure(db, _Phase.baseline, snapshots: snapshots);
+      await _measure(db, _Phase.refresh, snapshots: snapshots);
+      // The concurrent series may end before the refreshed guide is visible.
+      // Read again immediately, before _verify warms every station window.
+      if (trace) {
+        stdout.writeln('Post-refresh search series');
+        await _measure(db, _Phase.postRefresh, snapshots: snapshots);
+      }
       _verify(db, refresh: true);
     } finally {
       db.close();
@@ -115,11 +121,14 @@ void _verify(LocalDatabase db, {required bool refresh}) {
   stdout.writeln('programmes $total');
 }
 
+enum _Phase { baseline, refresh, postRefresh }
+
 Future<void> _measure(
-  LocalDatabase db, {
-  required bool refresh,
+  LocalDatabase db,
+  _Phase phase, {
   required List<SearchSnapshotTiming>? snapshots,
 }) async {
+  final refresh = phase == _Phase.refresh;
   final search = StoredSearch(db);
   final guideTimes = _Timings('Visible two-hour station window');
   final queryTimes = _Timings('First search page including access checks');
@@ -181,6 +190,8 @@ Future<void> _measure(
             if (!page.visible ||
                 page.hits.length != [1, 1, SearchQuery.limit, 0, 1][i % 5] ||
                 !page.hits.every(search.allows) ||
+                (phase == _Phase.postRefresh &&
+                    !page.hits.every((hit) => hit.title.endsWith(' new'))) ||
                 (i % 5 == 2 &&
                     (!page.more ||
                         !page.hits.first.title.startsWith(
@@ -236,6 +247,7 @@ Future<void> _measure(
         t.opened,
         t.ready,
         t.queried,
+        t.ended,
         t.closed,
         t.received,
       ];

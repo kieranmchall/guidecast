@@ -29,18 +29,22 @@ Only inputs dispatched before publication completes count toward the
 concurrent subset. Percentiles use nearest rank.
 
 For individual storage samples, run `"$bench" --search-samples`. This adds
-one numeric row per search after each series. The values are the one-based
-ordinal, start time relative to the series, one duration per read attempt
-(including any stale reads), and time to validate the page and recheck access.
+a third series of 100 searches after the refresh finishes, before verifying
+all station windows. Every returned title must carry the refreshed suffix.
+The benchmark prints one numeric row per search after each series.
+Each row gives the one-based ordinal, start time relative to the series,
+one duration per read attempt (including any stale reads), and time to
+validate the page and recheck access.
 Each attempt has a separate numeric snapshot row with the same ordinal,
-attempt number and eight timestamps relative to the series start. The VM's
+attempt number and nine timestamps relative to the series start. The VM's
 monotonic clock spans both isolates. The timestamps mark the start of the
 adapter read, dispatch, worker entry, read-only connection open, setup
-complete, query complete, connection closed and caller receipt. The check
-rejects missing or reordered rows and any mark outside its attempt.
+complete, query complete, read transaction ended, connection closed and
+caller receipt. The check rejects missing or reordered rows and any mark
+outside its attempt.
 All times are in microseconds. The refresh series also records start and
 finish times around each publication in fixture order. The Windows check
-validates both series against the aggregates and reports each input over
+validates all three series against the aggregates and reports each input over
 500,000 microseconds before rounding. The default and seed commands keep
 their original output.
 

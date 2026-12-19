@@ -10,6 +10,7 @@ typedef SearchSnapshotTiming = ({
   int opened,
   int ready,
   int queried,
+  int ended,
   int closed,
   int received,
 });
@@ -65,7 +66,8 @@ final class _SqlSearch implements LibrarySearchIndex {
           opened: marks[1],
           ready: marks[2],
           queried: marks[3],
-          closed: marks[4],
+          ended: marks[4],
+          closed: marks[5],
           received: Timeline.now,
         ));
         return matches;
@@ -179,43 +181,50 @@ LibraryMatches _readSnapshot(_SearchRequest request, [List<int>? marks]) {
         function: (args) => (args.single as String).toLowerCase(),
       );
       marks?.add(Timeline.now);
-      final visible = db
-          .select(
-            'SELECT 1 FROM channels c WHERE ${_SqliteStore._allowed} LIMIT 1',
-          )
-          .isNotEmpty;
-      if (!visible || query.isEmpty)
-        return (
-          visible: visible,
-          titles: const <LibraryKind, List<LibraryMatch>>{},
-          programmes: const <LibraryMatch>[],
-        );
-      LibraryPage page(SearchSection section) => LibraryPage(
-        section.family ?? LibraryKind.live,
-        limit: limit,
-        offset: offsets[section]!,
-      );
-      return (
-        visible: true,
-        titles: {
-          for (final section in offsets.keys)
-            if (section.family case final family?)
-              family: _titles(db, page(section), query),
-        },
-        programmes: offsets.containsKey(SearchSection.programmes)
-            ? _titles(
-                db,
-                page(SearchSection.programmes),
-                query,
-                programmes: true,
-              )
-            : const <LibraryMatch>[],
-      );
-    } finally {
+      final result = _querySnapshot(db, query, offsets, limit);
       marks?.add(Timeline.now);
+      // Release the read mark before handle and callback teardown. A result
+      // cannot escape until both operations have completed on this isolate.
+      db.execute('END');
+      marks?.add(Timeline.now);
+      return result;
+    } finally {
       db.close();
     }
   });
+}
+
+LibraryMatches _querySnapshot(
+  Database db,
+  String query,
+  Map<SearchSection, int> offsets,
+  int limit,
+) {
+  final visible = db
+      .select('SELECT 1 FROM channels c WHERE ${_SqliteStore._allowed} LIMIT 1')
+      .isNotEmpty;
+  if (!visible || query.isEmpty)
+    return (
+      visible: visible,
+      titles: const <LibraryKind, List<LibraryMatch>>{},
+      programmes: const <LibraryMatch>[],
+    );
+  LibraryPage page(SearchSection section) => LibraryPage(
+    section.family ?? LibraryKind.live,
+    limit: limit,
+    offset: offsets[section]!,
+  );
+  return (
+    visible: true,
+    titles: {
+      for (final section in offsets.keys)
+        if (section.family case final family?)
+          family: _titles(db, page(section), query),
+    },
+    programmes: offsets.containsKey(SearchSection.programmes)
+        ? _titles(db, page(SearchSection.programmes), query, programmes: true)
+        : const <LibraryMatch>[],
+  );
 }
 
 DateTime _instant(Object? value) =>

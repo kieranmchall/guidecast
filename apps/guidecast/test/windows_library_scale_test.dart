@@ -14,7 +14,7 @@ String _report() {
   const guide = 'Visible two-hour station window n=100 $typical';
   const aggregate = 'median=100.00 p95=100.00 max=500.00 ms';
   String snapshot(int ordinal, int attempt, int start) =>
-      'Snapshot us $ordinal $attempt ${[1, 4, 10, 20, 31, 90031, 90051, 90091].map((t) => start + t).join(' ')}';
+      'Snapshot us $ordinal $attempt ${[1, 4, 10, 20, 31, 90031, 90038, 90051, 90091].map((t) => start + t).join(' ')}';
   return [
     'Import 9123 ms',
     ...counts,
@@ -46,6 +46,13 @@ String _report() {
       'Search us $i ${i * 1000000} 99000 1000',
       snapshot(i, 1, i * 1000000),
     ],
+    'Post-refresh search series',
+    guide,
+    '$queries $typical',
+    for (var i = 1; i <= 100; i++) ...[
+      'Search us $i ${i * 100000} 99000 1000',
+      snapshot(i, 1, i * 100000),
+    ],
     ...counts,
     'Process peak RSS bytes 1048576',
     '',
@@ -71,7 +78,7 @@ void main() {
         contains(
           'Slow snapshot baseline ordinal=2 attempt=1 '
           'before_us=1 grants_us=3 dispatch_us=6 open_us=10 setup_us=11 '
-          'query_us=90000 close_us=20 reply_us=40 after_us=409908',
+          'query_us=90000 end_us=7 close_us=13 reply_us=40 after_us=409908',
         ),
       );
     },
@@ -102,10 +109,13 @@ void main() {
     final result = verifyReport(
       _report()
           .replaceFirst(
-            '100020 100031 190031 190051 190091',
-            '700020 700031 790031 790051 790091',
+            '100020 100031 190031 190038 190051 190091',
+            '700020 700031 790031 790038 790051 790091',
           )
-          .replaceFirst('990031 990051 990091', '1590031 1590051 1590091')
+          .replaceFirst(
+            '990031 990038 990051 990091',
+            '1590031 1590038 1590051 1590091',
+          )
           .replaceFirst('1790091', '2390091'),
     );
     final attempts = result
@@ -117,6 +127,41 @@ void main() {
     expect(attempts[1], contains('query_us=690000'));
     expect(attempts[2], contains('reply_us=600040'));
     expect(result, contains('total_us=2667510'));
+  });
+
+  test('separates read transaction end from database close', () {
+    final result = verifyReport(
+      _report()
+          .replaceFirst('190038 190051 190091', '790038 790051 790091')
+          .replaceFirst('990051 990091', '1590051 1590091'),
+    );
+    final attempts = result
+        .split('\n')
+        .where((line) => line.startsWith('Slow snapshot refresh'))
+        .toList();
+    expect(attempts[0], contains('end_us=600007 close_us=13'));
+    expect(attempts[1], contains('end_us=7 close_us=600013'));
+    expect(result, contains('total_us=2667510'));
+  });
+
+  test('accounts for post-refresh misses separately from overlap', () {
+    final result = verifyReport(
+      _report()
+          .replaceFirst(
+            'Search us 100 10000000 99000',
+            'Search us 100 10000000 700000',
+          )
+          .replaceFirst(
+            'n=100 median=100.00 p95=100.00 max=100.00 ms\r\nSearch us 1 100000',
+            'n=100 median=100.00 p95=100.00 max=701.00 ms\r\nSearch us 1 100000',
+          ),
+    );
+    expect(result, contains('Searches over 500 ms refresh 1/100'));
+    expect(result, contains('Searches over 500 ms post-refresh 1/100'));
+    expect(
+      result,
+      contains('Slow search post-refresh ordinal=100 class=4 concurrent=0'),
+    );
   });
 
   test('a fully in-budget series has no warning', () {
@@ -136,6 +181,11 @@ void main() {
       ('Snapshot us 2 2 900001', 'Snapshot us 2 2 899999'),
       ('Snapshot us 2 2 900001 900004', 'Snapshot us 2 2 900008 900004'),
       ('990051 990091', '990051 1700001'),
+      ('190038 190051', '190052 190051'),
+      ('190038 190051', '190051'),
+      ('Post-refresh search series', 'Refresh 1 ms'),
+      ('Search us 100 10000000 99000 1000\r\n', ''),
+      ('Search us 100 10000000 99000', 'Search us 100 10000000 90000 9000'),
       ('500000 499999 2', '499999 499999 2'),
       ('100000 800000', '100000 800000 private'),
       ('invalidations 2', 'invalidations 1'),

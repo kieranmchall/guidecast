@@ -68,7 +68,7 @@ Future<String> runChecked(
 }
 
 // The shared benchmark checks content, ordering, access and refresh. Also
-// require the full fixture, both read series and actual refresh overlap here.
+// require the full fixture, all three read series and actual refresh overlap here.
 // Release only the expected numeric measurements into the CI log.
 String verifyReport(String report) {
   final output = StringBuffer();
@@ -91,7 +91,9 @@ String verifyReport(String report) {
   }
 
   const timing = r'median=\d+\.\d+ p95=\d+\.\d+ max=\d+\.\d+ ms';
-  void series(bool refresh) {
+  void series(String phase) {
+    final refresh = phase == 'refresh';
+    if (phase == 'post-refresh') take('Post-refresh search series');
     final refreshMs = refresh
         ? int.parse(take(r'Refresh ([1-9]\d{0,8}) ms')[1]!)
         : 0;
@@ -119,7 +121,6 @@ String verifyReport(String report) {
 
     // The summary rounds to hundredths of a millisecond. Test the threshold
     // against each complete, unrounded input, including every discarded read.
-    final phase = refresh ? 'refresh' : 'baseline';
     final samples = <int>[];
     var misses = 0, retries = 0, end = 0;
     for (var i = 0; i < 100; i++) {
@@ -150,7 +151,7 @@ String verifyReport(String report) {
       for (var j = 0; j < reads.length; j++) {
         final to = from + reads[j];
         final row = take(
-          r'Snapshot us (\d{1,3}) ([1-5]) (\d{1,9}(?: \d{1,9}){7})',
+          r'Snapshot us (\d{1,3}) ([1-5]) (\d{1,9}(?: \d{1,9}){8})',
           show: false,
         );
         if (int.parse(row[1]!) != i + 1 || int.parse(row[2]!) != j + 1)
@@ -166,7 +167,8 @@ String verifyReport(String report) {
             'Slow snapshot $phase ordinal=${i + 1} attempt=${j + 1} '
             'before_us=${stages[0]} grants_us=${stages[1]} dispatch_us=${stages[2]} '
             'open_us=${stages[3]} setup_us=${stages[4]} query_us=${stages[5]} '
-            'close_us=${stages[6]} reply_us=${stages[7]} after_us=${stages[8]}',
+            'end_us=${stages[6]} close_us=${stages[7]} '
+            'reply_us=${stages[8]} after_us=${stages[9]}',
           );
         }
         from = to;
@@ -187,8 +189,9 @@ String verifyReport(String report) {
   counts();
   take(r'SQLite bytes [1-9]\d*');
   take('Reopen and read Home n=5 $timing');
-  series(false);
-  series(true);
+  series('baseline');
+  series('refresh');
+  series('post-refresh');
   counts();
   take(r'Process peak RSS bytes [1-9]\d*');
   if (lines.moveNext()) reject();
