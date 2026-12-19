@@ -98,6 +98,7 @@ class _SetupState extends State<GuidecastRoot> {
   @override
   Widget build(BuildContext context) => SignInPage(
     bloc: _bloc,
+    usesKeychain: Platform.isMacOS,
     signedIn: widget.openSession == null
         ? const GuidecastNavigation()
         : SignedInLibrary(

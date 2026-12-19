@@ -8,9 +8,34 @@ import 'package:vault_core/vault_core.dart';
 /// Validation owns a temporary policy-scoped client. Only a validated login
 /// may establish the active policy. Restoring it never contacts a provider.
 final class XtreamAccounts implements AccountRepository, AccountChanges {
-  XtreamAccounts(this._vault, this._connect, {required DateTime Function() now})
-    : _now = now;
+  XtreamAccounts(
+    this._vault,
+    this._connect, {
+    required DateTime Function() now,
+    this.detailedStorageErrors = false,
+  }) : _now = now;
+  // The application host handles typed recovery. Headless account clients
+  // keep the existing SignInFailure contract and verifier result vocabulary.
+  final bool detailedStorageErrors;
   final CredentialVault _vault;
+
+  Never _storage(LoginStorageStep step, Object failure) {
+    final cause = switch (failure) {
+      VaultFailure.denied => LoginStorageCause.denied,
+      VaultFailure.inaccessible => LoginStorageCause.unavailable,
+      VaultFailure.invalid || SignInFailure() => LoginStorageCause.invalid,
+      VaultFailure.missing => LoginStorageCause.missing,
+      VaultFailure.failed => LoginStorageCause.failed,
+      VaultFailure.closed => LoginStorageCause.closed,
+      VaultFailure.cleanupRequired => LoginStorageCause.pending,
+      LoginStorageCause() => failure,
+      _ => LoginStorageCause.unknown,
+    };
+    final error = LoginStorageError(step, cause);
+    if (detailedStorageErrors) throw error;
+    throw error.reason;
+  }
+
   final NetworkClient Function(OriginPolicy) _connect;
   final DateTime Function() _now;
   NetworkClient? _pending;
@@ -49,10 +74,10 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
       _retire();
       if (error == VaultFailure.denied || error == VaultFailure.inaccessible) {
         _recovering = true;
-        throw SignInFailure.accessDenied;
+        _storage(LoginStorageStep.restore, error);
       }
       if (error == VaultFailure.missing) {
-        if (_recovering) throw SignInFailure.storage;
+        if (_recovering) _storage(LoginStorageStep.restore, error);
         return false;
       }
       if (error == VaultFailure.cleanupRequired) {
@@ -61,14 +86,15 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
         try {
           await _vault.clear();
           _recovering = false;
-        } catch (_) {
-          throw SignInFailure.storage;
+        } catch (failure) {
+          _storage(LoginStorageStep.cleanup, failure);
         }
         return false;
       }
-      throw SignInFailure.storage;
-    } catch (_) {
-      throw SignInFailure.storage;
+      _storage(LoginStorageStep.restore, error);
+    } catch (failure) {
+      _retire();
+      _storage(LoginStorageStep.restore, failure);
     }
   }
 
@@ -89,15 +115,9 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
       return saved;
     } on SignInFailure catch (reason) {
       if (reason == SignInFailure.differentAccount) rethrow;
-      throw SignInFailure.storage;
-    } on VaultFailure catch (reason) {
-      if (reason == VaultFailure.denied ||
-          reason == VaultFailure.inaccessible) {
-        throw SignInFailure.accessDenied;
-      }
-      throw SignInFailure.storage;
-    } catch (_) {
-      throw SignInFailure.storage;
+      _storage(LoginStorageStep.recheck, reason);
+    } catch (failure) {
+      _storage(LoginStorageStep.recheck, failure);
     }
   }
 
@@ -124,7 +144,7 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
         if (_pending != client) throw SignInFailure.cancelled;
         if (saved.library?.id != current.library?.id ||
             saved.password != current.password) {
-          throw SignInFailure.storage;
+          _storage(LoginStorageStep.recheck, LoginStorageCause.changed);
         }
       }
       _writing = true;
@@ -144,11 +164,13 @@ final class XtreamAccounts implements AccountRepository, AccountChanges {
         _recovering = false;
         _connectionInUse = activity.$1;
         _reportedConnections = activity.$2;
-      } catch (_) {
-        throw SignInFailure.storage;
+      } catch (failure) {
+        _storage(LoginStorageStep.save, failure);
       } finally {
         _writing = false;
       }
+    } on LoginStorageError {
+      rethrow;
     } on SignInFailure {
       rethrow;
     } on NetworkFailure catch (error) {

@@ -1,0 +1,77 @@
+name: Windows setup checks
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-setup.yml'
+      - 'apps/guidecast/windows/**'
+      - 'apps/guidecast/lib/*windows*.dart'
+      - 'apps/guidecast/test/*windows*.dart'
+      - 'apps/guidecast/lib/account.dart'
+      - 'apps/guidecast/lib/main.dart'
+      - 'packages/shared/vault/**'
+      - 'packages/shared/player/player_mpv/hook/**'
+      - 'packages/shared/player/player_mpv/lib/src/native.dart'
+      - 'packages/shared/player/player_mpv/src/bridge.c'
+      - 'tool/windows_bridge_exports.dart'
+      - 'pubspec.lock'
+permissions:
+  contents: read
+jobs:
+  windows-setup:
+    if: >-
+      github.repository == 'kieranmchall/guidecast' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == github.repository_owner &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify and install Flutter 3.50.3 for x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          curl.exe --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o $archive 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.3-stable.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter download failed' }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '83e0f5179acbef95a2f01db609753820296834fb7b4e15907a425726fb9963b3') {
+            throw 'Unexpected Flutter archive'
+          }
+          7z.exe x -y "-o$env:RUNNER_TEMP" $archive | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter extraction failed' }
+          Join-Path $env:RUNNER_TEMP 'flutter\bin' | Out-File -Append $env:GITHUB_PATH
+          if (!(Get-Command openssl.exe -ErrorAction SilentlyContinue)) {
+            Join-Path $env:ProgramFiles 'Git\usr\bin' | Out-File -Append $env:GITHUB_PATH
+          }
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Check synthetic Windows contracts and build the unsigned host
+        shell: pwsh
+        run: ./apps/guidecast/windows/check.ps1
+      - name: Check unsigned installation and upgrade on the disposable runner
+        shell: pwsh
+        env:
+          GUIDECAST_INSTALLER_RUNNER: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GUIDECAST_INSTALLER_RUNNER -ne 'github-hosted') { throw 'Disposable GitHub runner required.' }
+          # JRSoftware 6.7.3, SHA-256 also verified against the WinGet manifest.
+          $work = Join-Path $env:RUNNER_TEMP ('guidecast-compiler-' + [guid]::NewGuid().ToString('N'))
+          $null = New-Item -ItemType Directory -Path $work
+          $setup = Join-Path $work 'innosetup-6.7.3.exe'
+          $install = Join-Path $work 'tools'
+          curl.exe --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o $setup 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Compiler download failed.' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') {
+            throw 'Compiler checksum mismatch.'
+          }
+          if ((Get-AuthenticodeSignature -LiteralPath $setup).Status -ne 'Valid') { throw 'Invalid compiler signature.' }
+          $options = @('/CURRENTUSER', '/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/TASKS=""', "/DIR=`"$install`"")
+          $process = Start-Process -FilePath $setup -ArgumentList $options -Wait -PassThru
+          $compiler = Join-Path $install 'ISCC.exe'
+          if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $compiler -PathType Leaf)) {
+            throw 'Compiler setup failed.'
+          }
+          ./apps/guidecast/windows/test/installer.ps1 -InnoCompiler $compiler
