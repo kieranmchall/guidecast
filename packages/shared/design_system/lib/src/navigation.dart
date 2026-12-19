@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +10,7 @@ import 'foundations.dart';
 import 'layout.dart';
 
 part 'browse.dart';
+part 'poster_image.dart';
 part 'result_row.dart';
 
 /// Native Back uses the route's pop protocol. Escape and remote key events

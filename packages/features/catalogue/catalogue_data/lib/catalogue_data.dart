@@ -129,7 +129,7 @@ final class XtreamCatalogue implements CatalogueRepository {
       year: row.year,
       rating: row.rating,
     );
-    if (shelf != Shelf.live) titles?._remember(item, row.artwork);
+    if (shelf != Shelf.live) titles?._remember(item, row);
     return item;
   }
 

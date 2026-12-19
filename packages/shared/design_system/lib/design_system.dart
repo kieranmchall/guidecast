@@ -24,6 +24,7 @@ export 'src/navigation.dart'
         GcGroupFeed,
         GcListingFeed,
         GcPosterArtwork,
+        GcPosterFailure,
         GcPosterFeed,
         GcPosterLoader,
         GcPosterCard,

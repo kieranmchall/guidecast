@@ -29,7 +29,7 @@ typedef _Entry = ({
 /// or decode only on its own placeholder, without carrying raw exceptions.
 typedef GcPosterArtwork = ({
   Uint8List? bytes,
-  String Function()? explainFailure,
+  String Function([GcPosterFailure? failure])? explainFailure,
 });
 
 abstract interface class GcPosterFeed implements GcListingFeed {
@@ -1049,8 +1049,8 @@ class _PosterState extends State<_Poster> {
   @override
   Widget build(BuildContext context) {
     final r = Roles.of(context);
-    Widget fallback(GcPosterArtwork? artwork) {
-      final explanation = artwork?.explainFailure?.call();
+    Widget fallback(GcPosterArtwork? artwork, [GcPosterFailure? failure]) {
+      final explanation = artwork?.explainFailure?.call(failure);
       final icon = Icon(
         Icons.movie_outlined,
         size: r.brandExtent,
@@ -1103,15 +1103,13 @@ class _PosterState extends State<_Poster> {
         final bytes = artwork?.bytes;
         if (bytes == null || bytes.isEmpty) return fallback(artwork);
         return Image(
-          image: ResizeImage(
-            MemoryImage(bytes),
-            width: browse.posterPixels,
-            height: browse.posterHeightPixels,
-            policy: ResizeImagePolicy.fit,
-          ),
+          image: _StaticPoster(bytes),
           fit: BoxFit.cover,
           excludeFromSemantics: true,
-          errorBuilder: (_, _, _) => fallback(artwork),
+          errorBuilder: (_, error, _) => fallback(
+            artwork,
+            error is GcPosterFailure ? error : GcPosterFailure.malformed,
+          ),
         );
       },
     );
