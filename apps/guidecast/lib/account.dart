@@ -116,7 +116,7 @@ final class _StartupReset implements StartupReset {
       final handle = File('${host._home.path}/account.id');
       if (FileSystemEntity.typeSync(handle.path, followLinks: false) !=
               FileSystemEntityType.file ||
-          handle.lengthSync() != 32 ||
+          handle.lengthSync() != host.account.id.length ||
           handle.readAsStringSync() != host.account.id) {
         throw VaultFailure.invalid;
       }
