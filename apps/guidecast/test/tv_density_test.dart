@@ -235,6 +235,30 @@ void main() {
         await key(select);
         expect(find.text('Choose a library'), findsOneWidget);
         await back();
+        if (scale > 1) {
+          final reset = find.widgetWithText(GcButton, 'Reset navigation');
+          expect(reset.hitTestable(), findsNothing);
+          for (var i = 0; i < 8; i++) {
+            if (tester.widget<GcButton>(reset).focusNode!.hasPrimaryFocus) {
+              break;
+            }
+            await key(down);
+          }
+          expect(
+            tester.widget<GcButton>(reset).focusNode!.hasPrimaryFocus,
+            isTrue,
+          );
+          visible(reset);
+          await capture('settings-scrolled');
+          await key(select);
+          expect(find.text('Reset navigation?'), findsOneWidget);
+          await back();
+          expect(
+            tester.widget<GcButton>(reset).focusNode!.hasPrimaryFocus,
+            isTrue,
+          );
+          visible(reset);
+        }
         await back();
         expect(find.text('Explore'), findsOneWidget);
         await key(down);
@@ -244,6 +268,16 @@ void main() {
         expect(find.descendant(of: shelf, matching: focus()), findsOneWidget);
         visible(focus());
         await capture('home-scrolled');
+        if (scale > 1) {
+          final opener = tester
+              .widgetList<GcPosterCard>(cards)
+              .singleWhere((card) => card.focusNode!.hasPrimaryFocus);
+          await key(select);
+          expect(find.text('Start over'), findsOneWidget);
+          await back();
+          expect(opener.focusNode!.hasPrimaryFocus, isTrue);
+          visible(focus());
+        }
         await key(down);
         expect(
           find.descendant(of: find.byType(GcChannelCard), matching: focus()),
