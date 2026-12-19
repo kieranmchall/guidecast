@@ -162,24 +162,28 @@ void main() {
     ),
   );
 
+  GuidecastSession Function() libraryOpener(Directory temp) {
+    final store = FakeVaultStore(), account = VaultAccount.generate();
+    return () => GuidecastSession(
+      OriginPolicy(),
+      account: account,
+      databasePath: '${temp.path}/library.sqlite',
+      openVault: store.open,
+      createPlayer: (_) => ScriptedPlayer(),
+      connect: (policy) => ScopedNetworkClient(
+        FakeNetworkTransport((_, _) => throw NetworkFailure.offline),
+        policy,
+        NetworkLimits(),
+      ),
+    );
+  }
+
   test(
     'relock without a directory revokes prior archive access across launches',
     () {
       final temp = Directory.systemTemp.createTempSync('subtitle-relock-');
       addTearDown(() => temp.deleteSync(recursive: true));
-      final store = FakeVaultStore(), account = VaultAccount.generate();
-      GuidecastSession open() => GuidecastSession(
-        OriginPolicy(),
-        account: account,
-        databasePath: '${temp.path}/library.sqlite',
-        openVault: store.open,
-        createPlayer: (_) => ScriptedPlayer(),
-        connect: (policy) => ScopedNetworkClient(
-          FakeNetworkTransport((_, _) => throw NetworkFailure.offline),
-          policy,
-          NetworkLimits(),
-        ),
-      );
+      final open = libraryOpener(temp);
       final first = open();
       _seed(first.database, DateTime.utc(2030));
       final key = (item: ProgressKey.movie('1'), fingerprint: 'a' * 64);
@@ -199,6 +203,54 @@ void main() {
     },
   );
 
+  test('archive evicts the same slot as SQLite after reopening', () {
+    final temp = Directory.systemTemp.createTempSync('archive-order-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final open = libraryOpener(temp);
+    final folder = Directory('${temp.path}/private');
+    var session = open();
+    addTearDown(() => session.close());
+    _seed(session.database, DateTime.utc(2030));
+    var archive = _FixtureArchive(folder);
+    SubtitleKey key(String video) =>
+        (item: ProgressKey.movie('1'), fingerprint: video * 64);
+    void choose(String video, String slot) {
+      final choices = session.database.subtitleChoices;
+      final old = choices.read(key(video))?.binding;
+      final link = (nonce: slot * 64, proof: 'f' * 64);
+      expect(
+        choices.save(key(video), SubtitleChoice.file(_digest, binding: link)),
+        isTrue,
+      );
+      // Here the synthetic nonce doubles as the opaque file key.
+      if (old != null) archive.remove(old.nonce);
+      archive.write(link.nonce, _caption.codeUnits);
+    }
+
+    void reopen() {
+      session.close();
+      archive.flush();
+      session = open();
+      archive = _FixtureArchive(folder);
+    }
+
+    for (final video in ['a', 'b', 'c', 'd']) {
+      choose(video, video);
+    }
+    reopen();
+    choose('b', 'f');
+    reopen();
+    choose('e', 'e');
+    reopen();
+    expect(session.database.subtitleChoices.read(key('a'))?.binding, isNull);
+    expect(archive.read('a' * 64), isNull);
+    expect(archive.read('b' * 64), isNull);
+    for (final video in ['b', 'c', 'd', 'e']) {
+      final link = session.database.subtitleChoices.read(key(video))!.binding!;
+      expect(archive.read(link.nonce), _caption.codeUnits);
+    }
+  });
+
   for (final reuse in [false, true]) {
     final mode = reuse ? 'without delivery' : 'without reuse';
     for (final action in ['relock', 'missing grant', 'replace']) {
@@ -206,7 +258,7 @@ void main() {
         final temp = Directory.systemTemp.createTempSync('archive-revoke-');
         addTearDown(() => temp.deleteSync(recursive: true));
         final archive = _FixtureArchive(temp)
-          ..files[_digest] = _caption.codeUnits;
+          ..write(_digest, _caption.codeUnits);
         archive.flush();
         final db = MemoryDatabase();
         DateTime now() => DateTime.utc(2030);
@@ -896,52 +948,55 @@ const _alternate =
 final class _FixtureArchive implements SubtitleArchive {
   _FixtureArchive(this.folder) {
     folder.createSync();
-    for (final file
-        in folder
-            .listSync(followLinks: false)
-            .whereType<File>()
-            .take(SubtitleChoices.archiveLimit)) {
-      final slot = file.uri.pathSegments.last;
-      if (_valid.hasMatch(slot) &&
-          file.lengthSync() <= SubtitleDocument.maxBytes) {
-        files[slot] = file.readAsBytesSync();
-      }
+    // Filesystems need not return entries in order of creation.
+    final disk = folder.listSync(followLinks: false).whereType<File>().toList()
+      ..sort((a, b) => b.path.compareTo(a.path));
+    if (disk.length > SubtitleChoices.archiveLimit) {
+      throw SubtitleSearchProblem.fileRead;
     }
+    _cache = OrderedSubtitleArchive(
+      disk.map((file) {
+        final name = file.uri.pathSegments.last.split('-');
+        if (name.length != 2 || file.lengthSync() > SubtitleDocument.maxBytes) {
+          throw SubtitleSearchProblem.fileRead;
+        }
+        return SubtitleArchiveEntry(
+          order: int.tryParse(name.first) ?? -1,
+          slot: name.last,
+          bytes: file.readAsBytesSync(),
+        );
+      }).toList(),
+    );
   }
 
   final Directory folder;
-  final files = <String, List<int>>{};
-  static final _valid = RegExp(r'^[a-f0-9]{64}$');
+  late final OrderedSubtitleArchive _cache;
+  Map<String, List<int>> get files => {
+    for (final entry in _cache.snapshot) entry.slot: entry.bytes,
+  };
   int reads = 0;
 
   @override
   List<int>? read(String slot) {
     reads++;
-    return files[slot];
+    return _cache.read(slot);
   }
 
   @override
-  void write(String slot, List<int> bytes) {
-    expect(_valid.hasMatch(slot), isTrue);
-    expect(bytes.length, lessThanOrEqualTo(SubtitleDocument.maxBytes));
-    files.remove(slot);
-    if (files.length == SubtitleChoices.archiveLimit)
-      files.remove(files.keys.first);
-    files[slot] = List.of(bytes);
-  }
+  void write(String slot, List<int> bytes) => _cache.write(slot, bytes);
 
   @override
-  void remove(String slot) => files.remove(slot);
+  void remove(String slot) => _cache.remove(slot);
   @override
-  void clear() => files.clear();
+  void clear() => _cache.clear();
 
   void flush() {
     for (final file in folder.listSync(followLinks: false).whereType<File>()) {
       file.deleteSync();
     }
-    for (final entry in files.entries) {
-      File('${folder.path}/${entry.key}')
-          .writeAsBytesSync(entry.value, flush: true);
+    for (final entry in _cache.snapshot) {
+      File('${folder.path}/${entry.order}-${entry.slot}')
+          .writeAsBytesSync(entry.bytes, flush: true);
     }
   }
 }

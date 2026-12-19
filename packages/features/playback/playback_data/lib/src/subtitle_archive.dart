@@ -4,12 +4,94 @@ part of '../playback_data.dart';
 /// permission to retain confirmed downloads across launches. All methods
 /// operate on a preloaded, bounded snapshot (at most four 256 KiB files).
 /// The host provides private storage and flushes changes outside playback.
+/// Evict the oldest confirmation first, preserving order across launches.
 /// Never perform I/O here or resolve a slot as a service or media address.
 abstract interface class SubtitleArchive {
   List<int>? read(String slot);
   void write(String slot, List<int> bytes);
   void remove(String slot);
   void clear();
+}
+
+/// One record in a private snapshot. The ordinal is local to that snapshot.
+/// Only the current database binding and grant can authorise reuse.
+final class SubtitleArchiveEntry {
+  const SubtitleArchiveEntry({
+    required this.order,
+    required this.slot,
+    required this.bytes,
+  });
+  final int order;
+  final String slot;
+  final List<int> bytes;
+}
+
+/// In-memory snapshot for an authorised host. Persist the complete [snapshot]
+/// together, including order. Directory enumeration and access time cannot
+/// establish which selection the database will retire next.
+final class OrderedSubtitleArchive implements SubtitleArchive {
+  OrderedSubtitleArchive([List<SubtitleArchiveEntry> saved = const []]) {
+    if (saved.length > SubtitleChoices.archiveLimit) {
+      throw SubtitleSearchProblem.fileRead;
+    }
+    final entries = saved.toList()..sort((a, b) => a.order.compareTo(b.order));
+    var previous = -1;
+    for (final entry in entries) {
+      if (entry.order <= previous ||
+          entry.order >= SubtitleChoices.archiveLimit ||
+          _files.containsKey(entry.slot)) {
+        throw SubtitleSearchProblem.fileRead;
+      }
+      _files[entry.slot] = _copy(
+        entry.slot,
+        entry.bytes,
+        SubtitleSearchProblem.fileRead,
+      );
+      previous = entry.order;
+    }
+  }
+
+  static final _valid = RegExp(r'^[a-f0-9]{64}$');
+  final _files = <String, List<int>>{};
+
+  static List<int> _copy(
+    String slot,
+    List<int> bytes,
+    SubtitleSearchProblem problem,
+  ) {
+    if (!_valid.hasMatch(slot) ||
+        bytes.isEmpty ||
+        bytes.length > SubtitleDocument.maxBytes) {
+      throw problem;
+    }
+    final copy = List<int>.unmodifiable(bytes);
+    if (copy.any((byte) => byte < 0 || byte > 255)) throw problem;
+    return copy;
+  }
+
+  List<SubtitleArchiveEntry> get snapshot => [
+    for (final (order, file) in _files.entries.indexed)
+      SubtitleArchiveEntry(order: order, slot: file.key, bytes: file.value),
+  ];
+
+  @override
+  List<int>? read(String slot) => _files[slot];
+
+  @override
+  void write(String slot, List<int> bytes) {
+    final copy = _copy(slot, bytes, SubtitleSearchProblem.archiveWrite);
+    _files.remove(slot);
+    if (_files.length == SubtitleChoices.archiveLimit) {
+      _files.remove(_files.keys.first);
+    }
+    _files[slot] = copy;
+  }
+
+  @override
+  void remove(String slot) => _files.remove(slot);
+
+  @override
+  void clear() => _files.clear();
 }
 
 extension _Archive on SessionSubtitleDirectory {

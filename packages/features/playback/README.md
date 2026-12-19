@@ -95,6 +95,13 @@ before playback and flushes the snapshot outside player callbacks. Each
 slot is opaque. No service token, filename, URL or raw catalogue ID is
 sent to the archive. The adapter owns storage protection and retention.
 
+The host uses `OrderedSubtitleArchive` to keep the same four newest
+confirmations as the database. Save each snapshot as a unit, with its
+ordinals, opaque slots and bytes. Reload by ordinal even if storage
+returns entries in another order. Reading a file leaves its position
+unchanged. Replacing a selection moves it to the newest position.
+An ordinal conveys no authority to load a file.
+
 On restart, playback verifies the current library and grant, rechecks
 the grant after lookup, parses the retrieved file and verifies its exact
 SHA-256 independently of the player's result. A valid restore uses the
