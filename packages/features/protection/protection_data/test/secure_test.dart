@@ -9,6 +9,19 @@ import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
 void main() {
+  test('relock preserves local storage and closed database causes', () {
+    final db = MemoryDatabase();
+    final vault = FakeVaultStore().open(VaultAccount.generate());
+    addTearDown(vault.close);
+    final store = SecureProtection(db, vault);
+    db.failRelock = true;
+    expect(store.relock, throwsA(PinCause.storage));
+    db.failRelock = false;
+    store.relock();
+    db.close();
+    expect(store.relock, throwsA(PinCause.closedDatabase));
+  });
+
   test('PBKDF2 SHA-256 known answer', () {
     final digest = derive('password', utf8.encode('salt'), 2);
     expect(

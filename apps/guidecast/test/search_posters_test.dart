@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
@@ -183,10 +184,12 @@ void main() {
                   );
                   if (hit.id == '0') await gate.future;
                   if (hit.id == '3') return null;
-                  return (hit.kind == SearchKind.movie) ==
-                          int.parse(hit.id).isEven
-                      ? coral
-                      : blue;
+                  return PosterResult.loaded(
+                    PosterStage.original,
+                    (hit.kind == SearchKind.movie) == int.parse(hit.id).isEven
+                        ? coral
+                        : blue,
+                  );
                 }),
               ),
             ),

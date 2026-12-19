@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:catalogue_domain/catalogue_domain.dart';
 
@@ -165,7 +164,7 @@ final class BrowseTitles {
   TitleDetails? cached(Listing item) =>
       visible(item) ? _repository.cached(item) : null;
   Future<TitleDetails> refresh(Listing item) => _repository.refresh(item);
-  Future<Uint8List?> poster(Listing item, {Future<void>? released}) async =>
-      visible(item) ? _repository.poster(item, released: released) : null;
+  Future<PosterResult?> poster(Listing item, {Future<void>? released}) async =>
+      visible(item) ? _repository.loadPoster(item, released: released) : null;
   void dispose() => _repository.dispose();
 }

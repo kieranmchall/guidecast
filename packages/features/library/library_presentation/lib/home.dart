@@ -6,7 +6,6 @@ import 'package:flutter/widgets.dart'
     show BuildContext, FocusNode, State, StatefulWidget, ValueKey, Widget;
 import 'package:flutter_bloc/flutter_bloc.dart' show BlocBuilder;
 import 'package:library_application/home.dart';
-import 'package:library_application/library_application.dart';
 import 'package:library_domain/home.dart';
 import 'package:library_domain/library_domain.dart';
 import 'package:library_domain/search.dart' show SearchFailure;
@@ -159,39 +158,25 @@ class _HomeState extends State<HomeShelves> {
   Widget _card(HomeShelf shelf, HomeCard card) {
     final anchor = (shelf, card.item, card.episode);
     final node = _focus.putIfAbsent(anchor, FocusNode.new);
-    if (shelf == HomeShelf.unfinished ||
-        shelf == HomeShelf.newMovies ||
-        shelf == HomeShelf.newSeries) {
-      return GcPosterCard(
+    if (card.item.family == GroupFamily.live) {
+      return GcTile(
         key: ValueKey(node),
         focusNode: node,
         label: card.title,
-        artworkKey: ValueKey(_bloc.state.generation),
-        poster: widget.poster(card),
-        resume: switch (card.position) {
-          final position? => (
-            item: card.episodeTitle ?? 'Movie',
-            progress: 'Resume from ${ManageHistory.time(position)}',
-          ),
-          null => null,
-        },
+        detail: 'Live TV · Preview',
+        symbol: GcSymbol.live,
         onPressed: () => _bloc.add(_Open(shelf, card)),
       );
     }
-    return GcTile(
+    return GcPosterCard(
       key: ValueKey(node),
       focusNode: node,
       label: card.title,
-      detail: switch (card.item.family) {
-        GroupFamily.live => 'Live TV · Preview',
-        GroupFamily.movies => 'Movie · Details',
-        GroupFamily.series => 'Series · Details',
-      },
-      symbol: switch (card.item.family) {
-        GroupFamily.live => GcSymbol.live,
-        GroupFamily.movies => GcSymbol.movies,
-        GroupFamily.series => GcSymbol.series,
-      },
+      artworkKey: ValueKey(_bloc.state.generation),
+      poster: widget.poster(card),
+      continueWatching: shelf == HomeShelf.unfinished
+          ? (rating: card.rating)
+          : null,
       onPressed: () => _bloc.add(_Open(shelf, card)),
     );
   }
