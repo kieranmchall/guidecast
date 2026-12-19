@@ -53,7 +53,13 @@ void main() {
             ..stage([
               GroupRow('a', 'Drama'),
               GroupRow('b', 'Travel'),
-              ListingRow('1', 'Private programme', groups: ['a']),
+              ListingRow(
+                '1',
+                kind == LibraryKind.movies
+                    ? 'Private programme'
+                    : 'Other listing',
+                groups: ['a'],
+              ),
               ListingRow('2', 'Public programme', groups: ['b']),
             ])
             ..commit(success: now);
@@ -206,6 +212,46 @@ void main() {
         expect(find.text('Private programme'), findsNothing);
         await tester.pumpAndSettle();
         expect(db.groupAccess(group), GroupAccess.locked);
+
+        // Simulate a write failure with a grant still in memory. Never
+        // expose the unlocked library while waiting for the user to retry.
+        db.unlockGroup(group);
+        db.failRelock = true;
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        now = now.add(const Duration(minutes: 5));
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(db.groupAccess(group), GroupAccess.unlocked);
+        expect(find.text('Library locked'), findsOneWidget);
+        expect(
+          find.textContaining('Check free space and access to local storage'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('(AC2615)'), findsOneWidget);
+        expect(find.text('Private programme'), findsNothing);
+        expect(focused('Retry locking groups'), isTrue);
+        const folder = String.fromEnvironment('GUIDECAST_EVIDENCE');
+        if (folder.isNotEmpty) {
+          final pending = captureImage(tester.element(find.byType(GcApp)));
+          await tester.runAsync(() async {
+            final image = await pending;
+            final data = await image.toByteData();
+            image.dispose();
+            await File('$folder/$platform-relock.rgba')
+                .writeAsBytes(data!.buffer.asUint8List());
+          });
+        }
+        db.failRelock = false;
+        await key(tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter);
+        expect(db.groupAccess(group), GroupAccess.locked);
+        expect(find.text('Library locked'), findsNothing);
+        expect(find.text('Private programme'), findsNothing);
+        await tap('Movies');
+        expect(find.text('Private programme'), findsNothing);
+        await tap('Travel');
+        expect(find.text('Public programme'), findsOneWidget);
         await tap('Settings');
         await tap('Forgot PIN');
         expect(find.textContaining('permanently deletes'), findsOneWidget);

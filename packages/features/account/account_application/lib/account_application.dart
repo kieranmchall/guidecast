@@ -18,7 +18,8 @@ final class NeedsConsent extends SignInResult {
 }
 
 final class SignInFailed extends SignInResult {
-  const SignInFailed(this.reason);
+  const SignInFailed(this.reason, {this.storage});
+  final LoginStorageError? storage;
   final SignInFailure reason;
 }
 
@@ -31,6 +32,8 @@ final class SignIn {
       return await _repository.restore()
           ? const SignedIn()
           : const NeedsSetup();
+    } on LoginStorageError catch (error) {
+      return SignInFailed(error.reason, storage: error);
     } on SignInFailure catch (failure) {
       return SignInFailed(failure);
     } catch (_) {
@@ -46,6 +49,8 @@ final class SignIn {
         return NeedsConsent(origin);
       await _repository.authenticate(login, approvedOrigin: approvedOrigin);
       return const SignedIn();
+    } on LoginStorageError catch (error) {
+      return SignInFailed(error.reason, storage: error);
     } on SignInFailure catch (reason) {
       return SignInFailed(reason);
     } catch (_) {

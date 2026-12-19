@@ -7,7 +7,7 @@ import 'package:network_dio/network_dio.dart';
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_platform/vault_platform.dart';
 
-/// Open once at startup. The only ordinary file is a random Keychain handle.
+/// Open once at startup. The only ordinary file is a random vault handle.
 /// A corrupt handle is a recovery case, never a reason to create a new one.
 VaultAccount _openHandle(Directory home) {
   home.createSync(recursive: true);
@@ -33,7 +33,7 @@ final class AccountHost {
     return AccountHost._(
       account,
       vault,
-      XtreamAccounts(vault, connect, now: now),
+      XtreamAccounts(vault, connect, now: now, detailedStorageErrors: true),
     );
   }
   AccountHost._(this.account, this._vault, this._accounts);

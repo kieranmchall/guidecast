@@ -35,12 +35,14 @@ final class AccountState {
   const AccountState(
     this.phase, {
     this.failure,
+    this.storage,
     this.recovering = false,
     this.focus = AccountFocus.address,
   });
   final AccountPhase phase;
   final bool recovering;
   final SignInFailure? failure;
+  final LoginStorageError? storage;
   final AccountFocus focus;
 }
 
@@ -65,16 +67,19 @@ AccountState _reduce(AccountState current, SignInResult result) {
       recovering: current.recovering,
       focus: AccountFocus.submit,
     ),
-    SignInFailed(:final reason) when current.phase == AccountPhase.opening =>
+    SignInFailed(:final reason, :final storage)
+        when current.phase == AccountPhase.opening =>
       AccountState(
         AccountPhase.recovery,
         failure: reason,
+        storage: storage,
         focus: AccountFocus.submit,
       ),
-    SignInFailed(:final reason) => AccountState(
+    SignInFailed(:final reason, :final storage) => AccountState(
       AccountPhase.editing,
       recovering: current.recovering,
       failure: reason,
+      storage: storage,
       focus: switch (reason) {
         SignInFailure.differentAccount ||
         SignInFailure.address ||
@@ -101,6 +106,7 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
   final _effects = StreamController<AccountEffect>.broadcast();
   Stream<AccountEffect> get effects => _effects.stream;
   Login? _candidate;
+  LoginStorageError? _recoveryStorage;
   String? _origin;
   Object? _operation;
   bool _closed = false;
@@ -128,6 +134,7 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
         if (state.phase != AccountPhase.recovery ||
             state.failure != SignInFailure.accessDenied)
           return;
+        _recoveryStorage = state.storage;
         emit(const AccountState(AccountPhase.editing, recovering: true));
         _effects.add(FocusField(AccountFocus.address));
       case BackToRecovery():
@@ -136,8 +143,9 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
             _candidate != null)
           return;
         emit(
-          const AccountState(
+          AccountState(
             AccountPhase.recovery,
+            storage: _recoveryStorage,
             failure: SignInFailure.accessDenied,
             focus: AccountFocus.submit,
           ),
@@ -190,6 +198,7 @@ final class AccountBloc extends Bloc<AccountIntent, AccountState> {
         if (_operation != operation) return;
         _operation = null;
         final next = _reduce(state, result);
+        if (!next.recovering) _recoveryStorage = null;
         emit(next);
         if (result is NeedsConsent) {
           _origin = result.origin;

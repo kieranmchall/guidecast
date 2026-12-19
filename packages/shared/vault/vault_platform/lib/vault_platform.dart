@@ -2,11 +2,27 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import 'package:vault_core/vault_core.dart';
+import 'package:vault_platform/src/windows_storage.dart';
 
 CredentialVault createCredentialVault(VaultAccount account) => _Vault(account);
+
+/// An in-process platform channel. The host supplies only the transport.
+/// The adapter owns record validation, encoding, scheduling and invalidation.
+typedef AndroidVaultTransport = Future<Uint8List> Function(
+  String action,
+  String account,
+  String slot,
+  Uint8List? record,
+);
+
+CredentialVault createAndroidVault(
+  VaultAccount account,
+  AndroidVaultTransport transport,
+) => _Vault(account, transport);
 
 enum _Action { read, replace, delete, clear }
 
@@ -67,6 +83,43 @@ VaultSecret _decode(String slot, List<int> bytes) {
 
 const _capacity = 64 * 1024;
 
+Uint8List _encode(VaultSecret value) {
+  final bytes = utf8.encode(jsonEncode(_fields(value)));
+  if (bytes.length <= _capacity) return bytes;
+  bytes.fillRange(0, bytes.length, 0);
+  throw VaultFailure.invalid;
+}
+
+Future<VaultSecret?> _android(
+  AndroidVaultTransport transport,
+  String id,
+  _Action action,
+  String slot,
+  VaultSecret? value,
+) async {
+  final record = value == null ? null : _encode(value);
+  Uint8List? response;
+  try {
+    response = await transport(action.name, id, slot, record);
+    if (action == _Action.read) {
+      if (response.length > _capacity) throw VaultFailure.invalid;
+      // Only a successful read with a malformed payload is invalid.
+      // Preserve failures from the transport and the native Apple adapter.
+      try {
+        return _decode(slot, response);
+      } on VaultFailure catch (failure) {
+        if (failure != VaultFailure.failed) rethrow;
+        throw VaultFailure.invalid;
+      }
+    }
+    if (response.isNotEmpty) throw VaultFailure.failed;
+    return null;
+  } finally {
+    record?.fillRange(0, record.length, 0);
+    response?.fillRange(0, response.length, 0);
+  }
+}
+
 VaultSecret? _perform(
   String id,
   _Action action,
@@ -80,9 +133,8 @@ VaultSecret? _perform(
     final length = arena<Uint32>();
     try {
       if (value != null) {
-        final encoded = utf8.encode(jsonEncode(_fields(value)));
+        final encoded = _encode(value);
         try {
-          if (encoded.length > _capacity) throw VaultFailure.invalid;
           length.value = encoded.length;
           bytes.setAll(0, encoded);
         } finally {
@@ -128,7 +180,8 @@ Future<VaultSecret?> _dispatch(
 ) => Isolate.run(() => _perform(id, action, slot, value));
 
 final class _Vault implements CredentialVault {
-  _Vault(this._account);
+  _Vault(this._account, [this._transport]);
+  final AndroidVaultTransport? _transport;
   final VaultAccount _account;
   bool _closed = false;
   int _generation = 0;
@@ -154,7 +207,10 @@ final class _Vault implements CredentialVault {
         if (_cleanupRequired) throw VaultFailure.cleanupRequired;
       }
       try {
-        final result = await _dispatch(_account.id, action, slot, value);
+        final transport = _transport;
+        final result = transport == null
+            ? await _dispatch(_account.id, action, slot, value)
+            : await _android(transport, _account.id, action, slot, value);
         if (clearing) _cleanupRequired = false;
         if (action == _Action.read && (_closed || generation != _generation)) {
           throw VaultFailure.closed;
@@ -191,3 +247,9 @@ final class _Vault implements CredentialVault {
   @override
   void close() => _closed = true;
 }
+
+/// Windows uses the same private record format as the other platform stores.
+CredentialVault createWindowsCredentialVault(
+  VaultAccount account, {
+  WindowsStorage storage = const WindowsStorage(),
+}) => storage.open(account, _fields, _decode, _capacity);

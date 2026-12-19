@@ -25,8 +25,16 @@ typedef _Entry = ({
   VoidCallback activate,
 });
 
+/// A null result means there is no poster to show. Explain a failed request
+/// or decode only on its own placeholder, without carrying raw exceptions.
+typedef GcPosterArtwork = ({
+  Uint8List? bytes,
+  String Function()? explainFailure,
+});
+
 abstract interface class GcPosterFeed implements GcListingFeed {
-  Future<Uint8List?> Function(int index, Future<void> released) get poster;
+  Future<GcPosterArtwork?> Function(int index, Future<void> released)
+  get poster;
 }
 
 abstract interface class GcListingFeed {
@@ -676,7 +684,7 @@ KeyEventResult _posterAction(FocusNode pair, KeyEvent event) {
 /// when its consumer is replaced without exposing a network address.
 abstract interface class GcPosterLoader {
   String? get detail;
-  Future<Uint8List?> Function(Future<void> released) get load;
+  Future<GcPosterArtwork?> Function(Future<void> released) get load;
 }
 
 int _posterColumns(double available, Roles roles) =>
@@ -702,16 +710,16 @@ class GcPosterCard extends StatelessWidget {
     required this.artworkKey,
     required this.poster,
     required this.onPressed,
-    this.resume,
+    this.continueWatching,
     this.focusNode,
   });
   final String label;
   final Key artworkKey;
   final GcPosterLoader poster;
 
-  /// Resume information sits below the catalogue caption. Keep the time on
-  /// its own line. Long labels keep their distinguishing suffixes.
-  final ({String item, String progress})? resume;
+  /// Use a natural-height caption with only the title and available rating.
+  /// Other shelves and search results use the full catalogue subtitle.
+  final ({String? rating})? continueWatching;
   final VoidCallback onPressed;
   final FocusNode? focusNode;
 
@@ -722,6 +730,8 @@ class GcPosterCard extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final width = constraints.constrainWidth(browse.posterWidth);
+      final compact = continueWatching != null;
+      final rating = continueWatching?.rating?.trim();
       return SizedBox(
         width: width,
         child: _Choice(
@@ -733,9 +743,11 @@ class GcPosterCard extends StatelessWidget {
             context,
             focused: focused,
             label: label,
-            detail: poster.detail,
-            cardHeight: _posterHeight(context, width),
-            resume: resume,
+            detail: compact
+                ? (rating == null || rating.isEmpty ? null : 'Rating $rating')
+                : poster.detail,
+            cardHeight: compact ? null : _posterHeight(context, width),
+            compact: compact,
             artworkKey: artworkKey,
             load: poster.load,
           ),
@@ -745,58 +757,15 @@ class GcPosterCard extends StatelessWidget {
   );
 }
 
-// Two episodes can differ only at the end. If the label would displace the
-// checkpoint, shorten the middle at grapheme boundaries. Accessibility and
-// the details view retain the complete title.
-Widget _resumeLabel(String label) => LayoutBuilder(
-  builder: (context, constraints) {
-    final style = Theme.of(context).textTheme.bodySmall;
-    final painter = TextPainter(
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
-      maxLines: browse.labelLines,
-    );
-    bool fits(String value) {
-      painter.text = TextSpan(text: value, style: style);
-      painter.layout(maxWidth: constraints.maxWidth);
-      return !painter.didExceedMaxLines;
-    }
-
-    var display = label;
-    try {
-      if (!fits(label)) {
-        final letters = label.characters;
-        var low = browse.first, high = letters.length;
-        display = '…';
-        while (low < high) {
-          final count = (low + high + browse.step) ~/ browse.labelParts;
-          final head = count ~/ browse.labelParts;
-          final candidate =
-              '${letters.take(head)}…${letters.takeLast(count - head)}';
-          if (fits(candidate)) {
-            display = candidate;
-            low = count;
-          } else {
-            high = count - browse.step;
-          }
-        }
-      }
-    } finally {
-      painter.dispose();
-    }
-    return Text(display, style: style, semanticsLabel: label);
-  },
-);
-
 Widget _posterPanel(
   BuildContext context, {
   required bool focused,
   required String label,
   required String? detail,
   required Key artworkKey,
-  required Future<Uint8List?> Function(Future<void>) load,
+  required Future<GcPosterArtwork?> Function(Future<void>) load,
   double? cardHeight,
-  ({String item, String progress})? resume,
+  bool compact = false,
 }) {
   final roles = Roles.of(context);
   final text = Theme.of(context).textTheme;
@@ -804,16 +773,19 @@ Widget _posterPanel(
     color: focused ? cinema.highlight : cinema.groups,
     width: roles.outline,
   );
-  // The grid supplies tight constraints. A shelf reserves the same height
-  // for art and title, letting any extra information grow below that face.
+  final artwork = _Poster(key: artworkKey, load: load, focused: focused);
+  // Grid and result rows use a fixed extent. On Continue Watching, let
+  // the caption determine its own height without stretching the artwork.
   final face = SizedBox(
     height: cardHeight == null ? null : cardHeight - border.dimensions.vertical,
     child: Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: _Poster(key: artworkKey, load: load),
-        ),
+        if (compact)
+          AspectRatio(aspectRatio: browse.posterRatio, child: artwork)
+        else
+          Expanded(child: artwork),
         Padding(
           padding: EdgeInsets.all(roles.controlGap),
           child: Column(
@@ -845,29 +817,7 @@ Widget _posterPanel(
       border: border,
       borderRadius: BorderRadius.all(roles.corner),
     ),
-    child: resume == null
-        ? face
-        : Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              face,
-              Padding(
-                padding: EdgeInsets.only(
-                  left: roles.controlGap,
-                  right: roles.controlGap,
-                  bottom: roles.controlGap,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _resumeLabel(resume.item),
-                    Text(resume.progress, style: text.bodySmall),
-                  ],
-                ),
-              ),
-            ],
-          ),
+    child: face,
   );
 }
 
@@ -1055,8 +1005,9 @@ class GcCollection extends StatelessWidget {
 }
 
 class _Poster extends StatefulWidget {
-  const _Poster({super.key, required this.load});
-  final Future<Uint8List?> Function(Future<void>) load;
+  const _Poster({super.key, required this.load, required this.focused});
+  final bool focused;
+  final Future<GcPosterArtwork?> Function(Future<void>) load;
   @override
   State<_Poster> createState() => _PosterState();
 }
@@ -1074,27 +1025,59 @@ class _PosterState extends State<_Poster> {
   @override
   Widget build(BuildContext context) {
     final r = Roles.of(context);
-    Widget fallback() => DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [cinema.active, cinema.nav],
+    Widget fallback(GcPosterArtwork? artwork) {
+      final explanation = artwork?.explainFailure?.call();
+      final icon = Icon(
+        Icons.movie_outlined,
+        size: r.brandExtent,
+        color: cinema.muted,
+      );
+      final placeholder = DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [cinema.active, cinema.nav],
+          ),
         ),
-      ),
-      child: Center(
-        child: Icon(
-          Icons.movie_outlined,
-          size: r.brandExtent,
-          color: cinema.muted,
+        child: Center(
+          child: widget.focused && explanation != null
+              ? Padding(
+                  padding: EdgeInsets.all(r.controlGap),
+                  child: LayoutBuilder(
+                    builder: (context, box) => FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: SizedBox(
+                        width: box.maxWidth,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: r.iconGap,
+                          children: [
+                            icon,
+                            Text(
+                              explanation,
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : icon,
         ),
-      ),
-    );
-    return FutureBuilder<Uint8List?>(
+      );
+      if (explanation == null || widget.focused) return placeholder;
+      return Tooltip(message: explanation, child: placeholder);
+    }
+
+    return FutureBuilder<GcPosterArtwork?>(
       future: image,
       builder: (_, snapshot) {
-        final bytes = snapshot.data;
-        if (bytes == null || bytes.isEmpty) return fallback();
+        final artwork = snapshot.data;
+        final bytes = artwork?.bytes;
+        if (bytes == null || bytes.isEmpty) return fallback(artwork);
         return Image(
           image: ResizeImage(
             MemoryImage(bytes),
@@ -1104,7 +1087,7 @@ class _PosterState extends State<_Poster> {
           ),
           fit: BoxFit.cover,
           excludeFromSemantics: true,
-          errorBuilder: (_, _, _) => fallback(),
+          errorBuilder: (_, _, _) => fallback(artwork),
         );
       },
     );

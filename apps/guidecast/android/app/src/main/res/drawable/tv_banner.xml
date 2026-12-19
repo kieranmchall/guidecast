@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp" android:height="90dp"
+    android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="@android:color/background_dark" android:pathData="M0,0H320V180H0Z" />
+    <path android:fillColor="@android:color/holo_blue_light"
+        android:pathData="M186,32H134Q128,32 128,38V74Q128,80 134,80H186Q192,80 192,74V54H185V73H135V39H186Z" />
+    <path android:fillColor="@android:color/white" android:pathData="M153,44L172,56L153,68Z" />
+    <!-- The launcher displays the banner without a separate app label. -->
+    <path android:strokeColor="@android:color/white" android:strokeWidth="5"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M57,105Q37,96 37,119Q37,141 57,133V120H49
+            M68,103V126Q68,135 78,135Q88,135 88,126V103
+            M100,103V135
+            M112,103V135H119Q134,135 134,119Q134,103 119,103Z
+            M162,103H144V135H162M144,119H158
+            M191,105Q171,96 171,119Q171,142 191,133
+            M200,135L211,103L222,135M204,124H218
+            M249,105Q231,98 231,110Q231,116 240,119Q250,122 250,128Q250,139 231,133
+            M259,103H282M270.5,103V135" />
+</vector>

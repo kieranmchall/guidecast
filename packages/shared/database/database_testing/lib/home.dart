@@ -53,14 +53,19 @@ List<UnfinishedRow> _unfinished(
         .map((entry) {
           final key = entry.key.listing;
           final row = db._rows[key.kind]!.singleWhere((r) => r.id == key.id);
+          final identity = (key.id, row.title);
+          final details = key.kind == LibraryKind.movies
+              ? db._extras[identity]
+              : db._episodes[identity]?.extras;
           final episode = entry.key.episodeId == null
               ? null
-              : db._episodes[(key.id, row.title)]!.rows.singleWhere(
+              : db._episodes[identity]!.rows.singleWhere(
                   (e) => e.id == entry.key.episodeId,
                 );
           return (
             listing: key,
             title: row.title,
+            rating: details?.rating ?? row.rating,
             format: episode == null ? row.format : episode.format,
             episodeId: episode?.id,
             episodeTitle: episode?.title,
@@ -145,7 +150,7 @@ void _homeContract(LocalDatabase Function() open) {
           pilot = ProgressKey.episode('1', '1');
       final next = ProgressKey.episode('1', '2');
       db.beginSection(movies)
-        ..stage([ListingRow('1', 'Movie', format: 'mp4')])
+        ..stage([ListingRow('1', 'Movie', format: 'mp4', rating: '8')])
         ..commit();
       db.beginSection(series)
         ..stage([
@@ -158,7 +163,7 @@ void _homeContract(LocalDatabase Function() open) {
         EpisodeRow('1', 'Pilot', format: 'mkv'),
         EpisodeRow('2', 'Second'),
       ];
-      db.cacheEpisodes('1', 'Show', rows);
+      db.cacheEpisodes('1', 'Show', rows, extras: TitleExtras(rating: '7.5'));
       void save(ProgressKey key, DateTime at) => db.progress
           .begin(key)
           .save(WatchProgress.resume(const Duration(seconds: 12), at));
@@ -170,6 +175,13 @@ void _homeContract(LocalDatabase Function() open) {
         'Second',
         null,
       ]);
+      expect(db.unfinishedTitles(3).map((row) => row.rating), [
+        '7.5',
+        '7.5',
+        '8',
+      ]);
+      db.cacheMovie('1', 'Movie', TitleExtras(rating: '9'));
+      expect(db.unfinishedTitles(3).last.rating, '9');
       expect(db.unfinishedTitles(3).map((row) => row.format), [
         'mkv',
         null,

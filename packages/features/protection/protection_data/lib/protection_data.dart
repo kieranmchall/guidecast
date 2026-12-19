@@ -32,7 +32,14 @@ final class SecureProtection implements ProtectionStore {
   @override
   void grant(GroupId group) => _db.unlockGroup(_key(group));
   @override
-  void relock() => _db.relockGroups();
+  void relock() {
+    try {
+      _db.relockGroups();
+    } catch (error) {
+      throw _cause(error);
+    }
+  }
+
   PinCause _cause(Object error) => switch (error) {
     VaultFailure.denied => PinCause.denied,
     VaultFailure.inaccessible => PinCause.inaccessible,

@@ -7,6 +7,8 @@ import 'package:test/test.dart';
 final start = DateTime.utc(2026, 12, 31, 23, 50);
 
 class _Source implements ScheduleSource {
+  _Source([this.listings]);
+  final List<Programme>? listings;
   int calls = 0;
   @override
   bool hasEarlier(String id, DateTime before) =>
@@ -32,20 +34,25 @@ class _Source implements ScheduleSource {
           id: '$i',
           label: 'Station $i',
           quality: null,
-          slots: scheduleSlots(from, until, [
-            if (i.isEven)
-              Programme(
-                'Late',
-                start.subtract(const Duration(hours: 1)),
-                start.add(const Duration(minutes: 10)),
-              ),
-            if (i.isOdd)
-              Programme(
-                'Morning',
-                start.add(const Duration(minutes: 5)),
-                start.add(const Duration(hours: 1)),
-              ),
-          ]),
+          slots: scheduleSlots(
+            from,
+            until,
+            listings ??
+                [
+                  if (i.isEven)
+                    Programme(
+                      'Late',
+                      start.subtract(const Duration(hours: 1)),
+                      start.add(const Duration(minutes: 10)),
+                    ),
+                  if (i.isOdd)
+                    Programme(
+                      'Morning',
+                      start.add(const Duration(minutes: 5)),
+                      start.add(const Duration(hours: 1)),
+                    ),
+                ],
+          ),
         ),
     ];
   }
@@ -70,6 +77,135 @@ void main() {
     window.returnToNow();
     expect(window.read().anchor, start);
   });
+  test('a gap crossing midnight stops at now before handing off focus', () {
+    final next = DateTime.utc(2027);
+    final source = _Source([
+      Programme('New year', next, next.add(const Duration(hours: 1))),
+    ]);
+    final window = WatchGuideWindow(source, now: () => start);
+    addTearDown(window.dispose);
+    var view = window.point('1', next);
+    expect(view.selected?.show?.title, 'New year');
+    view = window.stepBack(view)!;
+    expect(view.anchor, start);
+    expect(view.channel, '1');
+    expect(view.selected?.show, isNull);
+    expect(view.live, isTrue);
+    expect(window.stepBack(view), isNull);
+    expect(window.read().anchor, start);
+  });
+
+  test('short Back across empty windows stops in the live gap', () {
+    final window = WatchGuideWindow(_Source([]), now: () => start);
+    addTearDown(window.dispose);
+    final future = window.point('1', start.add(const Duration(hours: 2)));
+    final earlier = window.stepBack(future)!;
+    expect(earlier.anchor.isBefore(future.anchor), isTrue);
+    expect(earlier.anchor.isBefore(start), isFalse);
+    final current = window.stepBack(earlier)!;
+    expect(current.live, isTrue);
+    expect(current.anchor, start);
+    expect(current.channel, '1');
+    expect(window.stepBack(current), isNull);
+    expect(window.read().anchor, current.anchor);
+  });
+
+  test('short Back uses the release clock at an exact programme boundary', () {
+    var now = start;
+    final window = WatchGuideWindow(_Source(), now: () => now);
+    addTearDown(window.dispose);
+    final view = window.move(window.read(), GuideDirection.later);
+    expect(view.live, isFalse);
+    now = view.anchor;
+    expect(window.stepBack(view), isNull);
+    expect(window.read().anchor, now);
+  });
+
+  test(
+    'clipped future shows step to the current long programme in one press',
+    () {
+      final boundary = start.add(const Duration(hours: 3));
+      final source = _Source([
+        Programme('Live', start.subtract(const Duration(hours: 1)), boundary),
+        Programme('Later', boundary, boundary.add(const Duration(hours: 5))),
+      ]);
+      final window = WatchGuideWindow(source, now: () => start);
+      addTearDown(window.dispose);
+      for (final offset in [Duration.zero, const Duration(hours: 2)]) {
+        final later = window.point('1', boundary.add(offset));
+        expect(later.from.isAfter(start), isTrue);
+        expect(later.selected?.show?.title, 'Later');
+        final live = window.stepBack(later)!;
+        expect(live.selected?.show?.title, 'Live');
+        expect(live.anchor, start);
+        expect(live.live, isTrue);
+        expect(window.stepBack(live), isNull);
+      }
+    },
+  );
+
+  test('a resumed show across the left edge does not hide interruptions', () {
+    DateTime at(int minutes) => DateTime.utc(2027, 1, 1, 20, minutes);
+    final source = _Source([
+      Programme('A', at(-60), at(90)),
+      Programme('B', at(0), at(30)),
+      Programme('D', at(30), at(45)),
+      Programme('C', at(90), at(120)),
+    ]);
+    final window = WatchGuideWindow(source, now: () => at(15));
+    addTearDown(window.dispose);
+    var view = window.read();
+    for (final title in ['D', 'A', 'C']) {
+      view = window.move(view, GuideDirection.later);
+      expect(view.selected?.show?.title, title);
+    }
+    expect(view.from, at(60));
+    for (final title in ['A', 'D', 'B']) {
+      view = window.stepBack(view)!;
+      expect(view.selected?.show?.title, title);
+      expect(view.channel, '0');
+    }
+    expect(view.anchor, at(15));
+    expect(window.stepBack(view), isNull);
+  });
+
+  test('a resumed first cell can start at an exact window boundary', () {
+    DateTime at(int minutes) => DateTime.utc(2027, 1, 1, 20, minutes);
+    final source = _Source([
+      Programme('C', at(0), at(20)),
+      Programme('A', at(20), at(120)),
+      Programme('B', at(30), at(60)),
+    ]);
+    final window = WatchGuideWindow(source, now: () => at(15));
+    addTearDown(window.dispose);
+    var view = window.read();
+    for (final title in ['A', 'B', 'A', 'A']) {
+      view = window.move(view, GuideDirection.later);
+      expect(view.selected?.show?.title, title);
+    }
+    expect(view.from, at(60));
+    for (final title in ['B', 'A', 'C']) {
+      view = window.stepBack(view)!;
+      expect(view.selected?.show?.title, title);
+    }
+    expect(view.anchor, at(15));
+    expect(window.stepBack(view), isNull);
+  });
+
+  test('a very long show bounds work and keeps unknown windows reachable', () {
+    final end = start.add(const Duration(days: 7));
+    final source = _Source([Programme('Marathon', start, end)]);
+    final window = WatchGuideWindow(source, now: () => start);
+    addTearDown(window.dispose);
+    final later = window.point('0', end);
+    source.calls = 0;
+    final previous = window.stepBack(later)!;
+    expect(previous.selected?.show?.title, 'Marathon');
+    expect(previous.anchor.isBefore(later.anchor), isTrue);
+    expect(previous.anchor.isAfter(start), isTrue);
+    expect(source.calls, lessThanOrEqualTo(3));
+  });
+
   test('held Back stops at the first interval and in an empty gap', () {
     final source = _Source();
     final window = WatchGuideWindow(source, now: () => start);

@@ -45,6 +45,8 @@ dev_dependencies:
   player_testing: any
   flutter_test:
     sdk: flutter
+  integration_test:
+    sdk: flutter
   vault_testing: any
   network_testing: any
   test: ^1.32.0
