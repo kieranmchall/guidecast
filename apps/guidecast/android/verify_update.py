@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 
-from check import NS, TARGETS, checksum, inspect_apk, require
+from check import MIN_SDK, NS, TARGETS, checksum, inspect_apk, require
 
 
 def sdk_root():
@@ -14,7 +14,7 @@ def sdk_root():
     return sdk
 
 
-def check_report(report, pin, api26_only):
+def check_report(report, pin, minimum_only):
     lines = report.splitlines()
     require(lines[:1] == ["Verifies"], "Missing Android verification result")
     fields = {}
@@ -34,7 +34,7 @@ def check_report(report, pin, api26_only):
     expected = {
         "Verified using v1 scheme (JAR signing)": {"true", "false"},
         "Verified using v2 scheme (APK Signature Scheme v2)": {"true"},
-        "Verified using v3 scheme (APK Signature Scheme v3)": {"false"} if api26_only
+        "Verified using v3 scheme (APK Signature Scheme v3)": {"false"} if minimum_only
                                                                else {"true", "false"},
         "Verified using v3.1 scheme (APK Signature Scheme v3.1)": {"false"},
         "Verified using v4 scheme (APK Signature Scheme v4)": {"false"},
@@ -48,11 +48,11 @@ def check_report(report, pin, api26_only):
 
 
 def verify_signature(signer, path, pin):
-    # Check the v2 signer seen on API 26 separately. A newer Android version
+    # Check the v2 signer seen on API 25 separately. A newer Android version
     # could select a different signer via a v3 proof of rotation.
-    for limit in (["--max-sdk-version", "26"], []):
+    for limit in (["--max-sdk-version", MIN_SDK], []):
         result = subprocess.run(
-            [signer, "verify", "--min-sdk-version", "26", *limit,
+            [signer, "verify", "--min-sdk-version", MIN_SDK, *limit,
              "--verbose", "--print-certs", "-Werr", path],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
         )
@@ -60,7 +60,7 @@ def verify_signature(signer, path, pin):
             raise SystemExit("Android rejected the APK signature")
         require(result.returncode == 0 and not result.stderr.strip(),
                 "Unable to verify the APK with Android build tools 36.0.0")
-        check_report(result.stdout, pin, api26_only=bool(limit))
+        check_report(result.stdout, pin, minimum_only=bool(limit))
 
 
 def verify_update(directory, previous, build, pin):

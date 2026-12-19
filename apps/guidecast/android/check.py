@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse
 import hashlib
 import re
+import struct
 import sys
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ ANDROID = Path(__file__).resolve().parent
 SOURCE = ANDROID / "app/src/main"
 APP = "com.kieranmchall.guidecast"
 NS = "{http://schemas.android.com/apk/res/android}"
+MIN_SDK = "25"
 TARGETS = {"armeabi-v7a": (1, 40), "arm64-v8a": (2, 183)}
 TOUCH_FEATURES = ("android.hardware.touchscreen", "android.hardware.faketouch")
 
@@ -83,9 +85,10 @@ def manifest(root, build=None):
     if build is not None:
         require(root.get("package") == APP, "Unexpected APK identity")
         require(root.get(NS + "versionCode") == str(build), "Unexpected version code")
-        sdk = root.find("uses-sdk")
-        require(sdk is not None and sdk.get(NS + "minSdkVersion") == "26",
+        sdk = root.findall("uses-sdk")
+        require(len(sdk) == 1 and sdk[0].get(NS + "minSdkVersion") == MIN_SDK,
                 "APK minimum SDK mismatch")
+        require(sdk[0].get(NS + "targetSdkVersion") == "36", "APK target SDK mismatch")
         require(app.get(NS + "debuggable", "false") == "false", "Debuggable APK")
 
 
@@ -142,7 +145,9 @@ def sources():
             (ANDROID / "gradle.properties").read_text().splitlines(),
             "Split version codes must share the requested build number")
     script = (ANDROID / "app/build.gradle.kts").read_text()
-    for entry in ('applicationId = "' + APP + '"', "minSdk = 26", "signingConfig = null",
+    for entry in ('applicationId = "' + APP + '"', f"minSdk = {MIN_SDK}", "signingConfig = null",
+                  "compileSdk = flutter.compileSdkVersion", "targetSdk = flutter.targetSdkVersion",
+                  'fatal += "NewApi"',
                   'target = "lib/main_android.dart"'):
         require(entry in script, "Android build configuration mismatch")
     native = SOURCE / "java" / APP.replace(".", "/")
@@ -153,6 +158,37 @@ def sources():
                         ANDROID / "test/VaultStoreTest.java"], check=True)
         subprocess.run(["java", "-cp", work, APP + ".VaultStoreTest", work], check=True)
     print("TV launcher, SDK, backup and storage checks passed.")
+
+
+def native_minimum(elf):
+    # The two pinned NDK libraries carry one Android NT_VERSION note in a
+    # PT_NOTE segment near the ELF header. Inspect only the bounded prefix.
+    # Dart's generated libapp.so is an AOT snapshot with no NDK note.
+    small = elf[4] == 1
+    table = struct.unpack_from("<I" if small else "<Q", elf, 28 if small else 32)[0]
+    size, count = struct.unpack_from("<HH", elf, 42 if small else 54)
+    invalid = "Invalid native SDK metadata"
+    require(size == (32 if small else 56) and 0 < count <= 128 and
+            table + count * size <= len(elf), invalid)
+    minimum = None
+    for entry in range(table, table + count * size, size):
+        if struct.unpack_from("<I", elf, entry)[0] != 4:  # PT_NOTE
+            continue
+        offset, length = struct.unpack_from("<I8xI" if small else "<4xQ16xQ", elf, entry + 4)
+        end = offset + length
+        require(end <= len(elf), invalid)
+        while offset < end:
+            require(offset + 12 <= end, invalid)
+            names, data, kind = struct.unpack_from("<III", elf, offset)
+            start = offset + 12
+            payload = start + ((names + 3) & ~3)
+            offset = payload + ((data + 3) & ~3)
+            require(offset <= end, invalid)
+            if kind == 1 and elf[start:start + names] == b"Android\0":
+                require(data >= 4 and minimum is None, invalid)
+                minimum = struct.unpack_from("<I", elf, payload)[0]
+    require(minimum, invalid)
+    require(minimum <= int(MIN_SDK), "Native library requires newer Android")
 
 
 def inspect_apk(path, abi, analyzer, aapt2, build):
@@ -180,11 +216,14 @@ def inspect_apk(path, abi, analyzer, aapt2, build):
         require(all(f"lib/{abi}/{name}" in paths for name in required), "Missing native library")
         for name in libs:
             with archive.open(name) as binary:
-                elf = binary.read(header_size)
-            require(len(elf) == header_size, "Truncated native ELF header")
+                dependency = name in (f"lib/{abi}/libflutter.so", f"lib/{abi}/libsqlite3.so")
+                elf = binary.read(65536 if dependency else header_size)
+            require(len(elf) >= header_size, "Truncated native ELF header")
             require(elf[:4] == b"\x7fELF" and elf[4:6] == bytes([elf_class, 1])
                     and int.from_bytes(elf[18:20], "little") == machine,
                     "Wrong native architecture")
+            if dependency:
+                native_minimum(elf)
     return root
 
 
