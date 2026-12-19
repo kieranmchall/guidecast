@@ -51,6 +51,9 @@ void main() {
       writer.observe(const Duration(seconds: 15), total);
       await tester.pump(const Duration(seconds: 1));
       expect(library.read(_movie).position, const Duration(seconds: 15));
+      const choices = (audio: '2', subtitle: 'off');
+      writer.rememberTracks(choices);
+      expect(db.progress.read(ProgressKey.movie('1'))!.tracks, choices);
       final newer = library.begin(_movie, restart: true);
       writer.finish(true);
       expect(library.read(_movie), (position: null, watched: false));
@@ -111,6 +114,8 @@ void main() {
               final writer = history.begin(id, restart: target.restart);
               return (
                 resume: writer.resume,
+                tracks: writer.tracks,
+                rememberTracks: writer.rememberTracks,
                 observe: writer.observe,
                 flush: writer.flush,
                 finish: writer.finish,

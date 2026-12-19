@@ -48,8 +48,19 @@ Open the full-screen controls and select **Audio and subtitles**. The
 chooser lists embedded tracks by number and adds a recognised language
 when available. A check marks the current selection. Choose a track or
 **Subtitles off** to return focus to the picture. Back cancels and
-restores the control. A new tune discards previous choices, including
-IDs that also occur in the new stream.
+restores the control. For a resumed movie or episode, the player restores
+confirmed choices from the same local checkpoint, including an explicit
+**Subtitles off**. A new item or Start over uses the player defaults.
+
+Embedded tracks are matched by an opaque fingerprint of language, title,
+codec and other stable metadata. For indistinguishable copies, the same
+number of copies and track ID must still be present. A missing match leaves
+the player default in place and the chooser shows the actual selection.
+If the player rejects a restore command, the chooser shows the affected
+track type, recovery guidance and code until a selection is confirmed for
+that type or a new tune begins. Missing tracks need no action.
+Run the host tests in `resume_tracks_test.dart` and `resume_picker_test.dart`
+for generated multi-track media, SQLite relaunch and Continue Watching.
 
 A failed selection keeps the current track and position. The chooser
 shows recovery guidance and a stable code. TRACK-101–TRACK-103 identify a stale

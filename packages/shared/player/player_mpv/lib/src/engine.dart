@@ -670,9 +670,11 @@ final class _Playback {
     final audioLanguages = <int, TrackLanguage>{},
         subtitleLanguages = <int, TrackLanguage>{};
     final audio = <int>[], subtitles = <int>[];
+    final indices = <int, int>{};
     for (var i = 0; i < count; i++) {
       final track = _track(handle, i);
       if (track == 0) continue;
+      if (tune.kind == MediaKind.onDemand) indices[track] = i;
       final code = _language(handle, i);
       if (code > 0 && code <= languages.length) {
         final labels = track > 0 ? audioLanguages : subtitleLanguages;
@@ -694,6 +696,12 @@ final class _Playback {
     final fingerprint = '$caps/$aid/$sid/$audioLanguages/$subtitleLanguages';
     if (fingerprint != _lastTracks) {
       _lastTracks = fingerprint;
+      // Inspect metadata only on a changed snapshot, never on each tick.
+      final audioKeys = <int, int>{}, subtitleKeys = <int, int>{};
+      for (final entry in indices.entries) {
+        final keys = entry.key > 0 ? audioKeys : subtitleKeys;
+        keys[entry.key.abs()] = _trackIdentity(handle, entry.value);
+      }
       engine.publish(
         TracksChanged(
           id,
@@ -702,6 +710,8 @@ final class _Playback {
           sid,
           audioLanguages: Map.unmodifiable(audioLanguages),
           subtitleLanguages: Map.unmodifiable(subtitleLanguages),
+          audioIdentities: Map.unmodifiable(audioKeys),
+          subtitleIdentities: Map.unmodifiable(subtitleKeys),
         ),
       );
     }

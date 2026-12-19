@@ -116,6 +116,8 @@ void main() {
             vault,
             policy,
             beginHistory: (_) => (
+              tracks: (audio: null, subtitle: null),
+              rememberTracks: (_) {},
               resume: null,
               observe: (position, _) => observed = position,
               flush: () => saved = observed,

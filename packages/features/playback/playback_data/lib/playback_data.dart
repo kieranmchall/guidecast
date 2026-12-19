@@ -6,6 +6,8 @@ import 'package:playback_domain/playback_domain.dart';
 import 'package:player_core/player_core.dart';
 import 'package:vault_core/vault_core.dart';
 
+part 'resume_tracks.dart';
+
 /// Keep numeric identifiers and driver event tokens inside the adapter.
 final class _TrackBinding {
   _TrackBinding(this.event, this.allowed, this.active) {
@@ -43,6 +45,7 @@ final class _TrackBinding {
   final bool Function() allowed, active;
   final _ids = Map<PlaybackTrack, int?>.identity();
   late final List<PlaybackTrack> choices = List.unmodifiable(_ids.keys);
+  late final _resumeKeysByChoice = _resumeKeys(this);
 
   TrackResult send(PlayerEngine engine, PlaybackTrack choice) {
     if (!_ids.containsKey(choice)) return TrackResult.stale;
@@ -126,9 +129,16 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
   StreamSubscription<PlayerEvent>? _events;
   StreamController<OnDemandProgress>? _output;
   _TrackBinding? _tracks;
+  _ResumeSelections? _selections;
+
   @override
-  TrackResult selectTrack(PlaybackTrack choice) =>
-      _tracks?.send(_engine, choice) ?? TrackResult.stale;
+  TrackResult selectTrack(PlaybackTrack choice) {
+    final tracks = _tracks;
+    if (tracks == null) return TrackResult.stale;
+    final result = tracks.send(_engine, choice);
+    if (result == TrackResult.accepted) _selections?.requested(tracks, choice);
+    return result;
+  }
 
   @override
   Stream<OnDemandProgress> play(OnDemandTarget item, bool Function() allowed) {
@@ -169,6 +179,13 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
       final active =
           phase == OnDemandPhase.playing || phase == OnDemandPhase.paused;
       if (active && resume != null) return;
+      final failures = _selections?.failures;
+      if (information?.restoreFailures != failures && _tracks != null) {
+        information = information?.withTracks(
+          _tracks!.choices,
+          restoreFailures: failures,
+        );
+      }
       out.add((
         phase: phase,
         resumeFailure: problem,
@@ -263,25 +280,29 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
       switch (event) {
         case PlaybackFailed(failure: final reason, :final seekFailure):
           failure(reason, seekFailure);
-        case PhaseChanged(:final phase):
-          if (phase == PlaybackPhase.playing) {
+        case PhaseChanged(phase: final playerPhase):
+          if (playerPhase == PlaybackPhase.playing) {
             playing = true;
             resumeIfReady();
           }
           if (out.isClosed) return;
-          if (phase == PlaybackPhase.ended && resume != null) {
+          if (playerPhase == PlaybackPhase.ended && resume != null) {
             resumeFailed(const ResumeFailure(ResumeStep.ended));
             return;
           }
-          if (phase == PlaybackPhase.paused) _history?.flush();
-          report(switch (phase) {
+          if (playerPhase == PlaybackPhase.paused) _history?.flush();
+          phase = switch (playerPhase) {
             PlaybackPhase.playing => OnDemandPhase.playing,
             PlaybackPhase.paused => OnDemandPhase.paused,
             PlaybackPhase.buffering => OnDemandPhase.buffering,
             PlaybackPhase.opening => OnDemandPhase.loading,
             PlaybackPhase.ended => OnDemandPhase.ended,
             PlaybackPhase.stopped => OnDemandPhase.cancelled,
-          });
+          };
+          if (phase == OnDemandPhase.playing || phase == OnDemandPhase.paused) {
+            _selections?.update(_engine, _tracks);
+          }
+          report(phase);
         case PositionChanged(position: final current, :final duration):
           final saved = resume;
           if (saved != null) {
@@ -330,6 +351,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
           information = information?.withTracks(tracks.choices);
           seek = capabilities.seek;
           resumeIfReady();
+          if (!out.isClosed) _selections?.update(_engine, tracks);
           if (!out.isClosed) report(phase);
       }
     });
@@ -350,6 +372,8 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
           );
         }
         resume = _history?.resume;
+        if (_history case final history?)
+          _selections = _ResumeSelections(history, () => report(phase));
         await _engine.open(MediaKind.onDemand, (tune) async {
           if (out.isClosed || !tune.active) throw PlayerFailure.cancelled;
           _tune = tune;
@@ -449,6 +473,7 @@ final class XtreamOnDemandSession implements OnDemandSession, PlaybackAccess {
     _resumeDeadline = null;
     _history?.finish(ended);
     _history = null;
+    _selections = null;
     _clearManualSeek();
     _tracks = null;
     _output?.close();

@@ -175,16 +175,17 @@ final class ManageHistory {
   final HistoryRepository _repository;
   final DateTime Function() _now;
 
-  ViewingState read(ViewingId id) => _repository.read(id);
+  ViewingState read(ViewingId id) => _repository.read(id).state;
   void mark(ViewingId id, {required bool watched}) =>
       _repository.mark(id, watched ? _now() : null);
 
   ViewingSession begin(ViewingId id, {required bool restart}) {
-    final resume = restart ? null : read(id).position;
+    final checkpoint = restart ? null : _repository.read(id);
     return ViewingSession._(
       _repository.begin(id, restart: restart),
       _now,
-      resume,
+      checkpoint?.state.position,
+      checkpoint?.tracks ?? (audio: null, subtitle: null),
     );
   }
 
@@ -202,7 +203,19 @@ final class ManageHistory {
 /// One recorder for one tune. Save observed playback only, never speculative
 /// seek targets. A transient disk error leaves the previous checkpoint valid.
 final class ViewingSession {
-  ViewingSession._(this._writer, this._now, this.resume);
+  ViewingSession._(this._writer, this._now, this.resume, this._tracks);
+  ViewingTracks _tracks;
+  ViewingTracks get tracks => _tracks;
+  bool _tracksChanged = false;
+
+  /// A confirmed selection can change while paused at a saved position.
+  void rememberTracks(ViewingTracks value) {
+    if (_closed || _tracks == value) return;
+    _tracks = value;
+    _tracksChanged = true;
+    flush();
+  }
+
   final Duration? resume;
   final HistoryWriter _writer;
   final DateTime Function() _now;
@@ -234,9 +247,12 @@ final class ViewingSession {
   void flush() {
     if (_closed) return;
     final position = _position;
-    if (!_complete && (position == null || position == _saved)) return;
+    if (!_complete &&
+        (position == null || (position == _saved && !_tracksChanged)))
+      return;
     try {
-      final active = _writer.save(_complete ? null : position, _now());
+      final active = _writer.save(_complete ? null : position, _now(), _tracks);
+      _tracksChanged = false;
       _checkpointFailure = null;
       _recorded = active && _complete;
       _saved = position;
