@@ -13,8 +13,13 @@ class Store implements ProtectionStore {
   Attempts attempts = (failures: 0, retryAfter: null);
   @override
   void record(Attempts value) => attempts = value;
+  bool failRead = false;
   @override
-  bool accessible(GroupId item) => true;
+  bool accessible(GroupId item) {
+    if (failRead) throw PinCause.storage;
+    return access(item) != Access.locked;
+  }
+
   @override
   Access access(GroupId group) => !protected.contains(group)
       ? Access.unprotected
@@ -116,6 +121,60 @@ void main() {
     policy = session();
   });
   tearDown(() => policy.close());
+  test('continuation rechecks every lock while new opens stay suspended', () {
+    store.protected.addAll([a, b]);
+    store.grants.addAll([a, b]);
+    policy.background(policy.relock);
+    expect(policy.mayOpen(a, [a]), isFalse);
+    expect(policy.mayContinue(a, [a, b]), isTrue);
+    store.grants.remove(b);
+    expect(policy.mayContinue(a, [a, b]), isFalse);
+    store.failRead = true;
+    expect(policy.mayContinue(a, [a]), isFalse);
+    store.failRead = false;
+    expect(policy.resume(), isFalse);
+    expect(policy.mayOpen(a, [a]), isTrue);
+    policy.close();
+    expect(policy.mayContinue(a, [a]), isFalse);
+  });
+
+  test('expired access is checked before paint and consumed only once', () {
+    store.protected.add(a);
+    store.grants.add(a);
+    policy.background(policy.relock);
+    now = now.add(const Duration(minutes: 4));
+    expect(policy.checkExpiry(), isFalse);
+    policy.background(policy.relock);
+    now = now.add(const Duration(minutes: 1));
+    expect(policy.checkExpiry(), isTrue);
+    expect(policy.relock(playing: a), isFalse);
+    expect(policy.access(a), Access.locked);
+    expect(policy.mayOpen(b, []), isFalse);
+    expect(policy.checkExpiry(), isFalse);
+    expect(policy.resume(), isFalse);
+    expect(policy.mayOpen(b, []), isTrue);
+  });
+
+  test('only verified unrestricted playback survives grant expiry', () {
+    var stopped = 0;
+    final access = ManageProtection(store, stop: () => stopped++);
+    addTearDown(access.close);
+    store.protected.add(a);
+    store.grants.add(a);
+    expect(access.relock(playing: b), isTrue);
+    expect(access.access(a), Access.locked);
+    expect(stopped, 0);
+    store.grants.add(a);
+    expect(access.relock(playing: a), isFalse);
+    expect(stopped, 1);
+    store.failRead = true;
+    expect(() => access.relock(playing: b), throwsA(PinCause.storage));
+    expect(stopped, 2);
+    store.failRead = false;
+    access.relock();
+    expect(stopped, 3);
+  });
+
   test(
     'account authorization shares throttling and never unlocks a group',
     () async {

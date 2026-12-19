@@ -89,7 +89,7 @@ class PlaybackOverlay extends StatefulWidget {
   State<PlaybackOverlay> createState() => _OverlayState();
 }
 
-class _OverlayState extends State<PlaybackOverlay> {
+class _OverlayState extends State<PlaybackOverlay> with WidgetsBindingObserver {
   final _picture = FocusNode();
   final _primary = FocusNode();
   final _bloc = _OverlayBloc();
@@ -200,6 +200,41 @@ class _OverlayState extends State<PlaybackOverlay> {
     );
   }
 
+  // Desktop Flutter parks focus at the root on deactivation. If the
+  // controls time out, their old focus node disappears while we're away.
+  bool _inactive = false;
+  FocusNode? _deferredFocus;
+
+  void _focusAfterLayout(FocusNode node) {
+    if (_inactive && FocusManager.instance.rootScope.hasPrimaryFocus) {
+      _deferredFocus = node;
+      return;
+    }
+    _deferredFocus = null;
+    GcFocus.afterLayout(node);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _inactive = state != AppLifecycleState.resumed;
+    if (_inactive || _deferredFocus == null) return;
+    // Let Flutter restore any surviving control first. Don't queue an
+    // unconditional focus request across another rapid app switch.
+    Timer.run(() {
+      if (!mounted || _inactive) return;
+      final target = _deferredFocus;
+      _deferredFocus = null;
+      if (target == null || !FocusManager.instance.rootScope.hasPrimaryFocus)
+        return;
+      if (target.context != null && target.canRequestFocus) {
+        target.requestFocus();
+      } else {
+        // A hidden window can still be waiting for its first layout.
+        GcFocus.afterLayout(target);
+      }
+    });
+  }
+
   bool _announced = false;
   void _announce() {
     if (widget.information == null || (_announced && !widget.announceEveryTune))
@@ -211,6 +246,7 @@ class _OverlayState extends State<PlaybackOverlay> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _announce();
     // A refusal can arrive before the modal's first frame.
     if (widget.terminal) GcFocus.afterLayout(_primary);
@@ -247,7 +283,7 @@ class _OverlayState extends State<PlaybackOverlay> {
     }
     if (widget.message != oldWidget.message) {
       if (widget.message != null) _bloc.add(_OverlayIntent.dismiss);
-      GcFocus.afterLayout(widget.terminal ? _primary : _picture);
+      _focusAfterLayout(widget.terminal ? _primary : _picture);
     } else if (oldWidget.timeline != null &&
         widget.timeline == null &&
         _bloc.state == _Layer.controls &&
@@ -260,6 +296,7 @@ class _OverlayState extends State<PlaybackOverlay> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _bloc.close();
     _launcher.dispose();
     _choice.dispose();
@@ -294,7 +331,7 @@ class _OverlayState extends State<PlaybackOverlay> {
   @override
   Widget build(BuildContext context) => BlocConsumer<_OverlayBloc, _Layer>(
     bloc: _bloc,
-    listener: (_, layer) => GcFocus.afterLayout(
+    listener: (_, layer) => _focusAfterLayout(
       layer == _Layer.controls || widget.terminal ? _primary : _picture,
     ),
     builder: (_, layer) {

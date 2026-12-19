@@ -127,9 +127,13 @@ class SignedInLibrary extends StatefulWidget {
     this.editor,
     this.onTune,
     this.livePreview,
+    this.keepPlayingWhenHidden = false,
     this.video,
   });
   final DateTime Function() now;
+
+  /// macOS can report a fully covered window as hidden even during an app switch.
+  final bool keepPlayingWhenHidden;
   final GcVideoSurface? video;
 
   /// Supplied only while an active live session owns the preview.
@@ -160,12 +164,27 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
   late GuideChannels _channels;
   String? _liveGroup;
 
+  ({GroupId item, ViewingSession recorder})? _viewing;
+
+  GroupId? get _playing {
+    final live = _session?.playback.channelId;
+    if (live == null) return _viewing?.item;
+    // Fail closed on ambiguous ownership of the shared player.
+    return _viewing == null ? (family: Family.live, id: live) : null;
+  }
+
+  bool _allowed(GroupId item, Iterable<GroupId> groups) {
+    final policy = _protection?.policy;
+    if (!mounted || _resetting || _lockedOut || policy == null) return false;
+    // A database update can revalidate a playing title while occluded.
+    if (widget.keepPlayingWhenHidden && item == _playing) {
+      return policy.mayContinue(item, groups);
+    }
+    return policy.mayOpen(item, groups);
+  }
+
   bool _available(String id) =>
-      mounted &&
-      !_resetting &&
-      !_lockedOut &&
-      _protection?.policy.mayOpen((family: Family.live, id: id), const []) ==
-          true;
+      _allowed((family: Family.live, id: id), const []);
 
   CorrectSchedule? _corrections;
   final _navigation = ScheduleNavigation();
@@ -213,11 +232,19 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
                 _ => ResumeStep.open,
               }, _progressCause(failure.cause));
             }
+            _viewing = (
+              item: (
+                family: item.episode == null ? Family.movies : Family.series,
+                id: item.providerId,
+              ),
+              recorder: recorder,
+            );
             return (
               resume: recorder.resume,
               observe: recorder.observe,
               flush: recorder.flush,
               finish: (ended) {
+                if (identical(_viewing?.recorder, recorder)) _viewing = null;
                 recorder.finish(ended);
                 if (ended && item.episode != null) {
                   _completedEpisode = (
@@ -346,17 +373,23 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     }
   }
 
-  void _relock() {
+  void _expire() =>
+      _relock(playing: widget.keepPlayingWhenHidden ? _playing : null);
+
+  void _relock({GroupId? playing}) {
     if (!mounted || _resetting) return;
-    _session?.playback.stop();
-    _watch?.stop();
-    _bloc?.concealDetails();
+    _viewing?.recorder.flush();
     setState(() {
+      var retained = false;
       try {
-        _protection?.policy.relock();
+        retained = _protection!.policy.relock(playing: playing);
         _lockedOut = false;
       } catch (_) {
         _lockedOut = true;
+      }
+      if (!retained) {
+        _watch?.stop();
+        _bloc?.concealDetails();
       }
     });
   }
@@ -490,7 +523,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     if (_resetting || _session == null) return;
     if (state == AppLifecycleState.resumed) {
       if (_protection!.policy.resume())
-        _relock();
+        _expire();
       else
         setState(() {});
       _bloc?.add(ResumeLibrary());
@@ -499,10 +532,17 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       if (state == AppLifecycleState.hidden ||
           state == AppLifecycleState.paused ||
           state == AppLifecycleState.detached) {
-        _session?.playback.stop();
-        _watch?.stop();
+        if (widget.keepPlayingWhenHidden && state == AppLifecycleState.hidden) {
+          _viewing?.recorder.flush();
+        } else {
+          _session?.playback.stop();
+          _watch?.stop();
+        }
         _protection!.dismissInput();
-        _protection!.policy.background(_relock);
+        _protection!.policy.background(_expire);
+      } else if (widget.keepPlayingWhenHidden &&
+          _protection!.policy.checkExpiry()) {
+        _expire();
       }
       _guide?.add(PauseGuide());
     }
@@ -588,7 +628,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     final protection = _protection!;
     GroupId key(Shelf shelf, String id) =>
         (family: Family.values.byName(shelf.name), id: id);
-    bool allowed(Listing item) => protection.policy.mayOpen(
+    bool allowed(Listing item) => _allowed(
       key(item.id.shelf, item.id.providerId),
       item.groups.map((id) => key(item.id.shelf, id)),
     );
