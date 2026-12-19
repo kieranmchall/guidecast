@@ -22,7 +22,7 @@ static uint64_t final_update(mpv_render_context *context) {
     return queued_update ? MPV_RENDER_UPDATE_FRAME : 0;
 }
 
-static int final_draw(mpv_render_context *context, mpv_render_param *params) {
+static int fake_skip(mpv_render_context *context, mpv_render_param *params) {
     assert(!NSThread.isMainThread);
     int skip = 0, block = 1;
     for (; params->type; ++params) {
@@ -40,7 +40,7 @@ static int final_draw(mpv_render_context *context, mpv_render_param *params) {
 #define mpv_render_context_set_update_callback fake_disconnect
 #define mpv_render_context_free release_context
 #define mpv_render_context_update final_update
-#define mpv_render_context_render final_draw
+#define mpv_render_context_render fake_skip
 #import "../src/presentation.m"
 
 @interface TestRegistry : NSObject <GCRegistry>
@@ -110,6 +110,64 @@ static void burst(GCPresenter *p, uint32_t start) {
     });
     assert(dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW,
         5 * NSEC_PER_SEC)) == 0);
+}
+
+// An active decoder still needs one nonblocking skip per update while all
+// four surfaces are held. Releasing the oldest surface between stalls must
+// allow fresh pictures through and restart the starvation deadline.
+static void slow_consumer(void) {
+    TestRegistry *registry = [TestRegistry new];
+    GCPresenter *p = [GCPresenter new];
+    p->registry = registry;
+    p->texture = [GCTexture new];
+    p->name = [registry registerTexture:p->texture];
+    p->wake = dispatch_semaphore_create(0);
+    void *state = (__bridge void *)p;
+    CVPixelBufferRef held[4];
+    for (int i = 0; i < 4; ++i) {
+        produce(p, UHD_WIDTH, i);
+        held[i] = [p->texture copyPixelBuffer];
+    }
+    p->hasPicture = YES;
+    drain_notifications();
+    assert(registry.notifications == 1 && gc_gpu_consumed(state) == 4);
+
+    // Simulate 50 updates per second without sleeping. Each stall lasts
+    // less than three seconds, but the sequence crosses that deadline.
+    for (int round = 0; round < 8; ++round) {
+        int before = skipped;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                for (int i = 0; i < 50; ++i) {
+                    int dropped = target(p, UHD_WIDTH, 2160, NO, YES);
+                    assert(dropped == 0 && skipped == before + i + 1);
+                    uint64_t tick = round * 51 + i;
+                    finish_draw(p, dropped, YES, tick * 20 * NSEC_PER_MSEC);
+                    assert(p->retry && atomic_load(&p->completion) == 0);
+                }
+            }
+            dispatch_semaphore_signal(done);
+        });
+        assert(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW,
+            5 * NSEC_PER_SEC)) == 0);
+        drain_notifications();
+        assert(registry.notifications == round + 1);
+        int slot = round % 4;
+        check_pixel(held[slot], UHD_WIDTH, round);
+        CVPixelBufferRelease(held[slot]);
+        produce(p, UHD_WIDTH, round + 4);
+        finish_draw(p, GC_GPU, YES, 0);
+        int fresh = 0;
+        assert(gc_gpu_draw(state, UHD_WIDTH, 2160, &fresh, 0) == 1 && fresh && !p->retry);
+        drain_notifications();
+        assert(registry.notifications == round + 2);
+        held[slot] = [p->texture copyPixelBuffer];
+        check_pixel(held[slot], UHD_WIDTH, round + 4);
+        assert(gc_gpu_consumed(state) == round + 5);
+    }
+    for (int i = 0; i < 4; ++i) CVPixelBufferRelease(held[i]);
+    [registry unregisterTexture:p->name];
 }
 
 static void sustained_pressure(void) {
@@ -188,6 +246,7 @@ int main(void) {
         check_detach(GC_RENDER_FAILED, NO, 0);
         // Normal Stop has its own drain, never issue an extra skip.
         check_detach(DRAWN, YES, 0);
+        slow_consumer();
         TestRegistry *registry = [TestRegistry new];
         GCPresenter *p = [GCPresenter new];
         p->registry = registry;
