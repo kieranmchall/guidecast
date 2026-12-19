@@ -170,10 +170,55 @@ class GcShelf extends StatefulWidget {
     required this.children,
     required this.fallback,
     this.selectedKey,
+    this.posters = false,
   });
+  final bool posters;
   final String title;
   final List<Widget> children;
   final FocusNode fallback;
+
+  /// Preserve the natural height and focus restoration of a complete shelf
+  /// that fits. Longer shelves share Search's lazily built, horizontal list.
+  static Widget paged({
+    required Key key,
+    required String title,
+    required FocusNode fallback,
+    required GcResultMemory memory,
+    required bool posters,
+    required bool complete,
+    required GcResultFeed feed,
+  }) => LayoutBuilder(
+    key: key,
+    builder: (context, constraints) {
+      final roles = Roles.of(context);
+      final width = constraints.maxWidth;
+      final columns = posters
+          ? _posterColumns(width, roles)
+          : ((width + roles.cardGap) /
+                    (roles.shelfWidth(context, width) + roles.cardGap))
+                .round();
+      if (complete && feed.count <= columns) {
+        memory._offset = browse.first.toDouble();
+        return GcShelf(
+          title: title,
+          fallback: fallback,
+          posters: posters,
+          children: [
+            for (var i = browse.first; i < feed.count; i++) feed.card(i)!,
+          ],
+        );
+      }
+      return GcResultRow(
+        key: memory._row,
+        title: title,
+        memory: memory,
+        posters: posters,
+        programmes: !posters,
+        compact: true,
+        feed: feed,
+      );
+    },
+  );
 
   /// A paged collection may choose a new selection outside the old page.
   /// Follow that choice only when the focused selection was removed.
@@ -274,7 +319,8 @@ class _ShelfState extends State<GcShelf> {
         LayoutBuilder(
           builder: (context, constraints) {
             final available = constraints.maxWidth;
-            final width = widget.children.firstOrNull is GcPosterCard
+            final width =
+                widget.posters || widget.children.firstOrNull is GcPosterCard
                 ? _posterWidth(
                     available,
                     roles,

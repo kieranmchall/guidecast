@@ -31,5 +31,5 @@ final class HomeFailure implements Exception {
 
 abstract interface class HomeRepository {
   Stream<void> get changes;
-  List<HomeCard> read(HomeShelf shelf, int limit);
+  List<HomeCard> read(HomeShelf shelf, int limit, {int offset = 0});
 }
