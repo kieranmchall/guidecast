@@ -219,6 +219,33 @@ void main() {
       );
     }
 
+    for (final entry in [
+      (LoginStorageCause.keyAccess, 'SI119', 'Unlock your device'),
+      (LoginStorageCause.decode, 'SI124', 'Keep your app data'),
+      (LoginStorageCause.fileRead, 'SI114', 'Check available device storage'),
+      (LoginStorageCause.channel, 'SI110', 'Reopen Guidecast'),
+      (LoginStorageCause.fileDenied, 'SI113', 'Unlock your device profile'),
+    ]) {
+      testWidgets('$platform offline login recovery ${entry.$2}', (
+        tester,
+      ) async {
+        repo.storage = LoginStorageError(LoginStorageStep.restore, entry.$1);
+        await show(tester, tv: tv, usesKeychain: false);
+        expect(find.textContaining(entry.$2), findsOneWidget);
+        expect(find.textContaining(entry.$3), findsOneWidget);
+        expect(find.text('Sign in again'), findsNothing);
+        expect(
+          tester.widget<GcButton>(find.byType(GcButton)).focusNode!.hasFocus,
+          isTrue,
+        );
+        repo.storage = null;
+        repo.restored = true;
+        await tester.sendKeyEvent(activate);
+        await tester.pumpAndSettle();
+        expect(bloc.state.phase, AccountPhase.ready);
+        expect(repo.requests, 0);
+      });
+    }
     testWidgets('$platform damaged login does not offer an identity change', (
       tester,
     ) async {

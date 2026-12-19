@@ -49,6 +49,34 @@ abstract interface class CredentialVault {
   void close();
 }
 
+/// Optional detail for hosts that surface recovery diagnostics. Regular vault
+/// operations retain their existing VaultFailure semantics for all consumers.
+abstract interface class LoginVault implements CredentialVault {
+  Future<ProviderCredentials> readLogin();
+  Future<void> saveLogin(ProviderCredentials candidate);
+}
+
+enum LoginVaultIssue implements Exception {
+  channel(VaultFailure.inaccessible),
+  reply(VaultFailure.failed),
+  fileAccess(VaultFailure.inaccessible),
+  fileDenied(VaultFailure.denied),
+  fileRead(VaultFailure.failed),
+  fileWrite(VaultFailure.failed),
+  envelope(VaultFailure.invalid),
+  keyMissing(VaultFailure.invalid),
+  keyDenied(VaultFailure.denied),
+  keyAccess(VaultFailure.inaccessible),
+  keyCreate(VaultFailure.inaccessible),
+  authentication(VaultFailure.invalid),
+  decrypt(VaultFailure.inaccessible),
+  encrypt(VaultFailure.inaccessible),
+  decode(VaultFailure.invalid);
+
+  const LoginVaultIssue(this.fallback);
+  final VaultFailure fallback;
+}
+
 final class VaultKey<T extends VaultSecret> {
   const VaultKey._(this.name);
   final String name;

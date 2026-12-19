@@ -150,6 +150,22 @@ class _SignInPageState extends State<SignInPage> {
       LoginStorageCause.unavailable => 'Unlock your device and try again.',
       LoginStorageCause.missing || LoginStorageCause.invalid =>
         'Keep your app data and request help with this code.',
+      LoginStorageCause.channel || LoginStorageCause.reply => 'The storage service did not respond correctly. Reopen Guidecast and try again.',
+      LoginStorageCause.fileAccess ||
+      LoginStorageCause.fileRead ||
+      LoginStorageCause.fileWrite =>
+        'Check available device storage and try again. Keep your app data.',
+      LoginStorageCause.fileDenied || LoginStorageCause.keyDenied =>
+        'Unlock your device profile and try again. Keep your app data.',
+      LoginStorageCause.keyAccess ||
+      LoginStorageCause.keyCreate ||
+      LoginStorageCause.decrypt ||
+      LoginStorageCause.encrypt =>
+        'Secure storage is unavailable. Unlock your device and try again.',
+      LoginStorageCause.keyMissing ||
+      LoginStorageCause.envelope ||
+      LoginStorageCause.authentication ||
+      LoginStorageCause.decode => 'The saved login could not be verified. Keep your app data and request help with this code.',
       LoginStorageCause.changed =>
         'Your saved login changed. Reopen Guidecast and try again.',
       LoginStorageCause.pending => 'Reopen Guidecast to finish the reset.',

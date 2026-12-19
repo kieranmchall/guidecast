@@ -102,21 +102,30 @@ Future<VaultSecret?> _android(
   try {
     response = await transport(action.name, id, slot, record);
     if (action == _Action.read) {
-      if (response.length > _capacity) throw VaultFailure.invalid;
+      if (response.length > _capacity) throw LoginVaultIssue.decode;
       // Only a successful read with a malformed payload is invalid.
       // Preserve failures from the transport and the native Apple adapter.
       try {
         return _decode(slot, response);
       } on VaultFailure catch (failure) {
         if (failure != VaultFailure.failed) rethrow;
-        throw VaultFailure.invalid;
+        throw LoginVaultIssue.decode;
       }
     }
-    if (response.isNotEmpty) throw VaultFailure.failed;
+    if (response.isNotEmpty) throw LoginVaultIssue.reply;
     return null;
   } finally {
     record?.fillRange(0, record.length, 0);
-    response?.fillRange(0, response.length, 0);
+    // StandardMethodCodec can return an unmodifiable view of engine-owned
+    // bytes, including the empty save acknowledgement. Never retain or copy
+    // that view. A rejected wipe must not replace the actual operation result.
+    if (response != null && response.isNotEmpty) {
+      try {
+        response.fillRange(0, response.length, 0);
+      } on UnsupportedError {
+        // Only the owner of a read-only platform message can erase it.
+      }
+    }
   }
 }
 
@@ -179,7 +188,7 @@ Future<VaultSecret?> _dispatch(
   VaultSecret? value,
 ) => Isolate.run(() => _perform(id, action, slot, value));
 
-final class _Vault implements CredentialVault {
+final class _Vault implements LoginVault {
   _Vault(this._account, [this._transport]);
   final AndroidVaultTransport? _transport;
   final VaultAccount _account;
@@ -194,6 +203,7 @@ final class _Vault implements CredentialVault {
     _Action action, [
     String slot = '',
     VaultSecret? value,
+    bool detailed = false,
   ]) {
     if (_closed) return Future.error(VaultFailure.closed);
     final clearing = action == _Action.clear;
@@ -221,6 +231,10 @@ final class _Vault implements CredentialVault {
           _cleanupRequired = true;
           throw VaultFailure.cleanupRequired;
         }
+        if (error is LoginVaultIssue) {
+          if (detailed) rethrow;
+          throw error.fallback;
+        }
         if (error is VaultFailure) rethrow;
         throw VaultFailure.failed;
       }
@@ -228,6 +242,15 @@ final class _Vault implements CredentialVault {
     _tail = operation.then<void>((_) {}, onError: (Object _) {});
     return operation;
   }
+
+  @override
+  Future<ProviderCredentials> readLogin() async =>
+      (await _run(_Action.read, VaultKey.login.name, null, true))
+          as ProviderCredentials;
+
+  @override
+  Future<void> saveLogin(ProviderCredentials candidate) =>
+      _run(_Action.replace, VaultKey.login.name, candidate, true);
 
   @override
   Future<T> read<T extends VaultSecret>(VaultKey<T> key) async =>
