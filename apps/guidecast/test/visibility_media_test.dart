@@ -41,6 +41,52 @@ Future<Uint8List> _firstPicture(
   throw StateError('No visible colour bars within three seconds of opening');
 }
 
+// Native playback runs in real time, while the widget binding needs pumps
+// to process converted pictures. Charge time spent painting to the same
+// window. Never extend the window to wait for motion or take another shot.
+Future<void> _paintWindow(
+  Duration duration,
+  Duration Function() now,
+  Future<void> Function(Duration) wait,
+  Future<void> Function(Duration) pump,
+) async {
+  const cadence = Duration(milliseconds: 20);
+  final end = now() + duration;
+  var remaining = duration;
+  while (remaining > Duration.zero) {
+    final budget = end - now();
+    if (budget > Duration.zero) await wait(budget < cadence ? budget : cadence);
+    final left = end - now();
+    final next = left.isNegative ? Duration.zero : left;
+    await pump(remaining - next);
+    remaining = next;
+  }
+}
+
+typedef _Sample = ({
+  String step,
+  Uint8List bytes,
+  int decoded,
+  int? positionMs,
+});
+
+void _moved(_Sample before, _Sample after) {
+  final a = before.bytes, b = after.bytes;
+  expect(a.length, b.length);
+  var changes = 0;
+  for (var i = 0; i < a.length; i += 4) {
+    if ((a[i] - b[i]).abs() > 12) changes++;
+  }
+  expect(
+    changes,
+    greaterThan(a.length ~/ 800),
+    reason:
+        '${before.step} to ${after.step}: changed pixels=$changes, '
+        'decoded frames=${before.decoded} to ${after.decoded}, '
+        'position ms=${before.positionMs} to ${after.positionMs}',
+  );
+}
+
 void main() {
   _MotionBinding();
   late MotionFeed feed;
@@ -81,6 +127,90 @@ void main() {
 
     await expectLater(_firstPicture(blank, () => elapsed), throwsStateError);
     expect(elapsed, const Duration(seconds: 3));
+  });
+
+  test(
+    'regular pumps share the sample budget with conversion and paint',
+    () async {
+      for (final ms in [100, 340]) {
+        final interval = Duration(milliseconds: ms);
+        var elapsed = Duration.zero, painted = Duration.zero;
+        var pumps = 0;
+        final waits = <Duration>[];
+        await _paintWindow(
+          interval,
+          () => elapsed,
+          (delay) async {
+            expect(pumps, waits.length);
+            waits.add(delay);
+            elapsed += delay;
+          },
+          (delta) async {
+            pumps++;
+            painted += delta;
+            expect(painted, elapsed);
+            if (painted < interval) elapsed += const Duration(milliseconds: 3);
+          },
+        );
+        expect(pumps, waits.length);
+        expect(pumps, greaterThan(4));
+        expect(
+          waits,
+          everyElement(lessThanOrEqualTo(const Duration(milliseconds: 20))),
+        );
+        expect(painted, interval);
+        expect(elapsed, interval);
+      }
+    },
+  );
+
+  test(
+    'a late wake never restarts the window or advances past its end',
+    () async {
+      const interval = Duration(milliseconds: 340);
+      var elapsed = Duration.zero;
+      final paints = <Duration>[];
+      await _paintWindow(interval, () => elapsed, (_) async {
+        elapsed += const Duration(milliseconds: 400);
+      }, (delta) async => paints.add(delta));
+      expect(paints, [interval]);
+      expect(elapsed.inMilliseconds, 400);
+    },
+  );
+
+  test('a frozen picture fails even when the decoder and clock advance', () {
+    final bars = Uint8List(1600);
+    for (var i = 0; i < bars.length; i += 4) {
+      bars[i] = 255;
+    }
+    expect(_hasBars(bars), isTrue);
+    final start = (step: 'start', bytes: bars, decoded: 1, positionMs: 0);
+    final next = (
+      step: 'partial',
+      bytes: Uint8List.fromList(bars),
+      decoded: 7,
+      positionMs: 300,
+    );
+    expect(
+      () => _moved(start, next),
+      throwsA(
+        isA<TestFailure>().having(
+          (error) => error.toString(),
+          'counts',
+          contains(
+            'changed pixels=0, decoded frames=1 to 7, position ms=0 to 300',
+          ),
+        ),
+      ),
+    );
+    // Two changed pixels are exactly the area threshold. A difference
+    // of 12 does not count, and the third pixel changing by 13 must pass.
+    next.bytes[0] -= 13;
+    next.bytes[4] -= 13;
+    next.bytes[8] -= 12;
+    expect(() => _moved(start, next), throwsA(isA<TestFailure>()));
+    next.bytes[8]--;
+    _moved(start, next);
   });
 
   for (final kind in ['live', 'movie', 'series']) {
@@ -135,18 +265,30 @@ void main() {
 
       const interval = Duration(milliseconds: 340);
       Future<void> tick([Duration duration = interval]) async {
-        await tester.runAsync(() => Future<void>.delayed(duration));
-        await tester.pump(duration);
+        await _paintWindow(
+          duration,
+          () => opening.elapsed,
+          (delay) => tester.runAsync(() => Future<void>.delayed(delay)),
+          tester.pump,
+        );
         await tester.pump();
       }
 
       Duration position() => events.whereType<PositionChanged>().last.position;
+      late int decoded;
+      int? positionMs;
       Future<Uint8List> capture(Duration duration) async {
         await tick(duration);
         expect(
           tester.getSize(find.byType(GcVideoSlot)),
           tester.view.physicalSize,
         );
+        decoded = video.decodedFrames;
+        positionMs = events
+            .whereType<PositionChanged>()
+            .lastOrNull
+            ?.position
+            .inMilliseconds;
         final shot = captureImage(tester.element(find.byType(GcApp)));
         final bytes = await tester.runAsync(() async {
           final image = await shot;
@@ -160,7 +302,7 @@ void main() {
         return bytes!;
       }
 
-      Future<Uint8List> sample(String step, {bool startup = false}) async {
+      Future<_Sample> sample(String step, {bool startup = false}) async {
         final bytes = startup
             ? await _firstPicture(
                 () => capture(const Duration(milliseconds: 100)),
@@ -174,23 +316,19 @@ void main() {
             () => File('$dir/$kind-$step.rgba').writeAsBytes(bytes),
           );
         }
-        return bytes;
-      }
-
-      void moved(Uint8List a, Uint8List b) {
-        expect(a.length, b.length);
-        var changes = 0;
-        for (var i = 0; i < a.length; i += 4) {
-          if ((a[i] - b[i]).abs() > 12) changes++;
-        }
-        expect(changes, greaterThan(a.length ~/ 800));
+        return (
+          step: step,
+          bytes: bytes,
+          decoded: decoded,
+          positionMs: positionMs,
+        );
       }
 
       final start = await sample('start', startup: true);
       final first = position();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       final partial = await sample('partial');
-      moved(start, partial);
+      _moved(start, partial);
       expect(position(), greaterThan(first));
       final covered = position();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
@@ -198,16 +336,16 @@ void main() {
       expect(position(), greaterThan(covered));
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       final back = await sample('uncovered');
-      moved(partial, back);
+      _moved(partial, back);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       tester.view.physicalSize = const Size(960, 540);
       final expanded = await sample('expanded');
-      moved(expanded, await sample('playing'));
+      _moved(expanded, await sample('playing'));
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       await tick();
       tester.view.physicalSize = small;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      moved(back, await sample('return'));
+      _moved(back, await sample('return'));
       expect(events.whereType<TracksChanged>().last.audio, isNotNull);
       expect(video.decodedFrames, greaterThanOrEqualTo(4));
       expect(events.whereType<PlaybackFailed>(), isEmpty);
