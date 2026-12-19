@@ -413,7 +413,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('F film'), findsOneWidget);
       expect(focused('F'), isTrue);
-      await tap('Home');
+      await tap('Settings');
       expect(find.textContaining('Movies · 6 saved'), findsOneWidget);
       await tap('Movies');
       publish([for (int i = 1; i <= 75; i++) 'Station$i']);
@@ -445,7 +445,7 @@ void main() {
       await tap('Restore group');
       expect(db.groups(LibraryPage(movie, offset: 73)).first.id, 'Station75');
       await done();
-      await tap('Home');
+      await tap('Settings');
       expect(find.textContaining('Movies · 75 saved'), findsOneWidget);
       await tap('Live TV');
       await tap('Regional');

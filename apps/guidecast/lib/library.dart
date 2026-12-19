@@ -869,6 +869,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       builder: (challenge) => GuidecastNavigation(
         challenge: challenge,
         groupEditor: groupEditor,
+        libraryProgress: LibraryProgress(bloc: bloc),
         account: _account(protection),
         protection: ProtectionSettings(
           bloc: protection,
@@ -936,7 +937,6 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           feed: _home,
           poster: (card) => loadPoster(homeDestination(card)),
           fallback: fallback,
-          status: LibraryProgress(bloc: bloc),
           open: (context, card) => openLocal(
             context,
             homeDestination(card),

@@ -36,6 +36,7 @@ class GuidecastNavigation extends StatefulWidget {
     this.protection,
     this.account,
     this.groupEditor,
+    this.libraryProgress,
     this.challenge,
     this.live,
     this.movies,
@@ -44,7 +45,7 @@ class GuidecastNavigation extends StatefulWidget {
   });
   final Widget Function(FocusNode fallback)? home;
   final bool Function()? leaveGuide;
-  final Widget? extraGuide, protection, challenge, account;
+  final Widget? extraGuide, protection, challenge, account, libraryProgress;
   final Widget Function(GroupLibrary library, void Function() done)?
   groupEditor;
   final Widget Function(FocusNode, void Function())? live;
@@ -265,6 +266,7 @@ class _NavigationState extends State<GuidecastNavigation> {
               focusNode: _focus[Anchor.manageGroups],
               onPressed: () => _bloc.add(const OpenGroups()),
             ),
+          if (widget.libraryProgress case final progress?) progress,
           GcButton(
             label: state.hints ? 'Control hints on' : 'Control hints off',
             selected: state.hints,
