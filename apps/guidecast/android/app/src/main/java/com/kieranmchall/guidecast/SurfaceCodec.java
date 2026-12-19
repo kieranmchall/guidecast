@@ -36,12 +36,21 @@ final class SurfaceCodec implements VideoDecode.Codec {
         return true;
     }
 
-    public long draw() {
+    public boolean offerEnd() {
+        int index = codec.dequeueInputBuffer(0);
+        if (index < 0) return false;
+        codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+        return true;
+    }
+
+    public VideoDecode.Output draw() {
         int index = codec.dequeueOutputBuffer(info, 0);
-        if (index < 0) return 0;
+        if (index < 0) return VideoDecode.Output.PENDING;
         boolean frame = info.size > 0 && (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0;
         codec.releaseOutputBuffer(index, frame);
-        return frame ? info.presentationTimeUs : 0;
+        boolean end = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+        if (frame && info.presentationTimeUs < 0) throw new IllegalStateException();
+        return new VideoDecode.Output(frame ? info.presentationTimeUs : -1, end);
     }
 
     public void release() {

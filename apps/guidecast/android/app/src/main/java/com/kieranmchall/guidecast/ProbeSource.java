@@ -57,6 +57,25 @@ final class ProbeSource {
         bytes = null;
     }
 
+    // The fixture repeats each keyframe for half a second. A busy codec
+    // cannot advance either the selected picture or the presentation clock.
+    static final class Sequence {
+        static final int PERIOD_MS = 100;
+        private final byte[][] pictures;
+        private int frame;
+
+        Sequence(byte[][] pictures) {
+            this.pictures = pictures;
+        }
+
+        boolean pump(VideoDecode decoder) {
+            if (frame == 120) return decoder.finish();
+            long timeUs = (frame + 1L) * PERIOD_MS * 1000;
+            if (decoder.step(pictures[(frame / 5) % 2], timeUs)) frame++;
+            return false;
+        }
+    }
+
     interface Extractor {
         void open(ProbeSource source) throws IOException;
         boolean selectVideo();

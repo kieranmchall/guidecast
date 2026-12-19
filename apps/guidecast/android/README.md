@@ -108,8 +108,22 @@ The probe accepts no external bytes, files or URLs. The integration test
 drives it through the same Android playback and media focus guard as the
 app. Run it on an idle test target, since the guard requests audio focus
 even though the fixture is silent.
-It stops on close, backgrounding or after 120 ticks per binding. A single
-codec thread serialises release and rebind without waiting on the UI thread.
+A single codec worker serialises release and rebind without blocking the
+UI thread. It tracks at most 16 outstanding timestamps across accepted
+inputs and submitted pictures. These ordered VP8 samples do not require
+frame reordering. A busy input keeps its sample and timestamp while the
+worker continues polling output. Only a matching rendered callback retires
+that timestamp and any earlier submissions.
+
+After 120 accepted pictures the worker submits one end marker. MediaCodec
+can signal the end on the last picture or in a separate empty buffer.
+Natural completion requires that signal, the final rendered timestamp
+and successful release. Two seconds of input backpressure or an unfinished
+two-second drain fail the probe. The debug channel distinguishes input
+timeout, end submission, end output and drain timeout. Stop, surface loss
+and backgrounding cancel pending work. The integration contract exercises
+both explicit Stop and natural completion at 12 seconds of media time.
+
 The close reply waits for queued codec releases, including those from earlier
 bindings. Release failure, engine detachment and a two-second release timeout
 are separate outcomes. None is a successful teardown.

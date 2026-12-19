@@ -19,13 +19,15 @@ public final class VideoDecodeTest {
     private static final class Fake implements VideoDecode.Codec {
         final List<VideoDecode.Failure> failures = new ArrayList<>();
         final List<Long> progress = new ArrayList<>();
-        int opens, releases, submissions;
+        int opens, releases, submissions, offers, ends, draws;
+        long now, next = -1;
+        byte[] lastFrame;
+        long lastStamp;
         final VideoDecode decoder = new VideoDecode(this, () -> submissions++,
-                progress::add, failures::add);
+                progress::add, failures::add, () -> now);
         LongConsumer rendered;
         VideoDecode.Failure fault;
-        boolean busy;
-        long next;
+        boolean busy, end;
 
         private void fail(VideoDecode.Failure stage) {
             if (fault == stage) throw new IllegalStateException("private marker");
@@ -40,12 +42,23 @@ public final class VideoDecodeTest {
 
         public boolean offer(byte[] data, long stamp) {
             fail(CODEC_INPUT);
+            offers++;
+            lastFrame = data;
+            lastStamp = stamp;
             return !busy;
         }
 
-        public long draw() {
+        public boolean offerEnd() {
+            fail(CODEC_END_INPUT);
+            if (!busy) ends++;
+            return !busy;
+        }
+
+        public VideoDecode.Output draw() {
+            draws++;
             fail(CODEC_OUTPUT);
-            return next;
+            fail(CODEC_END_OUTPUT);
+            return new VideoDecode.Output(next, end);
         }
 
         public void release() {
@@ -87,7 +100,8 @@ public final class VideoDecodeTest {
         invalid.next = 200;
         check(!invalid.decoder.step(frame, 100));
         check(invalid.failures.equals(List.of(CODEC_OUTPUT)) && invalid.submissions == 0);
-        for (VideoDecode.Failure stage : VideoDecode.Failure.values()) {
+        for (VideoDecode.Failure stage : List.of(CODEC_UNAVAILABLE, CODEC_OPEN, CODEC_INPUT,
+                CODEC_OUTPUT, CODEC_RELEASE)) {
             Fake broken = new Fake();
             broken.fault = stage;
             check(broken.decoder.step(frame, 100) == (stage == CODEC_RELEASE));
@@ -96,9 +110,120 @@ public final class VideoDecodeTest {
             check(broken.failures.equals(List.of(stage)));
             check(broken.opens == 1 && broken.releases == 1 && broken.submissions == 0);
         }
+        checkSequence();
+        checkBackpressure(frame);
+        checkDrain(frame);
         checkClose();
         checkSource();
         System.out.println("Android decoder flow, cleanup and redaction checks passed.");
+    }
+
+    private static void checkSequence() {
+        byte[][] pictures = new ProbeSource().extract(new Samples(""));
+        ProbeSource.Sequence sequence = new ProbeSource.Sequence(pictures);
+        Fake clip = new Fake();
+        for (int i = 0; i < 120; i++) {
+            long stamp = (i + 1L) * 100000;
+            clip.next = -1;
+            clip.busy = true;
+            // Six missed inputs in the middle used to consume six ticks.
+            if (i == 22) {
+                for (int j = 0; j < 6; j++) {
+                    check(!sequence.pump(clip.decoder));
+                    check(clip.lastStamp == stamp && clip.lastFrame == pictures[0]);
+                }
+            }
+            clip.busy = false;
+            if (i < 119) clip.next = stamp;
+            check(!sequence.pump(clip.decoder));
+            check(clip.lastStamp == stamp && clip.lastFrame == pictures[(i / 5) % 2]);
+            if (i < 119) clip.rendered.accept(stamp);
+        }
+        check(clip.offers == 126 && clip.progress.size() == 119 && clip.ends == 0);
+        clip.busy = true;
+        clip.next = 12000000L;
+        check(!sequence.pump(clip.decoder)); // End submission busy, last frame still drains.
+        clip.busy = false;
+        clip.next = -1;
+        clip.end = true;
+        check(!sequence.pump(clip.decoder)); // Empty EOS, final callback still pending.
+        int draws = clip.draws;
+        check(!sequence.pump(clip.decoder) && clip.draws == draws && clip.ends == 1);
+        clip.rendered.accept(12000000L);
+        check(sequence.pump(clip.decoder));
+        check(!sequence.pump(clip.decoder));
+        check(clip.progress.size() == 120 && clip.releases == 1 && clip.failures.isEmpty());
+    }
+
+    private static void checkBackpressure(byte[] frame) {
+        Fake slow = new Fake();
+        int cap = VideoDecode.CAPACITY;
+        for (int i = 0; i < cap; i++) {
+            slow.next = i;
+            check(slow.decoder.step(frame, i));
+        }
+        slow.next = -1;
+        check(!slow.decoder.step(frame, cap) && slow.offers == cap);
+        slow.rendered.accept(cap); // Never accepted.
+        check(!slow.decoder.step(frame, cap) && slow.progress.isEmpty());
+        slow.rendered.accept(cap - 1); // Batched notifications free credit.
+        slow.next = cap;
+        check(slow.decoder.step(frame, cap));
+        slow.decoder.close();
+        check(slow.releases == 1 && slow.failures.isEmpty());
+
+        Fake blocked = new Fake();
+        blocked.busy = true;
+        check(!blocked.decoder.step(frame, 0));
+        blocked.now = VideoDecode.LIMIT_NS - 1;
+        check(!blocked.decoder.step(frame, 0) && blocked.failures.isEmpty());
+        blocked.now++;
+        check(!blocked.decoder.step(frame, 0) && blocked.releases == 1);
+        check(blocked.failures.equals(List.of(CODEC_INPUT_TIMEOUT)));
+    }
+
+    private static void checkDrain(byte[] frame) {
+        for (boolean cancel : List.of(false, true)) {
+            Fake combined = new Fake();
+            check(combined.decoder.step(frame, 0));
+            combined.next = 0;
+            combined.end = true;
+            check(!combined.decoder.finish());
+            check(!combined.decoder.step(frame, 1) && combined.offers == 1);
+            if (cancel) combined.decoder.close();
+            combined.rendered.accept(0);
+            check(combined.decoder.finish() != cancel);
+            check(combined.progress.size() == (cancel ? 0 : 1));
+            check(combined.ends == 1 && combined.releases == 1 && combined.failures.isEmpty());
+        }
+        Fake early = new Fake();
+        early.end = true;
+        check(!early.decoder.step(frame, 0) && early.failures.equals(List.of(CODEC_OUTPUT)));
+        Fake dropped = new Fake();
+        check(dropped.decoder.step(frame, 5));
+        dropped.end = true;
+        check(!dropped.decoder.finish() && dropped.failures.equals(List.of(CODEC_END_OUTPUT)));
+        Fake incomplete = new Fake();
+        check(incomplete.decoder.step(frame, 1));
+        incomplete.next = 1;
+        incomplete.end = true;
+        check(!incomplete.decoder.finish());
+        incomplete.now = VideoDecode.LIMIT_NS;
+        check(!incomplete.decoder.finish());
+        incomplete.rendered.accept(1);
+        check(incomplete.progress.isEmpty() && incomplete.releases == 1);
+        check(incomplete.failures.equals(List.of(CODEC_DRAIN_TIMEOUT)));
+        for (VideoDecode.Failure fault : List.of(CODEC_END_INPUT, CODEC_END_OUTPUT, CODEC_RELEASE)) {
+            Fake bad = new Fake();
+            bad.next = 0;
+            check(bad.decoder.step(frame, 0));
+            bad.rendered.accept(0);
+            bad.next = -1;
+            bad.end = true;
+            bad.fault = fault;
+            check(!bad.decoder.finish() && bad.decoder.closed());
+            check(bad.failures.equals(List.of(fault)) && bad.releases == 1);
+        }
     }
 
     private static void checkClose() {

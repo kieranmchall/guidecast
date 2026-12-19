@@ -83,6 +83,11 @@ void main() {
         if (call.method == 'start') {
           await videoEvent('SUBMITTED', [call.arguments, 0, 160, 96]);
           frames = Timer.periodic(const Duration(milliseconds: 20), (timer) {
+            if (timer.tick == 25) {
+              timer.cancel();
+              unawaited(videoEvent('ENDED', call.arguments as int));
+              return;
+            }
             unawaited(
               videoEvent('RENDERED', [call.arguments, timer.tick * 500000]),
             );
@@ -263,26 +268,38 @@ void main() {
         },
       );
 
-      testWidgets(
-        'codec failure after opening fails the tune and releases focus',
-        (tester) async {
-          final opening = player.open(MediaKind.onDemand, _movie);
-          await tester.pump();
-          await render(100000);
-          await render(600000);
-          await opening;
-          await videoEvent('CODEC_OUTPUT', id);
-          await tester.pump(_Probe.deadline);
-          expect(
-            events.whereType<PlaybackFailed>().single.failure,
-            PlayerFailure.decode,
-          );
-          expect(fixture.failure, _Failure.output);
-          expect(commands, ['start', 'close']);
-          expect(releases, requests);
-        },
-      );
-
+      for (final error in {
+        'CODEC_OUTPUT': _Failure.output,
+        'CODEC_INPUT_TIMEOUT': _Failure.inputTimeout,
+        'CODEC_END_INPUT': _Failure.endInput,
+        'CODEC_END_OUTPUT': _Failure.endOutput,
+        'CODEC_DRAIN_TIMEOUT': _Failure.drainTimeout,
+      }.entries) {
+        testWidgets(
+          '${error.key} after opening fails the tune and releases focus',
+          (tester) async {
+            final opening = player.open(MediaKind.onDemand, _movie);
+            await tester.pump();
+            await render(100000);
+            await render(600000);
+            await opening;
+            await videoEvent(error.key, id);
+            await videoEvent('ENDED', id);
+            await tester.pump(_Probe.deadline);
+            expect(
+              events.whereType<PhaseChanged>().map((e) => e.phase),
+              isNot(contains(PlaybackPhase.ended)),
+            );
+            expect(
+              events.whereType<PlaybackFailed>().single.failure,
+              PlayerFailure.decode,
+            );
+            expect(fixture.failure, error.value);
+            expect(commands, ['start', 'close']);
+            expect(releases, requests);
+          },
+        );
+      }
       for (final result in ['RELEASED', 'CODEC_RELEASE']) {
         testWidgets('replacement waits for native close with $result', (
           tester,
@@ -363,6 +380,10 @@ void main() {
       'CODEC_UNAVAILABLE': _Failure.noCodec,
       'CODEC_OPEN': _Failure.configure,
       'CODEC_INPUT': _Failure.input,
+      'CODEC_INPUT_TIMEOUT': _Failure.inputTimeout,
+      'CODEC_END_INPUT': _Failure.endInput,
+      'CODEC_END_OUTPUT': _Failure.endOutput,
+      'CODEC_DRAIN_TIMEOUT': _Failure.drainTimeout,
       'CODEC_OUTPUT': _Failure.output,
       'CODEC_RELEASE': _Failure.release,
       'private marker': _Failure.unknown,
@@ -734,6 +755,10 @@ enum _Failure {
   noCodec,
   configure,
   input,
+  inputTimeout,
+  endInput,
+  endOutput,
+  drainTimeout,
   output,
   release,
   releaseTimeout,
@@ -804,6 +829,10 @@ final class _Probe {
           'CODEC_UNAVAILABLE' => _Failure.noCodec,
           'CODEC_OPEN' => _Failure.configure,
           'CODEC_INPUT' => _Failure.input,
+          'CODEC_INPUT_TIMEOUT' => _Failure.inputTimeout,
+          'CODEC_END_INPUT' => _Failure.endInput,
+          'CODEC_END_OUTPUT' => _Failure.endOutput,
+          'CODEC_DRAIN_TIMEOUT' => _Failure.drainTimeout,
           'CODEC_OUTPUT' => _Failure.output,
           'CODEC_RELEASE' => _Failure.release,
           _ => _Failure.unknown,
@@ -861,9 +890,7 @@ final class _Probe {
 /// Shared by the CI widget test with a simulated channel and the native
 /// Android integration target with the host's actual SurfaceProducer.
 void androidTextureContract() {
-  testWidgets('TV preview and full screen reuse one progressing tune', (
-    tester,
-  ) async {
+  Future<void> exercise(WidgetTester tester, {required bool naturalEnd}) async {
     final fixture = _FixturePlayer();
     final player = AndroidPlayback(fixture, onLiveInterruption: () {});
     addTearDown(player.dispose);
@@ -937,17 +964,45 @@ void androidTextureContract() {
       expect(textures.single?.$3, 96);
     }
     expect(images, 3);
+    if (naturalEnd) {
+      for (var tick = 0; tick < 400; tick++) {
+        if (events.whereType<PhaseChanged>().last.phase ==
+            PlaybackPhase.ended) {
+          break;
+        }
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          events.whereType<PlaybackFailed>(),
+          isEmpty,
+          reason: fixture.failure?.name,
+        );
+      }
+      expect(
+        events.whereType<PositionChanged>().last.position,
+        const Duration(seconds: 12),
+      );
+      expect(events.whereType<PhaseChanged>().last.phase, PlaybackPhase.ended);
+    }
     await tester.pumpWidget(
       GcApp(tv: true, home: GcVideoPicture.placeholder('Done')),
     );
-    player.stop();
+    if (!naturalEnd) player.stop();
     await tester.pump();
     expect(await fixture.released, isNull);
     expect(textures.last, isNull);
     expect(events.whereType<PhaseChanged>().map((event) => event.phase), [
       PlaybackPhase.opening,
       PlaybackPhase.playing,
-      PlaybackPhase.stopped,
+      naturalEnd ? PlaybackPhase.ended : PlaybackPhase.stopped,
     ]);
-  });
+  }
+
+  testWidgets(
+    'TV preview and full screen reuse one progressing tune',
+    (tester) => exercise(tester, naturalEnd: false),
+  );
+  testWidgets(
+    'TV player renders the final picture before natural completion',
+    (tester) => exercise(tester, naturalEnd: true),
+  );
 }

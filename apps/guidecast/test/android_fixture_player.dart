@@ -33,6 +33,10 @@ final class _FixturePlayer extends SessionPlayer {
         _Failure.extractSample ||
         _Failure.configure ||
         _Failure.input ||
+        _Failure.inputTimeout ||
+        _Failure.endInput ||
+        _Failure.endOutput ||
+        _Failure.drainTimeout ||
         _Failure.output => PlayerFailure.decode,
         _Failure.invalid ||
         _Failure.bind ||
