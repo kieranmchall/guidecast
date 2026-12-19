@@ -12,6 +12,24 @@ Each identity combines the family and provider key. Decimal strings normalise to
 
 For display names, the importer turns a spaced ` // ` separator into ` / `. It prefers a safe `name`, then a safe `title`. If a supplied label is blank, too long or contains sensitive text, the importer can keep the row as `Listing <id>`. A missing name and title, or a standalone address without a safe alternative, still fails the section.
 
+## Poster diagnostics
+
+Home, Search and group libraries use the same poster loader. Focus a placeholder to see a failed request’s code. A missing or filtered reference shows the placeholder without a request. A library refresh can replace an outdated reference. It cannot make a blocked destination safe.
+
+The prefix identifies the original poster (`AR1`), a thumbnail (`AR2`) or the original after a missing thumbnail (`AR3`). Before the split below, `AR104` could also indicate a malformed address or any of several safety checks on the original. That code alone cannot identify the cause on an older installation.
+
+| Original poster | Meaning |
+| --- | --- |
+| AR104 | Safety refusal with no more specific reason |
+| AR119 | Invalid image link |
+| AR120 | Link may contain private data |
+| AR121 | Origin policy refused the source |
+| AR122 | Redirect blocked |
+| AR123 | At least one network address failed the public address check |
+| AR124 | Address lookup returned no results |
+
+A missing image response (AR101), failed download (AR106), TLS failure (AR109) and decoding error (AR105) retain separate codes. Quote only the code when asking for help.
+
 ## Verification
 
 Run `./tool/check.sh` on the pinned Linux SDK. The [host fixture](../../../apps/guidecast/test/catalogue_test.dart) uses identical repository and application code on the memory fake and SQLite. It fails movies, retries only that section and reopens the SQLite file offline. The [desktop and TV captures](../../../apps/guidecast/test/goldens) cover mixed results, focused listings and dismissal of the playback notice. Regenerate intentional changes in apps/guidecast with `flutter test test/library_test.dart --update-goldens` on pinned Linux. Both CI systems exercise keyboard and simulated remote input. Hardware and release-mode performance remain separate checks.

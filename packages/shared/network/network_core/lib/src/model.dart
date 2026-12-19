@@ -15,6 +15,14 @@ enum NetworkFailure implements Exception {
   invalidResponse,
 }
 
+/// Optional, redacted detail for a refused call. A one-hop transport can
+/// throw this instead of discarding the cause of a blocked connection.
+enum NetworkRefusal implements Exception {
+  redirectDisabled,
+  noAddress,
+  nonPublicAddress,
+}
+
 /// Immutable, case-insensitive and multi-valued. Only inspect the named values
 /// you need. The container itself has no payload-bearing string representation.
 final class NetworkHeaders {
