@@ -177,6 +177,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
     String channel,
     bool Function() current, {
     bool returning = false,
+    void Function()? openLive,
   }) {
     final source = _liveGroup;
     final session = _session;
@@ -195,6 +196,41 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
               _liveGroup == source &&
               current(),
           reveal: (group, index) {
+            if (openLive != null) {
+              final playback = session?.playback;
+              final title = playback?.channelLabel;
+              if (playback == null ||
+                  title == null ||
+                  _channels.accessible(channel)?.label != title)
+                return false;
+              try {
+                if (_groups[Shelf.live]!.selectExact(group) == null)
+                  return false;
+              } on GroupFailure catch (failure) {
+                throw ChannelGroupFailure(
+                  ChannelGroupOperation.sidebar,
+                  failure.cause,
+                );
+              }
+              _favouriteAnchor = null;
+              _liveGroup = group;
+              _window!.selectGroup(group);
+              _navigation.openChannel(
+                channel,
+                title,
+                index,
+                widget.now(),
+                previewOnly: true,
+              );
+              openLive();
+              final generation = playback.generation;
+              GcFrame.afterLayout(() {
+                // A challenge can replace the destination before it mounts.
+                if (!_navigation.mounted && playback.generation == generation)
+                  playback.stop();
+              });
+              return true;
+            }
             if (!_navigation.mounted || !_groupNavigation.reveal(group))
               return false;
             if (source == StoredFavourites.group) {
@@ -564,8 +600,8 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
 
   void _shutdown() {
     if (_draining != null) return;
-    _groupPicker.invalidate(disposing: true);
     final pin = _protection;
+    _groupPicker.invalidate(disposing: true);
     try {
       pin?.policy.close();
     } catch (_) {
@@ -952,6 +988,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       SearchHit hit,
       FocusNode field, {
       bool fromHome = false,
+      void Function()? openLive,
       String? resumeEpisode,
     }) => openLocalResult(
       context,
@@ -968,6 +1005,12 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       playbackFavourite: playbackFavourite,
       selection: selection,
       available: _available,
+      guideAccess: (id, label) =>
+          current() && _channels.accessible(id)?.label == label,
+      showGroup: openLive == null
+          ? null
+          : (overlay, id, playing) =>
+                _showChannelGroup(overlay, id, playing, openLive: openLive),
       onTune: widget.onTune,
       preview: widget.livePreview,
     );
@@ -1077,12 +1120,13 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
             ),
           ),
         ),
-        search: (field, back) => LibrarySearch(
+        search: (field, back, openLive) => LibrarySearch(
           source: _search,
           loadPoster: loadPoster,
           field: field,
           back: back,
-          open: (context, hit) => openLocal(context, hit, field),
+          open: (context, hit) =>
+              openLocal(context, hit, field, openLive: openLive),
         ),
         home: (fallback, openLive) => HomeShelves(
           channels: (

@@ -204,11 +204,24 @@ final class ScheduleNavigation {
     return true;
   }
 
-  ({String id, String title, int index, DateTime at})? _shortcut;
+  ({String id, String title, int index, DateTime at, bool previewOnly})?
+  _shortcut;
 
   /// Consumed by the next guide mount, never by a later refresh.
-  void openChannel(String id, String title, int index, DateTime at) {
-    final request = _shortcut = (id: id, title: title, index: index, at: at);
+  void openChannel(
+    String id,
+    String title,
+    int index,
+    DateTime at, {
+    bool previewOnly = false,
+  }) {
+    final request = _shortcut = (
+      id: id,
+      title: title,
+      index: index,
+      at: at,
+      previewOnly: previewOnly,
+    );
     // Another navigation or a PIN challenge may replace this destination
     // before the guide mounts. Never play on a subsequent ordinary visit.
     GcFrame.afterLayout(() {
@@ -265,7 +278,7 @@ class ScheduleBrowser extends StatefulWidget {
 class _BrowserState extends State<ScheduleBrowser> {
   final _grid = FocusNode();
   bool _available = false;
-  ({String id, String title})? _shortcut;
+  ({String id, String title, bool previewOnly})? _shortcut;
   late final _ScheduleBloc _bloc;
   late final StreamSubscription<_ScheduleEffect> _effects;
   final _closeDetails = FocusNode();
@@ -330,7 +343,11 @@ class _BrowserState extends State<ScheduleBrowser> {
     final shortcut = widget.navigation._shortcut;
     widget.navigation._shortcut = null;
     if (shortcut != null) {
-      _shortcut = (id: shortcut.id, title: shortcut.title);
+      _shortcut = (
+        id: shortcut.id,
+        title: shortcut.title,
+        previewOnly: shortcut.previewOnly,
+      );
       widget.window.startAt(shortcut.id, shortcut.at, index: shortcut.index);
     } else if (slot == null) {
       widget.window.returnToNow();
@@ -422,7 +439,13 @@ class _BrowserState extends State<ScheduleBrowser> {
               row.label == target.title &&
               widget.allowed(row.id)) {
             GcFocus.afterLayout(_grid);
-            widget.playFullScreen?.call(row.id, row.label);
+            if (target.previewOnly) {
+              GcFrame.afterLayout(() {
+                if (mounted) GcGroupsPane.revealSelected(context);
+              });
+            } else {
+              widget.playFullScreen?.call(row.id, row.label);
+            }
           }
         }
         if (_editing != state.view?.channel) _editing = null;

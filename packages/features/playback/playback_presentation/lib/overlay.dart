@@ -621,10 +621,10 @@ class _AspectState extends State<AspectPlayback> {
           systemMedia: widget.systemMedia,
           information: widget.information,
           switching: widget.switching,
+          showGroup: widget.showGroup,
           selectTrack: widget.selectTrack,
           announceEveryTune: widget.announceEveryTune,
           terminal: widget.terminal,
-          showGroup: widget.showGroup,
           returnFocus: _launcher,
           controls: (primary) {
             final controls = widget.controls(primary);

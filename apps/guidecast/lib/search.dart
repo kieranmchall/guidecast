@@ -31,6 +31,9 @@ Future<void> openLocalResult(
   required Widget Function(String id, String title) playbackFavourite,
   required SelectProgramme selection,
   required bool Function(String) available,
+  required bool Function(String id, String label) guideAccess,
+  required Future<bool> Function(BuildContext, String, bool Function())?
+  showGroup,
   required void Function(String, String)? onTune,
   required GcVideoSurface? preview,
 }) async {
@@ -79,7 +82,7 @@ Future<void> openLocalResult(
     return;
   }
 
-  var active = true;
+  var active = true, transferred = false;
   bool accessible(String id) {
     if (!active || id != hit.id || !allowed()) return false;
     try {
@@ -114,7 +117,7 @@ Future<void> openLocalResult(
   // A replaced or relocked channel must also stop when the live view is
   // behind full-screen controls, or its next schedule read fails.
   final access = source.changes.listen((_) {
-    if (active && !accessible(hit.id)) stopPreview();
+    if (active && !transferred && !accessible(hit.id)) stopPreview();
   });
   try {
     await GcTheatre.open(
@@ -137,8 +140,26 @@ Future<void> openLocalResult(
           child: LiveBrowser(
             session: session.playback,
             favourite: playbackFavourite,
-            searchAccess: (id, label) =>
-                label == (hit.channel ?? hit.title) && accessible(id),
+            transferred: () => transferred,
+            searchAccess: (id, label) => transferred
+                ? guideAccess(id, label)
+                : label == (hit.channel ?? hit.title) && accessible(id),
+            showGroup: showGroup == null
+                ? null
+                : (overlay, id, playing) async {
+                    final moved = await showGroup(
+                      overlay,
+                      id,
+                      () => context.mounted && playing() && accessible(id),
+                    );
+                    if (moved) {
+                      // The player closes its own full-screen layer first. Retire
+                      // just the single-result route once the normal guide mounts.
+                      transferred = true;
+                      GcFrame.afterLayout(close);
+                    }
+                    return moved;
+                  },
             surface: surface,
             openSettings: close,
             channels: (play, video) => GcGuideViewport(
@@ -168,7 +189,7 @@ Future<void> openLocalResult(
     stopPreview();
     rethrow;
   } finally {
-    // Successful pops release playback through LiveBrowser.dispose.
+    // Ordinary Back releases playback. A successful transfer keeps it live.
     active = false;
     window.dispose();
     unawaited(access.cancel());

@@ -533,7 +533,7 @@ bool _terminal(LiveStatus status) => switch (status) {
 };
 
 final class _LiveBloc extends Cubit<_LiveState> {
-  _LiveBloc(this.session)
+  _LiveBloc(this.session, this.transferred)
     : super((
         selection: session.selection,
         generation: session.generation,
@@ -554,6 +554,7 @@ final class _LiveBloc extends Cubit<_LiveState> {
   }
 
   final PlaybackSession session;
+  final bool Function()? transferred;
   late final StreamSubscription<LiveStatus> _states;
   Object? _pictureGeneration;
   bool get hasPicture => _pictureGeneration == session.generation;
@@ -574,7 +575,7 @@ final class _LiveBloc extends Cubit<_LiveState> {
   @override
   Future<void> close() async {
     final states = _states.cancel();
-    session.stop();
+    if (transferred?.call() != true) session.stop();
     await Future.wait([states, super.close()]);
   }
 }
@@ -591,6 +592,7 @@ class LiveBrowser extends StatefulWidget {
     this.favourite,
     this.showGroup,
     this.searchAccess,
+    this.transferred,
     this.now = DateTime.now,
   });
   final PlaybackSession session;
@@ -598,6 +600,9 @@ class LiveBrowser extends StatefulWidget {
   final Widget Function(String id, String title)? favourite;
   final Future<bool> Function(BuildContext, String, bool Function())? showGroup;
   final bool Function(String id, String label)? searchAccess;
+
+  /// The normal guide assumes ownership only after an explicit group choice.
+  final bool Function()? transferred;
   final DateTime Function() now;
   final GcVideoSurface surface;
   final Widget Function(
@@ -612,7 +617,7 @@ class LiveBrowser extends StatefulWidget {
 }
 
 class _BrowserState extends State<LiveBrowser> {
-  late final _bloc = _LiveBloc(widget.session);
+  late final _bloc = _LiveBloc(widget.session, widget.transferred);
   PlaybackAspect _aspect = PlaybackAspect();
   ChannelSwitching? _switching;
   bool _presenting = false;
@@ -631,6 +636,7 @@ class _BrowserState extends State<LiveBrowser> {
     _dismissedPending = false;
     final session = widget.session;
     final access = widget.searchAccess;
+    final transferred = widget.transferred;
     if (access != null && !access(id, label)) return;
     if (SelectProgramme.expands(session, id)) {
       unawaited(_expand());
@@ -645,7 +651,9 @@ class _BrowserState extends State<LiveBrowser> {
             : LiveChannel.fromSearch(
                 id,
                 label: label,
-                current: () => mounted && access(id, label),
+                current: () =>
+                    (mounted || transferred?.call() == true) &&
+                    access(id, label),
               ),
       );
       if (fullScreen) unawaited(_expand());

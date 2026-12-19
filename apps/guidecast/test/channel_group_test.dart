@@ -24,13 +24,14 @@ void publish(
   bool multiple = true,
   bool missing = false,
   bool many = false,
+  bool unique = false,
 }) {
   final tx = db.beginSection(live);
   tx.stage([
     for (var i = 0; i < 55; i++) GroupRow('g$i', 'Group $i'),
     GroupRow('coast', 'Coast'),
     GroupRow('port', 'Port'),
-    ListingRow('1', 'Twin', groups: ['coast']),
+    ListingRow('1', unique ? 'Other' : 'Twin', groups: ['coast']),
     ListingRow('2', 'First favourite', groups: ['g0']),
   ]);
   for (var batch = 0; batch < 12; batch++) {
@@ -81,7 +82,10 @@ void main() {
       'relock',
       'lockFailure',
       'railFailure',
+      'ownerStop',
       'unsave',
+      'search',
+      'programme',
     ]) {
       testWidgets('$platform channel group $scenario', (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -91,7 +95,9 @@ void main() {
         addTearDown(tester.view.reset);
         final dir = Directory.systemTemp.createTempSync('channel-group-');
         addTearDown(() => dir.deleteSync(recursive: true));
-        final memory = scenario == 'lockFailure' || scenario == 'railFailure'
+        final search = scenario == 'search' || scenario == 'programme';
+        final memory =
+            search || scenario == 'lockFailure' || scenario == 'railFailure'
             ? MemoryDatabase()
             : null;
         final db = memory ?? openLocalDatabase('${dir.path}/db');
@@ -100,7 +106,12 @@ void main() {
             ..stage([GroupRow('g', 'Group')])
             ..commit(success: homeDate);
         }
-        publish(db, multiple: scenario != 'direct', many: scenario == 'long');
+        publish(
+          db,
+          multiple: scenario != 'direct',
+          many: scenario == 'long',
+          unique: search,
+        );
         for (final id in ['2', '3', '6']) {
           db.save(LibraryKey(live, id), enabled: true);
         }
@@ -164,7 +175,66 @@ void main() {
           );
         }
 
-        if (scenario == 'lockFailure') {
+        if (search) {
+          await tap(find.widgetWithText(GcNavigationItem, 'Search'));
+          final programme = scenario == 'programme';
+          await tester.enterText(
+            find.byType(GcTextField),
+            programme ? 'Coastal news' : 'Twin',
+          );
+          await tester.pumpAndSettle();
+          await tap(
+            programme
+                ? find.widgetWithText(GcTile, 'Coastal news')
+                : find.widgetWithText(GcChannelCard, 'Twin'),
+          );
+          await tap(find.text('Coastal news'));
+          await tap(find.text('Coastal news'));
+          await press(select);
+          await tap(find.text(show));
+          focused('Coast');
+          await press(LogicalKeyboardKey.escape);
+          expect(find.byType(PlaybackOverlay), findsOneWidget);
+          await tap(find.text(show));
+          await press(select);
+          check('coast');
+          expect(find.text('Next on Coast'), findsOneWidget);
+          expect(find.byTooltip(back), findsNothing);
+          expect(find.text('Synthetic picture'), findsOneWidget);
+          expect(player.commands, ['open']);
+          await capture('search');
+          if (programme) {
+            // The old Search hit no longer owns the playing channel.
+            db.beginGuide(GuideSource.provider)
+              ..stage([
+                GuideStation('a'),
+                GuideInterval(
+                  'a',
+                  homeDate,
+                  homeDate.add(const Duration(hours: 1)),
+                  'New programme',
+                ),
+              ])
+              ..commit(homeDate);
+            await tester.pumpAndSettle();
+            expect(player.commands, ['open']);
+            expect(find.text('New programme'), findsOneWidget);
+            db.setProtected(LibraryKey(live, 'coast'), enabled: true);
+            await tester.pumpAndSettle();
+            expect(find.text('Synthetic picture'), findsNothing);
+            expect(player.commands, ['open', 'stop']);
+          } else {
+            await press(select);
+            await press(LogicalKeyboardKey.arrowDown);
+            await tester.pump(ChannelSwitching.settle);
+            await tester.pumpAndSettle();
+            expect(find.textContaining('Next on Coast'), findsWidgets);
+            expect(
+              player.commands.where((event) => event == 'open'),
+              hasLength(2),
+            );
+          }
+        } else if (scenario == 'lockFailure') {
           final key = LibraryKey(live, 'coast');
           db.setProtected(key, enabled: true);
           db.unlockGroup(key);
@@ -214,7 +284,9 @@ void main() {
           check(LibraryPage.favourites);
           expect(find.byTooltip(back), findsNothing);
           expect(player.commands, ['open']);
-        } else if (scenario == 'home' || scenario == 'relock') {
+        } else if (scenario == 'home' ||
+            scenario == 'relock' ||
+            scenario == 'ownerStop') {
           await tap(find.widgetWithText(GcChannelCard, 'Twin'));
           expect(find.byType(PlaybackOverlay), findsOneWidget);
           expect(player.commands, ['open']);
@@ -231,7 +303,18 @@ void main() {
           final opener = FocusManager.instance.primaryFocus;
           await press(select);
           expect(find.text('Choose channel group'), findsOneWidget);
-          if (scenario == 'relock') {
+          if (scenario == 'ownerStop') {
+            final liveBrowser = tester.widget<LiveBrowser>(
+              find.byType(LiveBrowser, skipOffstage: false),
+            );
+            liveBrowser.session.stop();
+            await tester.pumpAndSettle();
+            expect(find.text('Choose channel group'), findsNothing);
+            expect(find.byType(PlaybackOverlay), findsNothing);
+            expect(find.text('Synthetic picture'), findsNothing);
+            expect(selected(), LibraryPage.favourites);
+            expect(player.commands, ['open', 'stop']);
+          } else if (scenario == 'relock') {
             db.setProtected(LibraryKey(live, 'port'), enabled: true);
             await tester.pumpAndSettle();
             expect(find.text('Choose channel group'), findsNothing);
