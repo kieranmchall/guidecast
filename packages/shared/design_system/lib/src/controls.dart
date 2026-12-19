@@ -360,6 +360,7 @@ class GcChoices extends StatefulWidget {
 class _ChoicesState extends State<GcChoices> {
   final _focus = FocusNode();
   ScrollController? _scroll;
+
   @override
   void dispose() {
     _scroll?.dispose();
@@ -369,6 +370,7 @@ class _ChoicesState extends State<GcChoices> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.entries.isEmpty) return const SizedBox.shrink();
     final roles = Roles.of(context);
     final extent = MediaQuery.textScalerOf(context)
         .scale(roles.target + roles.panelInset);
@@ -392,35 +394,40 @@ class _ChoicesState extends State<GcChoices> {
     }
     return SizedBox(
       height: extent * rows,
-      child: ListView.builder(
-        controller: _scroll,
-        itemExtent: extent,
-        itemCount: widget.entries.length,
-        itemBuilder: (_, i) {
-          final entry = widget.entries[i];
-          return Padding(
-            padding: EdgeInsets.symmetric(vertical: roles.ringInset),
-            child: FocusRing(
-              child: FilledButton(
-                key: ValueKey(entry.id),
-                focusNode: i == index ? _focus : null,
-                onPressed: () {
-                  // Remember the top row per list, scoped to this dialog.
-                  PageStorage.maybeOf(context)?.writeState(context, (
-                    entry.id,
-                    _scroll!.offset / extent,
-                  ), identifier: widget.key);
-                  entry.choose();
-                },
-                child: Text(
-                  entry.label,
-                  overflow: TextOverflow.ellipsis,
-                  maxLines: browse.labelLines,
+      child: ListFocus.column(
+        formActions: context.findAncestorWidgetOfExactType<GcForm>() != null,
+        child: ListViewport(
+          child: ListView.builder(
+            controller: _scroll,
+            itemExtent: extent,
+            itemCount: widget.entries.length,
+            itemBuilder: (_, i) {
+              final entry = widget.entries[i];
+              return Padding(
+                padding: EdgeInsets.symmetric(vertical: roles.ringInset),
+                child: FocusRing(
+                  child: FilledButton(
+                    key: ValueKey(entry.id),
+                    focusNode: i == index ? _focus : null,
+                    onPressed: () {
+                      // Remember the top row per list, scoped to this dialog.
+                      PageStorage.maybeOf(context)?.writeState(context, (
+                        entry.id,
+                        _scroll!.offset / extent,
+                      ), identifier: widget.key);
+                      entry.choose();
+                    },
+                    child: Text(
+                      entry.label,
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: browse.labelLines,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          );
-        },
+              );
+            },
+          ),
+        ),
       ),
     );
   }

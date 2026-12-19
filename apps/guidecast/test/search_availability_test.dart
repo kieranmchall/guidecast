@@ -209,8 +209,9 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          // Only the initial stale or unfinished import may contact the fake.
-          final requests = network.requests;
+          // Before a series is selected, only an initial stale or unfinished
+          // import may contact the fake.
+          var requests = network.requests;
           expect(
             requests,
             state == _Library.partial
@@ -306,6 +307,12 @@ void main() {
               for (final type in ['movies', 'series']) {
                 await choose(find.text('Visible $type'));
                 expect(find.text('Saved $type'), findsOneWidget);
+                if (type == 'series') {
+                  requests++;
+                  expect(find.text('Couldn’t load episodes.'), findsOneWidget);
+                  expect(find.text('Retry episodes'), findsOneWidget);
+                }
+                expect(network.requests, requests);
                 await goBack('Visible $type');
               }
               expect(find.text('More results'), findsNothing);

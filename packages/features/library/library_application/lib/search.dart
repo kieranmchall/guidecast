@@ -53,6 +53,32 @@ final class SearchLibrary {
   final _work = <SearchKind?, StreamSubscription<SearchPage>>{};
   SearchQuery _query = SearchQuery('');
   SearchView? _current;
+  // One keyboard anchor can outlive a pointer-driven page change. Retire
+  // it on blur, query replacement or a catalogue/access invalidation.
+  ({SearchHit hit, int index})? _focused;
+
+  void focus(SearchQuery query, SearchHit hit, int index, bool active) {
+    if (!identical(query, _query)) return;
+    if (!active) {
+      if (_focused?.hit == hit) _focused = null;
+    } else if (_current?.rows[hit.kind]?.at(index) == hit) {
+      _focused = (hit: hit, index: index);
+    }
+  }
+
+  SearchHit? retained(SearchView view, SearchKind kind, int index) {
+    final anchor = _focused;
+    if (!identical(view.query, _query) ||
+        anchor == null ||
+        anchor.hit.kind != kind ||
+        anchor.index != index)
+      return null;
+    return anchor.hit;
+  }
+
+  bool contains(SearchView view, SearchHit hit) =>
+      view.rows[hit.kind]?.hits.contains(hit) == true ||
+      identical(view.query, _query) && _focused?.hit == hit;
   void Function(SearchView)? _publish;
 
   // Enough room on either side to traverse page boundaries during a read.
@@ -120,8 +146,10 @@ final class SearchLibrary {
   bool current(SearchView view) => identical(_current, view);
 
   bool select(SearchView view, SearchHit hit) {
+    final current = _current;
     if (!identical(_query, view.query) ||
-        _current?.rows[hit.kind]?.hits.contains(hit) != true)
+        current == null ||
+        !contains(current, hit))
       return false;
     try {
       if (_source.allows(hit)) return true;
@@ -138,6 +166,7 @@ final class SearchLibrary {
   }
 
   void _cancel() {
+    _focused = null;
     for (final request in _work.values) {
       unawaited(request.cancel());
     }
@@ -145,6 +174,14 @@ final class SearchLibrary {
   }
 
   void _send(SearchView view) {
+    if (_focused case final anchor?) {
+      final row = view.rows[anchor.hit.kind];
+      final replacement = row?.at(anchor.index);
+      if (row == null ||
+          anchor.index >= row.count ||
+          replacement != null && replacement != anchor.hit)
+        _focused = null;
+    }
     _current = view;
     _publish?.call(view);
   }

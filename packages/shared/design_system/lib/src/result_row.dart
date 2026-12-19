@@ -24,6 +24,17 @@ class GcResultRow extends StatefulWidget {
     this.programmes = false,
   });
 
+  /// Keep one focused card mounted while its row scrolls away. The
+  /// feed must also retain its record until blur or query invalidation.
+  static Widget retainFocus(Widget child, void Function(bool) changed) => Focus(
+    key: child.key,
+    canRequestFocus: false,
+    onFocusChange: changed,
+    child: Builder(
+      builder: (context) => _GroupRow(Focus.of(context).hasFocus, child),
+    ),
+  );
+
   final String title;
   final GcResultFeed feed;
   final GcResultMemory memory;
@@ -98,25 +109,30 @@ class _ResultRowState extends State<GcResultRow> {
             _schedule();
             return SizedBox(
               height: height,
-              child: ListView.builder(
-                primary: false,
-                controller: _scroll,
-                scrollDirection: Axis.horizontal,
-                itemCount: widget.feed.count,
-                itemExtent: _step,
-                itemBuilder: (_, index) {
-                  final card = widget.feed.card(index);
-                  if (card == null) return const SizedBox.shrink();
-                  return Padding(
-                    padding: EdgeInsetsDirectional.only(end: roles.cardGap),
-                    child: widget.programmes
-                        ? Align(
-                            alignment: AlignmentDirectional.topStart,
-                            child: card,
-                          )
-                        : card,
-                  );
-                },
+              child: ListFocus.row(
+                child: ListViewport(
+                  horizontal: true,
+                  child: ListView.builder(
+                    primary: false,
+                    controller: _scroll,
+                    scrollDirection: Axis.horizontal,
+                    itemCount: widget.feed.count,
+                    itemExtent: _step,
+                    itemBuilder: (_, index) {
+                      final card = widget.feed.card(index);
+                      if (card == null) return const SizedBox.shrink();
+                      return Padding(
+                        padding: EdgeInsetsDirectional.only(end: roles.cardGap),
+                        child: widget.programmes
+                            ? Align(
+                                alignment: AlignmentDirectional.topStart,
+                                child: card,
+                              )
+                            : card,
+                      );
+                    },
+                  ),
+                ),
               ),
             );
           },

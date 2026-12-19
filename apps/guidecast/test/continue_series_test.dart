@@ -87,7 +87,9 @@ void _seed(LocalDatabase db, {bool long = false}) {
 
 Finder _card(String episode) => find.byWidgetPredicate(
   (widget) =>
-      widget is GcTile && widget.detail?.startsWith('$episode · ') == true,
+      widget is GcPosterCard &&
+      widget.label == _show &&
+      widget.resume?.item == episode,
 );
 
 void _focused(String text) {
@@ -234,7 +236,7 @@ void main() {
         _seed(db);
         await launch(tester);
         final card = _card('Safe haven');
-        final opener = tester.widget<GcTile>(card).focusNode!;
+        final opener = tester.widget<GcPosterCard>(card).focusNode!;
         opener.requestFocus();
         await tester.pumpAndSettle();
         await tester.ensureVisible(card);
@@ -327,10 +329,38 @@ void main() {
         await _capture(tester, '$platform-relaunch');
         await back(tester);
         expect(
-          tester.widget<GcTile>(resumed).focusNode!.hasPrimaryFocus,
+          tester.widget<GcPosterCard>(resumed).focusNode!.hasPrimaryFocus,
           isTrue,
         );
         expect(player.commands, isEmpty);
+
+        // Return to the original episode from the most recent season.
+        await press(tester, select);
+        await press(tester, down, 3);
+        _focused('Back to episodes');
+        await press(tester, select);
+        _focused('Episode 2 · Harbour');
+        await back(tester);
+        _focused('Season 1');
+        await press(tester, down, 7);
+        _focused('Season 8');
+        await press(tester, select);
+        await press(tester, down, 9);
+        _focused('Episode 10 · Safe haven');
+        await press(tester, select);
+        _focused('Resume from 05:15');
+        expect(player.commands, isEmpty);
+        await _capture(tester, '$platform-original');
+        await press(tester, select);
+        expect(player.commands, ['open']);
+        expect(player.seeks, [const Duration(seconds: 315)]);
+        await back(tester);
+        if (player.commands.last != 'stop') await back(tester);
+        _focused('Episode 10 · Safe haven');
+        expect(
+          db.progress.read(_earlier)!.position,
+          const Duration(seconds: 74),
+        );
         await close(tester);
       },
     );
