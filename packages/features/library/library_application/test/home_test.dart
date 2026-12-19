@@ -8,15 +8,15 @@ final class _Library implements HomeRepository {
   @override
   Stream<void> get changes => const Stream.empty();
   @override
-  List<HomeCard> read(HomeShelf shelf, int limit) {
-    expect(limit, ObserveHome.limit);
+  List<HomeCard> read(HomeShelf shelf, int limit, {int offset = 0}) {
+    expect(limit, lessThanOrEqualTo(97));
     if (failing && shelf == HomeShelf.unfinished)
       throw const HomeFailure(HomeShelf.unfinished, HistoryCause.storage);
     if (failing && shelf == HomeShelf.movies)
       throw StateError('synthetic-marker');
-    if (shelf == HomeShelf.series) return const [];
+    if (shelf == HomeShelf.series || offset != 0) return const [];
     return List.generate(
-      limit,
+      ObserveHome.limit,
       (index) => (
         item: (family: GroupFamily.movies, id: '$index'),
         title: 'Title $index',
@@ -30,7 +30,95 @@ final class _Library implements HomeRepository {
   }
 }
 
+final class _Paged implements HomeRepository {
+  final reads = <(HomeShelf, int, int)>[];
+  int size = 79;
+  HomeShelf? failing;
+  @override
+  Stream<void> get changes => const Stream.empty();
+
+  @override
+  List<HomeCard> read(HomeShelf shelf, int limit, {int offset = 0}) {
+    reads.add((shelf, offset, limit));
+    if (failing == shelf)
+      throw const HomeFailure(HomeShelf.movies, HistoryCause.busy);
+    return List.generate((size - offset).clamp(0, limit), (index) {
+      final id = '${offset + index}';
+      return (
+        item: (family: GroupFamily.movies, id: id),
+        title: 'Title $id',
+        rating: null,
+        format: null,
+        position: null,
+        episode: null,
+        episodeTitle: null,
+      );
+    });
+  }
+}
+
 void main() {
+  test('each shelf scrolls both ways with a bounded independent window', () {
+    final source = _Paged();
+    final feed = ObserveHome(source, (_) => true);
+    var page = feed.read();
+    expect(source.reads, hasLength(HomeShelf.values.length));
+    for (final shelf in HomeShelf.values) {
+      final before = page;
+      source.reads.clear();
+      for (final index in [
+        ...List.generate(source.size, (i) => i),
+        0,
+        41,
+        78,
+        33,
+        0,
+      ]) {
+        page = feed.reveal(page, shelf, index, index);
+        final row = page.rows[shelf]!;
+        expect(row.at(index)?.item.id, '$index');
+        expect(row.cards.length, lessThanOrEqualTo(24));
+        if (index == source.size - 1) {
+          expect(row.more, isFalse);
+          expect(row.count, source.size);
+        }
+      }
+      expect(page.rows[shelf]!.count, source.size);
+      expect(source.reads.map((r) => r.$1).toSet(), {shelf});
+      expect(source.reads.every((r) => r.$3 <= 25), isTrue);
+      for (final other in HomeShelf.values.where((s) => s != shelf)) {
+        expect(page.rows[other], same(before.rows[other]));
+      }
+    }
+  });
+
+  test('a tail invalidation and a failed shelf do not retain stale cards', () {
+    final source = _Paged();
+    final feed = ObserveHome(source, (_) => true);
+    var page = feed.read();
+    const movies = HomeShelf.movies;
+    for (var i = 0; i < source.size; i++) {
+      page = feed.reveal(page, movies, i, i);
+    }
+    expect(page.rows[movies]!.offset, greaterThan(0));
+    source.size = 2;
+    page = feed.read(page);
+    expect(page.rows[movies]!.offset, 0);
+    expect(page.rows[movies]!.count, 2);
+    expect(page.rows[movies]!.at(78), isNull);
+    source.size = 42;
+    page = feed.read(page);
+    source.failing = movies;
+    page = feed.reveal(page, movies, 1, 4);
+    expect(page.rows[movies], isNull);
+    expect(page.failures.single.cause, HistoryCause.busy);
+    page = feed.reveal(page, HomeShelf.series, 1, 4);
+    expect(page.rows[movies], isNull);
+    expect(page.failures.single.shelf, movies);
+    source.failing = null;
+    expect(feed.read(page).failures, isEmpty);
+  });
+
   test('combines bounded observations and drops denied or failing shelves', () {
     final source = _Library();
     var allowed = true;

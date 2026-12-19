@@ -28,10 +28,10 @@ final class _Library implements HomeRepository {
   final rows = <HomeShelf, List<HomeCard>>{};
 
   @override
-  List<HomeCard> read(HomeShelf shelf, int limit) {
+  List<HomeCard> read(HomeShelf shelf, int limit, {int offset = 0}) {
     if (broken && shelf == HomeShelf.movies)
       throw const HomeFailure(HomeShelf.movies, HistoryCause.storage);
-    return rows[shelf] ?? const [];
+    return rows[shelf]?.skip(offset).take(limit).toList() ?? const [];
   }
 }
 

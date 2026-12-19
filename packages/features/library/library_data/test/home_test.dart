@@ -14,6 +14,74 @@ final class _Broken implements LocalDatabase {
 
 void main() {
   test(
+    'all six shelves page forward and backward through eligible records',
+    () {
+      final db = MemoryDatabase();
+      addTearDown(db.close);
+      final home = LocalHome(db, supported: (row) => row.format == 'mp4');
+      final order = List.generate(23, (index) => '${index + 1}');
+      for (final kind in LibraryKind.values) {
+        db.beginSection(kind)
+          ..stage([
+            GroupRow('locked', 'Locked'),
+            for (final id in order)
+              ListingRow(
+                id,
+                'Title $id',
+                added: id,
+                format: id == '15' ? 'other' : 'mp4',
+                groups: id == '8' ? ['locked'] : [],
+              ),
+          ])
+          ..commit();
+        for (final id in order) {
+          db.save(LibraryKey(kind, id), enabled: true);
+          if (kind == LibraryKind.movies) {
+            db.progress
+                .begin(ProgressKey.movie(id))
+                .save(
+                  WatchProgress.resume(
+                    const Duration(seconds: 20),
+                    DateTime.utc(2026, 1, int.parse(id)),
+                  ),
+                );
+          }
+        }
+        db.setProtected(LibraryKey(kind, 'locked'), enabled: true);
+      }
+      for (final shelf in HomeShelf.values) {
+        final newest =
+            shelf == HomeShelf.unfinished ||
+            shelf == HomeShelf.newSeries ||
+            shelf == HomeShelf.newMovies;
+        final eligible = (newest ? order.reversed : order)
+            .where(
+              (id) =>
+                  id != '8' && (id != '15' || shelf != HomeShelf.unfinished),
+            )
+            .toList();
+        for (final offset in [0, 6, 12, 18, 24, 18, 12, 6, 0]) {
+          expect(
+            home.read(shelf, 6, offset: offset).map((card) => card.item.id),
+            eligible.skip(offset).take(6),
+            reason: '$shelf at $offset',
+          );
+        }
+        expect(
+          () => home.read(shelf, 1, offset: -1),
+          throwsA(
+            isA<HomeFailure>().having(
+              (f) => f.code,
+              'code',
+              '${shelf.readCode}01',
+            ),
+          ),
+        );
+      }
+    },
+  );
+
+  test(
     'access, favourites, cache and progress share local invalidations',
     () async {
       final db = MemoryDatabase();

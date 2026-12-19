@@ -15,12 +15,12 @@ final class LocalHome implements HomeRepository {
       .map<void>((_) {});
 
   @override
-  List<HomeCard> read(HomeShelf shelf, int limit) {
+  List<HomeCard> read(HomeShelf shelf, int limit, {int offset = 0}) {
     try {
       if (shelf == HomeShelf.unfinished) {
         return List.unmodifiable(
           _database
-              .unfinishedTitles(limit, supported: supported)
+              .unfinishedTitles(limit, offset: offset, supported: supported)
               .map(
                 (row) => (
                   item: (
@@ -46,9 +46,14 @@ final class LocalHome implements HomeRepository {
       final recent =
           shelf == HomeShelf.newMovies || shelf == HomeShelf.newSeries;
       final rows = recent
-          ? _database.recentTitles(kind, limit)
+          ? _database.recentTitles(kind, limit, offset: offset)
           : _database.listings(
-              LibraryPage(kind, group: LibraryPage.favourites, limit: limit),
+              LibraryPage(
+                kind,
+                group: LibraryPage.favourites,
+                limit: limit,
+                offset: offset,
+              ),
             );
       return List.unmodifiable(
         rows.map(
