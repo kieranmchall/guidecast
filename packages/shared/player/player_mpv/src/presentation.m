@@ -128,6 +128,21 @@ static CVReturn acquire(GCPresenter *p, int w, int h, CVPixelBufferRef *pixel) {
         (__bridge CFDictionaryRef)limit, pixel);
 }
 
+static void publish_frame(GCPresenter *p, CVPixelBufferRef pixel) {
+    [p->texture publish:pixel];
+    if (!atomic_exchange(&p->notification, true)) {
+        // Never wait for the platform thread. It can be waiting for
+        // this renderer during stop. The texture always retains the latest frame.
+        __weak GCPresenter *weak = p;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            GCPresenter *active = weak;
+            if (!active || atomic_load(&active->stopped)) return;
+            atomic_store(&active->notification, false);
+            [active->registry textureFrameAvailable:active->name];
+        });
+    }
+}
+
 static int target(GCPresenter *p, int w, int h, BOOL probe) {
     CVPixelBufferRef pixel = NULL;
     CVReturn status = acquire(p, w, h, &pixel);
@@ -183,20 +198,7 @@ static int target(GCPresenter *p, int w, int h, BOOL probe) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &fbo);
     glDeleteTextures(1, &tex);
-    if (!probe && result == GC_GPU) {
-        [p->texture publish:pixel];
-        if (!atomic_exchange(&p->notification, true)) {
-            // Never wait for the platform thread. It can be waiting for
-            // this renderer during stop. The texture always retains the latest frame.
-            __weak GCPresenter *weak = p;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                GCPresenter *active = weak;
-                if (!active || atomic_load(&active->stopped)) return;
-                atomic_store(&active->notification, false);
-                [active->registry textureFrameAvailable:active->name];
-            });
-        }
-    }
+    if (!probe && result == GC_GPU) publish_frame(p, pixel);
     CVPixelBufferRelease(pixel);
     return result;
 }

@@ -1,0 +1,147 @@
+// Exercise the production IOSurface handoff without a window, GL or Flutter.
+// Only the producer's pixel writes and the registry are stand-ins.
+#import "../src/presentation.m"
+#include <assert.h>
+
+@interface TestRegistry : NSObject <GCRegistry>
+@property(nonatomic, strong) NSObject *registered;
+@property(nonatomic) int notifications;
+@end
+
+@implementation TestRegistry
+- (int64_t)registerTexture:(NSObject *)texture {
+    assert(NSThread.isMainThread && !_registered);
+    _registered = texture;
+    return 42;
+}
+- (void)textureFrameAvailable:(int64_t)name {
+    assert(NSThread.isMainThread && _registered && name == 42);
+    _notifications++;
+}
+- (void)unregisterTexture:(int64_t)name {
+    assert(NSThread.isMainThread && _registered && name == 42);
+    _registered = nil;
+}
+@end
+
+// Run up to a marker behind all queued notifications. No timing assumptions
+// about when the platform thread normally catches up with the producer.
+static void drain_notifications(void) {
+    __block BOOL reached = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        reached = YES;
+        CFRunLoopStop(CFRunLoopGetMain());
+    });
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 5, false);
+    assert(reached);
+}
+
+enum { HD_WIDTH = 1920, UHD_WIDTH = 3840 };
+
+static void produce(GCPresenter *p, int width, uint32_t stamp) {
+    CVPixelBufferRef pixel = NULL;
+    assert(acquire(p, width, width * 9 / 16, &pixel) == kCVReturnSuccess);
+    assert(CVPixelBufferGetIOSurface(pixel));
+    assert(CVPixelBufferLockBaseAddress(pixel, 0) == kCVReturnSuccess);
+    *(uint32_t *)CVPixelBufferGetBaseAddress(pixel) = stamp;
+    assert(CVPixelBufferUnlockBaseAddress(pixel, 0) == kCVReturnSuccess);
+    publish_frame(p, pixel);
+    CVPixelBufferRelease(pixel);
+}
+
+static void check_pixel(CVPixelBufferRef pixel, int width, uint32_t stamp) {
+    assert(pixel && CVPixelBufferGetWidth(pixel) == width);
+    assert(CVPixelBufferGetHeight(pixel) == width * 9 / 16);
+    CVPixelBufferLockFlags flags = kCVPixelBufferLock_ReadOnly;
+    assert(CVPixelBufferLockBaseAddress(pixel, flags) == kCVReturnSuccess);
+    assert(*(uint32_t *)CVPixelBufferGetBaseAddress(pixel) == stamp);
+    assert(CVPixelBufferUnlockBaseAddress(pixel, flags) == kCVReturnSuccess);
+}
+
+// Stall the platform thread through a burst. The renderer must finish
+// without waiting for the registry, and without queuing every update.
+static void burst(GCPresenter *p, uint32_t start) {
+    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            for (uint32_t i = 0; i < 500; ++i) produce(p, HD_WIDTH, start + i);
+        }
+        dispatch_semaphore_signal(finished);
+    });
+    assert(dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW,
+        5 * NSEC_PER_SEC)) == 0);
+}
+
+int main(void) {
+    @autoreleasepool {
+        TestRegistry *registry = [TestRegistry new];
+        GCPresenter *p = [GCPresenter new];
+        p->registry = registry;
+        p->texture = [GCTexture new];
+        p->name = [registry registerTexture:p->texture];
+        p->wake = dispatch_semaphore_create(0);
+        p->done = dispatch_semaphore_create(0);
+        void *state = (__bridge_retained void *)p;
+
+        // Repeated libmpv updates while the renderer is busy yield one wake.
+        for (int i = 0; i < 500; ++i) request_frame(state);
+        assert(dispatch_semaphore_wait(p->wake, DISPATCH_TIME_NOW) == 0);
+        assert(dispatch_semaphore_wait(p->wake, DISPATCH_TIME_NOW) != 0);
+
+        burst(p, 1);
+        assert(registry.notifications == 0);
+        drain_notifications();
+        assert(registry.notifications == 1);
+        burst(p, 501);
+        drain_notifications();
+        assert(registry.notifications == 2);
+        // Flutter missed the first burst. Only its first read of the newest
+        // buffer counts, never a notification or a repeat raster request.
+        assert(gc_gpu_consumed(state) == 0);
+        CVPixelBufferRef held[4];
+        held[0] = [p->texture copyPixelBuffer];
+        check_pixel(held[0], HD_WIDTH, 1000);
+        CVPixelBufferRef repeat = [p->texture copyPixelBuffer];
+        check_pixel(repeat, HD_WIDTH, 1000);
+        CVPixelBufferRelease(repeat);
+        assert(gc_gpu_consumed(state) == 1);
+
+        // Retain four different surfaces as a slow compositor might. The
+        // pool must refuse a fifth and resume when one surface is released.
+        for (int i = 1; i < 4; ++i) {
+            produce(p, HD_WIDTH, 1000 + i);
+            held[i] = [p->texture copyPixelBuffer];
+            check_pixel(held[i], HD_WIDTH, 1000 + i);
+        }
+        CVPixelBufferRef extra = NULL;
+        assert(acquire(p, HD_WIDTH, 1080, &extra) == kCVReturnWouldExceedAllocationThreshold);
+        assert(gc_gpu_consumed(state) == 4);
+        CVPixelBufferRelease(held[1]);
+        produce(p, HD_WIDTH, 1004);
+        CVPixelBufferRef recovered = [p->texture copyPixelBuffer];
+        check_pixel(recovered, HD_WIDTH, 1004);
+        CVPixelBufferRelease(recovered);
+        assert(gc_gpu_consumed(state) == 5);
+        CVPixelBufferRelease(held[2]);
+        CVPixelBufferRelease(held[3]);
+        drain_notifications();
+        assert(registry.notifications == 3);
+
+        // Resize with an old frame retained and close before the platform
+        // can deliver the new notification. No renderer thread remains.
+        produce(p, UHD_WIDTH, 1005);
+        CVPixelBufferRef resized = [p->texture copyPixelBuffer];
+        assert(gc_gpu_consumed(state) == 6);
+        dispatch_semaphore_signal(p->done);
+        gc_gpu_close(state);
+        assert(!registry.registered);
+        drain_notifications();
+        assert(registry.notifications == 3 && p->name == 0);
+        p = nil;
+        check_pixel(held[0], HD_WIDTH, 1000);
+        check_pixel(resized, UHD_WIDTH, 1005);
+        CVPixelBufferRelease(held[0]);
+        CVPixelBufferRelease(resized);
+    }
+    return 0;
+}
