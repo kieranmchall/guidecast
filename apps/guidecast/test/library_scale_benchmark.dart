@@ -12,10 +12,13 @@ import 'library_scale_fixture.dart';
 /// Explicit opt-in, never run on an existing library. Measure storage and
 /// use cases here. The release app supplies separate frame and input timings.
 Future<void> main(List<String> args) async {
-  final trace = args.length == 1 && args.single == '--search-samples';
+  final cached = args.length == 1 && args.single == '--cached-search-samples';
+  final trace = cached || args.length == 1 && args.single == '--search-samples';
   if (args.isNotEmpty && !trace) {
     if (args.length != 1 || args.single != '--seed') {
-      throw ArgumentError('Expected --seed or --search-samples');
+      throw ArgumentError(
+        'Expected --seed, --search-samples or --cached-search-samples',
+      );
     }
     // The release process reopens this disposable database across launches.
     for (final suffix in ['', '-wal', '-shm', '-journal', '.ready']) {
@@ -69,13 +72,25 @@ Future<void> main(List<String> args) async {
     final snapshots = trace ? <SearchSnapshotTiming>[] : null;
     final db = openLocalDatabase(path, onSearchTiming: snapshots?.add);
     try {
-      await _measure(db, _Phase.baseline, snapshots: snapshots);
-      await _measure(db, _Phase.refresh, snapshots: snapshots);
-      // The concurrent series may end before the refreshed guide is visible.
-      // Read again immediately, before _verify warms every station window.
-      if (trace) {
-        stdout.writeln('Post-refresh search series');
-        await _measure(db, _Phase.postRefresh, snapshots: snapshots);
+      Future<void> series() async {
+        await _measure(db, _Phase.baseline, snapshots: snapshots);
+        await _measure(db, _Phase.refresh, snapshots: snapshots);
+        // The concurrent series may end before the refreshed guide is visible.
+        // Read again immediately, before _verify warms every station window.
+        if (trace) {
+          stdout.writeln('Post-refresh search series');
+          await _measure(db, _Phase.postRefresh, snapshots: snapshots);
+        }
+      }
+
+      if (cached) {
+        final reader = await compareCachedSearch(db, series);
+        stdout.writeln(
+          'Cached reader kib=16384 attempts=${reader.attempts} '
+          'startup_us=${reader.startupUs} shutdown_us=${reader.shutdownUs}',
+        );
+      } else {
+        await series();
       }
       _verify(db, refresh: true);
     } finally {

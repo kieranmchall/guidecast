@@ -6,22 +6,29 @@ import 'dart:math' show max, min;
 
 Future<void> main() async {
   stdout.writeln('Running the synthetic AOT library benchmark');
-  final report = await _aot(
-    'apps/guidecast/test/library_scale_benchmark',
-    const ['--search-samples'],
-  );
-  stdout.writeln('Synthetic AOT SQLite storage and use cases only');
-  stdout.write(verifyReport(report));
+  await _aot('apps/guidecast/test/library_scale_benchmark', (run) async {
+    final report = await run(const ['--search-samples']);
+    stdout.writeln('Synthetic AOT SQLite storage and use cases only');
+    stdout.write(verifyReport(report));
 
-  // Build and run separately so controls cannot compete with the 300 searches.
-  final comparison = await _aot(
-    'packages/shared/database/database_sqlite/test/close_comparison',
-    const [],
-  );
-  stdout.write(verifyComparison(comparison));
+    // Run separately on a fresh file. Do not pool samples or retry a miss.
+    final cached = await run(const ['--cached-search-samples']);
+    stdout.writeln('Synthetic AOT comparison with one pre-opened reader');
+    stdout.write(verifyReport(cached, cached: true));
+  });
+
+  // Keep the original independent controls outside both full workloads.
+  await _aot('packages/shared/database/database_sqlite/test/close_comparison', (
+    run,
+  ) async {
+    stdout.write(verifyComparison(await run(const [])));
+  });
 }
 
-Future<String> _aot(String target, List<String> arguments) async {
+Future<void> _aot(
+  String target,
+  Future<void> Function(Future<String> Function(List<String>) run) check,
+) async {
   final build = await (Directory('build')..createSync()).createTemp('scale_');
   try {
     final suffix = Platform.isWindows ? '.exe' : '';
@@ -35,7 +42,7 @@ Future<String> _aot(String target, List<String> arguments) async {
     ], const Duration(minutes: 3));
     final binary =
         '${build.absolute.path}/bundle/bin/${target.split('/').last}$suffix';
-    return await runChecked(binary, arguments, const Duration(minutes: 5));
+    await check((args) => runChecked(binary, args, const Duration(minutes: 5)));
   } finally {
     await build.delete(recursive: true);
   }
@@ -81,7 +88,8 @@ Future<String> runChecked(
 // The shared benchmark checks content, ordering, access and refresh. Also
 // require the full fixture, all three read series and actual refresh overlap here.
 // Release only the expected numeric measurements into the CI log.
-String verifyReport(String report) {
+String verifyReport(String report, {bool cached = false}) {
+  var attempts = 0;
   final output = StringBuffer();
   final lines = const LineSplitter().convert(report).iterator;
   Never reject() =>
@@ -144,6 +152,7 @@ String verifyReport(String report) {
         reject();
       final reads = values.sublist(2, values.length - 1);
       retries += reads.length - 1;
+      attempts += reads.length;
       final checks = values.last;
       final total = reads.reduce((a, b) => a + b) + checks;
       end = start + total;
@@ -173,6 +182,8 @@ String verifyReport(String report) {
             boundaries[k] - boundaries[k - 1],
         ];
         if (stages.any((value) => value < 0)) reject();
+        // The cached reader opens and closes only at the scope boundaries.
+        if (cached && (stages[3] != 0 || stages[7] != 0)) reject();
         if (total > 500000) {
           output.writeln(
             'Slow snapshot $phase ordinal=${i + 1} attempt=${j + 1} '
@@ -192,7 +203,9 @@ String verifyReport(String report) {
     }
     output.writeln('Searches over 500 ms $phase $misses/100');
     if (misses > 0) {
-      output.writeln('::warning::Storage search exceeded 500 ms during $phase');
+      output.writeln(
+        "::warning::${cached ? 'Cached storage' : 'Storage'} search exceeded 500 ms during $phase",
+      );
     }
   }
 
@@ -203,6 +216,12 @@ String verifyReport(String report) {
   series('baseline');
   series('refresh');
   series('post-refresh');
+  if (cached) {
+    take(
+      'Cached reader kib=16384 attempts=$attempts '
+      r'startup_us=[1-9]\d{0,8} shutdown_us=[1-9]\d{0,8}',
+    );
+  }
   counts();
   take(r'Process peak RSS bytes [1-9]\d*');
   if (lines.moveNext()) reject();

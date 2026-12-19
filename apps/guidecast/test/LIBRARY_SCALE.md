@@ -48,9 +48,37 @@ validates all three series against the aggregates and reports each input over
 500,000 microseconds before rounding. The default and seed commands keep
 their original output.
 
+### Windows comparison on all 300 inputs
+
+The Windows runner first verifies the existing `--search-samples` report.
+It then starts the same AOT binary with `--cached-search-samples` on a
+different disposable database. Each invocation has its own five-minute
+budget. Compare baseline, refresh and post-refresh separately across the
+two runs, including every miss, retry, overlap count and peak RSS. Scheduling
+and file cache state can differ between runs. Neither series includes paint.
+
+The second run reuses one isolate and one read-only connection for the
+three series. It requests a 16 MiB SQLite page cache and checks the setting
+before accepting requests. This is a suggested cache size. It places no
+limit on total process memory. Each request uses the existing search SQL,
+publication coordination, access checks and stale snapshot handling.
+Concurrent requests are refused. A fresh transaction holds any current
+grants in an in-memory temporary table. Rollback and an empty-table check
+precede delivery, including on a failed query. No read transaction spans
+two requests. No writer, checkpoint, or durability setting changes.
+
+The cached report records zero per-request open and close time. The
+`Cached reader` line reports setup and awaited shutdown separately in
+microseconds, and the actual number of requests, including retries. The
+verifier rejects any mismatch with the full set of samples. Shutdown stops
+new requests, discards outstanding replies and waits for the isolate to
+close its handle before the benchmark verifies the final snapshot and
+removes the file. Only the explicitly timed comparison uses this path.
+The app still opens a fresh read-only connection per search.
+
 ### Windows connection cleanup comparison
 
-After all 300 search inputs, `windows_library_scale.dart` builds and runs
+After both 300-input trials, `windows_library_scale.dart` builds and runs
 a separate [AOT probe](../../../packages/shared/database/database_sqlite/test/close_comparison.dart).
 It replaces 100,000 synthetic movies in a fresh database through the normal
 background writer. Four independent readers run from the start of publication

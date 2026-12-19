@@ -2,7 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'windows_library_scale.dart';
 
-String _report() {
+String _report({bool cached = false}) {
   const counts = [
     'live 20000',
     'movies 100000',
@@ -14,7 +14,7 @@ String _report() {
   const guide = 'Visible two-hour station window n=100 $typical';
   const aggregate = 'median=100.00 p95=100.00 max=500.00 ms';
   String snapshot(int ordinal, int attempt, int start) =>
-      'Snapshot us $ordinal $attempt ${[1, 4, 10, 20, 31, 90031, 90038, 90051, 90091].map((t) => start + t).join(' ')}';
+      'Snapshot us $ordinal $attempt ${[1, 4, 10, cached ? 10 : 20, 31, 90031, 90038, cached ? 90038 : 90051, 90091].map((t) => start + t).join(' ')}';
   return [
     'Import 9123 ms',
     ...counts,
@@ -53,6 +53,8 @@ String _report() {
       'Search us $i ${i * 100000} 99000 1000',
       snapshot(i, 1, i * 100000),
     ],
+    if (cached)
+      'Cached reader kib=16384 attempts=302 startup_us=570 shutdown_us=240',
     ...counts,
     'Process peak RSS bytes 1048576',
     '',
@@ -433,6 +435,42 @@ void main() {
       final changed = comparison.replaceFirst(before, after);
       expect(changed, isNot(comparison));
       expect(() => verifyComparison(changed), throwsStateError, reason: before);
+    }
+  });
+
+  test('cached trial counts every original input and both retries', () {
+    final cached = _report(cached: true);
+    final result = verifyReport(cached, cached: true);
+    expect(
+      result,
+      contains(
+        'Cached reader kib=16384 attempts=302 startup_us=570 shutdown_us=240',
+      ),
+    );
+    expect(result, contains('Searches over 500 ms baseline 1/100'));
+    expect(result, contains('Searches over 500 ms refresh 1/100'));
+    expect(result, contains('Searches over 500 ms post-refresh 0/100'));
+    expect(
+      result,
+      contains(
+        '::warning::Cached storage search exceeded 500 ms during refresh',
+      ),
+    );
+    expect(result, contains('Slow snapshot refresh ordinal=2 attempt=3 '));
+    expect(() => verifyReport(cached), throwsStateError);
+    expect(() => verifyReport(_report(), cached: true), throwsStateError);
+    for (final (before, after) in [
+      ('kib=16384', 'kib=2000'),
+      ('attempts=302', 'attempts=300'),
+      ('startup_us=570', 'startup_us=0'),
+      ('shutdown_us=240', 'shutdown_us=private'),
+      ('shutdown_us=240', 'shutdown_us=0'),
+      ('10 10 31', '10 20 31'),
+      ('90038 90038', '90038 90051'),
+    ]) {
+      final changed = cached.replaceFirst(before, after);
+      expect(changed, isNot(cached));
+      expect(() => verifyReport(changed, cached: true), throwsStateError);
     }
   });
 

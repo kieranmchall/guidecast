@@ -14,6 +14,7 @@ part 'channel_switching.dart';
 
 part 'src/load.dart';
 part 'search.dart';
+part 'search_comparison.dart';
 
 /// The host supplies one file in application-private storage.
 /// Only the synthetic benchmark opts into per-snapshot timing.

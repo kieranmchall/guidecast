@@ -18,6 +18,7 @@ typedef SearchSnapshotTiming = ({
 final class _SqlSearch implements LibrarySearchIndex {
   _SqlSearch(this.store);
   final _SqliteStore store;
+  _ComparisonReader? _comparison;
 
   @override
   Future<LibraryMatches> read(
@@ -58,7 +59,8 @@ final class _SqlSearch implements LibrarySearchIndex {
       final result = await store.readers.begin().run(() async {
         if (observe == null) return _snapshot(request);
         final sent = Timeline.now;
-        final (matches, marks) = await _timedSnapshot(request);
+        final (matches, marks) =
+            await (_comparison?.read(request) ?? _timedSnapshot(request));
         observe((
           start: start,
           sent: sent,
