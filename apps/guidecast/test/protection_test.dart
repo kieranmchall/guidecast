@@ -156,8 +156,9 @@ void main() {
           expect(find.text('Checking secure storage…'), findsNothing);
         }
 
-        await tap('Movies');
+        await tap('Settings');
         await tap('Manage groups');
+        await tap('Movies');
         await tap('Drama');
         await tap('Protect group');
         expect(find.text('New PIN'), findsOneWidget);
@@ -172,11 +173,15 @@ void main() {
         await fill('0444');
         await submit('Protect group');
         expect(db.groupAccess(group), GroupAccess.locked);
+        expect(find.text('Remove protection'), findsOneWidget);
         await tap('Done');
+        expect(focused('Movies'), isTrue);
+        await key(LogicalKeyboardKey.escape);
+        expect(focused('Manage groups'), isTrue);
+        await tap('Movies');
         expect(find.text('Private programme'), findsNothing);
         expect(find.text('Public programme'), findsOneWidget);
-        await key(LogicalKeyboardKey.arrowUp);
-        if (focused('Travel')) await key(LogicalKeyboardKey.arrowUp);
+        await key(LogicalKeyboardKey.arrowDown);
         expect(focused('Drama'), isTrue);
         await capture('locked');
         await key(tv ? LogicalKeyboardKey.select : LogicalKeyboardKey.enter);

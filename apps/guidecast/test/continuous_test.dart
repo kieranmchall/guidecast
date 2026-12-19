@@ -596,7 +596,8 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(find.text('Documentaries'), findsNothing);
-          expect(find.text('All visible'), findsOneWidget);
+          expect(find.text('All visible').hitTestable(), findsNothing);
+          expect(find.text('Favourites').hitTestable(), findsNothing);
           expect(find.text('$name 440'), findsOneWidget);
           await capture('${name}_scroll');
           if (label == 'Live TV') {
@@ -766,6 +767,19 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(focused('All visible'), isTrue);
+        final groupList = find
+            .descendant(
+              of: find.byType(GcGroupsPane),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.text('Group 72'),
+          350,
+          maxScrolls: 40,
+          scrollable: groupList,
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Group 72'));
         await tester.pumpAndSettle();
         expect(focused('Group 72'), isTrue);
@@ -775,6 +789,13 @@ void main() {
         await tester.pumpAndSettle();
         expect(focused('Group 72'), isTrue);
         expect(find.text('No visible Movies listings.'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('All visible'),
+          -350,
+          maxScrolls: 40,
+          scrollable: groupList,
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.text('All visible'));
         await tester.pumpAndSettle();
         await tester.scrollUntilVisible(

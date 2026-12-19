@@ -138,7 +138,7 @@ class _NavigationState extends State<GuidecastNavigation> {
                   onExit: _back,
                 )
               : state.groups != null
-              ? _groups(state.groups!)
+              ? _groups(state.groups!.library)
               : _browser(state.section) != null
               ? GcBrowseShell(
                   key: ValueKey(state.section),
@@ -264,8 +264,7 @@ class _NavigationState extends State<GuidecastNavigation> {
     ],
   );
 
-  Widget _groups(OpenGroups page) {
-    final library = page.library;
+  Widget _groups(GroupLibrary? library) {
     if (library != null) return widget.groupEditor!(library, _back);
     return GcPage(
       title: 'Manage groups',
@@ -302,6 +301,17 @@ class _NavigationState extends State<GuidecastNavigation> {
   }
 
   Widget _settings(NavigationState state) {
+    final secondary = [
+      if (_showAccount)
+        const GcPanel(
+          title: 'Provider account',
+          child: GcStatus(
+            message: 'One login is saved on this device. Check your subscription and connection limit with your provider.',
+          ),
+        ),
+      if (widget.account case final account?) account,
+      if (widget.extraGuide case final extra?) extra,
+    ];
     final controls = GcPanel(
       title: widget.groupEditor == null
           ? 'Navigation for this session'
@@ -334,7 +344,7 @@ class _NavigationState extends State<GuidecastNavigation> {
             kind: GcButtonKind.secondary,
             onPressed: _confirmReset,
           ),
-          if (widget.extraGuide == null && widget.account == null) _return(),
+          if (secondary.isEmpty) _return(),
         ],
       ),
     );
@@ -344,17 +354,6 @@ class _NavigationState extends State<GuidecastNavigation> {
         if (widget.protection case final protection?) protection,
       ],
     );
-    final secondary = [
-      if (_showAccount)
-        const GcPanel(
-          title: 'Provider account',
-          child: GcStatus(
-            message: 'One login is saved on this device. Check your subscription and connection limit with your provider.',
-          ),
-        ),
-      if (widget.account case final account?) account,
-      if (widget.extraGuide case final extra?) extra,
-    ];
     return GcForm(
       menu: true,
       children: [

@@ -34,6 +34,28 @@ class _Groups implements GroupRepository {
 
 void main() {
   test(
+    'remounting the editor keeps its cursor independent of the selected filter',
+    () {
+      final use = OrganiseGroups(_Groups())
+        ..select('9')
+        ..setManaging(true);
+      expect(use.read().editing?.id, '9');
+      use
+        ..select('13')
+        ..setManaging(true)
+        ..setManaging(false);
+      expect(use.read().editing, isNull);
+      expect(use.read().selected, '9');
+      use.setManaging(true);
+      expect(use.read().editing?.id, '13');
+      use
+        ..setManaging(false)
+        ..select('6')
+        ..setManaging(true);
+      expect(use.read().editing?.id, '6');
+    },
+  );
+  test(
     'the editor skips the virtual favourites filter and restores it on exit',
     () {
       final groups = _Groups();

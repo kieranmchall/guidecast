@@ -178,8 +178,8 @@ class GcBrowseShell extends StatelessWidget {
   }
 }
 
-/// Keep just the selected group row attached when pointer scrolling takes
-/// it out of the lazy list. This preserves its focus target and offset.
+/// Keep the selected group and the All visible fallback attached when
+/// pointer scrolling takes them out of the lazy list.
 class _GroupRow extends StatefulWidget {
   const _GroupRow(this.active, this.child);
   final bool active;
@@ -255,34 +255,37 @@ class _GroupListState extends State<_GroupList> {
     });
   }
 
-  _Group? _read(int index) {
-    final position = index - _all - browse.step;
-    final offset = position ~/ browse.groupRows * browse.groupRows;
+  List<_Group> _page(int number) {
+    final offset = number * browse.groupRows;
     final page = _pages[offset] ??= pane.groups.rows(offset, browse.groupRows);
     if (_pages.length > browse.cache) _pages.remove(_pages.keys.first);
-    return page.elementAtOrNull(position - offset);
+    return page;
   }
 
-  // Probe page boundaries only when wrapping upwards. A full page does
-  // not imply another row. Locate the last non-empty page logarithmically.
+  _Group? _read(int index) {
+    final position = index - _all - browse.step;
+    return _page(position ~/ browse.groupRows)
+        .elementAtOrNull(position % browse.groupRows);
+  }
+
+  // Locate the last non-empty page only when wrapping upwards. Probing
+  // exponentially then bisecting avoids walking every row in a long feed.
   int _end() {
     var low = browse.first, high = browse.step;
-    int start(int page) => _all + browse.step + page * browse.groupRows;
-    while (_read(start(high)) != null) {
+    if (_page(low).length < browse.groupRows) return _all + _page(low).length;
+    while (_page(high).isNotEmpty) {
       low = high;
       high += high;
     }
     while (low + browse.step < high) {
-      final mid = (low + high) ~/ (browse.step + browse.step);
-      if (_read(start(mid)) == null) {
+      final mid = (low + high) >> browse.step;
+      if (_page(mid).isEmpty) {
         high = mid;
       } else {
         low = mid;
       }
     }
-    final offset = low * browse.groupRows;
-    _read(start(low));
-    return _all + offset + _pages[offset]!.length;
+    return _all + low * browse.groupRows + _page(low).length;
   }
 
   KeyEventResult _move(int index, KeyEvent event) {
@@ -315,6 +318,12 @@ class _GroupListState extends State<_GroupList> {
     if (target == null || !target.mounted || !node!.canRequestFocus)
       return false;
     node.requestFocus();
+    // A distant wrap builds the target as the viewport origin. Align the
+    // last row to the bottom so the preceding groups fill the space above.
+    if (index == _last && index == _origin) {
+      Scrollable.ensureVisible(target, alignment: browse.groupEndAnchor);
+      return true;
+    }
     for (final policy in [
       ScrollPositionAlignmentPolicy.keepVisibleAtStart,
       ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
@@ -349,9 +358,9 @@ class _GroupListState extends State<_GroupList> {
     final label = saved ? 'Favourites' : g?.label ?? 'All visible';
     final id = saved ? pane.favouritesGroup : g?.id;
     final active = pane.selected == id;
-    final back = pane.back, select = pane.select;
+    final select = pane.select;
     final choice = _Choice(
-      focus: index == _all ? back : null,
+      focus: index == _all ? pane.back : null,
       identity: (group: true, id: id),
       selected: active,
       press: () => select(id),
@@ -1162,6 +1171,9 @@ class _EditorState extends State<_GroupEditor> {
   void didUpdateWidget(_GroupEditor old) {
     super.didUpdateWidget(old);
     _pages.clear();
+    if (old.selected != null && widget.selected == null) {
+      GcFocus.afterLayout(widget.menuFocus);
+    }
     if (old.index != widget.index ||
         old.selected != widget.selected ||
         old.menu.key != widget.menu.key)
@@ -1193,6 +1205,98 @@ class _EditorState extends State<_GroupEditor> {
       _extent = scaled;
       WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
     }
+    final list = Focus(
+      focusNode: _list,
+      canRequestFocus: widget.selected != null,
+      onFocusChange: (value) => setState(() => _focused = value),
+      onKeyEvent: (_, event) {
+        if (event is KeyUpEvent) return KeyEventResult.ignored;
+        switch (event.logicalKey) {
+          case LogicalKeyboardKey.arrowDown:
+            _move(browse.step);
+          case LogicalKeyboardKey.arrowUp:
+            _move(-browse.step);
+          case LogicalKeyboardKey.arrowRight ||
+              LogicalKeyboardKey.select ||
+              LogicalKeyboardKey.enter:
+            _menu();
+          default:
+            return KeyEventResult.ignored;
+        }
+        return KeyEventResult.handled;
+      },
+      child: ListViewport(
+        child: NotificationListener<ScrollMetricsNotification>(
+          onNotification: (event) {
+            if (_viewport != event.metrics.viewportDimension) {
+              _viewport = event.metrics.viewportDimension;
+              WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+            }
+            return false;
+          },
+          child: ListView.builder(
+            key: const ValueKey('editable-groups'),
+            controller: _scroll,
+            itemExtent: _extent,
+            itemBuilder: (context, index) {
+              final row = _row(index);
+              if (row == null) return null;
+              final active = row.id == widget.selected;
+              return Semantics(
+                selected: active,
+                button: true,
+                child: InkWell(
+                  key: ValueKey(row.id),
+                  canRequestFocus: false,
+                  onTap: () {
+                    widget.select(row.id);
+                    _list.requestFocus();
+                  },
+                  child: Container(
+                    alignment: Alignment.centerLeft,
+                    padding: EdgeInsets.symmetric(horizontal: roles.panelInset),
+                    decoration: BoxDecoration(
+                      color: active ? cinema.active : cinema.groups,
+                      border: active && _focused
+                          ? Border.all(
+                              color: cinema.highlight,
+                              width: roles.outline,
+                            )
+                          : null,
+                      borderRadius: BorderRadius.all(roles.corner),
+                    ),
+                    child: Row(
+                      spacing: roles.iconGap,
+                      children: [
+                        if (active) Icon(Icons.check, color: cinema.accent),
+                        if (row.locked)
+                          const Icon(
+                            Icons.lock_outline,
+                            semanticLabel: 'Locked',
+                          ),
+                        Expanded(
+                          child: Text(
+                            row.label,
+                            maxLines: browse.step,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        if (row.hidden)
+                          Text(
+                            'Hidden',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
     final menu = CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
@@ -1232,123 +1336,7 @@ class _EditorState extends State<_GroupEditor> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     spacing: roles.cardGap,
                     children: [
-                      Expanded(
-                        child: Focus(
-                          focusNode: _list,
-                          canRequestFocus: widget.selected != null,
-                          onFocusChange: (value) =>
-                              setState(() => _focused = value),
-                          onKeyEvent: (_, event) {
-                            if (event is KeyUpEvent)
-                              return KeyEventResult.ignored;
-                            switch (event.logicalKey) {
-                              case LogicalKeyboardKey.arrowDown:
-                                _move(browse.step);
-                              case LogicalKeyboardKey.arrowUp:
-                                _move(-browse.step);
-                              case LogicalKeyboardKey.arrowRight ||
-                                  LogicalKeyboardKey.select ||
-                                  LogicalKeyboardKey.enter:
-                                _menu();
-                              default:
-                                return KeyEventResult.ignored;
-                            }
-                            return KeyEventResult.handled;
-                          },
-                          child: ListViewport(
-                            child:
-                                NotificationListener<ScrollMetricsNotification>(
-                                  onNotification: (event) {
-                                    if (_viewport !=
-                                        event.metrics.viewportDimension) {
-                                      _viewport =
-                                          event.metrics.viewportDimension;
-                                      WidgetsBinding.instance
-                                          .addPostFrameCallback(
-                                            (_) => _reveal(),
-                                          );
-                                    }
-                                    return false;
-                                  },
-                                  child: ListView.builder(
-                                    key: const ValueKey('editable-groups'),
-                                    controller: _scroll,
-                                    itemExtent: _extent,
-                                    itemBuilder: (context, index) {
-                                      final row = _row(index);
-                                      if (row == null) return null;
-                                      final active = row.id == widget.selected;
-                                      return Semantics(
-                                        selected: active,
-                                        button: true,
-                                        child: InkWell(
-                                          key: ValueKey(row.id),
-                                          canRequestFocus: false,
-                                          onTap: () {
-                                            widget.select(row.id);
-                                            _list.requestFocus();
-                                          },
-                                          child: Container(
-                                            alignment: Alignment.centerLeft,
-                                            padding: EdgeInsets.symmetric(
-                                              horizontal: roles.panelInset,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: active
-                                                  ? cinema.active
-                                                  : cinema.groups,
-                                              border: active && _focused
-                                                  ? Border.all(
-                                                      color: cinema.highlight,
-                                                      width: roles.outline,
-                                                    )
-                                                  : null,
-                                              borderRadius: BorderRadius.all(
-                                                roles.corner,
-                                              ),
-                                            ),
-                                            child: Row(
-                                              spacing: roles.iconGap,
-                                              children: [
-                                                if (active)
-                                                  Icon(
-                                                    Icons.check,
-                                                    color: cinema.accent,
-                                                  ),
-                                                if (row.locked)
-                                                  const Icon(
-                                                    Icons.lock_outline,
-                                                    semanticLabel: 'Locked',
-                                                  ),
-                                                Expanded(
-                                                  child: Text(
-                                                    row.label,
-                                                    maxLines: browse.step,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: Theme.of(context)
-                                                        .textTheme
-                                                        .titleMedium,
-                                                  ),
-                                                ),
-                                                if (row.hidden)
-                                                  Text(
-                                                    'Hidden',
-                                                    style: Theme.of(context)
-                                                        .textTheme
-                                                        .labelLarge,
-                                                  ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ),
-                          ),
-                        ),
-                      ),
+                      Expanded(child: list),
                       if (stacked)
                         Expanded(child: menu)
                       else

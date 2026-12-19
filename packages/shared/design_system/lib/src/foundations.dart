@@ -212,6 +212,7 @@ const browse = (
   groupMin: 160.0,
   groupShare: .235,
   groupRows: 32,
+  groupEndAnchor: 1.0,
   choiceRows: 4,
   posterWidth: 156.0,
   posterRatio: 2 / 3,

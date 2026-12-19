@@ -77,6 +77,7 @@ final class _Groups extends Bloc<_Intent, _State> {
   @override
   Future<void> close() async {
     _closed = true;
+    if (editor) useCase.setManaging(false);
     await _updates.cancel();
     await super.close();
   }
@@ -88,8 +89,8 @@ class LibraryGroups extends StatefulWidget {
     required this.groups,
     required this.sidebarTitle,
     required this.select,
-    required this.child,
-    required this.back,
+    required Widget this.child,
+    required FocusNode this.back,
     this.locked,
     this.unlock,
   }) : protection = null,

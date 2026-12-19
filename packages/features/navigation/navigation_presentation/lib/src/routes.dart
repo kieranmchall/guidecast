@@ -64,7 +64,7 @@ final class NavigationState {
   final Section section;
   final Anchor returnTo;
   final bool fullScreen, hints;
-  final OpenGroups? groups;
+  final ({GroupLibrary? library})? groups;
   bool get atRoot => section == Section.home && !fullScreen;
   Anchor get first => switch (section) {
     Section.home => Anchor.home,
@@ -87,9 +87,9 @@ NavigationState reduce(NavigationState state, NavigationIntent intent) {
   if (intent is OpenGroups || groups != null) {
     if (state.section != Section.settings) return state;
     final target = switch (intent) {
-      OpenGroups() => intent,
+      OpenGroups(:final library) => (library: library),
       NavigationAction(kind: ActionKind.back) =>
-        groups?.library == null ? null : const OpenGroups(),
+        groups?.library == null ? null : (library: null),
       _ => groups,
     };
     return NavigationState(

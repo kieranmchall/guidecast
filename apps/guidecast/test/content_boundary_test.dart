@@ -265,7 +265,8 @@ void main() {
               isTrue,
             );
           }
-          final neighbour = find.text('Group ${group + 2}');
+          // Returning from a poster now scrolls the shared list to All visible.
+          final neighbour = find.text('Group ${live ? group + 2 : 2}');
           final beforeScroll = tester.getTopLeft(neighbour);
           await tester.sendEventToBinding(
             PointerScrollEvent(

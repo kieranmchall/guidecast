@@ -72,6 +72,65 @@ class _Many extends _Store {
 }
 
 void main() {
+  testWidgets('without favourites only All visible and available groups wrap', (
+    tester,
+  ) async {
+    final store = _Many()..rows.removeRange(1, 75);
+    final back = FocusNode();
+    addTearDown(store.updates.close);
+    addTearDown(back.dispose);
+    final use = OrganiseGroups(store);
+    String? challenge;
+    await tester.pumpWidget(
+      GcApp(
+        home: GcBrowseShell(
+          memory: GcBrowseMemory(),
+          section: GcSymbol.movies,
+          items: const [],
+          child: LibraryGroups(
+            sidebarTitle: 'Movies',
+            groups: use,
+            back: back,
+            select: (id) => expect(id, isNull),
+            locked: (_) => true,
+            unlock: (id) => challenge = id,
+            child: const GcStatus(message: 'Saved'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    back.requestFocus();
+    await tester.pumpAndSettle();
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(back.hasPrimaryFocus, isFalse);
+    expect(challenge, isNull);
+    await press(LogicalKeyboardKey.arrowDown);
+    expect(back.hasPrimaryFocus, isTrue);
+    store.rows.clear();
+    store.updates.add(null);
+    await tester.pumpAndSettle();
+    for (final key in [
+      LogicalKeyboardKey.arrowDown,
+      LogicalKeyboardKey.arrowUp,
+    ]) {
+      await press(key);
+      expect(back.hasPrimaryFocus, isTrue);
+    }
+    store.rows.add((id: 'new', title: 'New group', hidden: false));
+    store.updates.add(null);
+    await tester.pumpAndSettle();
+    await press(LogicalKeyboardKey.arrowUp);
+    expect(challenge, isNull);
+    await press(LogicalKeyboardKey.enter);
+    expect(challenge, 'new');
+  });
+
   testWidgets('remote crosses batches, edits one group and returns to it', (
     tester,
   ) async {
@@ -102,6 +161,8 @@ void main() {
       await press(LogicalKeyboardKey.arrowDown);
       expect(use.editingIndex, i);
     }
+    await press(LogicalKeyboardKey.arrowDown);
+    expect(use.editingIndex, 74);
     expect(store.offsets, containsAll([0, 32, 64]));
     expect(find.text('Group 74').hitTestable(), findsOneWidget);
     tester.view.devicePixelRatio = 1;
@@ -127,6 +188,12 @@ void main() {
     await held.up();
     await tester.pumpAndSettle();
     expect(store.rows[72].hidden, isFalse);
+    store.rows.clear();
+    store.updates.add(null);
+    await tester.pumpAndSettle();
+    expect(find.text('No groups in this library.'), findsOneWidget);
+    final done = tester.widget<GcButton>(find.widgetWithText(GcButton, 'Done'));
+    expect(done.focusNode!.hasPrimaryFocus, isTrue);
   });
 
   testWidgets(
