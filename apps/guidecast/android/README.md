@@ -121,7 +121,10 @@ data buffer or an empty end marker can start the playback head check.
 Loss stops the track on the platform thread. The worker returns any held
 buffer and releases the codec before reporting completion. A pending or
 failed codec release also prevents a new grant. The result keeps decoder
-and device failure codes separate, even during cleanup.
+and device failure codes separate, even during cleanup. Each native codec
+exception retains its operation, a fixed reclaimed, insufficient resource
+or unknown cause, and any transient or recoverable flags. These flags
+never trigger an automatic retry.
 
 The JVM suite drives this adapter with simulated Android framework calls
 outside the app source set. It covers both end markers, partial writes,

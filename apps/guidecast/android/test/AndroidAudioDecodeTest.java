@@ -4,6 +4,7 @@ import static android.media.MediaCodec.*;
 import static android.media.MediaFormat.*;
 import static com.kieranmchall.guidecast.AndroidAudioDecode.Binding.*;
 import static com.kieranmchall.guidecast.AndroidAudioDecode.Failure.*;
+import static com.kieranmchall.guidecast.AndroidAudioDecode.Cause.*;
 import static com.kieranmchall.guidecast.AndroidAudioDecode.State.*;
 import static com.kieranmchall.guidecast.PcmOutput.Failure.*;
 
@@ -11,6 +12,7 @@ import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.Handler;
 import java.nio.ByteBuffer;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -44,6 +46,8 @@ public final class AndroidAudioDecodeTest {
         final MediaFormat format = new MediaFormat();
         final EnumSet<AndroidAudioDecode.Failure> faults =
                 EnumSet.noneOf(AndroidAudioDecode.Failure.class);
+        final EnumMap<AndroidAudioDecode.Failure, CodecException> errors =
+                new EnumMap<>(AndroidAudioDecode.Failure.class);
         int index = 7, size = 4, flags, polls, returned, released;
         boolean held;
         ByteBuffer data;
@@ -68,6 +72,7 @@ public final class AndroidAudioDecodeTest {
         }
 
         void fault(AndroidAudioDecode.Failure stage) {
+            if (errors.containsKey(stage)) throw errors.get(stage);
             if (faults.contains(stage)) throw new IllegalStateException("private marker");
         }
 
@@ -135,6 +140,7 @@ public final class AndroidAudioDecodeTest {
             check(codec.released == 1 && !codec.held);
             check(!outcome.decoder.toString().contains("private marker"));
             check(!outcome.device.toString().contains("private marker"));
+            check(!outcome.causes.toString().matches(".*(private marker|[0-9]).*"));
             decoder.run();
             check(codec.released == 1);
         }
@@ -305,6 +311,42 @@ public final class AndroidAudioDecodeTest {
         check(rejected.focus.acquire(2) == MediaFocus.Result.GRANTED);
     }
 
+    private static void codecErrors() {
+        for (var stage : List.of(AUDIO_DEQUEUE, AUDIO_FORMAT, AUDIO_BUFFER,
+                AUDIO_BUFFER_RELEASE, AUDIO_CODEC_RELEASE)) {
+            for (int code : List.of(CodecException.ERROR_RECLAIMED,
+                    CodecException.ERROR_INSUFFICIENT_RESOURCE, 876543)) {
+                Session s = new Session();
+                s.device.head = 2;
+                s.codec.errors.put(stage, new CodecException(code, true, false));
+                s.bind();
+                s.worker.step();
+                s.ended(FAILED);
+                var cause = switch (code) {
+                    case CodecException.ERROR_RECLAIMED -> RECLAIMED;
+                    case CodecException.ERROR_INSUFFICIENT_RESOURCE -> INSUFFICIENT_RESOURCE;
+                    default -> UNKNOWN;
+                };
+                check(s.outcome.decoder.equals(EnumSet.of(stage)));
+                check(s.outcome.causes.get(stage).equals(EnumSet.of(cause, TRANSIENT)));
+                check(s.codec.polls == 1 && s.codec.returned == (stage == AUDIO_DEQUEUE ? 0 : 1));
+            }
+        }
+        Session s = new Session();
+        s.codec.errors.put(AUDIO_FORMAT, new CodecException(
+                CodecException.ERROR_INSUFFICIENT_RESOURCE, false, true));
+        s.codec.errors.put(AUDIO_BUFFER_RELEASE, new CodecException(876543, false, false));
+        s.codec.errors.put(AUDIO_CODEC_RELEASE, new CodecException(
+                CodecException.ERROR_RECLAIMED, false, false));
+        s.bind();
+        s.worker.step();
+        s.ended(FAILED);
+        check(s.outcome.causes.get(AUDIO_FORMAT).equals(EnumSet.of(INSUFFICIENT_RESOURCE, RECOVERABLE)));
+        check(s.outcome.causes.get(AUDIO_BUFFER_RELEASE).equals(EnumSet.of(UNKNOWN)));
+        check(s.outcome.causes.get(AUDIO_CODEC_RELEASE).equals(EnumSet.of(RECLAIMED)));
+        check(s.focus.acquire(2) == MediaFocus.Result.CLEANUP_FAILED);
+    }
+
     private static void failures() {
         for (var code : AndroidAudioDecode.Failure.values()) {
             Session s = new Session();
@@ -334,6 +376,9 @@ public final class AndroidAudioDecodeTest {
             s.worker.step();
             s.ended(FAILED);
             check(s.outcome.decoder.equals(EnumSet.of(code)) && s.outcome.device.isEmpty());
+            if (s.codec.faults.contains(code)) {
+                check(s.outcome.causes.get(code).equals(EnumSet.of(UNKNOWN)));
+            }
             if (code == AUDIO_CODEC_RELEASE) {
                 check(s.focus.acquire(2) == MediaFocus.Result.CLEANUP_FAILED);
                 check(s.platform.requests == 1);
@@ -368,6 +413,7 @@ public final class AndroidAudioDecodeTest {
         stalls();
         replacement();
         failures();
+        codecErrors();
         System.out.println("Android decoder buffer, focus, PCM drain and release checks passed.");
     }
 }
