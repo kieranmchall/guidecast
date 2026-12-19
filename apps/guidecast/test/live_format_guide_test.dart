@@ -21,12 +21,14 @@ import 'package:vault_testing/vault_testing.dart';
 final class _Player extends SessionPlayer {
   final calls = <String>[];
   Tune? active;
+  bool edge = false;
 
   @override
   void load(Tune tune, MediaSource source) {
     expect(active, isNull, reason: 'Release the previous tune before opening');
     expect(tune.kind, MediaKind.live);
     active = tune;
+    edge = source.liveEdge;
     calls.add(source.format.name);
   }
 
@@ -394,6 +396,7 @@ void main() {
             await tester.pump(Duration(seconds: delay));
             await tester.pumpAndSettle();
             expect(player.calls, [...before, 'release', 'hls']);
+            expect(player.edge, isTrue);
             player.play();
             await tester.pumpAndSettle();
             expect(overlay, view);
@@ -430,6 +433,43 @@ void main() {
           player.play();
           await tester.pumpAndSettle();
           expect(find.textContaining('H226'), findsNothing);
+          for (final (cause, code, reason) in [
+            (InputCause.invalidRedirect, 'N1305', 'invalid stream address'),
+            (InputCause.onward, 'N1318', 'redirected to another server'),
+            (null, 'H127', 'blocked a new stream redirect'),
+          ]) {
+            rotate();
+            await tester.pump();
+            await tester.pump(const Duration(seconds: 1));
+            await tester.pumpAndSettle();
+            expect(player.edge, isTrue);
+            player.fail(
+              player.active!,
+              PlayerFailure.redirectBlocked,
+              inputProblem: cause == null
+                  ? null
+                  : (
+                      operation: InputOperation.open,
+                      stage: InputStage.response,
+                      cause: cause,
+                    ),
+            );
+            await tester.pumpAndSettle();
+            expect(find.textContaining(reason), findsOneWidget);
+            expect(find.textContaining(code), findsOneWidget);
+            expect(find.textContaining('H226'), findsNothing);
+            expect(find.textContaining('provider.invalid'), findsNothing);
+            expect(find.text('Retry'), findsOneWidget);
+            expect(find.text('Channel up'), findsOneWidget);
+            expect(find.text('Previous channel'), findsOneWidget);
+            await capture(code);
+            await key(choose);
+            expect(player.edge, isTrue);
+            expect(session.playback.channelId, '2');
+            player.play();
+            await tester.pumpAndSettle();
+            expect(find.textContaining(code), findsNothing);
+          }
           await key(choose);
           await tap('Previous channel');
           expect(session.playback.channelId, '1');

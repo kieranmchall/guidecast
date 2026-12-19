@@ -20,6 +20,7 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 
 part 'overlay.dart';
+part 'stream_message.dart';
 part 'next_episode.dart';
 part 'media_controls.dart';
 
@@ -720,23 +721,24 @@ class _BrowserState extends State<LiveBrowser> {
                     !_bloc.hasPicture && !_terminal(session.status);
                 close();
               },
-              message: switch (status) {
-                LiveStatus.loading => 'Connecting to channel…',
-                LiveStatus.playing || LiveStatus.idle => null,
-                LiveStatus.reconnecting => 'Reconnecting…',
-                LiveStatus.rejected =>
-                  'Login rejected. Check your provider account.',
-                LiveStatus.redirectBlocked =>
-                  'Guidecast blocked a stream redirect for your safety.',
-                LiveStatus.providerLimit =>
-                  'The streaming server is limiting requests. Try again later.',
-                LiveStatus.blocked =>
-                  'Stream refused. Check your server settings.',
-                LiveStatus.failed =>
-                  session.videoProblem != null
-                      ? _displayError(session.videoProblem!)
-                      : _liveFailure(session),
-              },
+              message: session.streamProblem != null
+                  ? _streamMessage(session.streamProblem!)
+                  : switch (status) {
+                      LiveStatus.loading => 'Connecting to channel…',
+                      LiveStatus.playing || LiveStatus.idle => null,
+                      LiveStatus.reconnecting => 'Reconnecting…',
+                      LiveStatus.rejected =>
+                        'Login rejected. Check your provider account.',
+                      LiveStatus.redirectBlocked =>
+                        'Guidecast blocked a stream redirect for your safety.',
+                      LiveStatus.providerLimit => 'The streaming server is limiting requests. Try again later.',
+                      LiveStatus.blocked =>
+                        'Stream refused. Check your server settings.',
+                      LiveStatus.failed =>
+                        session.videoProblem != null
+                            ? _displayError(session.videoProblem!)
+                            : _liveFailure(session),
+                    },
               terminal: _terminal(status),
               controls: (primary) => [
                 if (status == LiveStatus.failed)

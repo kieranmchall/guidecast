@@ -48,6 +48,8 @@ final class _MediaInput {
   String? _rangeOrigin;
   String? _strongTag;
   bool _openedDirect = false;
+  InputOperation _request = InputOperation.open;
+  InputCause? _cause;
   HttpClient? _mediaClient;
 
   bool _candidate(Uri uri) =>
@@ -239,6 +241,13 @@ final class _MediaInput {
     int offset = 0,
     bool playlistRefresh = false,
   }) async {
+    _request = _interactiveFile && length > 0
+        ? InputOperation.range
+        : start != source.uri
+        ? InputOperation.segment
+        : playlistRefresh
+        ? InputOperation.refresh
+        : InputOperation.open;
     if (_interactiveFile && _mediaOrigin != null) {
       // The previous response has been cancelled. Discard the pin and any
       // pooled connection before asking the provider for the next range.
@@ -250,6 +259,7 @@ final class _MediaInput {
     for (var hop = 0; hop <= 5; hop++) {
       if (_closed) throw PlayerFailure.cancelled;
       redirectDetail = null;
+      _cause = null;
       stage = MediaStage.connection;
       refusal = MediaRefusal.localPolicy;
       final client = policy.allowsForwarding(source.uri, uri)
@@ -289,6 +299,7 @@ final class _MediaInput {
           throw PlayerFailure.authentication;
         }
       } else if (status == 401 || status == 403) {
+        if (delegatedResponse) _refuse(MediaRefusal.restricted);
         throw PlayerFailure.authentication;
       }
       // Explicit backoff takes precedence over a redirect or format fallback.
@@ -320,6 +331,8 @@ final class _MediaInput {
         }
         continue;
       }
+      if (status == 404 || status == 410) _cause = InputCause.unavailable;
+      if (status >= 500) _cause = InputCause.server;
       if (_interactiveFile && status >= 400) {
         if (status == 415) throw PlayerFailure.unsupported;
         throw PlayerFailure.serverRejected;
@@ -494,6 +507,7 @@ final class _MediaInput {
         // A rejected target is terminal, including URI and handoff validation
         // failures. Never let those become a format fallback or reconnect.
         try {
+          _cause = InputCause.segment;
           if (_interactive && _mediaOrigin != null && _unsafeReference(line)) {
             throw PlayerFailure.refused;
           }
@@ -507,6 +521,7 @@ final class _MediaInput {
             throw PlayerFailure.refused;
           }
           segments.add(segment);
+          _cause = null;
         } on PlayerFailure {
           rethrow;
         } catch (_) {
@@ -529,7 +544,13 @@ final class _MediaInput {
   }
 
   Stream<List<int>> _hls(_Page page) async* {
+    // The entire new page was validated first. It may include the previous
+    // server's history. Join the last complete segment once, then consume
+    // every subsequent segment normally. A finite stream starts at the top.
     var next = page.sequence;
+    if (_interactive && source.liveEdge && !page.end) {
+      next += page.segments.length - 1;
+    }
     while (!_closed) {
       if (next < page.sequence) throw PlayerFailure.transport;
       while (next - page.sequence < page.segments.length) {

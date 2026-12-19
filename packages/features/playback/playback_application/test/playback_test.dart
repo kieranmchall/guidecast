@@ -5,7 +5,28 @@ import 'package:playback_application/playback_application.dart';
 import 'package:playback_domain/playback_domain.dart';
 import 'package:test/test.dart';
 
-class _Transport implements LiveTransport, VideoFailureSource {
+class _Transport
+    implements
+        LiveTransport,
+        VideoFailureSource,
+        LiveRecoverySource,
+        StreamFailureSource {
+  @override
+  StreamProblem? streamProblem;
+  @override
+  bool providerHostChanged = false;
+  int edgeRequests = 0;
+  @override
+  Stream<LiveEvent> startAtLiveEdge(LiveChannel channel) {
+    edgeRequests++;
+    return start(channel, LiveFormat.hls);
+  }
+
+  void rotate() {
+    providerHostChanged = true;
+    attempts.last.add(LiveEvent.redirectBlocked);
+  }
+
   @override
   VideoProblem? videoProblem;
   @override
@@ -19,7 +40,11 @@ class _Transport implements LiveTransport, VideoFailureSource {
   final attempts = <StreamController<LiveEvent>>[];
   bool active = false;
   @override
-  void stop() => active = false;
+  void stop() {
+    active = false;
+    streamProblem = null;
+    providerHostChanged = false;
+  }
 
   @override
   Stream<LiveEvent> start(LiveChannel channel, LiveFormat format) {
@@ -54,7 +79,7 @@ void main() {
   for (final event in [
     LiveEvent.failed,
     LiveEvent.interrupted,
-    LiveEvent.providerHostChanged,
+    LiveEvent.redirectBlocked,
     LiveEvent.incompatible,
   ]) {
     test('relock retires $event even after a later unlock', () {
@@ -62,6 +87,7 @@ void main() {
         final source = _Restricted();
         final live = PlaybackSession(source);
         live.tune(LiveChannel('1', label: 'Private station'));
+        source.providerHostChanged = event == LiveEvent.redirectBlocked;
         source.attempts.single
           ..add(LiveEvent.playing)
           ..add(event);
@@ -270,10 +296,10 @@ void main() {
           ..add(LiveEvent.playing)
           ..add(LiveEvent.buffering);
         time.elapse(const Duration(milliseconds: 4300));
+        transport.rotate();
         previous
-          ..add(LiveEvent.providerHostChanged)
           ..add(LiveEvent.interrupted)
-          ..add(LiveEvent.providerHostChanged);
+          ..add(LiveEvent.redirectBlocked);
         time.flushMicrotasks();
         expect(transport.active, isFalse);
         if (delay == 0) break;
@@ -288,10 +314,12 @@ void main() {
       time.elapse(const Duration(minutes: 1));
       expect(transport.calls, List.filled(3, LiveFormat.hls));
       expect(session.status, LiveStatus.failed);
+      expect(transport.edgeRequests, 2);
       expect(session.reconnectProblem?.code, 'H226');
       expect(session.incompatibilities, isEmpty);
       session.retry();
       expect(transport.calls, List.filled(4, LiveFormat.hls));
+      expect(transport.edgeRequests, 3);
       expect(session.reconnectProblem, isNull);
     });
   });
@@ -305,9 +333,8 @@ void main() {
     test('a fresh provider refusal stops recovery immediately: $event', () {
       fakeAsync((time) {
         session.tune(channel);
-        transport.attempts.single
-          ..add(LiveEvent.playing)
-          ..add(LiveEvent.providerHostChanged);
+        transport.attempts.single.add(LiveEvent.playing);
+        transport.rotate();
         time.elapse(const Duration(seconds: 1));
         transport.attempts.last.add(event);
         time.elapse(const Duration(minutes: 1));
@@ -321,21 +348,61 @@ void main() {
     });
   }
 
+  test(
+    'a fresh interruption retains the last stage after budget exhaustion',
+    () {
+      fakeAsync((time) {
+        session.tune(channel);
+        transport.attempts.single.add(LiveEvent.playing);
+        transport.rotate();
+        for (final delay in [1, 2]) {
+          time.elapse(Duration(seconds: delay));
+          transport.streamProblem = StreamProblem(
+            StreamOperation.open,
+            delay == 1 ? StreamStage.connection : StreamStage.headers,
+            StreamCause.interrupted,
+          );
+          transport.attempts.last.add(LiveEvent.interrupted);
+          time.flushMicrotasks();
+        }
+        expect(transport.calls, hasLength(3));
+        expect(session.status, LiveStatus.failed);
+        expect(session.streamProblem?.code, 'N1224');
+        expect(session.reconnectProblem, isNull);
+        session.retry();
+        expect(session.streamProblem, isNull);
+      });
+    },
+  );
+
+  test('closing the account during host change cancels pending recovery', () {
+    fakeAsync((time) {
+      session.tune(channel);
+      transport.attempts.single.add(LiveEvent.playing);
+      transport.rotate();
+      time.flushMicrotasks();
+      session.dispose();
+      time.elapse(const Duration(minutes: 1));
+      expect(transport.calls, hasLength(1));
+      expect(transport.active, isFalse);
+      expect(session.channelId, isNull);
+    });
+  });
+
   test('switch and exit cancel rotation even with a delayed reply', () {
     fakeAsync((time) {
       session.tune(channel);
       final first = transport.attempts.single;
-      first
-        ..add(LiveEvent.playing)
-        ..add(LiveEvent.providerHostChanged);
+      first.add(LiveEvent.playing);
+      transport.rotate();
       time.flushMicrotasks();
       session.tune(LiveChannel('2'));
-      first.add(LiveEvent.providerHostChanged);
+      first.add(LiveEvent.redirectBlocked);
       transport.attempts.last.add(LiveEvent.playing);
       time.elapse(const Duration(minutes: 1));
       expect(session.channelId, '2');
       expect(session.status, LiveStatus.playing);
-      transport.attempts.last.add(LiveEvent.providerHostChanged);
+      transport.rotate();
       time.flushMicrotasks();
       session.stop();
       time.elapse(const Duration(minutes: 1));
@@ -366,12 +433,12 @@ void main() {
     LiveEvent.rejected,
     LiveEvent.blocked,
     LiveEvent.redirectBlocked,
-    LiveEvent.providerHostChanged,
     LiveEvent.providerLimit,
   ]) {
     test('never retries $failure', () {
       fakeAsync((time) {
         session.tune(channel);
+        transport.providerHostChanged = true;
         transport.attempts.single.add(failure);
         time.elapse(const Duration(minutes: 1));
         session.retry();

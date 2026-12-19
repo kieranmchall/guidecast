@@ -40,7 +40,11 @@ final class _LocalOnly extends IOOverrides {
     if (port != provider.port) throw StateError('Unexpected port');
     if (address is InternetAddress && address.address == second.host) {
       replacements++;
-      expect(resolutions, 3, reason: 'Never connect on the rejected response');
+      expect(
+        resolutions,
+        greaterThanOrEqualTo(3),
+        reason: 'Never connect on the rejected response',
+      );
     } else if (!(address is InternetAddress && address.address == first.host) &&
         address.toString() != provider.host) {
       throw StateError('Unexpected destination');
@@ -75,11 +79,11 @@ void main() {
         '-f',
         'lavfi',
         '-i',
-        'testsrc2=size=384x216:rate=25:duration=6',
+        'testsrc2=size=384x216:rate=25:duration=12',
         '-f',
         'lavfi',
         '-i',
-        'sine=frequency=440:duration=6',
+        'sine=frequency=440:duration=12',
         '-c:v',
         'mpeg2video',
         '-g',
@@ -90,6 +94,8 @@ void main() {
         'hls',
         '-hls_time',
         '2',
+        '-hls_list_size',
+        '0',
         '-hls_segment_filename',
         'part%d.ts',
         'index.m3u8',
@@ -111,8 +117,7 @@ void main() {
             final target = switch (++only.resolutions) {
               1 => first,
               2 => second,
-              3 => second.replace(path: '/fresh'),
-              _ => throw StateError('Unexpected provider request'),
+              _ => second.replace(path: '/fresh'),
             };
             response.headers.set('location', target.toString());
           } else {
@@ -122,14 +127,25 @@ void main() {
             final fresh = request.headers.host == second.host;
             media.add(path);
             if (path == (fresh ? '/fresh' : '/ticket')) {
+              // The new server returns a long overlapping window. Only
+              // part3 is new. A subsequent refresh advances normally.
+              final count = fresh ? (only.resolutions == 3 ? 4 : 6) : 3;
               response.write(
-                '#EXTM3U\n#EXT-X-TARGETDURATION:14\n'
-                '#EXT-X-MEDIA-SEQUENCE:${fresh ? 27 : 0}\n'
-                '#EXTINF:2,\npart0.ts\n#EXTINF:2,\npart1.ts\n'
-                '#EXTINF:2,\npart2.ts\n',
+                [
+                  '#EXTM3U',
+                  '#EXT-X-TARGETDURATION:${fresh ? 2 : 14}',
+                  '#EXT-X-MEDIA-SEQUENCE:${fresh ? 0 : 27}',
+                  if (fresh)
+                    for (var i = 0; i < 27; i++) '#EXTINF:2,\nold$i.ts',
+                  for (var i = 0; i < count; i++) '#EXTINF:2,\npart$i.ts',
+                  '',
+                ].join('\n'),
               );
             } else {
-              expect(['/part0.ts', '/part1.ts', '/part2.ts'], contains(path));
+              expect(
+                path,
+                matches(fresh ? r'^/part[345]\.ts$' : r'^/part[012]\.ts$'),
+              );
               await response.addStream(File('${dir.path}$path').openRead());
             }
           }
@@ -252,7 +268,7 @@ void main() {
         LiveStatus.playing,
       ]),
     );
-    expect(only.resolutions, 3);
+    expect(only.resolutions, greaterThanOrEqualTo(3));
     expect(only.replacements, greaterThan(0));
     expect(media.take(6), [
       '/ticket',
@@ -260,7 +276,7 @@ void main() {
       '/part1.ts',
       '/part2.ts',
       '/fresh',
-      '/part0.ts',
+      '/part3.ts',
     ]);
     session.stop();
     await tester.pump();

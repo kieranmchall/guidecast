@@ -1,3 +1,5 @@
+export 'stream_problem.dart';
+
 /// The provider's episode ID is independent of list order and display number.
 typedef EpisodeSelection = ({
   String id,
@@ -400,8 +402,13 @@ enum LiveReconnectProblem {
   final String code;
 }
 
+/// Optional detail on a refused redirect, never a permission to reuse it.
+abstract interface class LiveRecoverySource {
+  bool get providerHostChanged;
+  Stream<LiveEvent> startAtLiveEdge(LiveChannel channel);
+}
+
 enum LiveEvent {
-  providerHostChanged,
   playing,
   buffering,
   interrupted,
