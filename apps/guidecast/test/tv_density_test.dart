@@ -304,7 +304,7 @@ void main() {
       tester.platformDispatcher.textScaleFactorTestValue = scale;
       addTearDown(tester.view.reset);
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await mountHome(
+      final player = await mountHome(
         tester,
         true,
         _library(),
@@ -331,6 +331,16 @@ void main() {
           .descendant(of: target, matching: focused(), matchRoot: true)
           .evaluate()
           .isNotEmpty;
+      final grid = find.byType(GcTimeline);
+      GcTimeline? focusedGuide() => tester
+          .widgetList<GcTimeline>(grid)
+          .where((timeline) => timeline.focusNode.hasPrimaryFocus)
+          .firstOrNull;
+      DateTime? selectedStart(GcTimeline timeline) => timeline.rows
+          .expand((row) => row.cells)
+          .where((cell) => cell.selected)
+          .firstOrNull
+          ?.from;
       String reason() {
         final recent = trace.length > 20
             ? trace.skip(trace.length - 20)
@@ -348,8 +358,12 @@ void main() {
         }
         await tester.pumpAndSettle();
         final node = FocusManager.instance.primaryFocus;
+        final guide = focusedGuide();
+        final selection = guide == null
+            ? ''
+            : ' · ${guide.description} · interval ${selectedStart(guide)}';
         trace[trace.length - 1] =
-            '$step · ${node?.debugLabel ?? node?.context?.widget.runtimeType}';
+            '$step · ${node?.debugLabel ?? node?.context?.widget.runtimeType}$selection';
         expect(tester.takeException(), isNull, reason: reason());
         expect(node?.context?.mounted, isTrue, reason: reason());
         expect(node!.rect.overlaps(viewport), isTrue, reason: reason());
@@ -358,6 +372,50 @@ void main() {
             hasFocus(find.byType(GcNavigationItem))) {
           expect(viewport.contains(node.rect.center), isTrue, reason: reason());
         }
+      }
+
+      Future<void> returnHome(int forwardGuideMoves) async {
+        void expectGroupFocus() => expect(
+          find.descendant(of: focused(), matching: find.text('All visible')),
+          findsOneWidget,
+          reason: reason(),
+        );
+
+        for (
+          var guide = focusedGuide();
+          guide != null;
+          guide = focusedGuide()
+        ) {
+          final before = selectedStart(guide);
+          await press(null);
+          if (focusedGuide() case final remaining?) {
+            final after = selectedStart(remaining);
+            expect(
+              before != null && after != null && after.isBefore(before),
+              isTrue,
+              reason:
+                  'Guide Back must move to an earlier interval. ${reason()}',
+            );
+            expect(
+              forwardGuideMoves--,
+              greaterThan(0),
+              reason: 'More rewinds than forward guide moves. ${reason()}',
+            );
+          } else {
+            expectGroupFocus();
+          }
+        }
+        if (player.commands.lastOrNull == 'open') {
+          await press(null);
+          expect(player.commands.last, 'stop', reason: reason());
+        }
+        final collection = find.byType(GcCollection);
+        if (hasFocus(collection)) {
+          await press(null);
+          expectGroupFocus();
+        }
+        if (home.evaluate().isEmpty) await press(null);
+        expect(home, findsOneWidget, reason: reason());
       }
 
       for (final (name, symbol) in [
@@ -407,32 +465,50 @@ void main() {
           await press(down);
         }
 
-        final visited = <(FocusNode, String?)>{};
+        final visited = <(FocusNode, DateTime?, String?)>{};
+        var forwardGuideMoves = 0;
         for (var move = 0; move < 28; move++) {
           final poster = hasFocus(find.byType(GcPosterCard));
           final reset = hasFocus(
             find.widgetWithText(GcButton, 'Reset navigation'),
           );
           if (random.nextInt(5) == 0 && (poster || reset)) {
+            final opener = FocusManager.instance.primaryFocus;
             await press(select);
+            if (reset) {
+              expect(
+                find.text('Reset navigation?'),
+                findsOneWidget,
+                reason: reason(),
+              );
+            }
+            expect(
+              FocusManager.instance.primaryFocus,
+              isNot(same(opener)),
+              reason: reason(),
+            );
             await press(null);
+            expect(
+              FocusManager.instance.primaryFocus,
+              same(opener),
+              reason: reason(),
+            );
           } else {
-            await press(directions[random.nextInt(directions.length)]);
+            final direction = directions[random.nextInt(directions.length)];
+            if (direction == right && focusedGuide() != null) {
+              forwardGuideMoves++;
+            }
+            await press(direction);
           }
-          final timeline = tester
-              .widgetList<GcTimeline>(find.byType(GcTimeline))
-              .where((timeline) => timeline.focusNode.hasPrimaryFocus)
-              .firstOrNull;
+          final timeline = focusedGuide();
           visited.add((
             FocusManager.instance.primaryFocus!,
+            timeline == null ? null : selectedStart(timeline),
             timeline?.description,
           ));
         }
         expect(visited.length, greaterThan(1), reason: reason());
-        for (var backs = 0; backs < 6 && home.evaluate().isEmpty; backs++) {
-          await press(null);
-        }
-        expect(home, findsOneWidget, reason: reason());
+        await returnHome(forwardGuideMoves);
       }
       await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
       await tester.pumpAndSettle();
