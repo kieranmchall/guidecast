@@ -169,7 +169,7 @@ void main() {
               end: at(120),
               now: at(14),
               focusNode: node,
-              returnToGroups: () => events.add('groups'),
+              shortBack: () => events.add('short back'),
               canMoveEarlier: () {
                 checks++;
                 return available;
@@ -280,7 +280,7 @@ void main() {
         await repeat();
         expect(events, isEmpty);
         await up();
-        expect(events, ['groups']);
+        expect(events, ['short back']);
         events.clear();
         await down();
         await tester.pump(guideBackHold);

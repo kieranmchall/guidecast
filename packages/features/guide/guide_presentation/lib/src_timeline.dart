@@ -4,6 +4,8 @@ sealed class _Intent {}
 
 final class _Refresh extends _Intent {}
 
+final class _StepBack extends _Intent {}
+
 final class _Move extends _Intent {
   _Move(this.direction);
   final GuideDirection direction;
@@ -37,7 +39,7 @@ typedef _GridState = ({
 });
 
 final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
-  _ScheduleBloc(this._window, this._activate)
+  _ScheduleBloc(this._window, this._activate, this._focusGroup)
     : super((view: null, logos: const {}, failed: false)) {
     on<_Intent>(
       _handle,
@@ -49,6 +51,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
     add(_Refresh());
   }
   final WatchGuideWindow _window;
+  final void Function() _focusGroup;
   final void Function(ScheduleView, bool) _activate;
   late final StreamSubscription<void> _groups, _updates;
   late final Timer _tick;
@@ -104,6 +107,7 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
     }
     try {
       final view = switch (event) {
+        _StepBack() when previous != null => _window.stepBack(previous),
         _Move(:final direction) when previous != null => _window.move(
           previous,
           direction,
@@ -111,6 +115,10 @@ final class _ScheduleBloc extends Bloc<_Intent, _GridState> {
         _Point(:final id, :final at) => _window.point(id, at),
         _ => _window.read(),
       };
+      if (view == null) {
+        _focusGroup();
+        return;
+      }
       final visible = view.channels.map((channel) => channel.id).toSet();
       _pending.removeWhere((id, _) => !visible.contains(id));
       if (event is _Refresh) _missingLogos.clear();
@@ -236,7 +244,13 @@ class _BrowserState extends State<ScheduleBrowser> {
       _dismiss();
       return true;
     }
-    return _grid.hasPrimaryFocus && GcGroupsPane.focusSelected(context);
+    if (!_grid.hasPrimaryFocus || widget.exitToLibrary != null) return false;
+    _bloc._send(_StepBack());
+    return true;
+  }
+
+  void _focusGroup() {
+    if (mounted && _grid.hasPrimaryFocus) GcGroupsPane.focusSelected(context);
   }
 
   @override
@@ -249,7 +263,7 @@ class _BrowserState extends State<ScheduleBrowser> {
       widget.window.startAt(slot.id, slot.at);
     }
     widget.navigation._back = _back;
-    _bloc = _ScheduleBloc(widget.window, _activate);
+    _bloc = _ScheduleBloc(widget.window, _activate, _focusGroup);
   }
 
   @override
@@ -437,7 +451,7 @@ class _BrowserState extends State<ScheduleBrowser> {
           ),
           detailsPanel: details,
           returnToNow: () => move(GuideDirection.now),
-          returnToGroups: widget.exitToLibrary ?? _back,
+          shortBack: widget.exitToLibrary ?? _back,
           details: () => bloc._send(_Activate(epoch, watch: false)),
           up: previous ? () => move(GuideDirection.up) : null,
           down: next ? () => move(GuideDirection.down) : null,

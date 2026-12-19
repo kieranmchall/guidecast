@@ -122,8 +122,9 @@ final class ScheduleView {
   final bool above, below;
   GuideChannel? get current =>
       channels.where((row) => row.id == channel).firstOrNull;
-  GuideSlot? get selected =>
-      current?.slots.where((slot) => slot.contains(anchor)).firstOrNull;
+  GuideSlot? _slotAt(DateTime instant) =>
+      current?.slots.where((slot) => slot.contains(instant)).firstOrNull;
+  GuideSlot? get selected => _slotAt(anchor);
   bool get live => selected?.contains(now) == true;
   String get date => anchor.toLocal().toIso8601String().split('T').first;
 }
@@ -182,8 +183,10 @@ final class WatchGuideWindow {
     _anchor = null;
   }
 
-  ScheduleView read() {
-    final now = _clock().toUtc(), anchor = _anchor ??= now;
+  ScheduleView read() => _read(_clock().toUtc());
+
+  ScheduleView _read(DateTime now) {
+    final anchor = _anchor ??= now;
     if (_from == null ||
         anchor.isBefore(_from!) ||
         !anchor.isBefore(_from!.add(_range))) {
@@ -228,6 +231,34 @@ final class WatchGuideWindow {
     _channel = id;
     _anchor = at.toUtc();
     return read();
+  }
+
+  /// A short press walks back to the live interval. A null result hands
+  /// focus back to the group without changing the selection or window.
+  ScheduleView? stepBack(ScheduleView view) {
+    final now = _clock().toUtc();
+    final selected = view.selected;
+    if (selected == null || !selected.from.isAfter(now)) return null;
+
+    // Only the first cell can be clipped on the left. Within the window
+    // use the actual slot boundary, including any intervening overlaps.
+    final edge = selected.from == view.from
+        ? selected.show?.start ?? selected.from
+        : selected.from;
+    final earlier = edge.isAfter(now) ? edge.subtract(_epsilon) : now;
+    _anchor = earlier;
+    final window = earlier.isBefore(view.from) ? _read(now) : view;
+    final previous = window._slotAt(earlier);
+
+    // Land at the actual instant in a live gap or show. A long broadcast
+    // can extend all the way back to now beyond the clipped left edge.
+    if (previous != null &&
+        (previous.contains(now) ||
+            previous.from == window.from &&
+                previous.show?.start.isAfter(now) == false)) {
+      _anchor = now;
+    }
+    return window.anchor == _anchor ? window : _read(now);
   }
 
   /// Only held Back needs a listing boundary. A wheel or trackpad can
