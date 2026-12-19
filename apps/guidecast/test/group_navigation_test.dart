@@ -156,6 +156,30 @@ void main() {
           expect(find.text(label).hitTestable(), findsOneWidget);
         }
 
+        Future<void> returnToSettingsTabAndReenter() async {
+          await tester.sendKeyDownEvent(up, platform: device);
+          await tester.pumpAndSettle();
+          // Hold through the longest (stacked) layout and past the first row.
+          for (var i = 0; i < 12; i++) {
+            await tester.sendKeyRepeatEvent(up, platform: device);
+            await tester.pumpAndSettle();
+          }
+          focused('Manage groups');
+          await tester.sendKeyUpEvent(up, platform: device);
+          await tester.pumpAndSettle();
+          focused('Manage groups');
+
+          await key(up);
+          final tab = find.widgetWithText(GcNavigationItem, 'Settings');
+          expect(
+            tester.widget<GcNavigationItem>(tab).focusNode!.hasPrimaryFocus,
+            isTrue,
+          );
+          expect(tab.hitTestable(), findsOneWidget);
+          await key(down);
+          focused('Manage groups');
+        }
+
         Future<void> capture(String name) async {
           final dir = Platform.environment['GUIDECAST_EVIDENCE'];
           if (dir == null) return;
@@ -199,10 +223,7 @@ void main() {
         await key(down);
         focused('Back to Home');
         await key(left);
-        for (var i = 0; i < 8; i++) {
-          await key(up);
-        }
-        focused('Manage groups');
+        await returnToSettingsTabAndReenter();
         await key(choose);
         focused('Live TV');
         await capture('chooser');
@@ -256,10 +277,7 @@ void main() {
         focused('Add guide');
         await key(down);
         focused('Back to Home');
-        for (var i = 0; i < 12; i++) {
-          await key(up);
-        }
-        focused('Manage groups');
+        await returnToSettingsTabAndReenter();
         await key(choose);
         await key(down);
         focused('Movies');
