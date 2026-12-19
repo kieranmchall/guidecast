@@ -152,6 +152,8 @@ authorityKeyIdentifier=keyid
     'legal',
     'busy',
     'busyBackoff',
+    'timeout',
+    'timeoutBackoff',
   ]) {
     test('a provider-issued secure port change during seek — $mode', () async {
       final provider = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -208,13 +210,21 @@ authorityKeyIdentifier=keyid
         final offset = int.parse(range.substring(6, range.length - 1));
         try {
           if (changed &&
-              ['denied', 'legal', 'busy', 'busyBackoff'].contains(mode)) {
+              [
+                'denied',
+                'legal',
+                'busy',
+                'busyBackoff',
+                'timeout',
+                'timeoutBackoff',
+              ].contains(mode)) {
             response.statusCode = switch (mode) {
               'denied' => 403,
               'legal' => 451,
+              'timeout' || 'timeoutBackoff' => 408,
               _ => 503,
             };
-            if (mode == 'busyBackoff')
+            if (mode.endsWith('Backoff'))
               response.headers.set('retry-after', '60');
           } else if (changed && (mode == 'unsatisfied' || mode == 'backoff')) {
             response.statusCode = 416;
@@ -281,15 +291,24 @@ authorityKeyIdentifier=keyid
             'wrong' => InputCause.representation,
             'denied' || 'legal' => InputCause.denied,
             'busy' => InputCause.server,
+            'timeout' => InputCause.interrupted,
             'private' => InputCause.address,
             'missing' => InputCause.missingValidator,
             'unsatisfied' => InputCause.unsatisfiedRange,
-            'backoff' || 'busyBackoff' => InputCause.backoff,
+            'backoff' ||
+            'busyBackoff' ||
+            'timeoutBackoff' => InputCause.backoff,
             _ => InputCause.portChange,
           });
-          if (['unsatisfied', 'denied', 'legal', 'busy'].contains(mode))
+          if ([
+            'unsatisfied',
+            'denied',
+            'legal',
+            'busy',
+            'timeout',
+          ].contains(mode))
             expect(failure.failure, PlayerFailure.serverRejected);
-          if (mode == 'backoff' || mode == 'busyBackoff')
+          if (mode == 'backoff' || mode.endsWith('Backoff'))
             expect(failure.failure, PlayerFailure.providerLimit);
           final refused = ['weak', 'private', 'privileged'].contains(mode);
           expect(replacements, refused ? 0 : 1);

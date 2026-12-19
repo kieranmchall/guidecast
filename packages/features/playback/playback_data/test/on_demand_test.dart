@@ -200,6 +200,7 @@ void main() {
         (PlayerFailure.transport, InputCause.representation, 'N6323'),
         (PlayerFailure.providerLimit, InputCause.rateLimit, 'N6310'),
         (PlayerFailure.serverRejected, InputCause.denied, 'N6311'),
+        (PlayerFailure.serverRejected, InputCause.interrupted, 'N6324'),
         (PlayerFailure.serverRejected, InputCause.unsatisfiedRange, 'N6326'),
         (PlayerFailure.transport, InputCause.missingValidator, 'N6325'),
         (PlayerFailure.providerLimit, InputCause.backoff, 'N6309'),
@@ -226,8 +227,8 @@ void main() {
         expect(session.streamProblem?.code, code);
         expect(driver.tune.active, isFalse);
       }
-      expect(driver.seeks, List.filled(7, saved));
-      expect(finished, List.filled(7, false));
+      expect(driver.seeks, List.filled(8, saved));
+      expect(finished, List.filled(8, false));
     },
   );
 

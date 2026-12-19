@@ -1005,6 +1005,8 @@ void main() {
           (StreamOperation.resume, StreamCause.unsatisfiedRange, 'N6326'),
           (StreamOperation.open, StreamCause.server, 'N1313'),
           (StreamOperation.resume, StreamCause.server, 'N6313'),
+          (StreamOperation.open, StreamCause.interrupted, 'N1324'),
+          (StreamOperation.resume, StreamCause.interrupted, 'N6324'),
         ]) {
           final restart = cause == StreamCause.unsatisfiedRange;
           for (final relock in [false, true]) {

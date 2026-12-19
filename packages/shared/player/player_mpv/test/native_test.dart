@@ -417,6 +417,11 @@ void main() {
           mediaRequests++;
           expect(request.headers.value('range'), 'bytes=0-');
           switch (mode) {
+            case 'timeout':
+            case 'timeoutBackoff':
+              response.statusCode = 408;
+              if (mode == 'timeoutBackoff')
+                response.headers.set('retry-after', '60');
             case 'ignored':
             case 'unknown':
             case 'advertised':
@@ -463,6 +468,21 @@ void main() {
           permitsHandoff: (uri) => uri == target,
         ),
       );
+      for (final (scenario, failure, cause) in [
+        ('timeout', PlayerFailure.serverRejected, InputCause.interrupted),
+        ('timeoutBackoff', PlayerFailure.providerLimit, InputCause.backoff),
+      ]) {
+        mode = scenario;
+        mediaRequests = 0;
+        final event = player.events.firstWhere((e) => e is PlaybackFailed);
+        await expectLater(open(), throwsA(failure));
+        expect((await event as PlaybackFailed).inputProblem, (
+          operation: InputOperation.open,
+          stage: InputStage.response,
+          cause: cause,
+        ));
+        expect(mediaRequests, 1);
+      }
       for (final invalid in [
         'bytes 1-1/2',
         'bytes 0-0/2',

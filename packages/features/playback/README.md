@@ -166,9 +166,10 @@ before using any bytes. It never sends the validator to the replacement.
 The replacement cannot redirect again. The unattended command cannot
 delegate media.
 
-A server error such as 503 at open (N1313) or resume (N6313) offers a
-manual Retry with a fresh access check. A denial (including 451), rate
-limit or explicit backoff does not. Retry preserves the saved position.
+A request timeout (408, N1324 at open or N6324 at resume) or a server
+error such as 503 (N1313 or N6313) offers a manual Retry with a fresh
+access check. A denial (including 451), rate limit or explicit backoff
+does not. Retry preserves the saved position.
 
 When the server cannot satisfy the saved range (N6326), keep the checkpoint
 and offer Start over. Recheck access before clearing progress. Explicit

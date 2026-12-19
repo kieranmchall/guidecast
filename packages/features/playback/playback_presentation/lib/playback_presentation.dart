@@ -344,11 +344,12 @@ Future<void> showOnDemand(
               (issue?.cause == StreamCause.missingRedirect ||
                   issue?.cause == StreamCause.emptyRedirect);
           // Explicit backoff, rate limits and client denials have separate
-          // causes. Only a server error can offer this manual retry.
-          final serverError =
+          // causes. A 408 or server error can offer a manual retry.
+          final retryableResponse =
               phase == OnDemandPhase.refused &&
               issue?.stage == StreamStage.response &&
-              issue?.cause == StreamCause.server;
+              (issue?.cause == StreamCause.server ||
+                  issue?.cause == StreamCause.interrupted);
           // A rejected byte range cannot be replayed. Keep the checkpoint
           // until the viewer explicitly chooses a fresh start after _validate.
           final startOnly =
@@ -410,7 +411,7 @@ Future<void> showOnDemand(
             terminal: phase.terminal,
             controls: (primary) => [
               if (incomplete ||
-                  serverError ||
+                  retryableResponse ||
                   phase == OnDemandPhase.failed ||
                   phase == OnDemandPhase.ended ||
                   videoProblem != null ||

@@ -370,6 +370,10 @@ final class _MediaInput {
       if (status == 404 || status == 410) _cause = InputCause.unavailable;
       if (status >= 500) _cause = InputCause.server;
       if (_interactiveFile && status >= 400) {
+        // A 408 is a timed-out request. An explicit Retry-After was handled
+        // above and must never be turned into a retryable interruption.
+        if (status == HttpStatus.requestTimeout)
+          _cause = InputCause.interrupted;
         if (status == 416 && fileRange) _cause = InputCause.unsatisfiedRange;
         // Remaining client errors are refusals, never retryable 5xx errors.
         if (status < 500) _cause ??= InputCause.denied;
