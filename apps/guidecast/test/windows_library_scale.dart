@@ -167,14 +167,43 @@ String verifyReport(String report, {bool cached = false}) {
     final invalidations = refresh
         ? int.parse(take(r'Snapshot invalidations ([0-4])')[1]!)
         : 0;
+    final writers = <(int, String, int, int)>[];
     var published = 0;
     if (refresh) {
       final marks = take(
         r'Publications us (\d{1,9}(?: \d{1,9}){7})',
-      )[1]!.split(' ').map(int.parse);
+      )[1]!.split(' ').map(int.parse).toList();
       for (final mark in marks) {
         if (mark == 0 || mark < published || mark ~/ 1000 > refreshMs) reject();
         published = mark;
+      }
+      // Each writer reports COMMIT and handle close. A drain may expire
+      // without attempting PASSIVE. Keep skipped stages distinct from zero.
+      for (var i = 0; i < 4; i++) {
+        final row = take(
+          'Writer us ${i + 1} (none|drain|passive) '
+          r'(\d{1,9}(?: \d{1,9}){3}(?: \d{1,9} \d{1,9}){0,2})',
+          show: false,
+        );
+        final times = row[2]!.split(' ').map(int.parse).toList();
+        final stages = [
+          'commit',
+          if (row[1] != 'none') 'drain',
+          if (row[1] == 'passive') 'passive',
+          'close',
+        ];
+        if (times.length != 2 * stages.length) reject();
+        var previous = marks[2 * i];
+        output.write('Writer ${i + 1}');
+        for (final (j, stage) in stages.indexed) {
+          final from = times[2 * j], until = times[2 * j + 1];
+          if (from < previous || until < from || until > marks[2 * i + 1])
+            reject();
+          writers.add((i + 1, stage, from, until));
+          output.write(' ${stage}_us=${until - from}');
+          previous = until;
+        }
+        output.writeln();
       }
     }
 
@@ -232,6 +261,16 @@ String verifyReport(String report, {bool cached = false}) {
             'end_us=${stages[6]} close_us=${stages[7]} '
             'reply_us=${stages[8]} after_us=${stages[9]}',
           );
+          for (final (writer, stage, start, end) in writers) {
+            int overlap(int k) =>
+                max(0, min(end, boundaries[k + 1]) - max(start, boundaries[k]));
+            final close = overlap(7), after = overlap(9);
+            if (close == 0 && after == 0) continue;
+            output.writeln(
+              'Writer overlap ordinal=${i + 1} attempt=${j + 1} '
+              'writer=$writer stage=$stage close_us=$close after_us=$after',
+            );
+          }
         }
         from = to;
       }

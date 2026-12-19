@@ -89,13 +89,23 @@ Future<void> _benchmark({required bool cached, required bool trace}) async {
     warm.report();
     stage(ScalePhase.open);
     final snapshots = trace ? <SearchSnapshotTiming>[] : null;
-    final db = openLocalDatabase(path, onSearchTiming: snapshots?.add);
+    final writers = trace ? <PublicationTiming>[] : null;
+    final db = openLocalDatabase(
+      path,
+      onSearchTiming: snapshots?.add,
+      onPublicationTiming: writers?.add,
+    );
     try {
       Future<void> series() async {
         stage(ScalePhase.baseline);
         await _measure(db, _Phase.baseline, snapshots: snapshots);
         stage(ScalePhase.refresh);
-        await _measure(db, _Phase.refresh, snapshots: snapshots);
+        await _measure(
+          db,
+          _Phase.refresh,
+          snapshots: snapshots,
+          writers: writers,
+        );
         // The concurrent series may end before the refreshed guide is visible.
         // Read again immediately, before _verify warms every station window.
         if (trace) {
@@ -169,6 +179,7 @@ Future<void> _measure(
   LocalDatabase db,
   _Phase phase, {
   required List<SearchSnapshotTiming>? snapshots,
+  List<PublicationTiming>? writers,
 }) async {
   final refresh = phase == _Phase.refresh;
   final search = StoredSearch(db);
@@ -276,7 +287,27 @@ Future<void> _measure(
   if (snapshots.length != samples.length + invalidations) {
     throw ScaleCheck.snapshotTimings;
   }
-  if (refresh) stdout.writeln('Publications us ${publications.join(' ')}');
+  if (refresh) {
+    stdout.writeln('Publications us ${publications.join(' ')}');
+    for (final (index, timing) in writers!.indexed) {
+      final marks = [
+        timing.committing,
+        timing.committed,
+        if (timing.drain case (final start, final end)) ...[start, end],
+        if (timing.passive case (final start, final end)) ...[start, end],
+        timing.closing,
+        timing.closed,
+      ];
+      final mode = timing.passive != null
+          ? 'passive'
+          : timing.drain != null
+          ? 'drain'
+          : 'none';
+      stdout.writeln(
+        'Writer us ${index + 1} $mode ${marks.map((mark) => mark - origin).join(' ')}',
+      );
+    }
+  }
   // Ordinal, start, all read attempts, then page validation and access checks.
   var index = 0;
   for (final times in samples) {

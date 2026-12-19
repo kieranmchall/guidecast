@@ -42,6 +42,10 @@ String _report({bool cached = false}) {
     'Search started during refresh n=2 median=100.00 p95=2667.51 max=2667.51 ms',
     'Snapshot invalidations 2',
     'Publications us 1 5 150000 500000 950000 1000000 2600000 2701000',
+    'Writer us 1 none 1 2 4 5',
+    'Writer us 2 passive 190040 190050 190080 190100 190100 490100 491000 492000',
+    'Writer us 3 drain 960000 970000 975000 985000 989999 990000',
+    'Writer us 4 none 2600000 2610000 2650000 2690000',
     'Search us 1 0 99999 1',
     snapshot(1, 1, 0),
     'Search us 2 100000 800000 800000 1067500 10',
@@ -623,6 +627,43 @@ void main() {
     expect(result, contains('total_us=2667510'));
   });
 
+  test('clips writer phases to the same close and post-reply intervals', () {
+    for (final cached in [false, true]) {
+      final result = verifyReport(_report(cached: cached), cached: cached);
+      expect(result, contains('Writer 1 commit_us=1 close_us=1\n'));
+      expect(
+        result,
+        contains(
+          'Writer 2 commit_us=10 drain_us=20 passive_us=300000 close_us=1000\n',
+        ),
+      );
+      expect(
+        result,
+        contains('Writer 3 commit_us=10000 drain_us=10000 close_us=1\n'),
+      );
+      expect(result, isNot(contains('Writer us ')));
+      const first = 'Writer overlap ordinal=2 attempt=1 writer=2';
+      expect(
+        result,
+        cached
+            ? isNot(contains('$first stage=commit'))
+            : contains('$first stage=commit close_us=10 after_us=0'),
+      );
+      expect(result, contains('$first stage=drain close_us=0 after_us=9'));
+      expect(
+        result,
+        contains('$first stage=passive close_us=0 after_us=300000'),
+      );
+      expect(result, contains('$first stage=close close_us=0 after_us=1000'));
+      expect(
+        result,
+        contains(
+          'Writer overlap ordinal=2 attempt=3 writer=4 stage=close close_us=0 after_us=40000',
+        ),
+      );
+    }
+  });
+
   test('accounts for post-refresh misses separately from overlap', () {
     final result = verifyReport(
       _report()
@@ -652,6 +693,16 @@ void main() {
   test('rejects dropped, reordered, malformed or inconsistent timings before output', () {
     final report = _report();
     for (final (before, after) in [
+      ('Writer us 1 none 1 2 4 5\r\n', ''),
+      ('Writer us 1 none 1 2 4 5', 'Writer us 1 none 1 2 4 6'),
+      ('Writer us 2 passive 190040', 'Writer us 2 passive 149999'),
+      ('Writer us 3', 'Writer us 2'),
+      ('Writer us 2 passive', 'Writer us 2 drain'),
+      ('190100 490100 ', ''),
+      ('Writer us 2 passive', 'Writer us 2 private'),
+      ('190100 490100 491000', '190100 490100 490099'),
+      ('190100 490100', '190100 private'),
+      ('190100 490100', '190100'),
       ('Search us 1 0 490000 10000\r\n', ''),
       ('Search us 2', 'Search us 3'),
       ('Snapshot us 1 1 1 4 10 20', 'Snapshot us 1 1 1 4 20'),

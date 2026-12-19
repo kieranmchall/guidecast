@@ -21,11 +21,13 @@ part 'search_comparison.dart';
 LocalDatabase openLocalDatabase(
   String path, {
   void Function(SearchSnapshotTiming)? onSearchTiming,
+  void Function(PublicationTiming)? onPublicationTiming,
 }) {
   if (path.trim().isEmpty || path == ':memory:' || path.contains('\u0000')) {
     throw DatabaseFailure.invalid;
   }
-  return _connect(path, writer: false, onSearchTiming: onSearchTiming);
+  return _connect(path, writer: false, onSearchTiming: onSearchTiming)
+    .._onPublicationTiming = onPublicationTiming;
 }
 
 _SqliteStore _connect(
@@ -124,11 +126,13 @@ void _upgradeLibrary(Database db) {
   db.userVersion = 3;
 }
 
-void _atomic(Database db, void Function() change) {
+void _atomic(Database db, void Function() change, [PublicationTiming? timing]) {
   db.execute('BEGIN IMMEDIATE');
   try {
     change();
+    timing?.committing = Timeline.now;
     db.execute('COMMIT');
+    timing?.committed = Timeline.now;
   } catch (_) {
     if (!db.autocommit) db.execute('ROLLBACK');
     rethrow;
@@ -343,6 +347,9 @@ T _storage<T>(T Function() operation) {
 final class _SqliteStore implements LocalDatabase, SnapshotOwner {
   _SqliteStore(this._db, this._path, this._onSearchTiming);
   final void Function(SearchSnapshotTiming)? _onSearchTiming;
+  void Function(PublicationTiming)? _onPublicationTiming;
+  // Allocated only by an instrumented background writer.
+  PublicationTiming? _writerTiming;
   @override
   List<UnfinishedRow> unfinishedTitles(
     int limit, {
@@ -900,7 +907,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
               time.microsecondsSinceEpoch,
             ]);
             clear();
-          }),
+          }, _writerTiming),
         );
         _guide = null;
         _events.add(DatabaseChange.guide);
@@ -1186,7 +1193,7 @@ final class _SqliteStore implements LocalDatabase, SnapshotOwner {
           [kind.name, success?.millisecondsSinceEpoch],
         );
         _clearStage();
-      }),
+      }, _writerTiming),
     );
     _pending = null;
     _cataloguePublished();

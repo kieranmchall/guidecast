@@ -1,5 +1,17 @@
 part of '../database_sqlite.dart';
 
+/// Monotonic VM microseconds from a completed background publication.
+/// COMMIT includes any automatic checkpoint. The optional drain and PASSIVE
+/// retry are separate intervals, absent when that operation was skipped.
+final class PublicationTiming {
+  PublicationTiming._();
+
+  late final int committing, committed, closing, closed;
+  (int, int)? _drain, _passive;
+  (int, int)? get drain => _drain;
+  (int, int)? get passive => _passive;
+}
+
 enum _Command { abort }
 
 final class _Drain {
@@ -28,7 +40,11 @@ Future<bool> _drain(SendPort replies) async {
 /// reader alone does not retry it. Give the existing writer one passive
 /// attempt after those searches release their snapshots. Other connections
 /// remain free to read and write, even when they keep the WAL pinned.
-Future<void> _checkpointPublication(Database db, SendPort replies) async {
+Future<void> _checkpointPublication(
+  Database db,
+  SendPort replies,
+  PublicationTiming? timing,
+) async {
   // Older SQLite may interpret an unfamiliar checkpoint mode as PASSIVE.
   // Only inspect NOOP status on the supported native engine generation.
   if (sqlite3.version.versionNumber < 3054000) return;
@@ -45,8 +61,16 @@ Future<void> _checkpointPublication(Database db, SendPort replies) async {
         copied < 0 ||
         log - copied < 1000)
       return;
-    if (await _drain(replies)) {
-      db.execute('PRAGMA main.wal_checkpoint(PASSIVE)');
+    final start = timing == null ? 0 : Timeline.now;
+    final ready = await _drain(replies);
+    timing?._drain = (start, Timeline.now);
+    if (ready) {
+      final checkpoint = timing == null ? 0 : Timeline.now;
+      try {
+        db.execute('PRAGMA main.wal_checkpoint(PASSIVE)');
+      } finally {
+        timing?._passive = (checkpoint, Timeline.now);
+      }
     }
   } on SqliteException {
     // A failed optional checkpoint leaves the committed WAL authoritative.
@@ -61,45 +85,54 @@ final class _Commit {
 
 /// Each writer owns its connection, including the temporary tables. Pass
 /// only validated records and acknowledgements across the isolate boundary.
-Future<void> _write(String path, Enum kind, SendPort replies) =>
-    Isolate.run(() async {
-      final store = _connect(path, writer: true, guide: kind is GuideSource);
-      final commands = ReceivePort();
-      try {
-        final BatchLoad<Object> tx = switch (kind) {
-          LibraryKind() => store.beginSection(kind),
-          GuideSource() => store.beginGuide(kind),
-          _ => throw DatabaseFailure.invalid,
-        };
-        replies.send(commands.sendPort);
-        await for (final message in commands) {
-          switch (message) {
-            case _Commit(:final success):
-              await tx.finish(success: success);
-              await _checkpointPublication(store._db, replies);
-              return;
-            case _Command.abort:
-              return;
-            case List<LibraryRow>():
-              if (tx is! SectionTransaction) throw DatabaseFailure.invalid;
-              tx.stage(message);
-              replies.send(true);
-            case List<GuideEntry>():
-              if (tx is! GuideLoad) throw DatabaseFailure.invalid;
-              tx.stage(message);
-              replies.send(true);
-            default:
-              throw DatabaseFailure.invalid;
-          }
-        }
-      } finally {
-        commands.close();
-        store.close();
+Future<PublicationTiming?> _write(
+  String path,
+  Enum kind,
+  SendPort replies,
+  bool trace,
+) => Isolate.run(() async {
+  final store = _connect(path, writer: true, guide: kind is GuideSource);
+  final timing = store._writerTiming = trace ? PublicationTiming._() : null;
+  final commands = ReceivePort();
+  try {
+    final BatchLoad<Object> tx = switch (kind) {
+      LibraryKind() => store.beginSection(kind),
+      GuideSource() => store.beginGuide(kind),
+      _ => throw DatabaseFailure.invalid,
+    };
+    replies.send(commands.sendPort);
+    await for (final message in commands) {
+      switch (message) {
+        case _Commit(:final success):
+          await tx.finish(success: success);
+          await _checkpointPublication(store._db, replies, timing);
+          return timing;
+        case _Command.abort:
+          return null;
+        case List<LibraryRow>():
+          if (tx is! SectionTransaction) throw DatabaseFailure.invalid;
+          tx.stage(message);
+          replies.send(true);
+        case List<GuideEntry>():
+          if (tx is! GuideLoad) throw DatabaseFailure.invalid;
+          tx.stage(message);
+          replies.send(true);
+        default:
+          throw DatabaseFailure.invalid;
       }
-    });
+    }
+    return null;
+  } finally {
+    commands.close();
+    timing?.closing = Timeline.now;
+    store.close();
+    timing?.closed = Timeline.now;
+  }
+});
 
 final class _BackgroundLoad<T> implements BatchLoad<T> {
-  _BackgroundLoad(_SqliteStore owner, Enum kind, this._release) {
+  _BackgroundLoad(_SqliteStore owner, Enum kind, this._release)
+    : _observe = owner._onPublicationTiming {
     _replies.listen((message) {
       if (message is SendPort) {
         _port = message;
@@ -111,9 +144,10 @@ final class _BackgroundLoad<T> implements BatchLoad<T> {
         _ack?.complete();
       }
     });
-    _done = _write(owner._path, kind, _replies.sendPort)
+    _done = _write(owner._path, kind, _replies.sendPort, _observe != null)
         .catchError((Object error) {
           _error = error is DatabaseFailure ? error : DatabaseFailure.storage;
+          return null;
         })
         .whenComplete(() {
           _replies.close();
@@ -125,7 +159,8 @@ final class _BackgroundLoad<T> implements BatchLoad<T> {
   final void Function(bool published) _release;
   final _replies = ReceivePort();
   final _ready = Completer<void>();
-  late final Future<void> _done;
+  final void Function(PublicationTiming)? _observe;
+  late final Future<PublicationTiming?> _done;
   SendPort? _port;
   Completer<void>? _ack;
   DatabaseFailure? _error;
@@ -169,9 +204,10 @@ final class _BackgroundLoad<T> implements BatchLoad<T> {
     }
     _committing = true;
     _port!.send(_Commit(success));
-    await _done;
+    final timing = await _done;
     _release(_error == null);
     if (_error case final error?) throw error;
+    if (timing != null) _observe!(timing);
   }
 
   @override

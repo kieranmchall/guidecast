@@ -48,6 +48,17 @@ validates all three series against the aggregates and reports each input over
 500,000 microseconds before rounding. The default and seed commands keep
 their original output.
 
+The four `Writer` rows follow fixture publication order (live, movies,
+series, guide). They time SQLite `COMMIT` including any automatic checkpoint,
+the optional wait for existing readers to drain, an optional passive
+checkpoint attempt, and closing the writer. An omitted interval was skipped.
+The verifier enforces ordered marks inside each publication. For a slow
+refresh input, `Writer overlap` gives each nonzero intersection of a writer
+stage with that attempt's reader close and post-reply time. A stale read
+may await the writer before retrying. These intervals overlap the original
+measurements and must not be added to them. Coincident work alone cannot
+identify a lock or prove a checkpoint succeeded.
+
 ### Windows comparison on all 300 inputs
 
 The Windows runner first verifies the existing `--search-samples` report.

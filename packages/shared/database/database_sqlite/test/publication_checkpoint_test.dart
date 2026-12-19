@@ -13,13 +13,33 @@ void main() {
   test('a small commit never asks readers to drain', () async {
     final dir = Directory.systemTemp.createTempSync('guidecast_small_');
     addTearDown(() => dir.deleteSync(recursive: true));
-    final db = openLocalDatabase('${dir.path}/small.sqlite');
+    final timings = <PublicationTiming>[];
+    final db = openLocalDatabase(
+      '${dir.path}/small.sqlite',
+      onPublicationTiming: timings.add,
+    );
     addTearDown(db.close);
     final pending = (db as SnapshotOwner).readers.begin();
     final load = db.beginLoad(LibraryKind.movies);
     await load.add([ListingRow('1', 'Small')]);
     await load.finish();
     expect(pending.invalidated, isFalse);
+    final guide = db.beginGuideLoad(GuideSource.provider);
+    final at = DateTime.utc(2027);
+    await guide.add([
+      GuideStation('s'),
+      GuideInterval('s', at, at.add(const Duration(hours: 1)), 'First'),
+    ]);
+    await guide.finish(success: DateTime.utc(2027));
+    expect(timings, hasLength(2));
+    for (final timing in timings) {
+      expect(timing.committing, lessThanOrEqualTo(timing.committed));
+      expect(timing.committed, lessThanOrEqualTo(timing.closing));
+      expect(timing.closing, lessThanOrEqualTo(timing.closed));
+      expect(timing.drain, isNull);
+      expect(timing.passive, isNull);
+    }
+    expect(timings.first.closed, lessThanOrEqualTo(timings.last.committing));
     await pending.run(() async {});
   });
   test(
@@ -60,7 +80,8 @@ void main() {
       final dir = Directory.systemTemp.createTempSync('guidecast_wal_');
       addTearDown(() => dir.deleteSync(recursive: true));
       final path = '${dir.path}/library.sqlite';
-      final db = openLocalDatabase(path);
+      final timings = <PublicationTiming>[];
+      final db = openLocalDatabase(path, onPublicationTiming: timings.add);
       addTearDown(db.close);
       final monitor = sqlite3.open(path);
       addTearDown(monitor.close);
@@ -125,6 +146,20 @@ void main() {
         await publication;
       }
       expect(previous.invalidated, isTrue);
+      expect(timings, hasLength(2));
+      final timing = timings.last;
+      final (from, until) = timing.drain!;
+      expect(timing.committed, lessThanOrEqualTo(from));
+      expect(from, lessThanOrEqualTo(until));
+      expect(until, lessThanOrEqualTo(timing.closing));
+      if (mode == _Reader.expired) {
+        expect(timing.passive, isNull);
+      } else {
+        final (start, end) = timing.passive!;
+        expect(until, lessThanOrEqualTo(start));
+        expect(start, lessThanOrEqualTo(end));
+        expect(end, lessThanOrEqualTo(timing.closing));
+      }
       await rejected;
       await Future<void>.delayed(Duration.zero);
       expect(events, [DatabaseChange.catalogue]);
