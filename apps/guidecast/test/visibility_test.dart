@@ -507,6 +507,18 @@ void main() {
                     : ProgressKey.episode('1', '2');
                 expect(db.progress.read(key)?.position, sample);
               }
+              if (scenario == _Case.publicPlayback) {
+                // An earlier launch can have saved a file grant even when
+                // this launch has no subtitle service or private archive.
+                db.subtitleChoices.save(
+                  (item: ProgressKey.movie('1'), fingerprint: 'a' * 64),
+                  SubtitleChoice.file(
+                    'b' * 64,
+                    binding: (nonce: 'c' * 64, proof: 'd' * 64),
+                  ),
+                );
+                expect(db.subtitleChoices.archiveSample(), isNotNull);
+              }
               db.failRelock = scenario == _Case.failedExpiry;
               now = now.add(const Duration(minutes: 5));
               if (scenario == _Case.suspendedExpiry) {
@@ -516,6 +528,7 @@ void main() {
                 await tester.pump(const Duration(minutes: 5));
               }
               if (scenario == _Case.publicPlayback) {
+                expect(db.subtitleChoices.archiveSample(), isNull);
                 uninterrupted();
               } else {
                 expect(player.commands, ['open', 'stop']);

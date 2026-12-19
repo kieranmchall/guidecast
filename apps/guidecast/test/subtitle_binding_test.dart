@@ -12,7 +12,7 @@ import 'package:database_core/database_core.dart';
 import 'package:database_testing/database_testing.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/services.dart' show FontLoader, LogicalKeyboardKey;
-import 'package:flutter/widgets.dart' show Size, ValueKey;
+import 'package:flutter/widgets.dart' show AppLifecycleState, Size, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guidecast/guidecast.dart';
 import 'package:guidecast/library.dart';
@@ -22,6 +22,9 @@ import 'package:playback_data/playback_data.dart';
 import 'package:playback_domain/subtitle_matching.dart';
 import 'package:player_core/player_core.dart';
 import 'package:player_testing/player_testing.dart';
+import 'package:protection_application/protection_application.dart';
+import 'package:protection_data/protection_data.dart';
+import 'package:protection_domain/protection_domain.dart' show PinFailure;
 import 'package:vault_core/vault_core.dart';
 import 'package:vault_testing/vault_testing.dart';
 
@@ -40,6 +43,8 @@ final class _ArchiveFailure implements LocalDatabase {
   );
   @override
   void close() {}
+  @override
+  void relockGroups([LibraryKey? only]) => throw DatabaseFailure.storage;
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       fail('Unexpected database call');
@@ -158,9 +163,10 @@ void main() {
     _Service? service,
     SubtitleDeliveryAdapter? delivery,
     bool reuse = false,
+    VaultAccount? account,
   }) => GuidecastSession(
     OriginPolicy(),
-    account: VaultAccount.generate(),
+    account: account ?? VaultAccount.generate(),
     databasePath: 'unused',
     openDatabase: (_) => db,
     openVault: store.open,
@@ -418,6 +424,38 @@ void main() {
     expect(open(), isNull);
   });
 
+  test('deferred archive cleanup preserves the original relock failure', () {
+    final db = _ArchiveFailure()..error = DatabaseFailure.busy;
+    final prepared = _Prepared()..failInvalidation = true;
+    final session = localSession(
+      db,
+      prepared,
+      FakeVaultStore(),
+      archive: _CleanupFailure(),
+    );
+    addTearDown(session.close);
+    final access = ManageProtection(
+      SecureProtection(db, session.vault),
+      stop: () => session.revokeSubtitleAccess(deferCleanupFailure: true),
+    );
+    expect(
+      access.relock,
+      throwsA(
+        isA<PinFailure>().having(
+          (e) => e.code,
+          'PIN storage failure',
+          'AC2615',
+        ),
+      ),
+    );
+    expect(session.resolveSubtitle, isNull);
+    var retries = 0;
+    db.error = null;
+    db.onRevoke = () => retries++;
+    session.retirePreparedSubtitles();
+    expect(retries, 1);
+  });
+
   test(
     'archive revocation failures retain save or disconnect stage and cause',
     () async {
@@ -546,6 +584,112 @@ void main() {
 
   for (final tv in [false, true]) {
     final mode = tv ? 'tv' : 'desktop';
+    testWidgets('$mode public playback retires subtitle access on expiry', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = tv
+          ? const Size(1280, 720)
+          : const Size(1024, 768);
+      addTearDown(tester.view.reset);
+      final controls = _Controls(tester, tv);
+      final tap = controls.tap;
+      var now = DateTime.utc(2030);
+      final service = _Service(
+        OpenSubtitlesSession(
+          'synthetic-grant',
+          now.add(const Duration(hours: 1)),
+        ),
+      );
+      final db = MemoryDatabase();
+      _seed(db, now);
+      final store = FakeVaultStore(), account = VaultAccount.generate();
+      final handle = store.open(account);
+      await handle.replace(
+        ProviderCredentials(
+          'https://fixture.invalid',
+          'provider-name',
+          'provider-input',
+        ),
+      );
+      await handle.replace(service.grant);
+      handle.close();
+      final prepared = _Prepared(), archive = OrderedSubtitleArchive();
+      final session = localSession(
+        db,
+        prepared,
+        store,
+        account: account,
+        archive: archive,
+        service: service,
+        delivery: service.deliver,
+        reuse: true,
+      );
+      final player = session.player as ScriptedPlayer;
+      void lifecycle(AppLifecycleState state) =>
+          tester.binding.handleAppLifecycleStateChanged(state);
+      lifecycle(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        GcApp(
+          tv: tv,
+          home: SignedInLibrary(
+            keepPlayingWhenHidden: true,
+            video: (_) => const GcStatus(message: 'Synthetic picture'),
+            now: () => now,
+            openSession: () => session,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tap(tv ? 'Series' : 'Movies');
+      await tap('Orbit');
+      if (tv) {
+        await tap('Season 1');
+        await tap('Episode 2 · Eclipse');
+      }
+      await tap(tv ? 'Play episode' : 'Play');
+      final pending = service.pending = Completer<List<SubtitleFile>>();
+      await controls.openOptions();
+      await tap('Audio and subtitles');
+      await tap('Search OpenSubtitles');
+      await controls.activate();
+      expect(service.queries, hasLength(1));
+      final key = (item: ProgressKey.movie('2'), fingerprint: 'a' * 64);
+      final binding = (nonce: 'b' * 64, proof: 'c' * 64);
+      expect(
+        db.subtitleChoices.save(
+          key,
+          SubtitleChoice.file(_digest, binding: binding),
+        ),
+        isTrue,
+      );
+      archive.write('d' * 64, _caption.codeUnits);
+      prepared.files[_digest] = _caption.codeUnits;
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(db.subtitleChoices.archiveSample(), binding);
+      expect(service.cancellations, 0);
+      now = now.add(const Duration(minutes: 5));
+      // A suspended process can wake before its expiry timer has fired.
+      lifecycle(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(service.cancellations, 1);
+      expect(db.subtitleChoices.archiveSample(), isNull);
+      expect(archive.snapshot, isEmpty);
+      expect(prepared.files, isEmpty);
+      pending.complete([SubtitleFile(service.queries.single)]);
+      lifecycle(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Choose file 1'), findsNothing);
+      expect(find.textContaining('(OS606)'), findsOneWidget);
+      expect(player.commands, ['open']);
+      expect(player.seeks, isEmpty);
+      await controls.capture('expired-access', 'Search');
+      await tester.pumpWidget(const GcApp(home: GcStatus(message: 'Closed')));
+      await tester.pumpAndSettle();
+    });
+
     for (final disconnect in [false, true]) {
       final stage = disconnect ? 'disconnect' : 'save';
       testWidgets(

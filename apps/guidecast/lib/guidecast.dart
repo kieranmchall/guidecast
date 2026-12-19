@@ -210,12 +210,22 @@ final class GuidecastSession {
     }
   }
 
-  void revokeSubtitleAccess() {
+  void revokeSubtitleAccess({bool deferCleanupFailure = false}) {
     if (_retiredSubtitles) return;
-    if (_activeDirectory() case final directory?) {
-      directory.revokeAccess();
-    } else {
-      _revokeWithoutDirectory();
+    try {
+      if (_activeDirectory() case final directory?) {
+        directory.revokeAccess();
+      } else {
+        _revokeWithoutDirectory();
+      }
+    } catch (_) {
+      // Pending revocation already blocks reuse. A failed archive write
+      // must not mask the PIN result or interrupt an unrestricted tune.
+      final pending =
+          _hostRevocationPending || _directory?.revocationPending == true;
+      if (!deferCleanupFailure || !pending) rethrow;
+    } finally {
+      _invalidatePrepared();
     }
   }
 

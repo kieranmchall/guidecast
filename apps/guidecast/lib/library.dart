@@ -291,7 +291,7 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
           SecureProtection(session.database, session.vault),
           stop: () {
             try {
-              session.revokeSubtitleAccess();
+              session.revokeSubtitleAccess(deferCleanupFailure: true);
             } finally {
               session.playback.stop();
               session.player.stop();
@@ -415,6 +415,9 @@ class _LibraryState extends State<SignedInLibrary> with WidgetsBindingObserver {
       var retained = false;
       try {
         retained = _protection!.policy.relock(playing: playing);
+        // The stop callback revokes subtitles on every other relock.
+        // Permission to keep the current video never extends to downloads.
+        if (retained) _session!.revokeSubtitleAccess(deferCleanupFailure: true);
         _lockFailure = null;
       } on PinFailure catch (failure) {
         _lockFailure = failure;

@@ -114,7 +114,10 @@ it on expiry or loss of grant access. If the host still has an archive
 but delivery or reuse is disabled, it grants cleanup only. Revocation
 clears the old snapshot after retiring its links, without enabling file
 reads or new writes. Relock also revokes access when the current host
-has no subtitle service. If local revocation fails, the directory blocks
+has no subtitle service. After five minutes in the background, even a
+video that can continue playing loses pending subtitle requests,
+prepared files and archive grants. A failed archive write cannot mask
+the PIN relock result. If local revocation fails, the directory blocks
 reuse and retries revocation on relock, before a new search or at shutdown.
 An unsuccessful check prevents service dispatch (OS630–OS636). A healthy
 shutdown preserves approved restart files. Without a service, or after the
