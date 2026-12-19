@@ -86,10 +86,10 @@ Future<ScriptedPlayer> _search(
     ),
   );
   await tester.pumpAndSettle();
-  final shortcut = find.widgetWithText(GcTile, 'Find a title');
-  await tester.ensureVisible(shortcut);
+  final searchMenu = find.widgetWithText(GcNavigationItem, 'Search');
+  await tester.ensureVisible(searchMenu);
   await tester.pumpAndSettle();
-  await tester.tap(shortcut);
+  await tester.tap(searchMenu);
   await tester.pumpAndSettle();
   await tester.enterText(find.byType(GcTextField), _query);
   await tester.pumpAndSettle();

@@ -4,28 +4,15 @@ import 'package:bloc/bloc.dart';
 
 enum Section { home, live, movies, series, search, settings }
 
-enum Anchor {
-  home,
-  live,
-  movies,
-  series,
-  search,
-  settings,
-  display,
-  hints,
-  reset,
-  settingsDisplay,
-  back,
-}
+enum Anchor { home, hints, reset, settingsDisplay, back }
 
 sealed class NavigationIntent {
   const NavigationIntent();
 }
 
 final class OpenSection extends NavigationIntent {
-  const OpenSection(this.target, {this.origin = Anchor.home});
+  const OpenSection(this.target);
   final Section target;
-  final Anchor origin;
 }
 
 enum ActionKind { back, checkDisplay, toggleHints, reset }
@@ -40,12 +27,10 @@ final class NavigationAction extends NavigationIntent {
 final class NavigationState {
   const NavigationState({
     this.section = Section.home,
-    this.returnTo = Anchor.home,
     this.fullScreen = false,
     this.hints = false,
   });
   final Section section;
-  final Anchor returnTo;
   final bool fullScreen, hints;
   bool get atRoot => section == Section.home && !fullScreen;
   Anchor get first => switch (section) {
@@ -58,17 +43,12 @@ final class NavigationState {
 NavigationState reduce(NavigationState state, NavigationIntent intent) {
   if (state.fullScreen) {
     return intent is NavigationAction && intent.kind == ActionKind.back
-        ? NavigationState(
-            section: state.section,
-            returnTo: state.returnTo,
-            hints: state.hints,
-          )
+        ? NavigationState(section: state.section, hints: state.hints)
         : state;
   }
   return switch (intent) {
-    OpenSection(:final target, :final origin) => NavigationState(
+    OpenSection(:final target) => NavigationState(
       section: target,
-      returnTo: origin,
       hints: state.hints,
     ),
     NavigationAction(kind: ActionKind.back) => NavigationState(
@@ -76,13 +56,11 @@ NavigationState reduce(NavigationState state, NavigationIntent intent) {
     ),
     NavigationAction(kind: ActionKind.checkDisplay) => NavigationState(
       section: state.section,
-      returnTo: state.returnTo,
       fullScreen: true,
       hints: state.hints,
     ),
     NavigationAction(:final kind) => NavigationState(
       section: state.section,
-      returnTo: state.returnTo,
       hints: kind == ActionKind.toggleHints && !state.hints,
     ),
   };
@@ -97,15 +75,7 @@ final class NavigationBloc extends Bloc<NavigationIntent, NavigationState> {
       if (next.fullScreen ||
           (before.section == next.section && !before.fullScreen))
         return;
-      _focus.add(
-        before.fullScreen
-            ? (before.section == Section.settings
-                  ? Anchor.settingsDisplay
-                  : Anchor.display)
-            : next.atRoot
-            ? before.returnTo
-            : next.first,
-      );
+      _focus.add(before.fullScreen ? Anchor.settingsDisplay : next.first);
     }, transformer: (events, mapper) => events.asyncExpand(mapper));
   }
 
