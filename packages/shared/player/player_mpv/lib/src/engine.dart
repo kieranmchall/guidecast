@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math';
@@ -9,44 +8,15 @@ import 'package:ffi/ffi.dart';
 import 'package:network_core/network_core.dart';
 import 'package:player_core/player_core.dart';
 
-import 'destination.dart';
+import 'transport.dart';
 import 'unsupported.dart';
 
 part 'native.dart';
 part 'output_recovery.dart';
-part 'transport.dart';
-part 'input_problem.dart';
-
-/// Only fixed categories may leave the transport, never response data.
-enum MediaStage { connection, headers, response, stream }
 
 /// Operation in progress when a request started. An in-flight read can
 /// finish after a seek command without belonging to that seek.
 enum MediaOperation { open, read, reposition, seekRead }
-
-/// Facts about the refused target, never an address or a new permission.
-enum RedirectDetail {
-  providerHostChange,
-  providerPortChange,
-  providerSchemeChange,
-  onwardRedirect,
-  unsafeReference,
-}
-
-/// Fixed reasons only. No origin, credentials, HTTP values or exception text.
-enum MediaRefusal {
-  localPolicy,
-  tls,
-  missingRedirect,
-  emptyRedirect,
-  invalidRedirect,
-  crossOrigin,
-  sameOriginPolicy,
-  redirectLimit,
-  backoff,
-  rateLimit,
-  restricted,
-}
 
 /// Independent of the decoder. Fixed, non-sensitive fallback diagnostics.
 enum VideoOutput {
@@ -288,7 +258,7 @@ final class _Engine extends SessionPlayer {
     final playback = _currentPlayback = _Playback(
       this,
       tune,
-      _MediaInput(
+      MediaInput(
         _policy,
         source,
         kind: tune.kind,
@@ -387,7 +357,7 @@ final class _Playback {
   final LiveStartup? _startup;
   final _Engine engine;
   final Tune tune;
-  final _MediaInput input;
+  final MediaInput input;
   Pointer<Void> handle = nullptr;
   Pointer<Uint8> _buffer = nullptr, _pixels = nullptr;
   int _pixelBytes = 0;
@@ -434,7 +404,7 @@ final class _Playback {
     try {
       final prior = engine._retry.take(input.source.outputRetryKey);
       _retried = prior < 0;
-      await input.start().timeout(_timeout);
+      await input.start().timeout(mediaTimeout);
       if (!tune.active) return;
       engine._diagnostics?._delegatedOpen = input.delegatedOpen;
       _buffer = malloc<Uint8>(_chunk);
@@ -468,7 +438,10 @@ final class _Playback {
       }
       _readOutput();
       if (_retried) _recovery.begin(paused: true);
-      _deadline = Timer(_timeout, () => _startupFailed(_startup?.deadline()));
+      _deadline = Timer(
+        mediaTimeout,
+        () => _startupFailed(_startup?.deadline()),
+      );
       _clock = Timer.periodic(_poll, _tick);
     } catch (error) {
       _failure(error, MediaOperation.open);
@@ -493,13 +466,7 @@ final class _Playback {
     }
     engine.fail(
       tune,
-      error == PlayerFailure.refused
-          ? input.refusalFailure
-          : error is PlayerFailure
-          ? error
-          : error is TlsException
-          ? PlayerFailure.refused
-          : PlayerFailure.transport,
+      input.failure(error),
       inputProblem: input.problem(error),
       liveRefresh: operation == MediaOperation.read && _pictures.decoded > 0
           ? input.liveRefresh
