@@ -525,6 +525,12 @@ final class XtreamLive
   @override
   Stream<void> get accessChanges => _accessChanges(_database);
 
+  // A saved channel can be the last visible reference to a hidden group.
+  // Only the current running engine may continue after removal. A new
+  // source, a retry and history all go through the normal listing check.
+  LiveChannel? _active;
+  bool _saved = false;
+
   @override
   LiveAccessFailure? restriction(LiveChannel channel) {
     try {
@@ -532,9 +538,21 @@ final class XtreamLive
       final current = channel.searchCurrent;
       // Hidden groups are searchable. A route cannot override a lock or
       // substitute a renamed channel, even on a delayed retry.
-      final allowed = current == null
-          ? _database.containsListing(key)
-          : current() && _database.search.listing(key)?.title == channel.label;
+      final bool allowed;
+      if (current != null) {
+        allowed =
+            current() && _database.search.listing(key)?.title == channel.label;
+      } else if (_database.containsListing(key)) {
+        if (identical(channel, _active)) _saved = _database.isSaved(key);
+        allowed = true;
+      } else {
+        allowed =
+            identical(channel, _active) &&
+            _saved &&
+            channel.label != null &&
+            _database.canAccessListing(key) &&
+            _database.search.listing(key)?.title == channel.label;
+      }
       return allowed ? null : LiveAccessFailure.unavailable;
     } on DatabaseFailure catch (error) {
       return switch (error) {
@@ -589,6 +607,7 @@ final class XtreamLive
           change == DatabaseChange.progress ||
           (change == DatabaseChange.guide && channel.searchCurrent == null))
         return;
+      if (change != DatabaseChange.favourites) _saved = false;
       permitted();
     });
     _subscription = _engine.events.listen((event) {
@@ -611,6 +630,8 @@ final class XtreamLive
           _information = _information?.withTracks(tracks.choices);
           if (playing && _information != null) events.add(LiveEvent.playing);
         case PhaseChanged(phase: PlaybackPhase.playing):
+          _active = channel;
+          if (!permitted()) return;
           started = true;
           playing = true;
           events.add(LiveEvent.playing);
@@ -690,7 +711,10 @@ final class XtreamLive
                   },
           );
         });
-        if (!events.isClosed) events.add(LiveEvent.playing);
+        if (!events.isClosed) {
+          _active = channel;
+          if (permitted()) events.add(LiveEvent.playing);
+        }
       } catch (error) {
         failed(error, opening?.unsupported);
       }
@@ -781,6 +805,8 @@ final class XtreamLive
   }
 
   void _release() {
+    _active = null;
+    _saved = false;
     _tracks = null;
     _videoProblem = null;
     _information = null;

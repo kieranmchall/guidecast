@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:catalogue_domain/catalogue_domain.dart';
 import 'package:catalogue_presentation/catalogue_presentation.dart';
 import 'package:design_system/design_system.dart';
-import 'package:flutter/widgets.dart' show BuildContext;
+import 'package:flutter/widgets.dart' show BuildContext, Widget;
 import 'package:guide_application/guide_application.dart';
 import 'package:guide_data/guide_data.dart';
 import 'package:guide_presentation/guide_presentation.dart';
@@ -28,6 +28,7 @@ Future<void> openLocalResult(
   required GcVideoSurface surface,
   required DateTime Function() now,
   required CatalogueList Function(Shelf) catalogue,
+  required Widget Function(String id, String title) playbackFavourite,
   required SelectProgramme selection,
   required bool Function(String) available,
   required void Function(String, String)? onTune,
@@ -135,6 +136,7 @@ Future<void> openLocalResult(
           ],
           child: LiveBrowser(
             session: session.playback,
+            favourite: playbackFavourite,
             searchAccess: (id, label) =>
                 label == (hit.channel ?? hit.title) && accessible(id),
             surface: surface,

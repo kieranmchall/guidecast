@@ -524,6 +524,7 @@ class AspectPlayback extends StatefulWidget {
     required this.exit,
     this.message,
     this.timeline,
+    this.favourite,
     this.playback,
     this.playing = false,
     this.systemMedia = false,
@@ -539,6 +540,7 @@ class AspectPlayback extends StatefulWidget {
   final void Function() exit;
   final String? message;
   final GcSeekBar? timeline;
+  final Widget? favourite;
   final void Function(bool? paused)? playback;
   final bool playing;
   final bool systemMedia;
@@ -607,6 +609,7 @@ class _AspectState extends State<AspectPlayback> {
                   focusNode: _launcher,
                   onPressed: _open,
                 ),
+              ?widget.favourite,
             ];
           },
           submenu: _choosing

@@ -306,6 +306,16 @@ class _BrowserState extends State<ScheduleBrowser> {
   }
 
   @override
+  void didUpdateWidget(ScheduleBrowser oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.openPreview == null &&
+        widget.openPreview != null &&
+        _bloc.state.view?.channels.isEmpty == true) {
+      GcFocus.afterLayout(_grid);
+    }
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final count = GcGuideViewport.capacityOf(context);
@@ -406,6 +416,52 @@ class _BrowserState extends State<ScheduleBrowser> {
           return const GcStatus(message: 'Updating visible channels…');
         }
         if (current == null) {
+          // The final favourite may disappear behind the theatre. Keep
+          // the real preview, Back shortcut and focus target without
+          // projecting a removed listing or offering a new tune.
+          final action = widget.openPreview;
+          if (view != null &&
+              view.channels.isEmpty &&
+              action != null &&
+              widget.preview != null &&
+              widget.allowed(action.channelId)) {
+            const label = 'Expand live preview';
+            return GcTimeline(
+              focusNode: _grid,
+              start: view.from,
+              end: view.until,
+              now: view.now,
+              description: 'No channels in this group.',
+              preview: widget.preview,
+              openPreview: (
+                key: ValueKey(action.generation),
+                open: action.open,
+              ),
+              shortBack: () => GcGroupsPane.focusSelected(context),
+              earlier: () {},
+              later: () {},
+              up: null,
+              down: null,
+              activate: action.open,
+              rows: [
+                GcTimeRow(
+                  label: 'Now playing',
+                  playing: true,
+                  cells: [
+                    GcTimeCell(
+                      key: ValueKey(action.generation),
+                      from: view.from,
+                      until: view.until,
+                      title: label,
+                      selected: true,
+                      unscheduled: true,
+                      choose: action.open,
+                    ),
+                  ],
+                ),
+              ],
+            );
+          }
           return GcSectionsList(
             children: [
               if (state.failed)
